@@ -222,10 +222,10 @@ Test(presolve, singlelockedvars3)
    checkImplTypes(SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE);
 }
 
-/* test for presolSingleLockedVars() with products that have a negative coefficient */
+/* test for presolveSingleLockedVars() with products that have a negative coefficient */
 Test(presolve, singlelockedvars4)
 {
-   /* -x^2*y^2 is concave in x and y, so only z can be at its bounds
+   /* -x^2*y^2 is concave in x and in y separately (not jointly), so presolveSingleLockedVars() restricts only z to its bounds
     * (the linear term ensures that the constraint is not scaled by -1)
     */
    SCIP_CALL( addCons("<y>^2 * <z>^2 - <x>^2 * <y>^2 + <z>", -1.0, SCIPinfinity(scip)) );
@@ -236,6 +236,27 @@ Test(presolve, singlelockedvars4)
 
    /* check variable types */
    checkTypes(SCIP_VARTYPE_CONTINUOUS, SCIP_VARTYPE_CONTINUOUS, SCIP_VARTYPE_BINARY);
+   checkImplTypes(SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE);
+}
+
+/* test for presolveSingleLockedVars() with a product that has a negative coefficient and an even-powered factor */
+Test(presolve, singlelockedvars5)
+{
+   /* change bounds of y */
+   SCIP_CALL( SCIPchgVarLbGlobal(scip, y, 1.0) );
+   SCIP_CALL( SCIPchgVarUbGlobal(scip, y, 2.0) );
+
+   /* x^2*y >= 0, so -x^2*y is concave in x; with the finite rhs, x and z should be binary and there should be one
+    * disjunction constraint for y (the constraint is not scaled by -1 because its rhs is finite)
+    */
+   SCIP_CALL( addCons("-<x>^2 * <y> + <z>", -SCIPinfinity(scip), 0.5) );
+
+   /* apply presolving */
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_PRESOLVED, FALSE) );
+   cr_expect(SCIPgetNConss(scip) == 2);
+
+   /* check variable types */
+   checkTypes(SCIP_VARTYPE_BINARY, SCIP_VARTYPE_CONTINUOUS, SCIP_VARTYPE_BINARY);
    checkImplTypes(SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE);
 }
 

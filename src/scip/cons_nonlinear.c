@@ -5751,8 +5751,8 @@ SCIP_RETCODE presolveSingleLockedVars(
 
          /* consider products coef * prod_j f_j(x)
           * - if f_j(x) is a single variable, ignore it
-          * - if f_j(x) = x^(2k), then keep it if product is concave when fixing all other factor;
-          *   since x^(2k) >= 0, it suffices to check that the activity of the whole product is non-negative if haslhs or non-positive if hasrhs
+          * - if f_j(x) = x^(2k), then keep it if the term is convex (haslhs) or concave (hasrhs) in x when fixing all other factors;
+          *   since x^(2k) >= 0, it suffices to check that coef times the activity of the product is non-negative if haslhs or non-positive if hasrhs
           * - remove all other variable expressions from exprcand
           */
          if( SCIPisExprProduct(scip, child) )
