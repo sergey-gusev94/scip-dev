@@ -5766,8 +5766,13 @@ SCIP_RETCODE presolveSingleLockedVars(
              */
             productactivity = SCIPexprGetActivity(child);
 
-            /* check whether variables in even-powered factor terms can be restricted to bounds (as in SCIPisExprPower() below) */
-            keepevenpower = (haslhs && productactivity.inf >= 0.0) || (hasrhs && productactivity.sup <= 0.0);
+            /* check whether variables in even-powered factor terms can be restricted to bounds (as in SCIPisExprPower() below);
+             * the activity does not include coef, so a negative coef flips the sign of the term
+             */
+            if( coef < 0.0 )
+               keepevenpower = (haslhs && productactivity.sup <= 0.0) || (hasrhs && productactivity.inf >= 0.0);
+            else
+               keepevenpower = (haslhs && productactivity.inf >= 0.0) || (hasrhs && productactivity.sup <= 0.0);
 
             for( j = 0; j < SCIPexprGetNChildren(child); ++j )
             {

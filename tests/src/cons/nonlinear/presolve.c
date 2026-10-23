@@ -222,6 +222,23 @@ Test(presolve, singlelockedvars3)
    checkImplTypes(SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE);
 }
 
+/* test for presolSingleLockedVars() with products that have a negative coefficient */
+Test(presolve, singlelockedvars4)
+{
+   /* -x^2*y^2 is concave in x and y, so only z can be at its bounds
+    * (the linear term ensures that the constraint is not scaled by -1)
+    */
+   SCIP_CALL( addCons("<y>^2 * <z>^2 - <x>^2 * <y>^2 + <z>", -1.0, SCIPinfinity(scip)) );
+
+   /* apply presolving */
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_PRESOLVED, FALSE) );
+   cr_assert(SCIPgetNConss(scip) == 1);
+
+   /* check variable types */
+   checkTypes(SCIP_VARTYPE_CONTINUOUS, SCIP_VARTYPE_CONTINUOUS, SCIP_VARTYPE_BINARY);
+   checkImplTypes(SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE, SCIP_IMPLINTTYPE_NONE);
+}
+
 /* test for presolveImplint()
  *
  * consider x + 2 y^2 - 3 y^3 - 4 z == 5 with x continuous, y integer, and z binary
