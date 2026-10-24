@@ -1002,3 +1002,214 @@ ParameterizedTest(const struct expr_results* data, propagate, propConss)
    SCIP_CALL( SCIPreleaseCons(scip, &cons1) );
    SCIP_CALL( SCIPreleaseCons(scip, &cons2) );
 }
+
+/* The following tests cover updates of the propagation bounds of an expression under the same propagation tag, that is,
+ * within one call of propConss(). Propagation bounds are kept between propagation rounds, while the activity of the
+ * expression is recomputed in each round and may have moved, e.g., because a variable got fixed in the previous round.
+ */
+
+/** creates and adds the constraint x - y == 0 with x, y in [0.5,1.5], starts a new propagation call as propConss() does,
+ * and runs its first round
+ *
+ * In the first round, the activity of x - y contains 0, so x - y receives the propagation bounds [0,0].
+ */
+static
+SCIP_RETCODE createDiffConsAndPropagateFirstRound(
+   SCIP_CONS**           cons                /**< buffer to store constraint */
+   )
+{
+   SCIP_CONSHDLRDATA* conshdlrdata;
+   SCIP_EXPR_OWNERDATA* ownerdata;
+   SCIP_EXPR* expr;
+   SCIP_Bool infeasible;
+
+   conshdlrdata = SCIPconshdlrGetData(conshdlr);
+
+   SCIP_CALL( SCIPchgVarLb(scip, x, 0.5) ); SCIP_CALL( SCIPchgVarUb(scip, x, 1.5) );
+   SCIP_CALL( SCIPchgVarLb(scip, y, 0.5) ); SCIP_CALL( SCIPchgVarUb(scip, y, 1.5) );
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "<t_x> - <t_y>", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, cons, "cons", expr, 0.0, 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPaddCons(scip, *cons) );
+   cr_assert(SCIPconsIsActive(*cons));
+
+   ++conshdlrdata->curpropboundstag;
+
+   SCIP_CALL( propCons(*cons, &infeasible) );
+   cr_assert_not(infeasible);
+
+   ownerdata = SCIPexprGetOwnerData(SCIPgetExprNonlinear(*cons));
+   cr_assert_eq(ownerdata->propboundstag, conshdlrdata->curpropboundstag);
+   cr_assert_eq(ownerdata->propbounds.inf, 0.0);
+   cr_assert_eq(ownerdata->propbounds.sup, 0.0);
+
+   return SCIP_OKAY;
+}
+
+/** fixes x and y and recomputes the activity of the root expression of cons, as the next propagation round would */
+static
+SCIP_RETCODE fixVarsAndForwardProp(
+   SCIP_CONS*            cons,               /**< constraint */
+   SCIP_Real             xval,               /**< value to fix x to */
+   SCIP_Real             yval                /**< value to fix y to */
+   )
+{
+   SCIP_Bool infeasible;
+   int ntightenings;
+
+   SCIP_CALL( SCIPchgVarLb(scip, x, xval) ); SCIP_CALL( SCIPchgVarUb(scip, x, xval) );
+   SCIP_CALL( SCIPchgVarLb(scip, y, yval) ); SCIP_CALL( SCIPchgVarUb(scip, y, yval) );
+
+   SCIP_CALL( forwardPropExpr(scip, conshdlr, SCIPgetExprNonlinear(cons), TRUE, &infeasible, &ntightenings) );
+   cr_assert_not(infeasible);
+
+   return SCIP_OKAY;
+}
+
+/* if the activity moved by less than epsilon away from the previous propagation bounds, then repeated updates of the
+ * expression bounds must stay within the activity, so that reverse propagation does not report a cutoff
+ */
+Test(propagate, propbounds_activity_moved_within_eps)
+{
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_INTERVAL activity;
+   SCIP_INTERVAL propbounds;
+   SCIP_INTERVAL zero;
+   SCIP_Bool infeasible;
+   int ntightenings;
+   int i;
+
+   SCIP_CALL( createDiffConsAndPropagateFirstRound(&cons) );
+   expr = SCIPgetExprNonlinear(cons);
+
+   /* second round: activity of x - y is about 3e-10, which does not contain 0 */
+   SCIP_CALL( fixVarsAndForwardProp(cons, 1.0 + 3e-10, 1.0) );
+   activity = SCIPexprGetActivity(expr);
+   cr_assert_gt(activity.inf, 0.0);
+
+   /* the constraint sides, and then, e.g., another constraint that shares the expression, require x - y = 0 */
+   SCIPintervalSet(&zero, 0.0);
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_CALL( SCIPtightenExprIntervalNonlinear(scip, expr, zero, &infeasible, &ntightenings) );
+      cr_assert_not(infeasible);
+
+      propbounds = SCIPexprGetOwnerData(expr)->propbounds;
+      cr_assert(propbounds.inf >= activity.inf && propbounds.sup <= activity.sup,
+         "update %d: propbounds [%.17g,%.17g] not in activity [%.17g,%.17g]", i, propbounds.inf, propbounds.sup,
+         activity.inf, activity.sup);
+   }
+
+   SCIP_CALL( reversePropQueue(scip, conshdlr, &infeasible, &ntightenings) );
+   cr_assert_not(infeasible);
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
+/* if the activity moved by more than epsilon away from the previous propagation bounds, then infeasibility is detected */
+Test(propagate, propbounds_activity_moved_beyond_eps)
+{
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_INTERVAL zero;
+   SCIP_Bool infeasible;
+   int ntightenings;
+
+   SCIP_CALL( createDiffConsAndPropagateFirstRound(&cons) );
+   expr = SCIPgetExprNonlinear(cons);
+
+   /* second round: activity of x - y is about 1e-7 */
+   SCIP_CALL( fixVarsAndForwardProp(cons, 1.0 + 1e-7, 1.0) );
+
+   SCIPintervalSet(&zero, 0.0);
+   SCIP_CALL( SCIPtightenExprIntervalNonlinear(scip, expr, zero, &infeasible, &ntightenings) );
+   if( !infeasible )
+   {
+      SCIP_CALL( reversePropQueue(scip, conshdlr, &infeasible, &ntightenings) );
+   }
+   cr_assert(infeasible);
+
+   /* empty the queue */
+   SCIP_CALL( reversePropQueue(scip, conshdlr, &infeasible, &ntightenings) );
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
+/* if new bounds are disjoint from the previous propagation bounds by more than epsilon, then infeasibility is detected,
+ * even if the new bounds are within epsilon of the activity
+ */
+Test(propagate, propbounds_disjoint_new_bounds)
+{
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_INTERVAL newbounds;
+   SCIP_Bool infeasible;
+   int ntightenings;
+
+   SCIP_CALL( createDiffConsAndPropagateFirstRound(&cons) );
+   expr = SCIPgetExprNonlinear(cons);
+
+   /* second round: activity of x - y is about [0,1e-9] */
+   SCIP_CALL( SCIPchgVarLb(scip, x, 1.0) ); SCIP_CALL( SCIPchgVarUb(scip, x, 1.0 + 1e-9) );
+   SCIP_CALL( SCIPchgVarLb(scip, y, 1.0) ); SCIP_CALL( SCIPchgVarUb(scip, y, 1.0) );
+   SCIP_CALL( forwardPropExpr(scip, conshdlr, expr, TRUE, &infeasible, &ntightenings) );
+   cr_assert_not(infeasible);
+
+   /* previous propagation bounds are [0,0] */
+   SCIPintervalSet(&newbounds, 1.8e-9);
+   SCIP_CALL( SCIPtightenExprIntervalNonlinear(scip, expr, newbounds, &infeasible, &ntightenings) );
+   cr_assert(infeasible);
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
+/* propConss() on exp(x) - exp(0.5 - 3e-10) == 0 with x in [0.5,1]
+ *
+ * In the first round, the activity is computed with relaxed bounds for x and contains 0. Reverse propagation then
+ * gives x <= 0.5 - 3e-10, so x is fixed to 0.5. In the second round, the activity is about 5e-10, which is within
+ * epsilon of the constraint sides, so there must be no cutoff.
+ *
+ * The constraint sides are not relaxed, as for a constraint whose auxiliary variable is fixed to the sides during solve.
+ */
+Test(propagate, propconss_fixing_moves_activity)
+{
+   SCIP_EXPR* xexpr;
+   SCIP_EXPR* expexpr;
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_INTERVAL activity;
+   SCIP_INTERVAL propbounds;
+   SCIP_RESULT result;
+   int nchgbds = 0;
+
+   SCIP_CALL( SCIPsetRealParam(scip, "constraints/nonlinear/conssiderelaxamount", 0.0) );
+   SCIP_CALL( SCIPchgVarLb(scip, x, 0.5) ); SCIP_CALL( SCIPchgVarUb(scip, x, 1.0) );
+
+   SCIP_CALL( SCIPcreateExprVar(scip, &xexpr, x, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprExp(scip, &expexpr, xexpr, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprSum(scip, &expr, 1, &expexpr, NULL, -exp(0.5 - 3e-10), NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "cons", expr, 0.0, 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expexpr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &xexpr) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   cr_assert(SCIPconsIsActive(cons));
+
+   SCIP_CALL( propConss(scip, conshdlr, &cons, 1, FALSE, &result, &nchgbds) );
+   cr_assert_neq(result, SCIP_CUTOFF);
+
+   /* x was fixed to 0.5, which moved the activity */
+   cr_assert_eq(SCIPvarGetLbLocal(x), 0.5);
+   cr_assert_eq(SCIPvarGetUbLocal(x), 0.5);
+
+   expr = SCIPgetExprNonlinear(cons);
+   activity = SCIPexprGetActivity(expr);
+   propbounds = SCIPexprGetOwnerData(expr)->propbounds;
+   cr_assert_gt(activity.inf, 0.0);
+   cr_assert(propbounds.inf >= activity.inf && propbounds.sup <= activity.sup,
+      "propbounds [%.17g,%.17g] not in activity [%.17g,%.17g]", propbounds.inf, propbounds.sup, activity.inf, activity.sup);
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
