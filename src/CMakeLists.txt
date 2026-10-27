@@ -204,6 +204,7 @@ set(scipsources
     scip/presol_redvub.c
     scip/presol_sparsify.c
     scip/presol_dualsparsify.c
+    scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
     scip/presol_trivial.c
     scip/presol_tworowbnd.c
@@ -751,6 +752,8 @@ set(scipheaders
     scip/presol_redvub.h
     scip/presol_sparsify.h
     scip/presol_dualsparsify.h
+    scip/presol_reflectionrescue.h
+    scip/reflectionrescue_internal.hpp
     scip/presol_stuffing.h
     scip/presol_trivial.h
     scip/presol_tworowbnd.h
