@@ -813,6 +813,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/nodesel_restartdfs.o \
 			scip/nodesel_uct.o \
 			scip/presol_boundshift.o \
+			scip/presol_constrainedcounts.o \
 			scip/presol_convertinttobin.o \
 			scip/presol_domcol.o\
 			scip/presol_dualagg.o\
