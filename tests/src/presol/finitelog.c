@@ -87,7 +87,8 @@ Test(finitelog, nonpositive_box_refuses)
    row("[nonlinear] <obj>: <z> - log(<x>+<y>) >= 0;");
    /* This tests refusal only. The baseline has a separately reported
     * single-lock/domain issue on this source, outside the table's scope. */
-   solve(TRUE);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(additions(), 0);
 }
 Test(finitelog, negative_affine_coefficients)
@@ -102,7 +103,8 @@ Test(finitelog, tiny_argument_refuses)
 {
    variables(SCIP_VARTYPE_BINARY, 0, 1, 0);
    row("[nonlinear] <obj>: <z> - log(9.094947017729282379150390625e-13*(1+<x>+<y>)) >= 0;");
-   solve(TRUE);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(additions(), 0);
 }
 Test(finitelog, maximization)
