@@ -181,6 +181,7 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
    if( SCIPgetNVars(scip) < 5 || SCIPgetNVars(scip) > 1025 || SCIPgetNConss(scip) < 3
       || SCIPgetNConss(scip) > 129 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 || SCIPgetNCliques(scip) != 0
+      || SCIPgetNFixedVars(scip) != 0
       || SCIPgetNOrigVars(scip) != SCIPgetNVars(scip)
       || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) )
       return SCIP_OKAY;

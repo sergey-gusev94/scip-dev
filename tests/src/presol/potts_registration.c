@@ -46,7 +46,7 @@ typedef struct OwnerMetadata
    SCIP_CONS* authorityrow;
 } OWNER_METADATA;
 
-/** Add metadata through public APIs at a stage where all four APIs are legal. */
+/** Add unsupported native owners through public APIs during presolving. */
 static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
 {
    OWNER_METADATA* data = (OWNER_METADATA*) SCIPpresolGetData(presol);
@@ -59,7 +59,7 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
    data->added = TRUE;
    for( i = 0; i < 5; ++i )
       SCIP_CALL( SCIPgetTransformedVar(scip, data->originalvars[i], &vars[i]) );
-   if( data->kind >= 6 )
+   if( data->kind >= 6 && data->kind <= 9 )
    {
       SCIP_CONS* live = NULL;
       SCIP_CALL( SCIPgetTransformedCons(scip, data->authorityrow, &live) );
@@ -117,6 +117,37 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
          cr_assert_eq(SCIPvarGetNImpls(vars[i], TRUE), 0);
       }
       fprintf(stderr, "Potts bounded inactive owner: original=6 active=5, bound retained, no clique/VLB/VUB/implications\n");
+      *result = SCIP_SUCCESS;
+      return SCIP_OKAY;
+   }
+   else if( data->kind == 10 )
+   {
+      SCIP_VAR* columns[] = { vars[1], vars[2] };
+      SCIP_Real coefficients[] = { 0.25, 0.25 };
+      SCIP_Bool aggregated = FALSE;
+      /* An owner created only in the transformed model does not disturb the
+       * original-to-active bijection. Its retained bound still has authority. */
+      SCIP_CALL( SCIPcreateVarBasic(scip, &data->boundedextra, "transformed-extra",
+         0.0, 0.25, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip, data->boundedextra) );
+      SCIP_CALL( SCIPmultiaggregateVar(scip, data->boundedextra, 2, columns, coefficients,
+         0.0, &infeasible, &aggregated) );
+      cr_assert_not(infeasible);
+      cr_assert(aggregated);
+      cr_assert_eq(SCIPvarGetStatus(data->boundedextra), SCIP_VARSTATUS_MULTAGGR);
+      cr_assert_eq(SCIPvarGetUbGlobal(data->boundedextra), 0.25);
+      cr_assert_eq(SCIPgetNOrigVars(scip), 5);
+      cr_assert_eq(SCIPgetNVars(scip), 5);
+      cr_assert_eq(SCIPgetNFixedVars(scip), 1);
+      cr_assert_eq(SCIPgetNCliques(scip), 0);
+      for( i = 0; i < 5; ++i )
+      {
+         cr_assert_eq(SCIPvarGetNVlbs(vars[i]), 0);
+         cr_assert_eq(SCIPvarGetNVubs(vars[i]), 0);
+         cr_assert_eq(SCIPvarGetNImpls(vars[i], FALSE), 0);
+         cr_assert_eq(SCIPvarGetNImpls(vars[i], TRUE), 0);
+      }
+      ++*naggrvars;
       *result = SCIP_SUCCESS;
       return SCIP_OKAY;
    }
@@ -303,7 +334,7 @@ void checkLiveRows(int scenario)
       {
          cr_assert(owner.added);
          cr_assert_eq(SCIPvarGetLbGlobal(carrier), -100.0,
-            "a missing original or live proof-row flag must withhold the carrier floor");
+            "an unsupported proof owner must withhold the carrier floor");
       }
       if( scenario == 13 )
       {
@@ -358,3 +389,4 @@ Test(potts_registration, unchecked_original_row) { checkLiveRows(14); }
 Test(potts_registration, unenforced_original_row) { checkLiveRows(15); }
 Test(potts_registration, unchecked_live_row) { checkLiveRows(16); }
 Test(potts_registration, unenforced_live_row) { checkLiveRows(17); }
+Test(potts_registration, transformed_only_inactive_owner) { checkLiveRows(18); }
