@@ -228,7 +228,8 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       {
          capture.tick();
          SCIP_CONS* cons = SCIPgetConss(scip)[c];
-         if( SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || !SCIPconsIsChecked(cons) )
+         if( SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || !SCIPconsIsChecked(cons)
+            || !SCIPconsIsEnabled(cons) || !SCIPconsIsActive(cons) || SCIPconsIsDeleted(cons) )
             throw Refusal("static checked source required");
          const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          SCIP_VAR** vars = nullptr;
@@ -366,6 +367,8 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       SCIP_CALL( SCIPsetSolVal(scip, solution, auxiliary, carrierpoint) );
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      if( feasible )
+         SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
       if( !feasible ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
       // Checking and storing are native calls. Do not start a bound mutation after the allowance expired.
       try { capture.finish(); }
