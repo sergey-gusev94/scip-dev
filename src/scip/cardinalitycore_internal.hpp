@@ -148,9 +148,10 @@ inline Result minimize(Integer constant, const std::vector<Integer>& linear,
    Integer magnitude = absolute(constant);
    int paircount = 0;
    for( int i = 0; i < n; ++i )
-   {
       if( int(q[i].size()) != n || q[i][i] != 0 )
          throw Refusal("quadratic matrix shape");
+   for( int i = 0; i < n; ++i )
+   {
       magnitude = add(magnitude, absolute(linear[i]));
       for( int j = i + 1; j < n; ++j )
       {
