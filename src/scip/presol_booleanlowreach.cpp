@@ -31,10 +31,12 @@ struct PresolData
  */
 class Extractor
 {
+   SCIP* scip;
    const std::unordered_map<SCIP_VAR*, int>& indices;
    int auxiliary;
    size_t operations = 0;
    size_t cachedterms = 0;
+   size_t nextstopcheck = 64;
    std::unordered_map<SCIP_EXPR*, Polynomial> cache;
 
    void tick(size_t count = 1)
@@ -42,6 +44,12 @@ class Extractor
       if( count > 200000 - operations )
          throw Refusal("polynomial work limit");
       operations += count;
+      if( operations >= nextstopcheck )
+      {
+         nextstopcheck = operations + 64;
+         if( SCIPisStopped(scip) )
+            throw Refusal("solve stopped");
+      }
    }
 
    Polynomial product(const Polynomial& left, const Polynomial& right)
@@ -60,8 +68,8 @@ class Extractor
    }
 
 public:
-   Extractor(const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
-      : indices(indices_), auxiliary(auxiliary_) {}
+   Extractor(SCIP* scip_, const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
+      : scip(scip_), indices(indices_), auxiliary(auxiliary_) {}
 
    Polynomial expression(SCIP_EXPR* expr, int depth = 0)
    {
@@ -142,19 +150,22 @@ struct Reach
 
 class Preflight
 {
+   SCIP* scip;
    const std::unordered_map<SCIP_VAR*, int>& indices;
    int auxiliary;
    std::unordered_map<SCIP_EXPR*, Reach> cache;
    size_t visits = 0;
 
 public:
-   Preflight(const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
-      : indices(indices_), auxiliary(auxiliary_) {}
+   Preflight(SCIP* scip_, const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
+      : scip(scip_), indices(indices_), auxiliary(auxiliary_) {}
 
    Reach visit(SCIP_EXPR* expr, int depth = 0)
    {
       if( depth > 128 || ++visits > 100000 || cache.size() >= 50000 )
          throw Refusal("expression scan limit");
+      if( (visits & 63u) == 1 && SCIPisStopped(scip) )
+         throw Refusal("solve stopped");
       auto found = cache.find(expr);
       if( found != cache.end() )
          return found->second;
@@ -220,7 +231,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
    /* No source construction, allocation, parameter changes, or random draws while disabled. */
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNConss(scip) != 1 || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > 121
-      || SCIPgetNActivePricers(scip) != 0 || SCIPgetNActiveBenders(scip) != 0 || SCIPisStopped(scip) )
+      || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip) || SCIPgetNFixedVars(scip) != 0
+      || SCIPgetNCliques(scip) != 0 || SCIPgetNActivePricers(scip) != 0
+      || SCIPgetNActiveBenders(scip) != 0 || SCIPisStopped(scip) )
       return SCIP_OKAY;
    SCIP_CONS* cons = SCIPgetConss(scip)[0];
    if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0
@@ -234,9 +247,18 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       SCIP_VAR* auxiliary = nullptr;
       Integer objective = 0;
       SCIP_VAR** vars = SCIPgetVars(scip);
+      /* SCIPcheckSol() does not inspect these native restriction stores.
+       * This bounded source recognizer admits only a complete uncoupled box. */
+      for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+         if( SCIPvarGetHolelistOriginal(SCIPgetOrigVars(scip)[i]) != nullptr )
+            throw Refusal("original domain holes");
       for( int i = 0; i < SCIPgetNVars(scip); ++i )
       {
          SCIP_VAR* var = vars[i];
+         if( SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0
+            || SCIPvarGetNImpls(var, FALSE) != 0 || SCIPvarGetNImpls(var, TRUE) != 0
+            || SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetHolelistLocal(var) != nullptr )
+            throw Refusal("native variable restrictions");
          SCIP_Real coefficient = SCIPvarGetObj(var);
          if( coefficient != 0.0 )
          {
@@ -260,9 +282,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       const int auxindex = int(binaries.size());
       indices[auxiliary] = auxindex;
       SCIP_EXPR* expr = SCIPgetExprNonlinear(cons);
-      Preflight preflight(indices, auxindex);
+      Preflight preflight(scip, indices, auxindex);
       (void)preflight.visit(expr);
-      Extractor extractor(indices, auxindex);
+      Extractor extractor(scip, indices, auxindex);
       Polynomial polynomial = extractor.expression(expr);
       auto auxterm = polynomial.find(bit(auxindex));
       if( auxterm == polynomial.end() || std::abs(auxterm->second) != 1 )
@@ -281,10 +303,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
          term.second = multiply(-objective * rowcoefficient, term.second);
       }
       accumulate(polynomial, EMPTY, multiply(objective * rowcoefficient, integer(side)));
-      ExactResult optimum = minimize(polynomial, int(binaries.size()));
+      ExactResult optimum = minimize(polynomial, int(binaries.size()), [scip]() { return SCIPisStopped(scip); });
       const SCIP_Real auxvalue = SCIP_Real(objective * optimum.value);
       if( auxvalue < SCIPvarGetLbGlobal(auxiliary) || auxvalue > SCIPvarGetUbGlobal(auxiliary) )
          throw Refusal("attainer violates objective variable bounds");
+      if( SCIPisStopped(scip) )
+         return SCIP_OKAY;
 
       SCIP_SOL* sol = nullptr;
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
@@ -293,7 +317,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       SCIP_CALL( SCIPsetSolVal(scip, sol, auxiliary, auxvalue) );
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
-      if( !feasible )
+      if( feasible && !SCIPisStopped(scip) )
+         SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+      if( !feasible || SCIPisStopped(scip) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;
