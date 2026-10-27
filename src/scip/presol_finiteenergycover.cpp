@@ -29,7 +29,8 @@
  * bipartite balance fibers, or binary network chords. Only a complete cover
  * and an exactly feasible attaining point permit optimum-preserving fixings.
  * Every original row is matched to its current exact polynomial, and the
- * winner is checked against current bounds and the native model before use.
+ * winner is checked against current bounds and both original and current
+ * native models before use.
  */
 
 #include "scip/presol_finiteenergycover.h"
@@ -1341,7 +1342,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
       for( std::size_t i = 0; i < values.size(); ++i )
          SCIP_CALL( SCIPsetSolVal(scip, solution, model.current[i], values[i]) );
       SCIP_Bool feasible;
-      SCIP_RETCODE code = SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible);
+      /* Exact polynomial equality does not imply identical numerical
+       * evaluation after presolve: canceled source operands can be invalid.
+       * The attaining point must pass the retained original model too. */
+      SCIP_RETCODE code = SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE);
+      if( code == SCIP_OKAY && feasible )
+         code = SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible);
       if( code != SCIP_OKAY || !feasible )
       {
          SCIP_CALL( SCIPfreeSol(scip, &solution) );
