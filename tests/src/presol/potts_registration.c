@@ -41,6 +41,8 @@ typedef struct OwnerMetadata
    SCIP_VAR** originalvars;
    int kind;
    SCIP_Bool added;
+   SCIP_VAR* boundedextra;
+   SCIP_CONS* boundedlink;
 } OWNER_METADATA;
 
 /** Add metadata through public APIs at a stage where all four APIs are legal. */
@@ -68,6 +70,39 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
       SCIP_CALL( SCIPaddVarVlb(scip, vars[4], vars[1], 2.0, 0.0, &infeasible, &changed) );
    else if( data->kind == 4 )
       SCIP_CALL( SCIPaddVarVub(scip, vars[4], vars[1], -2.0, 2.0, &infeasible, &changed) );
+   else if( data->kind == 5 )
+   {
+      SCIP_VAR* target = NULL;
+      SCIP_VAR* columns[] = { vars[1], vars[2] };
+      SCIP_Real coefficients[] = { 1.0, 1.0 };
+      SCIP_CONS* link = NULL;
+      SCIP_Bool aggregated = FALSE;
+      SCIP_CALL( SCIPgetTransformedVar(scip, data->boundedextra, &target) );
+      SCIP_CALL( SCIPmultiaggregateVar(scip, target, 2, columns, coefficients, 0.0,
+         &infeasible, &aggregated) );
+      cr_assert_not(infeasible);
+      cr_assert(aggregated);
+      SCIP_CALL( SCIPgetTransformedCons(scip, data->boundedlink, &link) );
+      SCIP_CALL( SCIPdelCons(scip, link) );
+      ++*naggrvars;
+      ++*ndelconss;
+      cr_assert_eq(SCIPvarGetStatus(target), SCIP_VARSTATUS_MULTAGGR);
+      cr_assert_eq(SCIPvarGetUbGlobal(target), 1.0);
+      cr_assert_eq(SCIPgetNVars(scip), 5);
+      cr_assert_eq(SCIPgetNOrigVars(scip), 6);
+      cr_assert_eq(SCIPgetNConss(scip), 3);
+      cr_assert_eq(SCIPgetNCliques(scip), 0);
+      for( i = 0; i < 5; ++i )
+      {
+         cr_assert_eq(SCIPvarGetNVlbs(vars[i]), 0);
+         cr_assert_eq(SCIPvarGetNVubs(vars[i]), 0);
+         cr_assert_eq(SCIPvarGetNImpls(vars[i], FALSE), 0);
+         cr_assert_eq(SCIPvarGetNImpls(vars[i], TRUE), 0);
+      }
+      fprintf(stderr, "Potts bounded inactive owner: original=6 active=5, bound retained, no clique/VLB/VUB/implications\n");
+      *result = SCIP_SUCCESS;
+      return SCIP_OKAY;
+   }
    cr_assert_not(infeasible);
    {
       SCIP_SOL* witness = NULL;
@@ -142,7 +177,7 @@ void checkLiveRows(int scenario)
    SCIP_CONS* cons = NULL;
    SCIP_CONS* extra = NULL;
    SCIP_Bool success = FALSE;
-   OWNER_METADATA owner = { vars, scenario >= 3 ? (scenario-3)/2+1 : 0, FALSE };
+   OWNER_METADATA owner = { vars, scenario == 13 ? 5 : scenario >= 3 ? (scenario-3)/2+1 : 0, FALSE, NULL, NULL };
    SCIP_PRESOL* ownerpresol = NULL;
    SCIP_CONSHDLR* hidden = NULL;
    int i;
@@ -193,7 +228,18 @@ void checkLiveRows(int scenario)
       cr_assert(success);
       SCIP_CALL( SCIPaddCons(scip, extra) );
    }
-   if( scenario >= 3 && scenario <= 10 )
+   if( scenario == 13 )
+   {
+      SCIP_CALL( SCIPcreateVarBasic(scip, &owner.boundedextra, "bounded-extra", 0.0, 1.0,
+         0.0, SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip, owner.boundedextra) );
+      SCIP_CALL( SCIPparseCons(scip, &owner.boundedlink,
+         "[linear] <bounded-link>: <bounded-extra> - <x1> - <x2> == 0;",
+         TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+      cr_assert(success);
+      SCIP_CALL( SCIPaddCons(scip, owner.boundedlink) );
+   }
+   if( (scenario >= 3 && scenario <= 10) || scenario == 13 )
       SCIP_CALL( SCIPincludePresolBasic(scip, &ownerpresol, "owner-metadata", "test native metadata",
          200000000, 1, SCIP_PRESOLTIMING_FAST, addOwnerMetadata, (SCIP_PRESOLDATA*) &owner) );
    SCIP_CALL( SCIPtransformProb(scip) );
@@ -209,7 +255,7 @@ void checkLiveRows(int scenario)
       SCIP_CALL( SCIPgetTransformedCons(scip, extra, &transformed) );
       SCIP_CALL( SCIPdelCons(scip, transformed) );
    }
-   cr_assert_eq(SCIPgetNConss(scip), 3);
+   cr_assert_eq(SCIPgetNConss(scip), scenario == 13 ? 4 : 3);
    SCIP_CALL( SCIPpresolve(scip) );
    if( scenario == 0 )
       cr_assert_eq(SCIPvarGetLbGlobal(carrier), 1.0, "positive control must execute exact Potts publication");
@@ -227,10 +273,19 @@ void checkLiveRows(int scenario)
    }
    if( scenario >= 11 )
    {
+      if( scenario == 13 )
+      {
+         cr_assert(owner.added);
+         cr_assert_eq(SCIPgetNOrigVars(scip), 6);
+         cr_assert_eq(SCIPgetNVars(scip), 5);
+         cr_assert_eq(SCIPvarGetLbGlobal(carrier), -100.0);
+      }
       if( scenario == 11 ) cr_assert_gt(hiddenChecks, 0, "the no-cons checker must see the candidate");
       cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
       cr_assert_eq(SCIPgetNSols(scip), 0);
    }
+   if( owner.boundedlink != NULL ) SCIP_CALL( SCIPreleaseCons(scip, &owner.boundedlink) );
+   if( owner.boundedextra != NULL ) SCIP_CALL( SCIPreleaseVar(scip, &owner.boundedextra) );
    if( extra != NULL ) SCIP_CALL( SCIPreleaseCons(scip, &extra) );
    SCIP_CALL( SCIPreleaseCons(scip, &objective) );
    for( i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
@@ -264,3 +319,5 @@ Test(potts_registration, native_vub_off) { checkLiveRows(10); }
 
 Test(potts_registration, hidden_no_constraint_checker) { checkLiveRows(11); }
 Test(potts_registration, active_countsols_checker) { checkLiveRows(12); }
+
+Test(potts_registration, bounded_inactive_original_owner) { checkLiveRows(13); }
