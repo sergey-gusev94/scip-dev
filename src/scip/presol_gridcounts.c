@@ -509,7 +509,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    if( !data->enabled )
       return SCIP_OKAY;
    if( nrounds != 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || !SCIPallowStrongDualReds(scip)
-      || SCIPgetNActivePricers(scip) > 0
+      || SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0
       || SCIPgetNOrigVars(scip) < 5 || SCIPgetNOrigVars(scip) > MAXVARS
       || SCIPgetNOrigConss(scip) < 3 || SCIPgetNOrigConss(scip) > MAXROWS + 1
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip)
@@ -541,7 +541,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    if( !feasible )
       goto CLEANUP;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
-      "gridcounts: certified optimum %.0f (%d grid positions, %d groups)\n",
+      "gridcounts: certified epigraph optimum %.0f (%d grid positions, %d groups)\n",
       (SCIP_Real)objective, grid.nrows, grid.ngroups);
    for( i = 0; i < grid.nvars; ++i )
    {
