@@ -501,6 +501,21 @@ static SCIP_Bool addQuota(COUNTMODEL* model, SCIP_CONS* cons, const int64_t valu
    }
    if( nonzero == 0 )
       return (!row.haslhs || row.lhs <= 0) && (!row.hasrhs || row.rhs >= 0);
+   {
+      int64_t smallest = row.a[0];
+      int64_t largest = row.a[0];
+      for( g = 1; g < model->ngroups; ++g )
+      {
+         if( row.a[g] < smallest ) smallest = row.a[g];
+         if( row.a[g] > largest ) largest = row.a[g];
+      }
+      if( !multiplyExact(smallest, model->nitems, &smallest)
+         || !multiplyExact(largest, model->nitems, &largest) )
+         return FALSE;
+      /* A row valid on the whole count simplex is not a new count constraint. */
+      if( (!row.haslhs || row.lhs <= smallest) && (!row.hasrhs || row.rhs >= largest) )
+         return TRUE;
+   }
    if( model->nquotas == CC_QUOTAS )
       return FALSE;
    model->quota[model->nquotas++] = row;

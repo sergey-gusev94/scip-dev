@@ -217,6 +217,24 @@ Test(constrainedcounts, leaves_uniform_unconstrained_grid_case_to_existing_metho
    cr_assert_not(certificate(&optimum));
 }
 
+Test(constrainedcounts, tautological_count_row_does_not_authorize_uniform_grid_extension)
+{
+   SCIP_CONS* cons;
+   SCIP_VAR* vars[5];
+   SCIP_Real coefficients[] = {1, 1, 1, 1, 1};
+   int64_t optimum;
+   int i;
+   createModel(0, 0, 0, 1, 0);
+   for( i = 0; i < 5; ++i ) vars[i] = SCIPgetOrigVars(scip)[3*i];
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "loose-count", 5, vars, coefficients, 0, 5) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   cr_assert_not(certificate(&optimum));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
 Test(constrainedcounts, rejects_item_specific_coupling)
 {
    SCIP_CONS* cons;
@@ -323,18 +341,37 @@ Test(constrainedcounts, disabled_redundant_live_row_refuses_closed_source_proof)
    SCIP_CONS* duplicate;
    SCIP_CONS* live;
    SCIP_VAR* vars[3];
+   SCIP_VAR* transformed[CC_COLS];
    SCIP_Real coefficients[] = {1, 1, 1};
+   COUNTMODEL* model;
+   SCIP_Bool unchanged;
+   int64_t optimum;
+   int i;
    createModel(1, 0, 0, 0, 0);
    vars[0] = SCIPgetOrigVars(scip)[0];
    vars[1] = SCIPgetOrigVars(scip)[1];
    vars[2] = SCIPgetOrigVars(scip)[2];
    SCIP_CALL( SCIPcreateConsBasicLinear(scip, &duplicate, "redundant-assignment", 3, vars, coefficients, 1, 1) );
    SCIP_CALL( SCIPaddCons(scip, duplicate) );
+   cr_assert(certificate(&optimum));
+   model = calloc(1, sizeof(*model));
+   cr_assert_not_null(model);
+   model->scip = scip;
+   model->vars = SCIPgetOrigVars(scip);
+   model->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(model) && solveCounts(model));
    SCIP_CALL( SCIPtransformProb(scip) );
+   for( i = 0; i < model->ncols; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[i], &transformed[i]) );
+   SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
+   cr_assert(unchanged);
    SCIP_CALL( SCIPgetTransformedCons(scip, duplicate, &live) );
    /* Disabling this duplicate honors disableCons's redundancy precondition.
     * The optional producer nevertheless requires every source row enabled. */
    SCIP_CALL( SCIPdisableCons(scip, live) );
+   SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
+   cr_assert_not(unchanged);
+   free(model);
    SCIP_CALL( SCIPreleaseCons(scip, &duplicate) );
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
    SCIP_CALL( SCIPpresolve(scip) );
