@@ -397,6 +397,36 @@ Test(integerquadratic,native_implication_declines)
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
+
+static SCIP_DECL_PRESOLEXEC(addTestFixedVariable)
+{
+   SCIP_VAR* extra;
+   SCIP_Bool infeasible,fixed;
+   (void)presol; (void)nrounds; (void)presoltiming;
+   (void)nnewfixedvars; (void)nnewaggrvars; (void)nnewchgvartypes; (void)nnewchgbds;
+   (void)nnewholes; (void)nnewdelconss; (void)nnewaddconss; (void)nnewupgdconss;
+   (void)nnewchgcoefs; (void)nnewchgsides;
+   (void)naggrvars; (void)nchgvartypes; (void)nchgbds; (void)naddholes;
+   (void)ndelconss; (void)naddconss; (void)nupgdconss; (void)nchgcoefs; (void)nchgsides;
+   SCIP_CALL( SCIPcreateVarBasic(scip,&extra,"extra-fixed",0,1,0,SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip,extra) );
+   SCIP_CALL( SCIPfixVar(scip,extra,0,&infeasible,&fixed) );
+   cr_assert(!infeasible);
+   cr_assert_eq(SCIPvarGetStatus(extra),SCIP_VARSTATUS_FIXED);
+   *nfixedvars+=fixed;
+   SCIP_CALL( SCIPreleaseVar(scip,&extra) );
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+Test(integerquadratic,unknown_fixed_variable_declines)
+{
+   SCIP_PRESOL* injector;
+   oneCoordinate(0);
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&injector,"addtestfixed","test unknown fixed variable",20000000,1,
+      SCIP_PRESOLTIMING_FAST,addTestFixedVariable,NULL) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 #else
 Test(integerquadratic,unavailable_feature_rejected)
 {
