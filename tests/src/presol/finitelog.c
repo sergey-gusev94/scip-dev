@@ -5,6 +5,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/presol_finitelog.h"
 #include "scip/pub_presol.h"
+#include "scip/struct_presol.h"
 #include "include/scip_test.h"
 #include <math.h>
 
@@ -18,7 +19,7 @@ static void setup(void)
    SCIP_CALL( SCIPcreate(&scip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    /* Allows this suite to be linked against the frozen library during local development. */
-   if( SCIPfindPresol(scip, "finitelog") == NULL )
+   if( SCIPgetParam(scip, "presolving/finitelog/enabled") == NULL )
       SCIP_CALL( SCIPincludePresolFinitelog(scip) );
    SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
    SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
@@ -65,6 +66,20 @@ static int additions(void)
 }
 TestSuite(finitelog, .init = setup, .fini = teardown);
 
+#ifdef SCIP_WITH_FINITELOG
+/** Isolated early-refusal boundary, before a synthetic Benders lifecycle. */
+static void expectEarlyRefusal(void)
+{
+   SCIP_PRESOL* presol = SCIPfindPresol(scip, "finitelog");
+   SCIP_RESULT result;
+   int changes = 0;
+   SCIP_CALL( presol->presolexec(scip, presol, 0, SCIP_PRESOLTIMING_FAST,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      &changes, &changes, &changes, &changes, &changes,
+      &changes, &changes, &changes, &changes, &changes, &result) );
+   cr_assert_eq(result, SCIP_DIDNOTRUN);
+   cr_assert_eq(changes, 0);
+}
 Test(finitelog, disabled)
 {
    variables(SCIP_VARTYPE_INTEGER, 0, 3, 1);
@@ -86,7 +101,7 @@ Test(finitelog, nonpositive_box_refuses)
    variables(SCIP_VARTYPE_INTEGER, -2, 2, 0);
    row("[nonlinear] <obj>: <z> - log(<x>+<y>) >= 0;");
    /* This tests refusal only. The baseline has a separately reported
-    * single-lock/domain issue on this source, outside the table's scope. */
+    * endpoint/domain issue on this source, outside the table's scope. */
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE) );
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(additions(), 0);
@@ -183,3 +198,38 @@ Test(finitelog, mixed_unsupported_log_refuses_whole_model)
    SCIP_CALL( SCIPsolve(scip) );
    cr_assert_eq(additions(), 0);
 }
+
+Test(finitelog, stopped_solve_adds_nothing)
+{
+   variables(SCIP_VARTYPE_INTEGER, 0, 3, 1);
+   row("[nonlinear] <obj>: <z> + 3*log(1+<x>+<y>) >= 0;");
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE) );
+   SCIP_CALL( SCIPsetRealParam(scip, "limits/time", 0.0) );
+   expectEarlyRefusal();
+   cr_assert_eq(additions(), 0);
+}
+Test(finitelog, active_benders_refuses)
+{
+   SCIP_BENDERS* benders;
+   variables(SCIP_VARTYPE_INTEGER, 0, 3, 1);
+   row("[nonlinear] <obj>: <z> + 3*log(1+<x>+<y>) >= 0;");
+   benders = SCIPfindBenders(scip, "default");
+   cr_assert_not_null(benders);
+   SCIP_CALL( SCIPactivateBenders(scip, benders, 0) );
+   cr_assert_eq(SCIPgetNActiveBenders(scip), 1);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE) );
+   expectEarlyRefusal();
+   cr_assert_eq(additions(), 0);
+   SCIP_CALL( SCIPdeactivateBenders(scip, benders) );
+}
+#else
+Test(finitelog, unavailable_enable_is_explicit)
+{
+   SCIP_Bool enabled;
+   SCIP_CALL( SCIPgetBoolParam(scip, "presolving/finitelog/enabled", &enabled) );
+   cr_assert(!enabled);
+   cr_assert_eq(SCIPsetBoolParam(scip, "presolving/finitelog/enabled", TRUE), SCIP_INVALIDCALL);
+   SCIP_CALL( SCIPgetBoolParam(scip, "presolving/finitelog/enabled", &enabled) );
+   cr_assert(!enabled);
+}
+#endif
