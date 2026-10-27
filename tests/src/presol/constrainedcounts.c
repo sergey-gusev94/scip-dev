@@ -1038,3 +1038,123 @@ Test(constrainedcounts, r204_split_two_sided_rows_keep_full_source_parity)
    cr_assert_eq(model->best, r204CountOracle(&data));
    free(model);
 }
+
+/* A row-free checker can change public live rows while returning FEASIBLE.
+ * Optional optimum fixing must not call it between its proof and mutation. */
+static int r204OwnerCheckCalls;
+static SCIP_Bool r204OwnerMutated;
+static SCIP_Bool r204OwnerProbeRan;
+
+static SCIP_DECL_CONSENFOLP(r204OwnerEnfolp)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOPS(r204OwnerEnfops)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSLOCK(r204OwnerLock)
+{
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSCHECK(r204OwnerCheck)
+{
+   ++r204OwnerCheckCalls;
+   if( !r204OwnerMutated && SCIPgetStage(scip) == SCIP_STAGE_PRESOLVING )
+   {
+      int r;
+      for( r = 0; r < SCIPgetNOrigConss(scip); ++r )
+      {
+         SCIP_CONS* original = SCIPgetOrigConss(scip)[r];
+         if( strcmp(SCIPconsGetName(original), "choose") == 0 )
+         {
+            SCIP_CONS* live;
+            SCIP_CALL( SCIPgetTransformedCons(scip, original, &live) );
+            SCIP_CALL( SCIPchgLhsLinear(scip, live, 0) );
+         }
+      }
+      r204OwnerMutated = TRUE;
+   }
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLEXEC(r204ProbeProducerOwnerBoundary)
+{
+   COUNTMODEL* model;
+   SCIP_VAR* transformed[CC_COLS];
+   SCIP_RESULT producerresult;
+   SCIP_Bool unchanged;
+   int changes = 0;
+   int before;
+   int i;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 || r204OwnerProbeRan ) return SCIP_OKAY;
+   r204OwnerProbeRan = TRUE;
+   cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_PRESOLVING);
+   cr_assert(SCIPallowStrongDualReds(scip));
+   model = calloc(1, sizeof(*model));
+   cr_assert_not_null(model);
+   model->scip = scip;
+   model->vars = SCIPgetOrigVars(scip);
+   model->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(model) && solveCounts(model));
+   for( i = 0; i < model->ncols; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[i], &transformed[i]) );
+   SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
+   cr_assert(unchanged);
+   before = r204OwnerCheckCalls;
+   SCIP_CALL( presolExecConstrainedcounts(scip, SCIPfindPresol(scip, CC_NAME), 0, SCIP_PRESOLTIMING_FAST,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes,
+      &producerresult) );
+   cr_assert_eq(r204OwnerCheckCalls, before);
+   cr_assert_eq(changes, 0);
+   cr_assert(producerresult == SCIP_DIDNOTRUN || producerresult == SCIP_DIDNOTFIND);
+   SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
+   cr_assert(unchanged);
+   free(model);
+   return SCIP_OKAY;
+}
+
+Test(constrainedcounts, r204_unknown_checker_cannot_mutate_during_optimum_publication)
+{
+   SCIP_CONSHDLR* handler;
+   SCIP_PRESOL* probe;
+   int64_t optimum;
+   r204OwnerCheckCalls = 0;
+   r204OwnerMutated = FALSE;
+   r204OwnerProbeRan = FALSE;
+   createModel(1, 0, 0, 0, 0);
+   cr_assert(certificate(&optimum));
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, &handler, "r204-uninspected-owner", "checker mutates live assignment sides",
+      0, 0, 0, FALSE, r204OwnerEnfolp, r204OwnerEnfops, r204OwnerCheck, r204OwnerLock, NULL) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/constrainedcounts/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, &probe, "r204-test-owner-boundary", "probe exact callback publication boundary",
+      200000000, 1, SCIP_PRESOLTIMING_FAST, r204ProbeProducerOwnerBoundary, NULL) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(r204OwnerProbeRan);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
+Test(constrainedcounts, r204_active_countsols_with_strong_dual_enabled_refuses)
+{
+   int64_t optimum;
+   createModel(1, 0, 0, 0, 0);
+   cr_assert(certificate(&optimum));
+   SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
+   cr_assert(SCIPallowStrongDualReds(scip));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(SCIPallowStrongDualReds(scip));
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
