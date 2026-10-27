@@ -39,6 +39,7 @@
 struct SCIP_PresolData
 {
    SCIP_Bool enabled;
+   SCIP_Bool copied;
 };
 
 typedef struct
@@ -551,7 +552,10 @@ CLEANUP:
 
 static SCIP_DECL_PRESOLCOPY(presolCopyGridcounts)
 {
+   SCIP_PRESOLDATA* data;
    SCIP_CALL( SCIPincludePresolGridcounts(scip) );
+   data = SCIPpresolGetData(SCIPfindPresol(scip, PRESOL_NAME));
+   data->copied = TRUE;
    return SCIP_OKAY;
 }
 
@@ -575,6 +579,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
 
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled )
+      return SCIP_OKAY;
+   if( data->copied || SCIPgetSubscipDepth(scip) > 0 )
       return SCIP_OKAY;
    if( nrounds != 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || !SCIPallowStrongDualReds(scip)
       || SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0
@@ -650,6 +656,7 @@ SCIP_RETCODE SCIPincludePresolGridcounts(SCIP* scip)
    SCIP_PRESOLDATA* data;
    SCIP_PRESOL* presol;
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   data->copied = FALSE;
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, PRESOL_NAME,
       "exact ordered-grid assignment clique count allocation", 100000000, 1,
       SCIP_PRESOLTIMING_FAST, presolExecGridcounts, data) );
