@@ -102,6 +102,11 @@ void expectRefusal(Operation operation, const std::string& name)
 
 void fixtures()
 {
+   Problem dense;
+   dense.labels = 16;
+   dense.unary.assign(64, std::vector<Integer>(16, 0));
+   for( int a = 0; a < 64; ++a ) for( int b = a+1; b < 64; ++b ) dense.edges[{a,b}] = 1;
+   expectRefusal([&] { (void)scip_potts::eliminate(dense); }, "input storage refusal");
    require(scip_potts::multiply(-7,9) == -63, "portable checked multiplication");
    expectRefusal([] { (void)scip_potts::multiply(Integer(1)<<50, 3); }, "product range refusal");
 
