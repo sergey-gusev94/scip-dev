@@ -43,6 +43,7 @@ typedef struct OwnerMetadata
    SCIP_Bool added;
    SCIP_VAR* boundedextra;
    SCIP_CONS* boundedlink;
+   SCIP_CONS* authorityrow;
 } OWNER_METADATA;
 
 /** Add metadata through public APIs at a stage where all four APIs are legal. */
@@ -58,7 +59,23 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
    data->added = TRUE;
    for( i = 0; i < 5; ++i )
       SCIP_CALL( SCIPgetTransformedVar(scip, data->originalvars[i], &vars[i]) );
-   if( data->kind == 1 )
+   if( data->kind >= 6 )
+   {
+      SCIP_CONS* live = NULL;
+      SCIP_CALL( SCIPgetTransformedCons(scip, data->authorityrow, &live) );
+      /* Restore the live copy for original-only probes; alter only the live
+       * copy for the other two. This tests both owners independently. */
+      SCIP_CALL( SCIPsetConsChecked(scip, live, data->kind != 8) );
+      SCIP_CALL( SCIPsetConsEnforced(scip, live, data->kind != 9) );
+      cr_assert_eq(SCIPconsIsChecked(data->authorityrow), data->kind != 6);
+      cr_assert_eq(SCIPconsIsEnforced(data->authorityrow), data->kind != 7);
+      cr_assert(SCIPconsIsEnabled(live));
+      cr_assert(SCIPconsIsActive(live));
+      cr_assert_eq(SCIPconsIsChecked(live), data->kind != 8);
+      cr_assert_eq(SCIPconsIsEnforced(live), data->kind != 9);
+      return SCIP_OKAY;
+   }
+   else if( data->kind == 1 )
    {
       SCIP_VAR* clique[] = { vars[1], vars[2] };
       SCIP_CALL( SCIPaddClique(scip, clique, NULL, 2, FALSE, &infeasible, &changed) );
@@ -177,7 +194,8 @@ void checkLiveRows(int scenario)
    SCIP_CONS* cons = NULL;
    SCIP_CONS* extra = NULL;
    SCIP_Bool success = FALSE;
-   OWNER_METADATA owner = { vars, scenario == 13 ? 5 : scenario >= 3 ? (scenario-3)/2+1 : 0, FALSE, NULL, NULL };
+   OWNER_METADATA owner = { vars, scenario >= 14 ? scenario-8 : scenario == 13 ? 5
+      : scenario >= 3 ? (scenario-3)/2+1 : 0, FALSE, NULL, NULL, NULL };
    SCIP_PRESOL* ownerpresol = NULL;
    SCIP_CONSHDLR* hidden = NULL;
    int i;
@@ -211,6 +229,14 @@ void checkLiveRows(int scenario)
       TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip, objective) );
+   owner.authorityrow = objective;
+   if( scenario >= 14 )
+   {
+      SCIP_CALL( SCIPsetConsSeparated(scip, objective, FALSE) );
+      SCIP_CALL( SCIPsetConsPropagated(scip, objective, FALSE) );
+      SCIP_CALL( SCIPsetConsChecked(scip, objective, scenario != 14) );
+      SCIP_CALL( SCIPsetConsEnforced(scip, objective, scenario != 15) );
+   }
    SCIP_CALL( SCIPparseCons(scip, &cons, "[linear] <group0>: <x0> + <x1> == 1;",
       TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
    cr_assert(success);
@@ -239,7 +265,7 @@ void checkLiveRows(int scenario)
       cr_assert(success);
       SCIP_CALL( SCIPaddCons(scip, owner.boundedlink) );
    }
-   if( (scenario >= 3 && scenario <= 10) || scenario == 13 )
+   if( (scenario >= 3 && scenario <= 10) || scenario >= 13 )
       SCIP_CALL( SCIPincludePresolBasic(scip, &ownerpresol, "owner-metadata", "test native metadata",
          200000000, 1, SCIP_PRESOLTIMING_FAST, addOwnerMetadata, (SCIP_PRESOLDATA*) &owner) );
    SCIP_CALL( SCIPtransformProb(scip) );
@@ -273,6 +299,12 @@ void checkLiveRows(int scenario)
    }
    if( scenario >= 11 )
    {
+      if( scenario >= 14 )
+      {
+         cr_assert(owner.added);
+         cr_assert_eq(SCIPvarGetLbGlobal(carrier), -100.0,
+            "a missing original or live proof-row flag must withhold the carrier floor");
+      }
       if( scenario == 13 )
       {
          cr_assert(owner.added);
@@ -321,3 +353,8 @@ Test(potts_registration, hidden_no_constraint_checker) { checkLiveRows(11); }
 Test(potts_registration, active_countsols_checker) { checkLiveRows(12); }
 
 Test(potts_registration, bounded_inactive_original_owner) { checkLiveRows(13); }
+
+Test(potts_registration, unchecked_original_row) { checkLiveRows(14); }
+Test(potts_registration, unenforced_original_row) { checkLiveRows(15); }
+Test(potts_registration, unchecked_live_row) { checkLiveRows(16); }
+Test(potts_registration, unenforced_live_row) { checkLiveRows(17); }
