@@ -9,6 +9,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
+#include "scip/expr_value.h"
 #include "scip/expr_log.h"
 #include "scip/expr_sum.h"
 #include "scip/presol_constrainedcounts.c"
@@ -1156,5 +1157,93 @@ Test(constrainedcounts, r204_active_countsols_with_strong_dual_enabled_refuses)
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert(SCIPallowStrongDualReds(scip));
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
+static SCIP_Bool r204ZeroScaleProbeRan;
+
+static SCIP_DECL_PRESOLEXEC(r204ProbeZeroScaledArithmetic)
+{
+   COUNTMODEL* model;
+   SCIP_VAR* transformed[CC_COLS];
+   SCIP_RESULT producerresult;
+   SCIP_Bool unchanged;
+   int changes = 0;
+   int i;
+#ifndef R204_OLD_WITHOUT_WITNESS_EVAL
+   int64_t value;
+#endif
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 || r204ZeroScaleProbeRan ) return SCIP_OKAY;
+   r204ZeroScaleProbeRan = TRUE;
+   cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_PRESOLVING);
+   model = calloc(1, sizeof(*model));
+   cr_assert_not_null(model);
+   model->scip = scip;
+   model->vars = SCIPgetOrigVars(scip);
+   model->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(model) && solveCounts(model));
+   cr_assert_eq(model->best, exhaustive(1, 0));
+   for( i = 0; i < model->ncols; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[i], &transformed[i]) );
+   SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
+   cr_assert(unchanged);
+#ifndef R204_OLD_WITHOUT_WITNESS_EVAL
+   cr_assert_not(evaluateWitness(model, model->vars,
+      SCIPgetExprNonlinear(SCIPgetOrigConss(scip)[SCIPgetNOrigConss(scip)-1]), 0, &value));
+#endif
+   SCIP_CALL( presolExecConstrainedcounts(scip, SCIPfindPresol(scip, CC_NAME), 0, SCIP_PRESOLTIMING_FAST,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes, &changes,
+      &producerresult) );
+   cr_assert_eq(changes, 0);
+   cr_assert(producerresult == SCIP_DIDNOTRUN || producerresult == SCIP_DIDNOTFIND);
+   free(model);
+   return SCIP_OKAY;
+}
+
+Test(constrainedcounts, r204_zero_scaled_overflow_is_not_a_raw_tree_attainer)
+{
+   SCIP_PRESOL* probe;
+   SCIP_CONS* cost;
+   SCIP_EXPR* tower;
+   SCIP_EXPR* root;
+   SCIP_EXPR* children[2];
+   SCIP_Real coefficients[2] = {1, 0};
+   SCIP_Real scale = (SCIP_Real)CC_LIMIT;
+   int64_t optimum;
+   int i;
+   r204ZeroScaleProbeRan = FALSE;
+   createModel(1, 0, 0, 0, 0);
+   cost = SCIPgetOrigConss(scip)[SCIPgetNOrigConss(scip)-1];
+   SCIP_CALL( SCIPcreateExprValue(scip, &tower, 1, NULL, NULL) );
+   for( i = 0; i < 30; ++i )
+   {
+      SCIP_EXPR* next;
+      SCIP_CALL( SCIPcreateExprSum(scip, &next, 1, &tower, &scale, 0, NULL, NULL) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &tower) );
+      tower = next;
+   }
+   SCIP_CALL( SCIPevalExpr(scip, tower, NULL, 0) );
+   cr_assert_eq(SCIPexprGetEvalValue(tower), SCIP_INVALID);
+   children[0] = SCIPgetExprNonlinear(cost);
+   children[1] = tower;
+   SCIP_CALL( SCIPcreateExprSum(scip, &root, 2, children, coefficients, 0, NULL, NULL) );
+   SCIP_CALL( SCIPchgExprNonlinear(scip, cost, root) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &root) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &tower) );
+   /* The abstract polynomial still has a valid exact optimizer. This does not
+    * establish a native raw-tree attainer when a hidden child overflows. */
+   cr_assert(certificate(&optimum));
+   cr_assert_eq(optimum, exhaustive(1, 0));
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/constrainedcounts/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, &probe, "r204-test-raw-arithmetic", "probe zero-scaled raw evaluation",
+      200000000, 1, SCIP_PRESOLTIMING_FAST, r204ProbeZeroScaledArithmetic, NULL) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(r204ZeroScaleProbeRan);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
