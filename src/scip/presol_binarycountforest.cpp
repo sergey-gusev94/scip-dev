@@ -159,7 +159,8 @@ struct CapturedRow
 /** The same grammar owns both original capture and live transformed validation. */
 CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>& variables, Work& work)
 {
-   if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) ) throw Decline();
+   if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) || SCIPconsIsDeleted(cons)
+      || !SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) ) throw Decline();
    CapturedRow result;
    const char* name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
    if( std::string(name)=="nonlinear" )
@@ -214,7 +215,7 @@ void requireOrdinaryHandlers(SCIP* scip,Work& work)
    }
 }
 
-/** Supports a direct linear objective or one free continuous objective carrier. */
+/** Supports one free continuous objective carrier and full binary source domains. */
 Source source(SCIP* scip, Work& work)
 {
    Source result;
@@ -554,7 +555,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecBinarycountforest)
    SCIP_CALL( SCIPgetBoolParam(scip,"presolving/binarycountforest/enabled",&enabled) );
    *result=SCIP_DIDNOTRUN;
    if( !enabled ) return SCIP_OKAY;
-   if( nrounds != 0 || !SCIPallowStrongDualReds(scip) ) return SCIP_OKAY;
+   // Strong dual reductions also refuse reoptimization (SCIPallowStrongDualReds).
+   if( nrounds != 0 || !SCIPallowStrongDualReds(scip) || SCIPisStopped(scip) ) return SCIP_OKAY;
    *result=SCIP_DIDNOTFIND;
    std::vector<Rational> winner;
    Source input;
@@ -568,6 +570,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBinarycountforest)
       transformed=validateLive(scip,input,winner,work);
    }
    catch( const Decline& ) { return SCIP_OKAY; }
+   if( SCIPisStopped(scip) ) return SCIP_OKAY;
    for( size_t i=0; i<input.variables.size(); ++i )
    {
       SCIP_Bool infeasible,fixed;
