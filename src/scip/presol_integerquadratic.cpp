@@ -439,7 +439,8 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
       if( (i<input.variables.size() && type!=SCIP_VARTYPE_INTEGER && type!=SCIP_VARTYPE_BINARY)
          || (i==input.variables.size() && (type!=SCIP_VARTYPE_CONTINUOUS
             || SCIPvarGetImplType(transformed[i])!=SCIP_IMPLINTTYPE_NONE))
-         || SCIPvarGetHolelistGlobal(transformed[i])!=nullptr ) throw Decline();
+         || SCIPvarGetHolelistGlobal(transformed[i])!=nullptr
+         || SCIPvarGetHolelistLocal(transformed[i])!=nullptr ) throw Decline();
       // These native domain relations need not have explicit constraint rows.
       if( SCIPvarGetNVlbs(transformed[i])!=0 || SCIPvarGetNVubs(transformed[i])!=0
          || (SCIPvarIsActive(transformed[i]) && (SCIPvarGetNImpls(transformed[i],FALSE)!=0
@@ -449,8 +450,11 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
       double lb=SCIPvarGetLbGlobal(transformed[i]),ub=SCIPvarGetUbGlobal(transformed[i]);
       // A live expansion of an original box would invalidate the original proof.
       if( lb<SCIPvarGetLbOriginal(original[i]) || ub>SCIPvarGetUbOriginal(original[i]) ) throw Decline();
+      double locallb=SCIPvarGetLbLocal(transformed[i]),localub=SCIPvarGetUbLocal(transformed[i]);
       if( (!SCIPisInfinity(scip,-lb) && fullpoint[i]<exact(lb,work))
-         || (!SCIPisInfinity(scip,ub) && fullpoint[i]>exact(ub,work)) ) throw Decline();
+         || (!SCIPisInfinity(scip,ub) && fullpoint[i]>exact(ub,work))
+         || (!SCIPisInfinity(scip,-locallb) && fullpoint[i]<exact(locallb,work))
+         || (!SCIPisInfinity(scip,localub) && fullpoint[i]>exact(localub,work)) ) throw Decline();
    }
    // Require the live objective to be a positive scaling of the signed source
    // objective on unfixed coordinates. Offsets and fixed coordinates are constant.
@@ -462,6 +466,8 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
          && exact(SCIPvarGetObj(transformed[i]),work)!=ratio*exact(SCIPvarGetObj(original[i]),work) ) throw Decline();
    for( int i=0; i<SCIPgetNVars(scip); ++i )
       if( std::find(transformed.begin(),transformed.end(),SCIPgetVars(scip)[i])==transformed.end() ) throw Decline();
+   for( int i=0; i<SCIPgetNFixedVars(scip); ++i )
+      if( std::find(transformed.begin(),transformed.end(),SCIPgetFixedVars(scip)[i])==transformed.end() ) throw Decline();
    std::vector<Polynomial> liveinequalities;
    for( int i=0; i<SCIPgetNConss(scip); ++i )
    {
