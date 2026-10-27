@@ -481,7 +481,7 @@ static SCIP_DECL_PRESOLEXEC(aggregateBoundedExtra)
    SCIP_VAR* target;
    SCIP_VAR* xs[2];
    SCIP_CONS* row;
-   SCIP_Real coefficients[2] = {1.0, 1.0};
+   SCIP_Real coefficients[2] = {0.25, 0.25};
    SCIP_Bool infeasible;
    SCIP_Bool aggregated;
    *result = SCIP_DIDNOTRUN;
@@ -503,9 +503,9 @@ static SCIP_DECL_PRESOLEXEC(aggregateBoundedExtra)
 Test(binaryaliases, bounded_inactive_original_variable_declines)
 {
    SCIP_PRESOL* presol;
-   SCIP_CALL( SCIPcreateVarBasic(scip, &boundedExtra, "bounded-extra", 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &boundedExtra, "bounded-extra", 0.0, 0.25, 0.0, SCIP_VARTYPE_CONTINUOUS) );
    SCIP_CALL( SCIPaddVar(scip, boundedExtra) );
-   addcons("[linear] <bounded-link>: <bounded-extra> -<x0> -<x1> == 0;");
+   addcons("[linear] <bounded-link>: <bounded-extra> -0.25<x0> -0.25<x1> == 0;");
    boundedLink = SCIPfindCons(scip, "bounded-link");
    addcons("[nonlinear] <obj>: -6*<x0> -6*<x1> +<x0>*<x1> -<w> <= 0;");
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "test-bounded-extra", "eliminate a defining source equality",
