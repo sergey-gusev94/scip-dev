@@ -15,9 +15,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <vector>
+#include <utility>
 
 namespace scip_booleanlowreach
 {
@@ -75,9 +77,20 @@ inline bool contains(const Mask& mask, int i)
    return (mask[i / 64] & (uint64_t(1) << (i % 64))) != 0;
 }
 
+inline int bitcount(uint64_t bits)
+{
+   int count = 0;
+   while( bits != 0 )
+   {
+      bits &= bits - 1;
+      ++count;
+   }
+   return count;
+}
+
 inline int degree(const Mask& mask)
 {
-   return __builtin_popcountll(mask[0]) + __builtin_popcountll(mask[1]);
+   return bitcount(mask[0]) + bitcount(mask[1]);
 }
 
 inline Mask unite(const Mask& a, const Mask& b)
@@ -154,7 +167,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
          for( unsigned int j = 0; j < support.size(); ++j )
             if( subset & (1u << j) )
                mask = unite(mask, bit(support[j]));
-         accumulate(walsh, mask, __builtin_popcount(subset) % 2 ? -coefficient : coefficient);
+         accumulate(walsh, mask, bitcount(subset) % 2 ? -coefficient : coefficient);
       }
    }
 
