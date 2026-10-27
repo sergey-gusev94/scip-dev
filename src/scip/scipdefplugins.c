@@ -112,6 +112,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
+   SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
 #endif
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
