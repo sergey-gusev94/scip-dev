@@ -841,6 +841,22 @@ Answer quadraticFiber(const Model& model, Budget& budget)
 void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& budget)
 {
    if( SCIPgetNCliques(scip) != 0 ) throw Refusal();
+   /* A no-constraint handler may impose feasibility outside SCIPgetConss.
+    * Only the known default handlers are supported, in their ordinary modes. */
+   for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
+   {
+      budget.step();
+      SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
+      if( SCIPconshdlrNeedsCons(handler) ) continue;
+      std::string name(SCIPconshdlrGetName(handler));
+      if( name != "integral" && name != "fixedvar" && name != "components" && name != "countsols"
+         && name != "benders" && name != "benderslp" && name != "exactsol" ) throw Refusal();
+      if( name == "countsols" )
+      {
+         SCIP_Bool counting = FALSE;
+         if( SCIPgetBoolParam(scip, "constraints/countsols/active", &counting) != SCIP_OKAY || counting ) throw Refusal();
+      }
+   }
    Model live(model);
    std::set<SCIP_VAR*> mapped;
    bool haveScale = false; Q scale = 0;
