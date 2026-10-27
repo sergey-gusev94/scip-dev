@@ -53,8 +53,9 @@ inline Integer absolute(Integer value)
 /** Optional caller-owned cancellation. Standalone exact-kernel users need none. */
 struct Stop
 {
-   bool (*callback)(void*) = nullptr;
-   void* data = nullptr;
+   bool (*callback)(void*);
+   void* data;
+   Stop(bool (*callback_)(void*) = nullptr, void* data_ = nullptr) : callback(callback_), data(data_) {}
    void check() const
    {
       if( callback != nullptr && callback(data) ) throw Refusal("solver stopped");
@@ -263,7 +264,8 @@ inline Result minimize(Integer constant, const std::vector<Integer>& linear,
             }
             scores.emplace_back(score, v);
          }
-         std::sort(scores.begin(), scores.end(), [&work](const auto& left, const auto& right)
+         std::sort(scores.begin(), scores.end(), [&work](const std::pair<Integer, int>& left,
+            const std::pair<Integer, int>& right)
             { work.charge(); return left < right; });
          for( int j = 0; j < remaining; ++j )
          {
