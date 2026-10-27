@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,12 @@ using Rational = boost::multiprecision::cpp_rational;
 using Key = std::vector<int>;
 using Polynomial = std::map<Key, Rational>;
 struct Decline {};
+
+/** A copied plugin keeps its provenance even in a fresh depth-zero problem. */
+struct IntegerquadraticData
+{
+   bool copied = false;
+};
 
 /** All arithmetic is bounded, including source expansion. */
 struct Work
@@ -422,6 +429,145 @@ std::vector<Rational> minimize(const Source& input, Work& work)
    return winner;
 }
 
+/** Keep the explicit floating replay away from native invalid/range values.
+ *  This is a conservative finite-arithmetic guard, not a bit-identical native
+ *  expression evaluator or a replacement for the exact polynomial proof. */
+double finiteReplay(double value)
+{
+   if( !std::isfinite(value) || std::fabs(value)>=SCIP_INVALID ) throw Decline();
+   return value;
+}
+
+/** Look up a declared coordinate without evaluating any variable/plugin callback. */
+double replayCoordinate(SCIP_VAR* variable,const std::vector<SCIP_VAR*>& variables,
+   const std::vector<double>& point,Work& work)
+{
+   for( size_t i=0; i<variables.size(); ++i )
+   {
+      work.tick();
+      if( variables[i]==variable ) return point[i];
+   }
+   throw Decline();
+}
+
+/** Replay actual supported AST children, even under a zero multiplier/power.
+ *  Charge each node and edge before recursion; no pending-child buffer grows
+ *  ahead of the shared work cap. No expression-handler callbacks are invoked. */
+double replayExpression(SCIP* scip,SCIP_EXPR* expression,const std::vector<SCIP_VAR*>& variables,
+   const std::vector<double>& point,Work& work,int depth=0)
+{
+   work.tick();
+   if( depth>64 ) throw Decline();
+   int nchildren=SCIPexprGetNChildren(expression);
+   SCIP_EXPR** children=SCIPexprGetChildren(expression);
+   if( SCIPisExprValue(scip,expression) )
+   {
+      if( nchildren!=0 ) throw Decline();
+      return finiteReplay(SCIPgetValueExprValue(expression));
+   }
+   if( SCIPisExprVar(scip,expression) )
+   {
+      if( nchildren!=0 ) throw Decline();
+      return replayCoordinate(SCIPgetVarExprVar(expression),variables,point,work);
+   }
+   if( SCIPisExprSum(scip,expression) )
+   {
+      double value=finiteReplay(SCIPgetConstantExprSum(expression));
+      for( int i=0; i<nchildren; ++i )
+      {
+         double coefficient=finiteReplay(SCIPgetCoefsExprSum(expression)[i]);
+         work.tick();
+         double child=replayExpression(scip,children[i],variables,point,work,depth+1);
+         double term=finiteReplay(coefficient*child);
+         value=finiteReplay(value+term);
+      }
+      return value;
+   }
+   if( SCIPisExprProduct(scip,expression) )
+   {
+      double value=finiteReplay(SCIPgetCoefExprProduct(expression));
+      for( int i=0; i<nchildren; ++i )
+      {
+         work.tick();
+         double child=replayExpression(scip,children[i],variables,point,work,depth+1);
+         value=finiteReplay(value*child);
+      }
+      return value;
+   }
+   if( SCIPisExprPower(scip,expression) && nchildren==1 )
+   {
+      double exponent=SCIPgetExponentExprPow(expression);
+      if( exponent!=0.0 && exponent!=1.0 && exponent!=2.0 ) throw Decline();
+      work.tick();
+      double base=replayExpression(scip,children[0],variables,point,work,depth+1);
+      return exponent==0.0 ? 1.0 : (exponent==1.0 ? base : finiteReplay(base*base));
+   }
+   throw Decline();
+}
+
+/** Inspect retained original and live rows at the same converted point.
+ *  These scalar feasibility comparisons are pure numeric SCIP APIs; arbitrary
+ *  conshdlr checking, native expression evaluation and solution callbacks are
+ *  deliberately not part of this publication boundary. */
+void replayRows(SCIP* scip,SCIP_CONS** constraints,int nconstraints,
+   const std::vector<SCIP_VAR*>& variables,const std::vector<double>& point,Work& work)
+{
+   for( int i=0; i<nconstraints; ++i )
+   {
+      work.tick();
+      SCIP_CONS* cons=constraints[i];
+      std::string handler=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+      double value=0.0,lhs,rhs;
+      if( handler=="nonlinear" )
+      {
+         value=replayExpression(scip,SCIPgetExprNonlinear(cons),variables,point,work);
+         lhs=SCIPgetLhsNonlinear(cons); rhs=SCIPgetRhsNonlinear(cons);
+      }
+      else if( handler=="linear" )
+      {
+         lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
+         for( int j=0; j<SCIPgetNVarsLinear(scip,cons); ++j )
+         {
+            work.tick();
+            double coefficient=finiteReplay(SCIPgetValsLinear(scip,cons)[j]);
+            double coordinate=replayCoordinate(SCIPgetVarsLinear(scip,cons)[j],variables,point,work);
+            double term=finiteReplay(coefficient*coordinate);
+            value=finiteReplay(value+term);
+         }
+      }
+      else throw Decline();
+      if( !std::isfinite(lhs) || !std::isfinite(rhs)
+         || (!SCIPisInfinity(scip,-lhs) && !SCIPisFeasGE(scip,value,lhs))
+         || (!SCIPisInfinity(scip,rhs) && !SCIPisFeasLE(scip,value,rhs)) ) throw Decline();
+   }
+}
+
+/** The exact winner must also admit a finite, numerically feasible raw replay. */
+void replayWitness(SCIP* scip,const std::vector<SCIP_VAR*>& original,
+   const std::vector<SCIP_VAR*>& transformed,const std::vector<Rational>& fullpoint,Work& work)
+{
+   std::vector<double> point;
+   for( size_t i=0; i<fullpoint.size(); ++i )
+   {
+      work.tick();
+      double value=finiteReplay(fullpoint[i].convert_to<double>());
+      point.push_back(value);
+      double bounds[6]={SCIPvarGetLbOriginal(original[i]),SCIPvarGetUbOriginal(original[i]),
+         SCIPvarGetLbGlobal(transformed[i]),SCIPvarGetUbGlobal(transformed[i]),
+         SCIPvarGetLbLocal(transformed[i]),SCIPvarGetUbLocal(transformed[i])};
+      for( int pair=0; pair<3; ++pair )
+      {
+         work.tick();
+         double lb=bounds[2*pair],ub=bounds[2*pair+1];
+         if( !std::isfinite(lb) || !std::isfinite(ub)
+            || (!SCIPisInfinity(scip,-lb) && !SCIPisFeasGE(scip,value,lb))
+            || (!SCIPisInfinity(scip,ub) && !SCIPisFeasLE(scip,value,ub)) ) throw Decline();
+      }
+   }
+   replayRows(scip,SCIPgetOrigConss(scip),SCIPgetNOrigConss(scip),original,point,work);
+   replayRows(scip,SCIPgetConss(scip),SCIPgetNConss(scip),transformed,point,work);
+}
+
 /** Original optimality alone cannot fix a point excluded by a changed live model. */
 std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work)
 {
@@ -494,6 +640,7 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    // point feasibility alone would not establish this direction of authority.
    for( const auto& inequality : input.sourceinequalities )
       if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
+   replayWitness(scip,original,transformed,fullpoint,work);
    transformed.pop_back();
    return transformed;
 }
@@ -504,6 +651,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
    SCIP_CALL( SCIPgetBoolParam(scip,"presolving/integerquadratic/enabled",&enabled) );
    *result=SCIP_DIDNOTRUN;
    if( !enabled ) return SCIP_OKAY;
+   auto* data=reinterpret_cast<IntegerquadraticData*>(SCIPpresolGetData(presol));
+   if( data==nullptr || data->copied || SCIPgetSubscipDepth(scip)>0 ) return SCIP_OKAY;
    if( nrounds != 0 || !SCIPallowStrongDualReds(scip) ) return SCIP_OKAY;
    *result=SCIP_DIDNOTFIND;
    std::vector<Rational> winner;
@@ -518,6 +667,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
       transformed=validateLive(scip,input,winner,work);
    }
    catch( const Decline& ) { return SCIP_OKAY; }
+   if( SCIPisStopped(scip) ) return SCIP_OKAY;
    for( size_t i=0; i<input.variables.size(); ++i )
    {
       SCIP_Bool infeasible,fixed;
@@ -534,6 +684,15 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
 static SCIP_DECL_PRESOLCOPY(presolCopyIntegerquadratic)
 { /*lint --e{715}*/
    SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
+   auto* data=reinterpret_cast<IntegerquadraticData*>(SCIPpresolGetData(SCIPfindPresol(scip,"integerquadratic")));
+   data->copied=true;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLFREE(presolFreeIntegerquadratic)
+{ /*lint --e{715}*/
+   delete reinterpret_cast<IntegerquadraticData*>(SCIPpresolGetData(presol));
+   SCIPpresolSetData(presol,nullptr);
    return SCIP_OKAY;
 }
 } // namespace
@@ -541,9 +700,13 @@ static SCIP_DECL_PRESOLCOPY(presolCopyIntegerquadratic)
 SCIP_RETCODE SCIPincludePresolIntegerquadratic(SCIP* scip)
 {
    SCIP_PRESOL* presol=nullptr;
-   SCIP_CALL( SCIPincludePresolBasic(scip,&presol,"integerquadratic",
+   auto* data=new(std::nothrow) IntegerquadraticData;
+   if( data==nullptr ) return SCIP_NOMEMORY;
+   SCIP_RETCODE retcode=SCIPincludePresolBasic(scip,&presol,"integerquadratic",
       "exact small bounded integer quadratic optimization",10000000,1,SCIP_PRESOLTIMING_FAST,
-      presolExecIntegerquadratic,nullptr) );
+      presolExecIntegerquadratic,reinterpret_cast<SCIP_PRESOLDATA*>(data));
+   if( retcode!=SCIP_OKAY ) { delete data; return retcode; }
+   SCIP_CALL( SCIPsetPresolFree(scip,presol,presolFreeIntegerquadratic) );
    SCIP_CALL( SCIPsetPresolCopy(scip,presol,presolCopyIntegerquadratic) );
    SCIP_CALL( SCIPaddBoolParam(scip,"presolving/integerquadratic/enabled",
       "enable exact bounded integer SPD quadratic optimization",nullptr,FALSE,FALSE,nullptr,nullptr) );
