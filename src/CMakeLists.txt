@@ -190,6 +190,7 @@ set(scipsources
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
     scip/presol_milp.cpp
+    scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
@@ -737,6 +738,7 @@ set(scipheaders
     scip/paramset.h
     scip/presol_boundshift.h
     scip/presol_milp.h
+    scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
     scip/presol_dualagg.h
