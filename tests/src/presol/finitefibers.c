@@ -1,0 +1,325 @@
+/* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Licensed under Apache-2.0. */
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "include/scip_test.h"
+
+static SCIP* scip;
+
+static SCIP_DECL_PRICERREDCOST(noColumns)
+{
+   *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
+
+static void setup(void)
+{
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "finite-fiber-test") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitefibers/enabled", TRUE) );
+}
+
+static void teardown(void)
+{
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+static void variable(const char* name, double lo, double hi, double objective, SCIP_VARTYPE type)
+{
+   SCIP_VAR* var;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &var, name, lo, hi, objective, type) );
+   SCIP_CALL( SCIPaddVar(scip, var) );
+   SCIP_CALL( SCIPreleaseVar(scip, &var) );
+}
+
+static void constraint(const char* text)
+{
+   SCIP_CONS* cons;
+   SCIP_Bool success;
+   SCIP_CALL( SCIPparseCons(scip, &cons, text, TRUE, TRUE, TRUE, TRUE, TRUE,
+      FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success, "constraint parse failed: %s", text);
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
+static int fixings(void)
+{
+   return SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "finitefibers"));
+}
+
+TestSuite(finitefibers, .init = setup, .fini = teardown);
+
+Test(finitefibers, triangular_continuous_fiber)
+{
+   variable("x", 0, 10, 0, SCIP_VARTYPE_INTEGER);
+   variable("z", 0, 10, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <definition>: <y> -2<x> -<z> == 0;");
+   constraint("[nonlinear] <objective>: (<x>-3)^2+(<y>-7)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+   cr_assert_eq(fixings(), 2);
+}
+
+Test(finitefibers, rational_fiber_not_rounded_to_a_fixing)
+{
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <definition>: 3<y> -<x> == 0;");
+   constraint("[nonlinear] <objective>: (<y>-0.5)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 1.0/36.0, 1e-6);
+   cr_assert_eq(fixings(), 1);
+}
+
+Test(finitefibers, one_sided_fiber_bound_is_checked)
+{
+   variable("x", 0, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", 5, SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <definition>: <y> -2<x> == 0;");
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 9, 1e-8);
+   cr_assert_eq(fixings(), 1);
+}
+
+Test(finitefibers, complete_integer_infeasibility)
+{
+   variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
+   constraint("[nonlinear] <empty>: (<x>-0.5)^2 <= 0.01;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+}
+
+Test(finitefibers, maximization_carrier)
+{
+   SCIP_CALL( SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE) );
+   variable("x", 0, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: -(<x>-2)^2-<t> >= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+   cr_assert_eq(fixings(), 1);
+}
+
+Test(finitefibers, monomial_ratio_image)
+{
+   variable("a", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("b", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("c", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("d", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: ((<a>*<b>)*(<c>*<d>)^(-1)-0.5)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+   cr_assert_eq(fixings(), 4);
+}
+
+Test(finitefibers, unsupported_transcendental_falls_back)
+{
+   variable("x", 1, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: log(<x>)-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, isolated_binary_decoding)
+{
+   variable("a0", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("a1", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("b0", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("b1", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("a", 1, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("b", 1, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <decode_a>: <a> -<a0> -2<a1> == 0;");
+   constraint("[linear] <decode_b>: <b> -<b0> -2<b1> == 0;");
+   constraint("[nonlinear] <objective>: (<a>*<b>-4)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+   cr_assert_eq(fixings(), 4);
+}
+
+Test(finitefibers, strong_dual_reductions_can_be_disabled)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE) );
+   variable("x", 0, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: (<x>-2)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, unresolved_continuous_degree_of_freedom_falls_back)
+{
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -1, 1, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: (<x>-2)^2+<y>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, added_transformed_constraint_prevents_source_fixing)
+{
+   SCIP_VAR* transformed;
+   SCIP_CONS* cons;
+   SCIP_Real coefficient = 1;
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed) );
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "later-row", 1, &transformed,
+      &coefficient, 1, SCIPinfinity(scip)) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 1, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, changed_transformed_objective_prevents_source_fixing)
+{
+   SCIP_VAR* transformed;
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed) );
+   SCIP_CALL( SCIPchgVarObj(scip, transformed, -10) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetSolVal(scip, SCIPgetBestSol(scip), transformed), 2, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, relaxed_transformed_row_prevents_source_fixing)
+{
+   SCIP_CONS* original;
+   SCIP_CONS* transformed;
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <source-row>: <x> >= 1;");
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   original = SCIPfindCons(scip, "source-row");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, original, &transformed) );
+   SCIP_CALL( SCIPchgLhsLinear(scip, transformed, 0) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, deleted_infeasibility_source_is_not_published)
+{
+   SCIP_CONS* original;
+   SCIP_CONS* transformed;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
+   constraint("[nonlinear] <source-row>: <x>^2 <= -1;");
+   original = SCIPfindCons(scip, "source-row");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, original, &transformed) );
+   SCIP_CALL( SCIPdelCons(scip, transformed) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, randomized_small_polynomial_rows_match_exhaustive_search)
+{
+   unsigned int seed = 0x5a271;
+   for( int trial = 0; trial < 100; ++trial )
+   {
+      int coefficients[6];
+      for( int k = 0; k < 6; ++k )
+      {
+         seed = seed * 1664525u + 1013904223u;
+         coefficients[k] = (int)((seed >> 16) % 7) - 3;
+      }
+      int best = trial % 2 ? -1000000 : 1000000;
+      SCIP_Bool exists = FALSE;
+      char row[SCIP_MAXSTRLEN];
+      variable("x", -3, 3, 0, SCIP_VARTYPE_INTEGER);
+      variable("y", -3, 3, 0, SCIP_VARTYPE_INTEGER);
+      variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+      SCIP_CALL( SCIPsetObjsense(scip, trial % 2 ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE) );
+      (void)SCIPsnprintf(row, SCIP_MAXSTRLEN,
+         "[nonlinear] <row>: (%d)*<x>^2+(%d)*<x>*<y>+(%d)*<y>^2+(%d)*<x>+(%d)*<y> <= %d;",
+         coefficients[0], coefficients[1], coefficients[2], coefficients[3], coefficients[4], coefficients[5]);
+      constraint(row);
+      constraint(trial % 2
+         ? "[nonlinear] <objective>: (<x>-1)^2+(<y>+1)^2-<t> >= 0;"
+         : "[nonlinear] <objective>: (<x>-1)^2+(<y>+1)^2-<t> <= 0;");
+      for( int x = -3; x <= 3; ++x ) for( int y = -3; y <= 3; ++y )
+      {
+         int lhs = coefficients[0]*x*x + coefficients[1]*x*y + coefficients[2]*y*y
+            + coefficients[3]*x + coefficients[4]*y;
+         if( lhs <= coefficients[5] )
+         {
+            int value = (x-1)*(x-1) + (y+1)*(y+1);
+            if( !exists || (trial % 2 ? value > best : value < best) ) best = value;
+            exists = TRUE;
+         }
+      }
+      SCIP_CALL( SCIPsolve(scip) );
+      cr_assert_eq(SCIPgetStatus(scip), exists ? SCIP_STATUS_OPTIMAL : SCIP_STATUS_INFEASIBLE, "trial %d", trial);
+      if( exists ) cr_assert_float_eq(SCIPgetPrimalbound(scip), best, 1e-6, "trial %d", trial);
+      teardown(); setup();
+   }
+}
+
+Test(finitefibers, cancelled_denominator_domain_is_not_lost_by_alias_compression)
+{
+   variable("z", -3, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -3, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <alias>: <y> -<z> == 0;");
+   constraint("[nonlinear] <objective>: <y>^2+0*(<z>^(-1))-<t> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, active_pricing_refuses_finite_source_optimality)
+{
+   SCIP_PRICER* pricer;
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: (<x>-2)^2-<t> <= 0;");
+   SCIP_CALL( SCIPincludePricerBasic(scip, &pricer, "test-pricer", "test active pricing guard", 0,
+      TRUE, noColumns, NULL, NULL) );
+   SCIP_CALL( SCIPactivatePricer(scip, pricer) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, nested_laurent_exponents_respect_degree_cap)
+{
+   variable("x", 1, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: ((<x>^(-8))^(-8))-<t> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
