@@ -164,6 +164,19 @@ Test(binarycountforest,dual_reductions_disabled)
    model(); SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"misc/allowstrongdualreds",FALSE) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) ); cr_assert_eq(fixings(),0);
 }
+Test(binarycountforest,reoptimization_declines)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPenableReoptimization(scip,TRUE) );
+   cr_assert(!SCIPallowStrongDualReds(scip));
+   SCIP_CALL_ABORT( SCIPpresolve(scip) ); cr_assert_eq(fixings(),0);
+}
+Test(binarycountforest,unchecked_source_objective_declines)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPsetConsChecked(scip,SCIPfindCons(scip,"objective"),FALSE) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) ); cr_assert_eq(fixings(),0);
+}
 /* This handler owns a genuine constraint without any SCIP_CONS objects. */
 static SCIP_VAR* hiddenVariable;
 static SCIP_DECL_CONSINIT(initHiddenRestriction)
