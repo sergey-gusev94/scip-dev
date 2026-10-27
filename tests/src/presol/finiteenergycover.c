@@ -49,7 +49,10 @@ struct LiveMutation
 {
    int operation;
    SCIP_VAR* originalvar;
+   SCIP_VAR* secondoriginalvar;
    SCIP_CONS* originalcons;
+   SCIP_VAR* auxiliary;
+   SCIP_IMPLINTTYPE impltype;
 };
 
 struct EventMutation
@@ -148,6 +151,58 @@ static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
       cr_assert_not(infeasible);
       cr_assert_eq(SCIPvarGetStatus(var), SCIP_VARSTATUS_FIXED);
       *nfixedvars += fixed;
+   }
+   else if( mutation->operation == 4 && mutation->auxiliary == NULL )
+   {
+      SCIP_VAR* originals[2] = {mutation->originalvar, mutation->secondoriginalvar};
+      SCIP_VAR* current[2] = {NULL, NULL};
+      SCIP_VAR* linkvars[3];
+      SCIP_Real linkcoefs[3] = {1.0, -1.0, -1.0};
+      SCIP_Real scalars[2] = {1.0, 1.0};
+      SCIP_CONS* link = NULL;
+      SCIP_Bool infeasible = FALSE;
+      SCIP_Bool aggregated = FALSE;
+      int nactive = SCIPgetNVars(scip);
+      int nconss = SCIPgetNConss(scip);
+      int nfixed = SCIPgetNFixedVars(scip);
+      int noriginal = SCIPgetNOrigVars(scip);
+      SCIP_CALL( SCIPgetTransformedVars(scip, 2, originals, current) );
+      SCIP_CALL( SCIPcreateVarBasic(scip, &mutation->auxiliary, "hidden-sum-owner",
+         0.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip, mutation->auxiliary) );
+      linkvars[0] = mutation->auxiliary;
+      linkvars[1] = current[0];
+      linkvars[2] = current[1];
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &link, "hidden-sum-link", 3, linkvars,
+         linkcoefs, 0.0, 0.0) );
+      SCIP_CALL( SCIPaddCons(scip, link) );
+      SCIP_CALL( SCIPmultiaggregateVar(scip, mutation->auxiliary, 2, current, scalars,
+         0.0, &infeasible, &aggregated) );
+      cr_assert_not(infeasible);
+      cr_assert(aggregated);
+      cr_assert_eq(SCIPvarGetStatus(mutation->auxiliary), SCIP_VARSTATUS_MULTAGGR);
+      cr_assert_not(SCIPvarIsOriginal(mutation->auxiliary));
+      SCIP_CALL( SCIPdelCons(scip, link) );
+      SCIP_CALL( SCIPreleaseCons(scip, &link) );
+      cr_assert_eq(SCIPgetNVars(scip), nactive);
+      cr_assert_eq(SCIPgetNConss(scip), nconss);
+      cr_assert_eq(SCIPgetNFixedVars(scip), nfixed + 1);
+      cr_assert_eq(SCIPgetNOrigVars(scip), noriginal);
+      ++*naggrvars;
+      ++*naddconss;
+      ++*ndelconss;
+      *result = SCIP_SUCCESS;
+      return SCIP_OKAY;
+   }
+   else if( mutation->operation == 5 )
+   {
+      SCIP_VAR* var = NULL;
+      SCIP_Bool infeasible = FALSE;
+      SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &var) );
+      cr_assert_not_null(var);
+      SCIP_CALL( SCIPchgVarImplType(scip, var, mutation->impltype, &infeasible) );
+      cr_assert_not(infeasible);
+      cr_assert_eq(SCIPvarGetImplType(var), mutation->impltype);
    }
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
@@ -276,6 +331,8 @@ static int featureFixings(struct Fixture* fixture)
 static void teardown(struct Fixture* fixture)
 {
    int i;
+   if( fixture->mutation.auxiliary != NULL )
+      SCIP_CALL( SCIPreleaseVar(fixture->scip, &fixture->mutation.auxiliary) );
    if( fixture->energy != NULL ) SCIP_CALL( SCIPreleaseCons(fixture->scip, &fixture->energy) );
    for( i = 0; i < fixture->nvars; ++i ) SCIP_CALL( SCIPreleaseVar(fixture->scip, &fixture->vars[i]) );
    SCIP_CALL( SCIPfree(&fixture->scip) );
@@ -301,6 +358,7 @@ static void installMutation(struct Fixture* fixture, int operation)
    SCIP_PRESOL* presol = NULL;
    fixture->mutation.operation = operation;
    fixture->mutation.originalvar = fixture->vars[0];
+   fixture->mutation.secondoriginalvar = fixture->nvars > 1 ? fixture->vars[1] : NULL;
    fixture->mutation.originalcons = fixture->energy;
    SCIP_CALL( SCIPincludePresolBasic(fixture->scip, &presol, "mutate-live-model",
       "test a change before finite-cover presolving", 13000000, 1, SCIP_PRESOLTIMING_FAST,
@@ -440,6 +498,51 @@ Test(finiteenergycover, signed_binary_triangle)
    binaryTriangle(&fixture);
    requireOptimal(&fixture, -3.0, 3);
    teardown(&fixture);
+}
+
+Test(finiteenergycover, hidden_multiaggregation_owner)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      int i;
+      setup(&fixture, enabled);
+      binaryTriangle(&fixture);
+      installMutation(&fixture, 4);
+      /* This is an equivalent bounded auxiliary extension: x0+x1 is in
+       * [0,2]. Its redundant link is eliminated while a transformed-only
+       * MULTAGGR owner remains outside the complete original source. The
+       * conservative admission rule must refuse that untracked owner. */
+      SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 100) );
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_not_null(fixture.mutation.auxiliary);
+      cr_assert_eq(SCIPvarGetStatus(fixture.mutation.auxiliary), SCIP_VARSTATUS_MULTAGGR);
+      cr_assert_eq(featureFixings(&fixture), 0);
+      cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), -3.0, 1e-9);
+      for( i = 0; i < 3; ++i )
+         cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), fixture.vars[i]), 1.0, 1e-9);
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, implied_integral_objective_carrier)
+{
+   struct Fixture fixture;
+   SCIP_IMPLINTTYPE types[2] = {SCIP_IMPLINTTYPE_WEAK, SCIP_IMPLINTTYPE_STRONG};
+   int i;
+   for( i = 0; i < 2; ++i )
+   {
+      setup(&fixture, TRUE);
+      rectangle(&fixture, TRUE, FALSE);
+      installMutation(&fixture, 5);
+      fixture.mutation.originalvar = fixture.vars[4];
+      fixture.mutation.impltype = types[i];
+      SCIP_CALL( SCIPpresolve(fixture.scip) );
+      cr_assert_eq(featureFixings(&fixture), 0);
+      teardown(&fixture);
+   }
 }
 
 Test(finiteenergycover, native_clique_metadata_changes_optimum)
