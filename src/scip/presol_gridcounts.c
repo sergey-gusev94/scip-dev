@@ -481,6 +481,74 @@ static SCIP_Bool construct(GRID* grid, int64_t* objective)
    return actual == *objective;
 }
 
+/* Original constraints retain domain information, but legal changes to the
+ * transformed model can weaken their assumptions. Verify the actual live
+ * assignment rows and epigraph before publishing the original-source proof. */
+static SCIP_RETCODE liveModelMatches(SCIP* scip, const GRID* source, SCIP_VAR** transformed,
+   SCIP_Bool* matches)
+{
+   GRID live;
+   int i;
+   *matches = FALSE;
+   memset(&live, 0, sizeof(live));
+   live.vars = transformed;
+   live.nvars = source->nvars;
+   live.epi = source->epi;
+   SCIP_CALL( SCIPallocClearBufferArray(scip, &live.pairs, live.nvars * live.nvars) );
+   for( i = 0; i < SCIPgetNOrigConss(scip); ++i )
+   {
+      SCIP_CONS* originalcons = SCIPgetOrigConss(scip)[i];
+      SCIP_CONS* livecons;
+      const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(originalcons));
+      SCIP_CALL( SCIPgetTransformedCons(scip, originalcons, &livecons) );
+      if( livecons == NULL || SCIPconsIsDeleted(livecons) || !SCIPconsIsActive(livecons)
+         || !SCIPconsIsEnabled(livecons) || !SCIPconsIsChecked(livecons) || !SCIPconsIsEnforced(livecons)
+         || SCIPconsIsLocal(livecons) || SCIPconsIsModifiable(livecons)
+         || strcmp(name, SCIPconshdlrGetName(SCIPconsGetHdlr(livecons))) != 0 )
+         goto CLEANUP;
+      if( strcmp(name, "linear") == 0 )
+      {
+         SCIP_VAR** originalvars = SCIPgetVarsLinear(scip, originalcons);
+         SCIP_VAR** livevars = SCIPgetVarsLinear(scip, livecons);
+         SCIP_Real* livecoefs = SCIPgetValsLinear(scip, livecons);
+         int size = SCIPgetNVarsLinear(scip, originalcons);
+         int j;
+         if( SCIPgetNVarsLinear(scip, livecons) != size
+            || SCIPgetLhsLinear(scip, livecons) != 1.0 || SCIPgetRhsLinear(scip, livecons) != 1.0 )
+            goto CLEANUP;
+         for( j = 0; j < size; ++j )
+         {
+            int index = variableIndex(source, originalvars[j]);
+            int occurrences = 0;
+            int k;
+            for( k = 0; k < size; ++k )
+            {
+               if( livecoefs[k] != 1.0 )
+                  goto CLEANUP;
+               if( livevars[k] == transformed[index] )
+                  ++occurrences;
+            }
+            if( occurrences != 1 )
+               goto CLEANUP;
+         }
+      }
+      else
+      {
+         if( !SCIPisInfinity(scip, -SCIPgetLhsNonlinear(livecons))
+            || SCIPgetRhsNonlinear(livecons) != 0.0
+            || !polynomial(&live, SCIPgetExprNonlinear(livecons), 0, 1) )
+            goto CLEANUP;
+      }
+   }
+   *matches = live.constant == source->constant
+      && memcmp(live.linear, source->linear, (size_t)live.nvars * sizeof(*live.linear)) == 0
+      && memcmp(live.pairs, source->pairs, (size_t)live.nvars * live.nvars * sizeof(*live.pairs)) == 0;
+
+CLEANUP:
+   SCIPfreeBufferArray(scip, &live.pairs);
+   return SCIP_OKAY;
+}
+
 static SCIP_DECL_PRESOLCOPY(presolCopyGridcounts)
 {
    SCIP_CALL( SCIPincludePresolGridcounts(scip) );
@@ -527,9 +595,15 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
       SCIP_CALL( SCIPgetTransformedVar(scip, grid.vars[i], &transformed[i]) );
       if( SCIPvarGetStatus(transformed[i]) != SCIP_VARSTATUS_LOOSE
          || SCIPvarGetLbGlobal(transformed[i]) != SCIPvarGetLbOriginal(grid.vars[i])
-         || SCIPvarGetUbGlobal(transformed[i]) != SCIPvarGetUbOriginal(grid.vars[i]) )
+         || SCIPvarGetUbGlobal(transformed[i]) != SCIPvarGetUbOriginal(grid.vars[i])
+         || (i == grid.epi ? SCIPvarGetType(transformed[i]) != SCIP_VARTYPE_CONTINUOUS
+               || !isfinite(SCIPvarGetObj(transformed[i])) || SCIPvarGetObj(transformed[i]) <= 0.0
+            : !SCIPvarIsIntegral(transformed[i]) || SCIPvarGetObj(transformed[i]) != 0.0) )
          goto CLEANUP;
    }
+   SCIP_CALL( liveModelMatches(scip, &grid, transformed, &feasible) );
+   if( !feasible )
+      goto CLEANUP;
 
    SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
    for( i = 0; i < grid.nvars; ++i )
