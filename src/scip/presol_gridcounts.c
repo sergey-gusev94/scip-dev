@@ -509,6 +509,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    if( !data->enabled )
       return SCIP_OKAY;
    if( nrounds != 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || !SCIPallowStrongDualReds(scip)
+      || SCIPgetNActivePricers(scip) > 0
       || SCIPgetNOrigVars(scip) < 5 || SCIPgetNOrigVars(scip) > MAXVARS
       || SCIPgetNOrigConss(scip) < 3 || SCIPgetNOrigConss(scip) > MAXROWS + 1
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip)
