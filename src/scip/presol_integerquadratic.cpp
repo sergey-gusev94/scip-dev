@@ -193,6 +193,27 @@ struct Source
    Rational carriercoefficient, carrierrhs;
 };
 
+/** A proof over explicit rows cannot own arbitrary rowless constraint semantics. */
+void requireOrdinaryHandlers(SCIP* scip,Work& work)
+{
+   for( int i=0; i<SCIPgetNConshdlrs(scip); ++i )
+   {
+      work.tick();
+      SCIP_CONSHDLR* handler=SCIPgetConshdlrs(scip)[i];
+      if( SCIPconshdlrNeedsCons(handler) ) continue;
+      std::string name=SCIPconshdlrGetName(handler);
+      // Native integrality, fixed variables and ordinary decomposition checks
+      // add no unknown feasibility oracle to the supported explicit source.
+      if( name!="integral" && name!="fixedvar" && name!="components" && name!="countsols"
+         && name!="benders" && name!="benderslp" && name!="exactsol" ) throw Decline();
+      if( name=="countsols" )
+      {
+         SCIP_Bool counting;
+         if( SCIPgetBoolParam(scip,"constraints/countsols/active",&counting)!=SCIP_OKAY || counting ) throw Decline();
+      }
+   }
+}
+
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
@@ -200,6 +221,7 @@ Source source(SCIP* scip, Work& work)
    int count = SCIPgetNOrigVars(scip);
    if( count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
+   requireOrdinaryHandlers(scip,work);
    SCIP_VAR* carrier = nullptr;
    for( int i=0; i<count; ++i )
    {
@@ -208,6 +230,7 @@ Source source(SCIP* scip, Work& work)
       if( SCIPvarGetType(variable) == SCIP_VARTYPE_CONTINUOUS )
       {
          if( carrier != nullptr || SCIPvarGetObj(variable) == 0.0
+            || SCIPvarGetImplType(variable)!=SCIP_IMPLINTTYPE_NONE
             || !SCIPisInfinity(scip, -SCIPvarGetLbOriginal(variable))
             || !SCIPisInfinity(scip, SCIPvarGetUbOriginal(variable)) ) throw Decline();
          carrier = variable;
@@ -402,7 +425,8 @@ std::vector<Rational> minimize(const Source& input, Work& work)
 /** Original optimality alone cannot fix a point excluded by a changed live model. */
 std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work)
 {
-   if( input.carrier==nullptr || SCIPgetNConss(scip)>24 ) throw Decline();
+   if( input.carrier==nullptr || SCIPgetNConss(scip)>24 || SCIPgetNCliques(scip)!=0 ) throw Decline();
+   requireOrdinaryHandlers(scip,work);
    std::vector<SCIP_VAR*> original=input.variables;
    original.push_back(input.carrier);
    std::vector<SCIP_VAR*> transformed(original.size());
@@ -413,8 +437,13 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
       if( SCIPgetTransformedVar(scip,original[i],&transformed[i])!=SCIP_OKAY ) throw Decline();
       SCIP_VARTYPE type=SCIPvarGetType(transformed[i]);
       if( (i<input.variables.size() && type!=SCIP_VARTYPE_INTEGER && type!=SCIP_VARTYPE_BINARY)
-         || (i==input.variables.size() && type!=SCIP_VARTYPE_CONTINUOUS)
+         || (i==input.variables.size() && (type!=SCIP_VARTYPE_CONTINUOUS
+            || SCIPvarGetImplType(transformed[i])!=SCIP_IMPLINTTYPE_NONE))
          || SCIPvarGetHolelistGlobal(transformed[i])!=nullptr ) throw Decline();
+      // These native domain relations need not have explicit constraint rows.
+      if( SCIPvarGetNVlbs(transformed[i])!=0 || SCIPvarGetNVubs(transformed[i])!=0
+         || (SCIPvarIsActive(transformed[i]) && (SCIPvarGetNImpls(transformed[i],FALSE)!=0
+            || SCIPvarGetNImpls(transformed[i],TRUE)!=0)) ) throw Decline();
       SCIP_VARSTATUS status=SCIPvarGetStatus(transformed[i]);
       if( status!=SCIP_VARSTATUS_LOOSE && status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_FIXED ) throw Decline();
       double lb=SCIPvarGetLbGlobal(transformed[i]),ub=SCIPvarGetUbGlobal(transformed[i]);
@@ -436,7 +465,10 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    std::vector<Polynomial> liveinequalities;
    for( int i=0; i<SCIPgetNConss(scip); ++i )
    {
-      CapturedRow row=captureRow(scip,SCIPgetConss(scip)[i],transformed,work);
+      SCIP_CONS* cons=SCIPgetConss(scip)[i];
+      if( !SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons) || SCIPconsIsDeleted(cons)
+         || !SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) ) throw Decline();
+      CapturedRow row=captureRow(scip,cons,transformed,work);
       if( !SCIPisInfinity(scip,row.rhs) )
       {
          Polynomial inequality=row.polynomial; add(inequality,{},-exact(row.rhs,work),work);
