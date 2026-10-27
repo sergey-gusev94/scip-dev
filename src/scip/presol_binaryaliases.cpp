@@ -100,6 +100,34 @@ bool fullbinary(SCIP_VAR* var)
       && SCIPvarGetLbGlobal(var) == 0.0 && SCIPvarGetUbGlobal(var) == 1.0;
 }
 
+/* Default handlers without constraint objects have known owners below. A
+ * custom handler can enforce an arbitrary restriction outside getConss. */
+bool hasSupportedImplicitHandlers(SCIP* scip, int& work)
+{
+   const char* supported[] = {"integral", "fixedvar", "components", "countsols",
+      "benders", "benderslp", "exactsol"};
+   for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
+   {
+      charge(work);
+      SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
+      if( SCIPconshdlrNeedsCons(handler) )
+         continue;
+      const char* name = SCIPconshdlrGetName(handler);
+      bool known = false;
+      for( const char* candidate : supported )
+         known = known || std::strcmp(name, candidate) == 0;
+      if( !known )
+         return false;
+      if( std::strcmp(name, "countsols") == 0 )
+      {
+         SCIP_Bool counting = FALSE;
+         if( SCIPgetBoolParam(scip, "constraints/countsols/active", &counting) != SCIP_OKAY || counting )
+            return false;
+      }
+   }
+   return true;
+}
+
 /* Validate children even when their multiplier or power is zero. Unsupported
  * syntax may carry a domain restriction, so cancellation never admits it. */
 int polynomialDegree(SCIP_EXPR* expr, int& work, int depth)
@@ -400,7 +428,7 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
       else
          return proposals;
    }
-   if( carriervar == nullptr || binaries.size() < 2 )
+   if( carriervar == nullptr || binaries.size() < 2 || !hasSupportedImplicitHandlers(scip, work) )
       return proposals;
    int carrier = static_cast<int>(binaries.size());
    std::map<SCIP_VAR*, int> indices;
