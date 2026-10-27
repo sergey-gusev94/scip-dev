@@ -240,6 +240,163 @@ Test(integerquadratic,relaxed_transformed_integrality_declines)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-0.16,1e-6);
    cr_assert_eq(fixings(),0);
 }
+
+/* This handler owns a genuine constraint without any SCIP_CONS objects. */
+static SCIP_VAR* hiddenVariable;
+static SCIP_DECL_CONSINIT(initHiddenRestriction)
+{
+   (void)conshdlr; (void)conss; (void)nconss;
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&hiddenVariable) );
+   SCIP_CALL( SCIPaddVarLocks(scip,hiddenVariable,1,1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSCHECK(checkHiddenRestriction)
+{
+   (void)conshdlr; (void)conss; (void)nconss;
+   (void)checkintegrality; (void)checklprows; (void)printreason; (void)completely;
+   *result=SCIPgetSolVal(scip,sol,hiddenVariable)>=1 ? SCIP_FEASIBLE : SCIP_INFEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_RETCODE enforceHiddenRestriction(SCIP* instance,SCIP_RESULT* result)
+{
+   SCIP_Bool infeasible,tightened;
+   if( SCIPvarGetLbLocal(hiddenVariable)>=1 ) { *result=SCIP_FEASIBLE; return SCIP_OKAY; }
+   SCIP_CALL( SCIPtightenVarLb(instance,hiddenVariable,1,TRUE,&infeasible,&tightened) );
+   *result=infeasible ? SCIP_CUTOFF : tightened ? SCIP_REDUCEDDOM : SCIP_INFEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOLP(enforceHiddenRestrictionLp)
+{
+   (void)conshdlr; (void)conss; (void)nconss; (void)nusefulconss; (void)solinfeasible;
+   return enforceHiddenRestriction(scip,result);
+}
+static SCIP_DECL_CONSENFOPS(enforceHiddenRestrictionPs)
+{
+   (void)conshdlr; (void)conss; (void)nconss; (void)nusefulconss; (void)solinfeasible; (void)objinfeasible;
+   return enforceHiddenRestriction(scip,result);
+}
+static SCIP_DECL_CONSLOCK(lockHiddenRestriction)
+{
+   (void)scip; (void)conshdlr; (void)cons; (void)locktype; (void)nlockspos; (void)nlocksneg;
+   return SCIP_OKAY;
+}
+Test(integerquadratic,hidden_handler_without_constraint_objects_declines)
+{
+   SCIP_CONSHDLR* handler;
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPincludeConshdlrBasic(scip,&handler,"hidden-restriction","x >= 1 without constraint objects",
+      1000000,1000000,1,FALSE,enforceHiddenRestrictionLp,enforceHiddenRestrictionPs,
+      checkHiddenRestriction,lockHiddenRestriction,NULL) );
+   SCIP_CALL_ABORT( SCIPsetConshdlrInit(scip,handler,initHiddenRestriction) );
+   SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),1,1e-6);
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,active_solution_counting_declines)
+{
+   oneCoordinate(0);
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"constraints/countsols/active",TRUE) );
+   cr_assert(SCIPallowStrongDualReds(scip));
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,disabled_transformed_source_row_declines)
+{
+   SCIP_CONS* transformed;
+   oneCoordinate(0);
+   row("[linear] <restriction>: <x> >= 1;");
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,SCIPfindCons(scip,"restriction"),&transformed) );
+   SCIP_CALL_ABORT( SCIPdisableCons(scip,transformed) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,native_clique_declines)
+{
+   SCIP_VAR* variables[2];
+   SCIP_Bool infeasible;
+   variable("x",0,1,0,SCIP_VARTYPE_BINARY);
+   variable("y",0,1,0,SCIP_VARTYPE_BINARY);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + <y>^2 - 1.4*<x> - 1.4*<y> - <e> <= 0;");
+   row("[linear] <clique-source>: <x> + <y> <= 1;");
+   SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&variables[0]) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&variables[1]) );
+   SCIP_CALL_ABORT( SCIPaddClique(scip,variables,NULL,2,FALSE,&infeasible,NULL) );
+   cr_assert(!infeasible);
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),-0.4,1e-6);
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,implied_integer_carrier_declines)
+{
+   SCIP_Bool infeasible;
+   oneCoordinate(0);
+   SCIP_CALL_ABORT( SCIPchgVarImplType(scip,SCIPfindVar(scip,"e"),SCIP_IMPLINTTYPE_STRONG,&infeasible) );
+   cr_assert(!infeasible);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
+
+static SCIP_DECL_PRESOLEXEC(addTestVariableBound)
+{
+   SCIP_VAR* x;
+   SCIP_VAR* y;
+   SCIP_Bool infeasible;
+   (void)presol; (void)nrounds; (void)presoltiming;
+   (void)nnewfixedvars; (void)nnewaggrvars; (void)nnewchgvartypes; (void)nnewchgbds;
+   (void)nnewholes; (void)nnewdelconss; (void)nnewaddconss; (void)nnewupgdconss;
+   (void)nnewchgcoefs; (void)nnewchgsides;
+   (void)nfixedvars; (void)naggrvars; (void)nchgvartypes; (void)naddholes;
+   (void)ndelconss; (void)naddconss; (void)nupgdconss; (void)nchgcoefs; (void)nchgsides;
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&x) );
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&y) );
+   SCIP_CALL( SCIPaddVarVub(scip,x,y,-1,2,&infeasible,nchgbds) );
+   cr_assert(!infeasible);
+   cr_assert_gt(SCIPvarGetNVubs(x),0);
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+Test(integerquadratic,native_variable_bound_declines)
+{
+   SCIP_PRESOL* injector;
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("y",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + <y>^2 - 2.8*<x> - 2.8*<y> - <e> <= 0;");
+   row("[linear] <source>: <x> + <y> <= 2;");
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&injector,"addtestbound","test native variable bound",20000000,1,
+      SCIP_PRESOLTIMING_FAST,addTestVariableBound,NULL) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,native_implication_declines)
+{
+   SCIP_VAR* x;
+   SCIP_VAR* y;
+   SCIP_Bool infeasible;
+   variable("x",0,1,0,SCIP_VARTYPE_BINARY);
+   variable("y",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + <y>^2 - 1.2*<x> - 3.2*<y> - <e> <= 0;");
+   row("[linear] <source>: <x> + <y> <= 2;");
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&x) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&y) );
+   SCIP_CALL_ABORT( SCIPaddVarImplication(scip,x,TRUE,y,SCIP_BOUNDTYPE_UPPER,1,&infeasible,NULL) );
+   cr_assert(!infeasible);
+   cr_assert_gt(SCIPvarGetNImpls(x,TRUE),0);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 #else
 Test(integerquadratic,unavailable_feature_rejected)
 {
