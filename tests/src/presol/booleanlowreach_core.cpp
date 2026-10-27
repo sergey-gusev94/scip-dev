@@ -97,3 +97,13 @@ Test(booleanlowreach_core, safe_refusals)
    cr_expect_throw(add(ARITHMETIC_LIMIT - 1, 1), Refusal);
    cr_expect_throw(multiply(ARITHMETIC_LIMIT / 2, 2), Refusal);
 }
+
+Test(booleanlowreach_core, cancellation_before_and_during_dynamic_program)
+{
+   Polynomial polynomial;
+   addParity(polynomial, {0, 15}, 1);
+   cr_expect_throw(minimize(polynomial, 32, []() { return true; }), Refusal);
+   int polls = 0;
+   cr_expect_throw(minimize(polynomial, 32, [&polls]() { return ++polls >= 20; }), Refusal);
+   cr_expect_eq(polls, 20);
+}
