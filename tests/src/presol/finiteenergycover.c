@@ -36,6 +36,7 @@
 #include "scip/expr_var.h"
 #include "scip/expr_log.h"
 #include "scip/expr_product.h"
+#include "scip/expr_value.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
@@ -203,6 +204,25 @@ static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
       SCIP_CALL( SCIPchgVarImplType(scip, var, mutation->impltype, &infeasible) );
       cr_assert_not(infeasible);
       cr_assert_eq(SCIPvarGetImplType(var), mutation->impltype);
+   }
+   else if( mutation->operation == 6 )
+   {
+      SCIP_CONS* cons = NULL;
+      SCIP_EXPR* expression;
+      int i;
+      SCIP_CALL( SCIPgetTransformedCons(scip, mutation->originalcons, &cons) );
+      cr_assert_not_null(cons);
+      cr_assert_eq(SCIPexprGetNChildren(SCIPgetExprNonlinear(cons)), 2);
+      expression = SCIPexprGetChildren(SCIPgetExprNonlinear(cons))[1];
+      for( i = 0; i < 30; ++i )
+      {
+         cr_assert_eq(SCIPexprGetNChildren(expression), 1);
+         expression = SCIPexprGetChildren(expression)[0];
+      }
+      cr_assert_eq(SCIPexprGetNChildren(expression), 4);
+      /* Stabilize an exactly zero constant sum in the current row. Retain
+       * all expression owners; the original row still needs its own check. */
+      SCIPmultiplyByConstantExprSum(expression, 0.0);
    }
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
@@ -852,6 +872,69 @@ Test(finiteenergycover, unsupported_child_under_zero_coefficient)
    SCIP_CALL( SCIPpresolve(fixture.scip) );
    cr_assert_eq(featureFixings(&fixture), 0);
    teardown(&fixture);
+}
+
+Test(finiteenergycover, original_expression_evaluation_before_fixings)
+{
+   int invalid;
+   for( invalid = 0; invalid < 2; ++invalid )
+   {
+      struct Fixture fixture;
+      SCIP_EXPR* constants[4];
+      SCIP_EXPR* chain = NULL;
+      SCIP_EXPR* wrapped = NULL;
+      SCIP_EXPR* children[2];
+      SCIP_Real values[4];
+      SCIP_Real ones[4] = {1.0, 1.0, 1.0, 1.0};
+      SCIP_Real coefficients[2] = {1.0, 0.0};
+      SCIP_Real factor = 1099511627776.0;
+      SCIP_Real linear = -2.0;
+      SCIP_Real quadratic = 1.0;
+      SCIP_SOL* solution = NULL;
+      SCIP_Bool originalfeasible = FALSE;
+      SCIP_Bool currentfeasible = FALSE;
+      int i;
+      setup(&fixture, TRUE);
+      addVar(&fixture, "x", -2.0, 2.0, -1.0, SCIP_VARTYPE_INTEGER);
+      addQuadratic(&fixture, "energy", 1, fixture.vars, &linear, 1,
+         fixture.vars, fixture.vars, &quadratic, -SCIPinfinity(fixture.scip), -1.0, TRUE);
+      /* Both sums are exactly zero. Binary64 evaluation loses the +1 next
+       * to 2^59; repeated scaling then gives an invalid numerical child.
+       * The 2^20 control evaluates to zero throughout and must still certify. */
+      values[0] = invalid ? 576460752303423488.0 : 1048576.0;
+      values[1] = 1.0;
+      values[2] = -values[0];
+      values[3] = -1.0;
+      for( i = 0; i < 4; ++i )
+         SCIP_CALL( SCIPcreateExprValue(fixture.scip, &constants[i], values[i], NULL, NULL) );
+      SCIP_CALL( SCIPcreateExprSum(fixture.scip, &chain, 4, constants, ones, 0.0, NULL, NULL) );
+      for( i = 0; i < 4; ++i ) SCIP_CALL( SCIPreleaseExpr(fixture.scip, &constants[i]) );
+      for( i = 0; i < 30; ++i )
+      {
+         SCIP_EXPR* next = NULL;
+         SCIP_CALL( SCIPcreateExprSum(fixture.scip, &next, 1, &chain, &factor, 0.0, NULL, NULL) );
+         SCIP_CALL( SCIPreleaseExpr(fixture.scip, &chain) );
+         chain = next;
+      }
+      children[0] = SCIPgetExprNonlinear(fixture.energy);
+      children[1] = chain;
+      SCIP_CALL( SCIPcreateExprSum(fixture.scip, &wrapped, 2, children, coefficients, 0.0, NULL, NULL) );
+      SCIP_CALL( SCIPchgExprNonlinear(fixture.scip, fixture.energy, wrapped) );
+      SCIP_CALL( SCIPreleaseExpr(fixture.scip, &wrapped) );
+      SCIP_CALL( SCIPreleaseExpr(fixture.scip, &chain) );
+      installMutation(&fixture, 6);
+      SCIP_CALL( SCIPpresolve(fixture.scip) );
+      cr_assert_eq(featureFixings(&fixture), invalid ? 0 : 1,
+         "invalid=%d, feature fixed%d coordinates", invalid, featureFixings(&fixture));
+      SCIP_CALL( SCIPcreateSol(fixture.scip, &solution, NULL) );
+      SCIP_CALL( SCIPsetSolVal(fixture.scip, solution, fixture.vars[0], 1.0) );
+      SCIP_CALL( SCIPcheckSolOrig(fixture.scip, solution, &originalfeasible, FALSE, TRUE) );
+      SCIP_CALL( SCIPcheckSol(fixture.scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &currentfeasible) );
+      cr_assert_eq(originalfeasible, !invalid);
+      cr_assert(currentfeasible);
+      SCIP_CALL( SCIPfreeSol(fixture.scip, &solution) );
+      teardown(&fixture);
+   }
 }
 
 Test(finiteenergycover, active_solution_counting)
