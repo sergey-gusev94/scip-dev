@@ -4,6 +4,7 @@
 #include "include/scip_test.h"
 
 static SCIP* scip;
+static int hiddenChecks;
 
 static SCIP_DECL_PRICERREDCOST(noColumns)
 {
@@ -22,6 +23,31 @@ static SCIP_DECL_PRESOLEXEC(promoteFiber)
    SCIP_CALL( SCIPchgVarType(scip, transformed, SCIP_VARTYPE_INTEGER, &infeasible) );
    if( infeasible ) *result = SCIP_CUTOFF;
    else { ++*nchgvartypes; *result = SCIP_SUCCESS; }
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSCHECK(checkHidden)
+{
+   ++hiddenChecks;
+   *result = SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "x"))
+      + SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "y")) > 1.5 ? SCIP_INFEASIBLE : SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOLP(enforceHiddenLp)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOPS(enforceHiddenPs)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSLOCK(lockHidden)
+{
    return SCIP_OKAY;
 }
 
@@ -421,6 +447,44 @@ Test(finitefibers, implicit_integer_continuous_source_refuses)
    constraint("[nonlinear] <objective>: (<y>-0.5)^2-<t> <= 0;");
    SCIP_CALL( SCIPchgVarImplType(scip, SCIPfindVar(scip, "y"), SCIP_IMPLINTTYPE_STRONG, &infeasible) );
    cr_assert(!infeasible);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, unknown_handler_without_constraint_objects_refuses)
+{
+   SCIP_CONSHDLR* handler;
+   SCIP_SOL* sol;
+   SCIP_Bool feasible;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: -6*<x>-6*<y>+<x>*<y>-<t> <= 0;");
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, &handler, "hidden-test-feasibility", "test hidden checker",
+      1000000, 1000000, 1, FALSE, enforceHiddenLp, enforceHiddenPs, checkHidden, lockHidden, NULL) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 1) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "y"), 1) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), -11) );
+   hiddenChecks = 0;
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_assert(!feasible);
+   cr_assert_gt(hiddenChecks, 0);
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, active_countsols_mode_refuses)
+{
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: (<x>-2)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
+   cr_assert(SCIPallowStrongDualReds(scip));
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(fixings(), 0);
 }
