@@ -250,7 +250,7 @@ static SCIP_Bool recognize(SCIP* scip, GRID* grid)
             return FALSE;
          grid->epi = i;
       }
-      else if( !SCIPvarIsIntegral(var) || SCIPvarGetObj(var) != 0.0
+      else if( SCIPvarGetType(var) > SCIP_VARTYPE_INTEGER || SCIPvarGetObj(var) != 0.0
          || SCIPvarGetLbOriginal(var) != 0.0 || SCIPvarGetUbOriginal(var) != 1.0 )
          return FALSE;
    }
@@ -598,7 +598,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
          || SCIPvarGetUbGlobal(transformed[i]) != SCIPvarGetUbOriginal(grid.vars[i])
          || (i == grid.epi ? SCIPvarGetType(transformed[i]) != SCIP_VARTYPE_CONTINUOUS
                || !isfinite(SCIPvarGetObj(transformed[i])) || SCIPvarGetObj(transformed[i]) <= 0.0
-            : !SCIPvarIsIntegral(transformed[i]) || SCIPvarGetObj(transformed[i]) != 0.0) )
+            : SCIPvarGetType(transformed[i]) > SCIP_VARTYPE_INTEGER || SCIPvarGetObj(transformed[i]) != 0.0) )
          goto CLEANUP;
    }
    SCIP_CALL( liveModelMatches(scip, &grid, transformed, &feasible) );
