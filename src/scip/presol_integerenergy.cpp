@@ -46,6 +46,7 @@
 #include "scip/pub_var.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -62,20 +63,34 @@ using Monomial = std::pair<int, int>;
  * binary64 are exact. Every arithmetic operation checks its mantissa cap;
  * widely separated exponents or large products simply decline the proof. */
 constexpr Int CAP = Int(1) << 60;
+constexpr int MAXEXPONENT = 4096;
 struct Dyadic
 {
    Int value;
    int exponent;
-   Dyadic(Int v = 0, int e = 0) : value(v), exponent(e)
+   bool valid;
+   Dyadic(Int v = 0, int e = 0) : value(v), exponent(e), valid(true)
    {
       if( value == 0 )
+      {
          exponent = 0;
-      else
-         while( value % 2 == 0 )
+         return;
+      }
+      if( value < -CAP || value > CAP || exponent < -MAXEXPONENT || exponent > MAXEXPONENT )
+      {
+         valid = false;
+         return;
+      }
+      while( value % 2 == 0 )
+      {
+         value /= 2;
+         if( exponent == MAXEXPONENT )
          {
-            value /= 2;
-            ++exponent;
+            valid = false;
+            return;
          }
+         ++exponent;
+      }
    }
 };
 using Polynomial = std::map<Monomial, Dyadic>;
@@ -99,6 +114,8 @@ bool shift(Int value, int places, Int& result)
 
 bool add(Dyadic a, Dyadic b, Dyadic& result)
 {
+   if( !a.valid || !b.valid )
+      return false;
    if( a.value == 0 )
    {
       result = b;
@@ -116,15 +133,19 @@ bool add(Dyadic a, Dyadic b, Dyadic& result)
       || (bv > 0 && av > CAP - bv) || (bv < 0 && av < -CAP - bv) )
       return false;
    result = Dyadic(av + bv, exponent);
-   return true;
+   return result.valid;
 }
 
 bool multiply(Dyadic a, Dyadic b, Dyadic& result)
 {
+   if( !a.valid || !b.valid )
+      return false;
    if( a.value != 0 && b.value != 0 && std::abs(a.value) > CAP / std::abs(b.value) )
       return false;
+   /* Both exponents have already been bounded, so even the intermediate
+    * integer sum cannot overflow before the result checks its range. */
    result = Dyadic(a.value * b.value, a.exponent + b.exponent);
-   return true;
+   return result.valid;
 }
 
 bool fromDouble(double value, Dyadic& result)
@@ -134,11 +155,12 @@ bool fromDouble(double value, Dyadic& result)
    int exponent;
    double fraction = std::frexp(value, &exponent);
    result = Dyadic(static_cast<Int>(std::ldexp(fraction, 53)), exponent - 53);
-   return true;
+   return result.valid;
 }
 
 int compare(Dyadic a, Dyadic b)
 {
+   assert(a.valid && b.valid);
    if( a.value < 0 && b.value >= 0 ) return -1;
    if( a.value >= 0 && b.value < 0 ) return 1;
    if( a.value == 0 ) return b.value == 0 ? 0 : -1;
@@ -168,6 +190,8 @@ int compare(Dyadic a, Dyadic b)
 
 bool floorQuotient(Dyadic numerator, Dyadic denominator, Int& result)
 {
+   if( !numerator.valid || !denominator.valid )
+      return false;
    int exponent = std::min(numerator.exponent, denominator.exponent);
    Int n;
    Int d;
@@ -216,14 +240,23 @@ bool scale(Polynomial& polynomial, Dyadic factor)
 struct Capture
 {
    std::map<SCIP_VAR*, int> variables;
+   std::map<SCIP_EXPR*, Polynomial> memo;
    int work = 0;
+
+   bool charge(std::size_t amount)
+   {
+      if( amount > std::size_t(MAXWORK - work) )
+         return false;
+      work += int(amount);
+      return true;
+   }
 
    bool product(const Polynomial& left, const Polynomial& right, Polynomial& result)
    {
       for( const auto& a : left )
          for( const auto& b : right )
          {
-            if( ++work > MAXWORK )
+            if( !charge(1) )
                return false;
             int indices[4] = {a.first.first, a.first.second, b.first.first, b.first.second};
             std::sort(indices, indices + 4);
@@ -239,8 +272,26 @@ struct Capture
 
    bool read(SCIP_EXPR* expr, Polynomial& result, int depth = 0)
    {
-      if( expr == NULL || depth > MAXDEPTH || ++work > MAXWORK )
+      if( expr == NULL || depth > MAXDEPTH || !charge(1) )
          return false;
+      auto cached = memo.find(expr);
+      if( cached != memo.end() )
+      {
+         if( !charge(cached->second.size()) )
+            return false;
+         result = cached->second;
+         return true;
+      }
+      Polynomial expanded;
+      if( !expand(expr, expanded, depth) || !charge(expanded.size()) )
+         return false;
+      memo.emplace(expr, expanded);
+      result.swap(expanded);
+      return true;
+   }
+
+   bool expand(SCIP_EXPR* expr, Polynomial& result, int depth)
+   {
       const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
       int nchildren = SCIPexprGetNChildren(expr);
       SCIP_EXPR** children = SCIPexprGetChildren(expr);
@@ -270,7 +321,8 @@ struct Capture
          {
             Polynomial child;
             if( !read(children[i], child, depth + 1)
-               || !fromDouble(SCIPgetCoefsExprSum(expr)[i], coefficient) || !scale(child, coefficient) )
+               || !fromDouble(SCIPgetCoefsExprSum(expr)[i], coefficient)
+               || !charge(child.size()) || !scale(child, coefficient) || !charge(child.size()) )
                return false;
             for( const auto& term : child )
                if( !accumulate(result, term.first, term.second) )
@@ -424,6 +476,11 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
          double rhs = side == 0 ? SCIPgetRhsNonlinear(cons) : -SCIPgetLhsNonlinear(cons);
          if( !std::isfinite(rhs) || SCIPisInfinity(scip, std::abs(rhs)) )
             continue;
+         /* Charge the side copy and the bounded lower-bound passes before
+          * doing coefficient work outside expression expansion. */
+         if( !capture.charge(3 * polynomial.size() + 20 * capture.variables.size()) )
+            break;
+         work = capture.work;
          Polynomial signedpoly = polynomial;
          if( side == 1 )
             for( auto& term : signedpoly )
