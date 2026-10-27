@@ -253,13 +253,18 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
       if( !eligible )
          continue;
       Interval magnitude = point(0.0);
+      int nparticipants = 0;
       for( const auto& term : coefficients )
       {
          if( term.second.inf != term.second.sup )
             eligible = false;
+         else if( term.second.inf != 0.0 )
+            ++nparticipants;
          magnitude = add(magnitude, point(absupper(term.second)));
       }
-      if( !eligible || magnitude.inf != magnitude.sup )
+      /* Ordinary two-variable affine equalities already belong to the linear
+       * handler. This rule exposes the distinct multiway endpoint inference. */
+      if( !eligible || magnitude.inf != magnitude.sup || nparticipants < 3 )
          continue;
       for( const auto& selector : coefficients )
       {
@@ -527,7 +532,11 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
       }
       if( selected < 0 )
          break;
-      proposals.push_back({binaries[selected], target < 0 ? nullptr : binaries[target], sign});
+      /* Keep pendant bonds as internal proof lemmas, but leave those variables
+       * to ordinary solving. Every later relation still holds at every
+       * minimizer of the initial captured cube, so this subset is sufficient. */
+      if( target < 0 || edges[selected].size() != 1 )
+         proposals.push_back({binaries[selected], target < 0 ? nullptr : binaries[target], sign});
       active[selected] = false;
       if( target >= 0 )
       {

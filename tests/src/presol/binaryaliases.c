@@ -71,6 +71,28 @@ Test(binaryaliases, endpoint_complements)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_geq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 2);
 }
+Test(binaryaliases, ordinary_pair_equality_is_left_to_linear_handler)
+{
+   addcons("[linear] <link>: <x0> + <x1> == 1;");
+   addcons("[nonlinear] <obj>: <x0>*<x2> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-8);
+}
+Test(binaryaliases, canceled_participant_does_not_make_pair_multiway)
+{
+   SCIP_CONS* cons;
+   SCIP_VAR* participants[4] = {vars[0], vars[1], vars[2], vars[2]};
+   SCIP_Real coefficients[4] = {1.0, 1.0, 2.0, -2.0};
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "padded-pair", 4, participants, coefficients, 1.0, 1.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   addcons("[nonlinear] <obj>: <x0>*<x2> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
 Test(binaryaliases, endpoint_requires_constant_alignment)
 {
    addcons("[linear] <link>: <x0> + <x1> -2<x2> == 0.00000001;");
@@ -93,12 +115,60 @@ Test(binaryaliases, field_fixing)
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-8);
 }
-Test(binaryaliases, dominant_bond)
+Test(binaryaliases, pendant_bond_is_not_published)
 {
    addcons("[nonlinear] <obj>: -10*<x0> -10*<x1> +20*<x0>*<x1> - <w> <= 0;");
    SCIP_CALL( SCIPsolve(scip) );
-   cr_assert_geq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 1);
+   cr_assert_eq(reductions(), 0);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), -10.0, 1e-8);
+}
+Test(binaryaliases, interacting_bond_is_published)
+{
+   addcons("[nonlinear] <obj>: -21*<x0> -21*<x1> -2*<x2> +40*<x0>*<x1> +2*<x0>*<x2> +2*<x1>*<x2> - <w> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 1);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -21.0, 1e-8);
+}
+Test(binaryaliases, unpublished_leaf_lemma_enables_later_published_bond)
+{
+   SCIP_VAR* extra;
+   double optimum = SCIPinfinity(scip);
+   int mask;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &extra, "x3", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPaddVar(scip, extra) );
+   /* Spin fields (6,-6,4,4), edges q01=-8,q12=-6,q13=q23=2.
+    * The leaf identity s0=s1 is omitted, but its field update makes the
+    * degree-two identity s1=s2 strict. Reverse and final tests tie. */
+   addcons("[nonlinear] <obj>: 7*<x0> +3*<x1> +4*<x2> -8*<x0>*<x1> -6*<x1>*<x2> +2*<x1>*<x3> +2*<x2>*<x3> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 1);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "binaryaliases")), 0);
+   for( mask = 0; mask < 16; ++mask )
+   {
+      int x0 = mask & 1;
+      int x1 = (mask >> 1) & 1;
+      int x2 = (mask >> 2) & 1;
+      int x3 = (mask >> 3) & 1;
+      double value = 7*x0 + 3*x1 + 4*x2 - 8*x0*x1 - 6*x1*x2 + 2*x1*x3 + 2*x2*x3;
+      optimum = MIN(optimum, value);
+   }
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), optimum, 1e-8);
+   cr_assert_float_eq(SCIPgetDualbound(scip), optimum, 1e-8);
+   SCIP_CALL( SCIPreleaseVar(scip, &extra) );
+}
+Test(binaryaliases, unpublished_leaf_lemma_enables_later_field_fixing)
+{
+   /* Spin fields (6,0,0), edges q01=-8,q12=2. The omitted leaf
+    * identity changes field1 to6, then fixes x1=0 and x2=1. */
+   addcons("[nonlinear] <obj>: 7*<x0> +3*<x1> -<x2> -8*<x0>*<x1> +2*<x1>*<x2> -<w> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 0);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "binaryaliases")), 2);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -1.0, 1e-8);
+   cr_assert_float_eq(SCIPgetDualbound(scip), -1.0, 1e-8);
 }
 Test(binaryaliases, tied_domination_declines)
 {
