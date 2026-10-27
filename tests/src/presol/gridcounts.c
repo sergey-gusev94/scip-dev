@@ -20,6 +20,21 @@ static SCIP_DECL_PRICERREDCOST(emptyPricing)
    return SCIP_OKAY;
 }
 
+static SCIP_Bool objectivechanged;
+
+static SCIP_DECL_PRESOLEXEC(changeObjective)
+{
+   SCIP_VAR* var;
+   *result = SCIP_DIDNOTFIND;
+   if( objectivechanged )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[0], &var) );
+   SCIP_CALL( SCIPchgVarObj(scip, var, -100.0) );
+   objectivechanged = TRUE;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 static SCIP* scip;
 
 static void setup(void)
@@ -306,12 +321,12 @@ Test(gridcounts, refuses_changed_live_objective)
    const int a[] = {1, 2};
    const int b[] = {1, 1};
    const int c[] = {0, 0};
-   SCIP_VAR* transformedvar;
    createModel(5, 2, a, b, c, 0);
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
-   SCIP_CALL( SCIPtransformProb(scip) );
-   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[0], &transformedvar) );
-   SCIP_CALL( SCIPchgVarObj(scip, transformedvar, -100.0) );
+   objectivechanged = FALSE;
+   SCIP_CALL( SCIPincludePresolBasic(scip, NULL, "change-objective", "exercise legal live objective changes",
+      101000000, 1, SCIP_PRESOLTIMING_FAST, changeObjective, NULL) );
    SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(objectivechanged);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
 }
