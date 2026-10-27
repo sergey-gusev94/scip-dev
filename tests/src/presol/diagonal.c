@@ -330,6 +330,92 @@ Test(diagonal, active_solution_counting_refuses_even_with_dual_reductions_enable
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
 }
 
+Test(diagonal, public_clique_metadata_prevents_diagonal_fixing)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_VAR* binaries[2];
+   SCIP_Bool infeasible;
+   int j;
+   model(quadratic, 1.0, 3.0);
+   for( j = 0; j < 2; ++j )
+   {
+      char name[8];
+      (void)SCIPsnprintf(name, sizeof(name), "b%d", j);
+      SCIP_CALL( SCIPcreateVarBasic(scip, &binaries[j], name, 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPaddVar(scip, binaries[j]) );
+      SCIP_CALL( SCIPreleaseVar(scip, &binaries[j]) );
+   }
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "b0"), &binaries[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "b1"), &binaries[1]) );
+   SCIP_CALL( SCIPaddClique(scip, binaries, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPgetNCliques(scip), 0);
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
+Test(diagonal, admitted_binary_domain_is_singleton_and_conflicting_clique_is_infeasible)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Bool infeasible;
+   int j;
+   model(quadratic, 1.0, 1.0);
+   for( j = 0; j < 3; ++j )
+   {
+      char name[8];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", j);
+      SCIP_CALL( SCIPchgVarType(scip, SCIPfindVar(scip, name), SCIP_VARTYPE_BINARY, &infeasible) );
+      cr_assert_not(infeasible);
+   }
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert(recognize(scip, &plan));
+   cr_assert_eq(plan.lower, 1);
+   cr_assert_eq(plan.upper, 1);
+   /* Every admitted binary is already one. The clique excludes the entire
+    * box, so its public API reports infeasibility to its caller immediately.
+    */
+   SCIP_CALL( SCIPaddClique(scip, plan.vars, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert(infeasible);
+}
+
+static SCIP_Bool addedVbound;
+
+static SCIP_DECL_PRESOLEXEC(addVbound)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Bool infeasible;
+   int changes = 0;
+   *result = SCIP_DIDNOTRUN;
+   if( addedVbound )
+      return SCIP_OKAY;
+   cr_assert(recognize(scip, &plan));
+   SCIP_CALL( SCIPaddVarVlb(scip, plan.vars[0], plan.vars[1], 2.0, -1.0, &infeasible, &changes) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPvarGetNVlbs(plan.vars[0]), 0);
+   cr_assert_not(recognize(scip, &plan));
+   *nchgbds += changes;
+   *result = SCIP_SUCCESS;
+   addedVbound = TRUE;
+   return SCIP_OKAY;
+}
+
+Test(diagonal, public_variable_bound_metadata_prevents_diagonal_fixing)
+{
+   SCIP_PRESOL* presolver;
+   model(quadratic, 1.0, 3.0);
+   addedVbound = FALSE;
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presolver, "add-variable-bound", "test implicit current restriction",
+      11000000, 1, SCIP_PRESOLTIMING_FAST, addVbound, NULL) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(addedVbound);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
 static SCIP_DECL_PRICERREDCOST(redcost)
 {
    *result = SCIP_SUCCESS;
