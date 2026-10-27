@@ -416,6 +416,128 @@ Test(diagonal, public_variable_bound_metadata_prevents_diagonal_fixing)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
 }
 
+static SCIP_VAR* extraVariable;
+static SCIP_CONS* extraLink;
+static SCIP_Bool aggregateExtra;
+static SCIP_Bool processedExtra;
+
+/** eliminates a legitimate source equality before the diagonal presolver runs */
+static SCIP_DECL_PRESOLEXEC(eliminateExtra)
+{
+   SCIP_VAR* target;
+   SCIP_Bool infeasible;
+   DIAGONAL_PLAN plan;
+   *result = SCIP_DIDNOTRUN;
+   if( processedExtra )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, extraVariable, &target) );
+   if( aggregateExtra )
+   {
+      SCIP_VAR* coordinates[2];
+      SCIP_Real coefficients[2] = {0.25, 0.25};
+      SCIP_CONS* row;
+      SCIP_Bool aggregated;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x0"), &coordinates[0]) );
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x1"), &coordinates[1]) );
+      SCIP_CALL( SCIPmultiaggregateVar(scip, target, 2, coordinates, coefficients, 0.0, &infeasible, &aggregated) );
+      cr_assert_not(infeasible);
+      cr_assert(aggregated);
+      SCIP_CALL( SCIPgetTransformedCons(scip, extraLink, &row) );
+      SCIP_CALL( SCIPdelCons(scip, row) );
+      ++(*naggrvars);
+      ++(*ndelconss);
+      cr_assert_eq(SCIPvarGetStatus(target), SCIP_VARSTATUS_MULTAGGR);
+      cr_assert_eq(SCIPgetNVars(scip), 4);
+      cr_assert_eq(SCIPgetNConss(scip), 1);
+      cr_assert_eq(SCIPgetNCliques(scip), 0);
+      cr_assert_eq(SCIPvarGetNVlbs(coordinates[0])+SCIPvarGetNVubs(coordinates[0]), 0);
+      cr_assert_eq(SCIPvarGetNVlbs(coordinates[1])+SCIPvarGetNVubs(coordinates[1]), 0);
+      cr_assert_eq(SCIPvarGetLbGlobal(coordinates[0]), 1.0);
+      cr_assert_eq(SCIPvarGetUbGlobal(coordinates[0]), 2.0);
+      cr_assert_eq(SCIPvarGetLbGlobal(coordinates[1]), 1.0);
+      cr_assert_eq(SCIPvarGetUbGlobal(coordinates[1]), 2.0);
+      cr_assert_gt(0.25*2.0+0.25*2.0, SCIPvarGetUbGlobal(target));
+      cr_assert_not(recognize(scip, &plan));
+   }
+   else
+   {
+      SCIP_Bool fixed;
+      SCIP_Real winner;
+      SCIP_CALL( SCIPfixVar(scip, target, 2.0, &infeasible, &fixed) );
+      cr_assert_not(infeasible);
+      cr_assert(fixed);
+      ++(*nfixedvars);
+      cr_assert(recognize(scip, &plan));
+      cr_assert(uniqueWinner(scip, &plan, &winner));
+      cr_assert_eq(winner, 2.0);
+   }
+   processedExtra = TRUE;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static void installExtra(SCIP_Bool aggregate)
+{
+   SCIP_PRESOL* presolver;
+   SCIP_CONS* row;
+   SCIP_VAR* rowvars[3];
+   SCIP_Real coefficients[3] = {1.0, -0.25, -0.25};
+   model(quadratic, 1.0, 2.0);
+   SCIP_CALL( SCIPcreateVarBasic(scip, &extraVariable, "extra", aggregate ? 0.5 : 2.0,
+      aggregate ? 0.75 : 3.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, extraVariable) );
+   if( aggregate )
+   {
+      rowvars[0] = extraVariable;
+      rowvars[1] = SCIPfindVar(scip, "x0");
+      rowvars[2] = SCIPfindVar(scip, "x1");
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &row, "extra-link", 3, rowvars, coefficients, 0.0, 0.0) );
+      SCIP_CALL( SCIPaddCons(scip, row) );
+      extraLink = row;
+      SCIP_CALL( SCIPreleaseCons(scip, &row) );
+   }
+   aggregateExtra = aggregate;
+   processedExtra = FALSE;
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presolver, "eliminate-extra", "test removed-variable domain ownership",
+      11000000, 1, SCIP_PRESOLTIMING_FAST, eliminateExtra, NULL) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+}
+
+Test(diagonal, bounded_multiaggregate_extra_is_not_an_independent_active_box)
+{
+   installExtra(TRUE);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(processedExtra);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+   SCIP_CALL( SCIPreleaseVar(scip, &extraVariable) );
+}
+
+Test(diagonal, harmless_constant_fixed_extra_preserves_diagonal_activation)
+{
+   installExtra(FALSE);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(processedExtra);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 3);
+   SCIP_CALL( SCIPreleaseVar(scip, &extraVariable) );
+}
+
+Test(diagonal, objective_carrier_must_not_have_implied_integrality)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Bool infeasible;
+   /* This integer-valued objective genuinely has an integral optimizing
+    * epigraph carrier, but implied-carrier semantics are outside this scope.
+    */
+   model("(<x0>-2)^2+(<x1>-2)^2+(<x2>-2)^2-(<x0>*<x1>*<x2>)^2-<t>", 1.0, 2.0);
+   SCIP_CALL( SCIPchgVarImplType(scip, SCIPfindVar(scip, "t"), SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
 static SCIP_DECL_PRICERREDCOST(redcost)
 {
    *result = SCIP_SUCCESS;
