@@ -9,6 +9,7 @@
 #include "scip/presol_matchingcert.h"
 #include "scip/scipdefplugins.h"
 #include "scip/scip_exact.h"
+#ifdef SCIP_WITH_MATCHINGCERT
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cmath>
@@ -620,6 +621,9 @@ void live(SCIP* scip, const Model& m, Mask point, Work& w, std::vector<SCIP_VAR*
       current.index[v] = i; variables.push_back(v);
       Q x = i == m.n ? Q(m.direction * m.bound) : Q(bool(point & (Mask(1) << i)) ^ m.complement[i]);
       double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
+      double localLo = SCIPvarGetLbLocal(v), localHi = SCIPvarGetUbLocal(v);
+      if( (!SCIPisInfinity(scip, -localLo) && x < Q(localLo))
+         || (!SCIPisInfinity(scip, localHi) && x > Q(localHi)) ) throw Decline();
       double sourceLo = SCIPvarGetLbOriginal(source), sourceHi = SCIPvarGetUbOriginal(source);
       if( (!SCIPisInfinity(scip, -sourceLo) && (SCIPisInfinity(scip, -lo) || Q(lo) < Q(sourceLo)))
          || (!SCIPisInfinity(scip, sourceHi) && (SCIPisInfinity(scip, hi) || Q(hi) > Q(sourceHi))) ) throw Decline();
@@ -639,6 +643,14 @@ void live(SCIP* scip, const Model& m, Mask point, Work& w, std::vector<SCIP_VAR*
       if( !satisfies(r, point, Q(m.direction * m.bound), w) ) throw Decline();
       rows.emplace(r.owner, std::move(r));
    }
+   for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
+   {
+      SCIP_CONSHDLR* h = SCIPgetConshdlrs(scip)[i];
+      for( int j = 0; j < SCIPconshdlrGetNCheckConss(h); ++j )
+      { w.step(); if( !rows.count(SCIPconshdlrGetCheckConss(h)[j]) ) throw Decline(); }
+      for( int j = 0; j < SCIPconshdlrGetNEnfoConss(h); ++j )
+      { w.step(); if( !rows.count(SCIPconshdlrGetEnfoConss(h)[j]) ) throw Decline(); }
+   }
    for( const Row& original : m.rows )
    {
       SCIP_CONS* transformed = nullptr;
@@ -648,6 +660,22 @@ void live(SCIP* scip, const Model& m, Mask point, Work& w, std::vector<SCIP_VAR*
       if( original.lower != r.lower || original.upper != r.upper || original.lhs != r.lhs
          || original.rhs != r.rhs || original.polynomial != r.polynomial ) throw Decline();
    }
+}
+void rebind(SCIP* scip, const Model& m, Mask point, Work& w, std::vector<SCIP_VAR*>& variables)
+{
+   Model fresh; basic(scip, fresh, w); count(scip, fresh, w); objective(scip, fresh, w);
+   if( fresh.binary != m.binary || fresh.carrier != m.carrier || fresh.direction != m.direction
+      || fresh.complement != m.complement || fresh.cap != m.cap || fresh.lowCount != m.lowCount
+      || fresh.countRow != m.countRow || fresh.objectiveRow != m.objectiveRow || fresh.objective != m.objective
+      || fresh.rows.size() != m.rows.size() ) throw Decline();
+   for( size_t i = 0; i < m.rows.size(); ++i )
+   {
+      const Row& a = m.rows[i]; const Row& b = fresh.rows[i];
+      if( a.owner != b.owner || a.polynomial != b.polynomial || a.lower != b.lower || a.upper != b.upper
+         || a.lhs != b.lhs || a.rhs != b.rhs ) throw Decline();
+   }
+   variables.clear(); live(scip, m, point, w, variables);
+   if( SCIPisStopped(scip) || SCIPisReoptEnabled(scip) || !SCIPallowStrongDualReds(scip) ) throw Decline();
 }
 SCIP_DECL_PRESOLCOPY(copyMatchingcert)
 {
@@ -675,11 +703,13 @@ SCIP_DECL_PRESOLEXEC(execMatchingcert)
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
       if( !feasible || SCIPisStopped(scip) ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); return SCIP_OKAY; }
-      SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+      try { rebind(scip, m, point, w, variables); }
+      catch( const Decline& ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); throw; }
       SCIP_Bool infeasible, tightened;
       if( m.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, variables[m.n], carrier, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, variables[m.n], carrier, TRUE, &infeasible, &tightened) );
-      if( infeasible ) { *result = SCIP_CUTOFF; return SCIP_OKAY; }
+      if( infeasible ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); *result = SCIP_CUTOFF; return SCIP_OKAY; }
+      SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
       if( tightened ) { ++*nchgbds; *result = SCIP_SUCCESS; }
       SCIPinfoMessage(scip, nullptr, "matchingcert: exact %s bound attained, order %d, cap %d, %d work, bound %s\n",
          m.determinant ? "determinant" : "weighted-permutation", m.r, m.cap, w.operations, m.bound.str().c_str());
@@ -688,6 +718,28 @@ SCIP_DECL_PRESOLEXEC(execMatchingcert)
    return SCIP_OKAY;
 }
 }
+#else
+namespace
+{
+SCIP_DECL_PRESOLCOPY(copyMatchingcert)
+{
+   SCIP_CALL( SCIPincludePresolMatchingcert(scip) ); return SCIP_OKAY;
+}
+SCIP_DECL_PRESOLEXEC(execMatchingcert)
+{
+   *result = SCIP_DIDNOTRUN; SCIP_Bool enabled;
+   SCIP_CALL( SCIPgetBoolParam(scip, "presolving/matchingcert/enabled", &enabled) );
+   if( enabled ) { SCIPerrorMessage("matchingcert requires Boost headers in this build\n"); return SCIP_INVALIDCALL; }
+   return SCIP_OKAY;
+}
+SCIP_DECL_PARAMCHGD(unavailableMatchingcert)
+{
+   if( SCIPparamGetBool(param) )
+   { SCIPerrorMessage("matchingcert is unavailable: configure with Boost headers or build with BOOST=true\n"); return SCIP_PARAMETERWRONGVAL; }
+   return SCIP_OKAY;
+}
+}
+#endif
 extern "C" SCIP_RETCODE SCIPincludePresolMatchingcert(SCIP* scip)
 {
    SCIP_PRESOL* p = nullptr;
@@ -695,6 +747,12 @@ extern "C" SCIP_RETCODE SCIPincludePresolMatchingcert(SCIP* scip)
       9000000, 1, SCIP_PRESOLTIMING_FAST, execMatchingcert, nullptr) );
    SCIP_CALL( SCIPsetPresolCopy(scip, p, copyMatchingcert) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/matchingcert/enabled", "enable exact sparse matching bound with checked attainment",
-      nullptr, TRUE, FALSE, nullptr, nullptr) );
+      nullptr, TRUE, FALSE,
+#ifdef SCIP_WITH_MATCHINGCERT
+      nullptr,
+#else
+      unavailableMatchingcert,
+#endif
+      nullptr) );
    return SCIP_OKAY;
 }

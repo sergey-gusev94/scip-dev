@@ -1724,6 +1724,7 @@ ifeq ($(MPFR),true)
 endif
 ifeq ($(BOOST),true)
 		@echo "#define SCIP_WITH_BOOST" >> $@
+		@echo "#define SCIP_WITH_MATCHINGCERT" >> $@
 endif
 ifeq ($(EXACTSOLVE),true)
 		@echo "#define SCIP_WITH_EXACTSOLVE" >> $@
