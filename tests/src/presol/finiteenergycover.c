@@ -79,6 +79,18 @@ static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
       SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
       cr_assert_not(infeasible);
    }
+   else if( mutation->operation == 3 )
+   {
+      SCIP_VAR* var = NULL;
+      SCIP_Bool infeasible = FALSE;
+      SCIP_Bool fixed = FALSE;
+      SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &var) );
+      cr_assert_not_null(var);
+      SCIP_CALL( SCIPfixVar(scip, var, 2.0, &infeasible, &fixed) );
+      cr_assert_not(infeasible);
+      cr_assert_eq(SCIPvarGetStatus(var), SCIP_VARSTATUS_FIXED);
+      *nfixedvars += fixed;
+   }
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
@@ -309,25 +321,65 @@ Test(finiteenergycover, weighted_binary_parallel_edges)
    teardown(&fixture);
 }
 
-Test(finiteenergycover, signed_binary_triangle)
+static void binaryTriangle(struct Fixture* fixture)
 {
-   struct Fixture fixture;
    SCIP_VAR* pair[2];
    SCIP_Real coefficients[2] = {1.0, -1.0};
    int i;
-   setup(&fixture, TRUE);
-   addVar(&fixture, "x0", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
-   addVar(&fixture, "x1", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
-   addVar(&fixture, "x2", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(fixture, "x0", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(fixture, "x1", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(fixture, "x2", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
    for( i = 0; i < 3; ++i )
    {
       char name[16];
-      pair[0] = fixture.vars[i]; pair[1] = fixture.vars[(i + 1) % 3];
+      pair[0] = fixture->vars[i]; pair[1] = fixture->vars[(i + 1) % 3];
       (void)SCIPsnprintf(name, sizeof(name), "balance%d", i);
-      addLinear(&fixture, name, 2, pair, coefficients, 0.0, 0.0);
+      addLinear(fixture, name, 2, pair, coefficients, 0.0, 0.0);
    }
+}
+
+Test(finiteenergycover, signed_binary_triangle)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   binaryTriangle(&fixture);
    requireOptimal(&fixture, -3.0, 3);
    teardown(&fixture);
+}
+
+Test(finiteenergycover, native_clique_metadata_changes_optimum)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      SCIP_VAR* current[2] = {NULL, NULL};
+      SCIP_Bool infeasible = FALSE;
+      int changes = 0;
+      int i;
+      setup(&fixture, enabled);
+      binaryTriangle(&fixture);
+      /* Native clique metadata is processed by ordinary presolving. The
+       * controlled source-only fixtures disable that machinery; this one
+       * restores it so both complete solves enforce the declared clique. */
+      SCIP_CALL( SCIPsetPresolving(fixture.scip, SCIP_PARAMSETTING_DEFAULT, TRUE) );
+      SCIP_CALL( SCIPsetBoolParam(fixture.scip, "presolving/finiteenergycover/enabled", enabled) );
+      SCIP_CALL( SCIPtransformProb(fixture.scip) );
+      SCIP_CALL( SCIPgetTransformedVars(fixture.scip, 2, fixture.vars, current) );
+      /* The explicit rows permit all zeros or all ones. Native clique
+       * metadata excludes all ones without adding an explicit source row. */
+      SCIP_CALL( SCIPaddClique(fixture.scip, current, NULL, 2, FALSE, &infeasible, &changes) );
+      cr_assert_not(infeasible);
+      cr_assert_gt(SCIPvarGetNCliques(current[0], TRUE), 0);
+      SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 100) );
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), 0.0, 1e-9);
+      cr_assert_eq(featureFixings(&fixture), 0);
+      for( i = 0; i < 3; ++i )
+         cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), fixture.vars[i]), 0.0, 1e-9);
+      teardown(&fixture);
+   }
 }
 
 Test(finiteenergycover, extra_transformed_constraint)
@@ -508,5 +560,19 @@ Test(finiteenergycover, active_solution_counting)
    SCIP_CALL( SCIPsetBoolParam(fixture.scip, "constraints/countsols/active", TRUE) );
    SCIP_CALL( SCIPpresolve(fixture.scip) );
    cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, fixed_scalar_objective_offset)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   addVar(&fixture, "offset", 2.0, 2.0, 3.0, SCIP_VARTYPE_CONTINUOUS);
+   installMutation(&fixture, 3);
+   fixture.mutation.originalvar = fixture.vars[3];
+   /* The preceding presolver deactivates the fixed variable. The finite
+    * cover must substitute it exactly and preserve its objective offset. */
+   requireOptimal(&fixture, 6.0, 3);
    teardown(&fixture);
 }
