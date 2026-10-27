@@ -470,3 +470,98 @@ Test(booleanlowreach, disabled_or_optional_row_cannot_supply_a_bound)
       cr_expect_eq(BMSgetMemoryUsed(), 0);
    }
 }
+
+/** Keep copies structurally eligible so only instance ownership prevents publication. */
+static void createScopeProblem(SCIP* scip)
+{
+   SCIP_VAR* vars[3];
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   int i;
+   SCIP_CALL( SCIPcreateProbBasic(scip, "eligible-Boolean-source") );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[0], "x", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[1], "y", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[2], "z", -10, 10, 1, SCIP_VARTYPE_CONTINUOUS) );
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPaddVar(scip, vars[i]) );
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "-3*<x>-3*<y>+6*<x>*<y>-<z>", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "objective", expr, -SCIPinfinity(scip), 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
+}
+
+Test(booleanlowreach, copied_eligible_models_do_not_run_even_with_enabled_parameter)
+{
+   SCIP* main = NULL;
+   SCIP* copies[3] = {NULL, NULL, NULL};
+   SCIP_Bool valid;
+   SCIP_Bool enabled;
+   int i;
+   SCIP_CALL( SCIPcreate(&main) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(main) );
+   createScopeProblem(main);
+   SCIP_CALL( SCIPsetIntParam(main, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(main, "lp/threads", 1) );
+   SCIP_CALL( SCIPsetIntParam(main, "parallel/maxnthreads", 1) );
+   SCIP_CALL( SCIPsetHeuristics(main, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetPresolving(main, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(main, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(main, "presolving/booleanlowreach/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(main, "presolving/booleanlowreach/enabled", TRUE) );
+   SCIP_CALL( SCIPsetLongintParam(main, "limits/nodes", 0) );
+   cr_assert_eq(SCIPgetSubscipDepth(main), 0);
+
+   /* The standard API copies plugins, parameters, then the original problem and depth. */
+   SCIP_CALL( SCIPcreate(&copies[0]) );
+   SCIP_CALL( SCIPcopyOrig(main, copies[0], NULL, NULL, "standard", FALSE, FALSE, FALSE, &valid) );
+   cr_assert(valid);
+   cr_assert_eq(SCIPgetSubscipDepth(copies[0]), 1);
+
+   /* A plugin-only auxiliary construction can retain depth zero; private ownership must still survive parameters. */
+   SCIP_CALL( SCIPcreate(&copies[1]) );
+   SCIP_CALL( SCIPcopyPlugins(main, copies[1], FALSE, FALSE, TRUE, FALSE, TRUE, FALSE,
+         FALSE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE, &valid) );
+   cr_assert(valid);
+   SCIP_CALL( SCIPcopyParamSettings(main, copies[1]) );
+   createScopeProblem(copies[1]);
+   cr_assert_eq(SCIPgetSubscipDepth(copies[1]), 0);
+
+   /* Independently installed plugins plus problem/variable/constraint copying rely on the public copy depth. */
+   SCIP_CALL( SCIPcreate(&copies[2]) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(copies[2]) );
+   SCIP_CALL( SCIPcopyParamSettings(main, copies[2]) );
+   {
+      SCIP_HASHMAP* varmap;
+      SCIP_HASHMAP* consmap;
+      SCIP_CALL( SCIPhashmapCreate(&varmap, SCIPblkmem(copies[2]), 3) );
+      SCIP_CALL( SCIPhashmapCreate(&consmap, SCIPblkmem(copies[2]), 1) );
+      SCIP_CALL( SCIPcopyOrigProb(main, copies[2], varmap, consmap, "preloaded") );
+      SCIP_CALL( SCIPcopyOrigVars(main, copies[2], varmap, consmap, NULL, NULL, 0) );
+      SCIP_CALL( SCIPcopyOrigConss(main, copies[2], varmap, consmap, FALSE, &valid) );
+      cr_assert(valid);
+      SCIPhashmapFree(&consmap);
+      SCIPhashmapFree(&varmap);
+   }
+   cr_assert_eq(SCIPgetSubscipDepth(copies[2]), 1);
+
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP_CALL( SCIPgetBoolParam(copies[i], "presolving/booleanlowreach/enabled", &enabled) );
+      cr_assert(enabled, "copy mode=%d", i);
+      cr_assert_eq(SCIPgetNOrigVars(copies[i]), 3);
+      cr_assert_eq(SCIPgetNOrigConss(copies[i]), 1);
+      SCIP_CALL( SCIPsolve(copies[i]) );
+      cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(copies[i], "booleanlowreach")), 0, "copy mode=%d", i);
+      cr_expect_eq(SCIPgetNSols(copies[i]), 0, "copy mode=%d", i);
+      SCIP_CALL( SCIPfree(&copies[i]) );
+   }
+   SCIP_CALL( SCIPsolve(main) );
+   cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(main, "booleanlowreach")), 0);
+   cr_expect_float_eq(SCIPgetPrimalbound(main), -3, 1e-9);
+   cr_expect_eq(SCIPgetNNodes(main), 0);
+   SCIP_CALL( SCIPfree(&main) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
+}
