@@ -48,7 +48,18 @@ struct Work
       return x;
    }
 };
-int bits(Mask x) { return __builtin_popcountll(x); }
+int bits(Mask x)
+{
+   int count = 0;
+   while( x ) { x &= x - 1; ++count; }
+   return count;
+}
+int singletonIndex(Mask x)
+{
+   int index = 0;
+   while( x > 1 ) { x >>= 1; ++index; }
+   return index;
+}
 Q floorq(const Q& x)
 {
    auto n = numerator(x); auto d = denominator(x); auto q = boost::multiprecision::cpp_int(n / d);
@@ -281,7 +292,7 @@ void count(SCIP* scip, Model& m, Work& w)
       for( const auto& t : raw.polynomial )
       {
          if( t.first >= CARRIER || bits(t.first) != 1 ) { valid = false; break; }
-         int index = __builtin_ctzll(t.first); Q a = t.second < 0 ? Q(-t.second) : t.second;
+         int index = singletonIndex(t.first); Q a = t.second < 0 ? Q(-t.second) : t.second;
          if( a == 0 || (magnitude != 0 && a != magnitude) ) { valid = false; break; }
          magnitude = a; complement[index] = t.second < 0; negative += t.second < 0;
       }
@@ -349,7 +360,7 @@ void recover(Model& m, Work& w)
    Mask firstrow = 0;
    for( unsigned subset = 0; subset < (1u << adjacent.size()); ++subset )
    {
-      w.step(); if( __builtin_popcount(subset) != m.r - 1 ) continue;
+      w.step(); if( bits(subset) != m.r - 1 ) continue;
       Mask candidate = 1;
       for( int j = 0; j < int(adjacent.size()); ++j ) if( subset & (1u << j) ) candidate |= Mask(1) << adjacent[j];
       bool clique = true;
@@ -459,7 +470,7 @@ Matrix seed(const Model& m, Work& w)
    matching[0] = {-1};
    for( int mask = 0; mask < (1 << m.r); ++mask ) if( !matching[mask].empty() )
    {
-      int i = __builtin_popcount(unsigned(mask)); if( i == m.r ) continue;
+      int i = bits(unsigned(mask)); if( i == m.r ) continue;
       for( int j = 0; j < m.r; ++j ) if( !(mask & (1 << j)) && a[i][j] )
       { w.step(); int next = mask | (1 << j); if( matching[next].empty() ) { matching[next] = matching[mask]; matching[next].push_back(j); } }
    }
@@ -555,7 +566,7 @@ bool proposal(const Model& m, const Matrix& a, Mask& point, Work& w)
          for( const State& s : layer ) for( int k = 0; k < m.r; ++k )
          {
             w.step(); if( (s.mask & (1 << k)) || !allowed[j][k] ) continue;
-            State t{s.mask | (1 << k), s.parity ^ (__builtin_popcount(unsigned(s.mask >> (k+1))) & 1),
+            State t{s.mask | (1 << k), s.parity ^ (bits(unsigned(s.mask >> (k+1))) & 1),
                s.first + cost[j][k][0], s.second + cost[j][k][1]};
             if( (!resources.empty() && t.first > resources[0].high)
                || (resources.size() > 1 && t.second > resources[1].high) ) continue;
