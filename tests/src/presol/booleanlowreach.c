@@ -8,8 +8,9 @@
 #include "include/scip_test.h"
 
 /** Solve a single-row Boolean epigraph and check the resulting original objective. */
-static void checkInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
-   SCIP_Real cost, SCIP_OBJSENSE sense, SCIP_Real expected, SCIP_Bool enabled)
+static void checkBoundedInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
+   SCIP_Real cost, SCIP_OBJSENSE sense, SCIP_Real expected, SCIP_Bool enabled,
+   SCIP_Real auxlb, SCIP_Real auxub, SCIP_Bool extrarow, int expectedchanges)
 {
    SCIP* scip = NULL;
    SCIP_VAR* vars[4] = {NULL, NULL, NULL, NULL};
@@ -24,7 +25,7 @@ static void checkInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_CALL( SCIPcreateVarBasic(scip, &vars[0], "x", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
    SCIP_CALL( SCIPcreateVarBasic(scip, &vars[1], "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
    SCIP_CALL( SCIPcreateVarBasic(scip, &vars[2], "w", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
-   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[3], "z", -SCIPinfinity(scip), SCIPinfinity(scip), cost,
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[3], "z", auxlb, auxub, cost,
          SCIP_VARTYPE_CONTINUOUS) );
    for( i = 0; i < 4; ++i )
       SCIP_CALL( SCIPaddVar(scip, vars[i]) );
@@ -33,6 +34,13 @@ static void checkInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_CALL( SCIPaddCons(scip, cons) );
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   if( extrarow )
+   {
+      SCIP_Real coefs[2] = {1.0, -1.0};
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "extra", 2, vars, coefs, 0.0, 0.0) );
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+      SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   }
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", enabled) );
    SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
    SCIP_CALL( SCIPsetIntParam(scip, "parallel/maxnthreads", 1) );
@@ -40,14 +48,21 @@ static void checkInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_expect_float_eq(SCIPgetPrimalbound(scip), expected, 1e-9);
    cr_expect_float_eq(SCIPgetDualbound(scip), expected, 1e-9);
-   if( enabled && (expected == -3 || expected == 3) )
+   if( expectedchanges > 0 )
       cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "booleanlowreach")), 0);
-   if( !enabled )
+   if( expectedchanges == 0 )
       cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "booleanlowreach")), 0);
    for( i = 0; i < 4; ++i )
       SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
    SCIP_CALL( SCIPfree(&scip) );
    cr_expect_eq(BMSgetMemoryUsed(), 0);
+}
+
+static void checkInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
+   SCIP_Real cost, SCIP_OBJSENSE sense, SCIP_Real expected, SCIP_Bool enabled)
+{
+   checkBoundedInstance(expression, lhs, rhs, cost, sense, expected, enabled, -1e20, 1e20, FALSE,
+      !enabled ? 0 : ((expected == -3 || expected == 3) ? 1 : -1));
 }
 
 Test(booleanlowreach, min_max_and_unit_row_signs)
@@ -76,4 +91,28 @@ Test(booleanlowreach, asymmetric_source_falls_back)
 {
    checkInstance("<x> + <y> + <x>*<y> - <z>", -1e20, 0, 1,
       SCIP_OBJSENSE_MINIMIZE, 0, TRUE);
+}
+
+Test(booleanlowreach, finite_auxiliary_bounds_and_extra_rows_fall_back)
+{
+   checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -1e20, 0, 1,
+      SCIP_OBJSENSE_MINIMIZE, 0, TRUE, 0, 10, FALSE, 0);
+   checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -1e20, 0, 1,
+      SCIP_OBJSENSE_MINIMIZE, 0, TRUE, -10, 10, TRUE, 0);
+}
+
+Test(booleanlowreach, noninteger_and_unsupported_sources_fall_back)
+{
+   checkBoundedInstance("0.5*<x> + 0.5*<y> - <x>*<y> - <z>", -1e20, 0, 1,
+      SCIP_OBJSENSE_MINIMIZE, 0, TRUE, -10, 10, FALSE, 0);
+   checkBoundedInstance("log(1+<x>) - <z>", -1e20, 0, 1,
+      SCIP_OBJSENSE_MINIMIZE, 0, TRUE, -10, 10, FALSE, 0);
+   checkBoundedInstance("<z>^2", -1e20, 1, 1,
+      SCIP_OBJSENSE_MINIMIZE, -1, TRUE, -10, 10, FALSE, 0);
+}
+
+Test(booleanlowreach, nonzero_and_ranged_sides)
+{
+   checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -8, -7, 1,
+      SCIP_OBJSENSE_MINIMIZE, 4, TRUE, -10, 10, FALSE, 1);
 }
