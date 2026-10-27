@@ -36,6 +36,15 @@
 #include "scip/expr_var.h"
 #include "include/scip_test.h"
 
+static SCIP_DECL_PRESOLEXEC(disableRowEnforcement)
+{
+   SCIP_CONS* cons = SCIPfindCons(scip, "energy");
+   cr_assert_not_null(cons);
+   SCIP_CALL( SCIPsetConsEnforced(scip, cons, FALSE) );
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
 /** No other presolver or nonlinear presolve may provide the tested result. */
 static SCIP_STATUS solveRowState(
    SCIP_Bool enabled,
@@ -45,7 +54,7 @@ static SCIP_STATUS solveRowState(
    SCIP_Real cross,
    SCIP_Real lhs,
    SCIP_Real rhs,
-   SCIP_Bool disabled)
+   int rowstate)
 {
    SCIP* scip = NULL;
    SCIP_VAR* vars[2];
@@ -99,12 +108,22 @@ static SCIP_STATUS solveRowState(
       SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &varexprs[t]) );
    }
    SCIP_CALL_ABORT( SCIPaddCons(scip, cons) );
-   if( disabled )
+   if( rowstate == 3 )
+   {
+      SCIP_PRESOL* presol = NULL;
+      SCIP_CALL_ABORT( SCIPincludePresolBasic(scip, &presol, "disable-enforcement",
+         "test a live enforcement change", 11000000, 1, SCIP_PRESOLTIMING_FAST,
+         disableRowEnforcement, NULL) );
+   }
+   if( rowstate != 0 )
    {
       SCIP_CONS* transformed = NULL;
       SCIP_CALL_ABORT( SCIPtransformProb(scip) );
       SCIP_CALL_ABORT( SCIPgetTransformedCons(scip, cons, &transformed) );
-      SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
+      if( rowstate == 1 )
+         SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
+      else if( rowstate == 2 )
+         SCIP_CALL_ABORT( SCIPsetConsChecked(scip, transformed, FALSE) );
    }
    SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
    SCIP_CALL_ABORT( SCIPreleaseVar(scip, &vars[0]) );
@@ -177,5 +196,9 @@ Test(integerenergy, nonhalf_centers_and_disabled_row)
    cr_assert_eq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 3.0, 4.0, 0.0, -1e20, -2.25),
       SCIP_STATUS_INFEASIBLE);
    cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, TRUE),
+      SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, 2),
+      SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, 3),
       SCIP_STATUS_INFEASIBLE);
 }

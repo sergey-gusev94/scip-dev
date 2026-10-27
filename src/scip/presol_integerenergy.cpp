@@ -444,6 +444,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       SCIP_CALL( SCIPgetTransformedCons(scip, cons, &transformed) );
       if( transformed == NULL || SCIPconsIsDeleted(transformed) || !SCIPconsIsEnabled(transformed)
          || !SCIPconsIsActive(transformed) || SCIPconsIsModifiable(transformed)
+         || !SCIPconsIsEnforced(transformed) || !SCIPconsIsChecked(transformed)
          || SCIPconsIsDeleted(cons) || !SCIPconsIsEnforced(cons)
          || !SCIPconsIsChecked(cons) || SCIPconsIsModifiable(cons)
          || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0 )
