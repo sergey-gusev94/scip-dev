@@ -459,6 +459,36 @@ static SCIP_Bool collect(DIAGONAL_PLAN* plan, SCIP_EXPR* expression, SCIP_Real c
    return FALSE;
 }
 
+/** rules out unmodeled feasibility owners and solution-enumeration semantics */
+static SCIP_Bool completeOwnership(SCIP* scip)
+{
+   SCIP_CONSHDLR** handlers = SCIPgetConshdlrs(scip);
+   int j;
+
+   /* A handler without constraint objects can still impose global feasibility.
+    * Only understood default handlers in their ordinary modes are admitted.
+    */
+   for( j = 0; j < SCIPgetNConshdlrs(scip); ++j )
+   {
+      const char* name;
+      if( SCIPconshdlrNeedsCons(handlers[j]) )
+         continue;
+      name = SCIPconshdlrGetName(handlers[j]);
+      if( strcmp(name, "integral") != 0 && strcmp(name, "fixedvar") != 0
+         && strcmp(name, "components") != 0 && strcmp(name, "countsols") != 0
+         && strcmp(name, "benders") != 0 && strcmp(name, "benderslp") != 0
+         && strcmp(name, "exactsol") != 0 )
+         return FALSE;
+      if( strcmp(name, "countsols") == 0 )
+      {
+         SCIP_Bool active;
+         if( SCIPgetBoolParam(scip, "constraints/countsols/active", &active) != SCIP_OKAY || active )
+            return FALSE;
+      }
+   }
+   return TRUE;
+}
+
 /** recognizes the complete current unconstrained epigraph and identical integer domains/templates */
 static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
 {
@@ -475,6 +505,8 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
    if( SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetNConss(scip) != 1
       || SCIPgetNActivePricers(scip) != 0 || SCIPgetNActiveBenders(scip) != 0
       || !SCIPallowStrongDualReds(scip) || nvariables < 3 || nvariables > MAXVARS+1 )
+      return FALSE;
+   if( !completeOwnership(scip) )
       return FALSE;
    if( SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED && SCIPgetNCliques(scip) != 0 )
       return FALSE;
