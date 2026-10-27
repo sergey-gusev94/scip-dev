@@ -234,6 +234,8 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       {
          capture.tick();
          SCIP_CONS* cons = SCIPgetOrigConss(scip)[c];
+         if( !SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) )
+            throw Refusal("checked and enforced original source required");
          const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          if( std::strcmp(handler, "nonlinear") == 0 ) originalSyntax(SCIPgetExprNonlinear(cons), originalseen);
          else if( std::strcmp(handler, "linear") != 0 && std::strcmp(handler, "setppc") != 0 )
@@ -248,8 +250,9 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
          capture.tick();
          SCIP_CONS* cons = SCIPgetConss(scip)[c];
          if( SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || !SCIPconsIsChecked(cons)
+            || !SCIPconsIsEnforced(cons)
             || !SCIPconsIsEnabled(cons) || !SCIPconsIsActive(cons) || SCIPconsIsDeleted(cons) )
-            throw Refusal("static checked source required");
+            throw Refusal("static checked and enforced source required");
          const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          SCIP_VAR** vars = nullptr;
          int nvars = 0;
