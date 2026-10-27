@@ -20,6 +20,17 @@ static SCIP_DECL_PRICERREDCOST(emptyPricing)
    return SCIP_OKAY;
 }
 
+static SCIP_DECL_BENDERSGETVAR(emptyBendersMapping)
+{
+   *mappedvar = NULL;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_BENDERSCREATESUB(emptyBendersSubproblem)
+{
+   return SCIP_OKAY;
+}
+
 static SCIP* scip;
 
 static void setup(void)
@@ -263,5 +274,21 @@ Test(gridcounts, refuses_incomplete_column_set)
    SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(SCIPgetNActivePricers(scip), 1);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
+}
+
+Test(gridcounts, refuses_external_benders_semantics)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   SCIP_BENDERS* benders;
+   createModel(5, 2, a, b, c, 0);
+   SCIP_CALL_ABORT( SCIPincludeBendersBasic(scip, &benders, "test-benders", "external model semantics",
+      0, FALSE, FALSE, FALSE, FALSE, emptyBendersMapping, emptyBendersSubproblem, NULL) );
+   SCIP_CALL_ABORT( SCIPactivateBenders(scip, benders, 0) );
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetNActiveBenders(scip), 1);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
 }
