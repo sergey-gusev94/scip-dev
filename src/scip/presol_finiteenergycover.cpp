@@ -448,6 +448,19 @@ bool safeHandler(const char* name)
    return false;
 }
 
+bool noVariableRelations(SCIP_VAR* variable)
+{
+   /* These restrictions can exist without a source constraint and are not
+    * all checked by SCIPcheckSol. A row-based optimum proof cannot use them
+    * to establish that its attaining point is feasible. */
+   if( SCIPvarGetNVlbs(variable) != 0 || SCIPvarGetNVubs(variable) != 0
+      || SCIPvarGetNCliques(variable, FALSE) != 0 || SCIPvarGetNCliques(variable, TRUE) != 0 ) return false;
+   /* SCIPvarFix removes implication lists before deactivating fixed variables;
+    * the public implication getters require an active variable. */
+   if( !SCIPvarIsActive(variable) ) return SCIPvarGetStatus(variable) == SCIP_VARSTATUS_FIXED;
+   return SCIPvarGetNImpls(variable, FALSE) == 0 && SCIPvarGetNImpls(variable, TRUE) == 0;
+}
+
 void capture(Model& model)
 {
    SCIP* scip = model.scip;
@@ -482,6 +495,7 @@ void capture(Model& model)
       SCIP_VARSTATUS status = SCIPvarGetStatus(current);
       demand(status == SCIP_VARSTATUS_LOOSE || status == SCIP_VARSTATUS_COLUMN || status == SCIP_VARSTATUS_FIXED);
       demand(SCIPvarGetType(original) == SCIPvarGetType(current));
+      demand(noVariableRelations(original) && noVariableRelations(current));
       demand(SCIPvarGetHolelistOriginal(original) == NULL && SCIPvarGetHolelistGlobal(current) == NULL);
       demand(SCIPisInfinity(scip, -SCIPvarGetLbLazy(original)) && SCIPisInfinity(scip, SCIPvarGetUbLazy(original)));
       demand(SCIPisInfinity(scip, -SCIPvarGetLbLazy(current)) && SCIPisInfinity(scip, SCIPvarGetUbLazy(current)));
