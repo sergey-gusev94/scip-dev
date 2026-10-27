@@ -14,7 +14,6 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
-#include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -23,6 +22,9 @@
 #include <string>
 #include <vector>
 
+#if defined(SCIP_WITH_INTEGERAGGROW) || defined(SCIP_WITH_BOOST)
+#define INTEGERAGGROW_AVAILABLE
+#include <boost/multiprecision/cpp_int.hpp>
 namespace
 {
 using Z = boost::multiprecision::cpp_int;
@@ -273,8 +275,23 @@ bool ownsRow(SCIP_CONS* cons)
       && std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") == 0;
 }
 } // namespace
+#endif
 
 struct IntegeraggrowData { SCIP_Bool enabled = FALSE; bool ran = false; };
+
+static SCIP_DECL_PARAMCHGD(checkIntegeraggrowAvailable)
+{
+#ifndef INTEGERAGGROW_AVAILABLE
+   if( SCIPparamGetBool(param) )
+   {
+      auto* data = reinterpret_cast<IntegeraggrowData*>(SCIPparamGetData(param));
+      data->enabled = FALSE;
+      SCIPerrorMessage("Integer aggregate-row cuts require Boost >= 1.68 headers at build time (Makefile: BOOST=true).\n");
+      return SCIP_INVALIDCALL;
+   }
+#endif
+   return SCIP_OKAY;
+}
 static SCIP_DECL_PRESOLCOPY(copyIntegeraggrow)
 {
    SCIP_CALL( SCIPincludePresolIntegeraggrow(scip) );
@@ -296,6 +313,7 @@ static SCIP_DECL_PRESOLEXEC(execIntegeraggrow)
    auto* data = reinterpret_cast<IntegeraggrowData*>(SCIPpresolGetData(presol));
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled ) return SCIP_OKAY;
+#ifdef INTEGERAGGROW_AVAILABLE
    if( data->ran || SCIPisExact(scip) || SCIPisStopped(scip) ) return SCIP_OKAY;
    data->ran = true;
    *result = SCIP_DIDNOTFIND;
@@ -358,6 +376,7 @@ static SCIP_DECL_PRESOLEXEC(execIntegeraggrow)
    }
    catch( const Refusal& ) {}
    catch( const std::bad_alloc& ) { return SCIP_NOMEMORY; }
+#endif
    return SCIP_OKAY;
 }
 
@@ -372,6 +391,6 @@ SCIP_RETCODE SCIPincludePresolIntegeraggrow(SCIP* scip)
    SCIP_CALL( SCIPsetPresolFree(scip, presol, freeIntegeraggrow) );
    SCIP_CALL( SCIPsetPresolInit(scip, presol, initIntegeraggrow) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/integeraggrow/enabled", "add exact integer-aggregate quadratic row cuts",
-      &data->enabled, TRUE, FALSE, nullptr, nullptr) );
+      &data->enabled, TRUE, FALSE, checkIntegeraggrowAvailable, reinterpret_cast<SCIP_PARAMDATA*>(data)) );
    return SCIP_OKAY;
 }
