@@ -273,6 +273,27 @@ static void minimumFiber(struct Fixture* fixture)
       fixture->vars, diagonal, -SCIPinfinity(fixture->scip), 0.0, TRUE);
 }
 
+static void opposingEnergyRows(struct Fixture* fixture, SCIP_Real budget)
+{
+   SCIP_Real diagonal[12];
+   SCIP_Real positive[12];
+   SCIP_Real negative[12];
+   int i;
+   for( i = 0; i < 12; ++i )
+   {
+      char name[16];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", i);
+      addVar(fixture, name, -2.0, 2.0, -1.0, SCIP_VARTYPE_INTEGER);
+      diagonal[i] = 1.0;
+      positive[i] = 2.0;
+      negative[i] = -2.0;
+   }
+   addQuadratic(fixture, "positive-slope-energy", 12, fixture->vars, positive, 12,
+      fixture->vars, fixture->vars, diagonal, -SCIPinfinity(fixture->scip), budget, TRUE);
+   addQuadratic(fixture, "negative-slope-energy", 12, fixture->vars, negative, 12,
+      fixture->vars, fixture->vars, diagonal, -SCIPinfinity(fixture->scip), budget, FALSE);
+}
+
 /** A 2x2 zero-balance fiber is x=(t,-t,-t,t), with |t|<=1 under the energy row. */
 static void rectangle(struct Fixture* fixture, SCIP_Bool quadraticobjective, SCIP_Bool cross)
 {
@@ -415,6 +436,51 @@ Test(finiteenergycover, minimum_fiber_on_and_off)
    SCIP_CALL( SCIPpresolve(fixture.scip) );
    cr_assert_eq(featureFixings(&fixture), 0);
    teardown(&fixture);
+}
+
+static void requireOpposingEnergySingleton(SCIP_Real budget)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      int i;
+      setup(&fixture, enabled);
+      /* Ordinary presolvers remove the constant residual rows after the
+       * certified fixings; disabling that cleanup leaves a node-limit status. */
+      SCIP_CALL( SCIPsetPresolving(fixture.scip, SCIP_PARAMSETTING_DEFAULT, TRUE) );
+      opposingEnergyRows(&fixture, budget);
+      /* The only source rows are q+ and q-. Their exact midpoint is
+       * sum(x_i^2)<=budget; for 0<=budget<1 it admits only zero. Neither
+       * source row has a singleton integer minimum fiber by itself. */
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(SCIPgetNNodes(fixture.scip), 0);
+      if( enabled )
+      {
+         cr_assert_eq(featureFixings(&fixture), 12);
+         cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+         cr_assert_not_null(SCIPgetBestSol(fixture.scip));
+         cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), 0.0, 1e-9);
+         for( i = 0; i < 12; ++i )
+            cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), fixture.vars[i]), 0.0, 1e-9);
+      }
+      else
+      {
+         cr_assert_eq(featureFixings(&fixture), 0);
+         cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_NODELIMIT);
+      }
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, midpoint_zero_budget_singleton)
+{
+   requireOpposingEnergySingleton(0.0);
+}
+
+Test(finiteenergycover, midpoint_positive_budget_singleton)
+{
+   requireOpposingEnergySingleton(0.75);
 }
 
 Test(finiteenergycover, rectangle_objectives)
