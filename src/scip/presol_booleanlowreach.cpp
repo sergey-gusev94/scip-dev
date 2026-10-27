@@ -24,6 +24,7 @@ using namespace scip_booleanlowreach;
 struct PresolData
 {
    SCIP_Bool enabled;
+   SCIP_Bool copied;
 };
 
 /** Polynomial source recognition. Every subtree is visited, including zero terms:
@@ -212,6 +213,8 @@ public:
 static SCIP_DECL_PRESOLCOPY(presolCopyBooleanlowreach)
 {
    SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
+   auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(SCIPfindPresol(scip, "booleanlowreach")));
+   data->copied = TRUE;
    return SCIP_OKAY;
 }
 
@@ -229,6 +232,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
    if( !data->enabled )
       return SCIP_OKAY;
    /* No source construction, allocation, parameter changes, or random draws while disabled. */
+   /* Bound optional optimization to the main instance. Parameter copying must not re-enable it in a copy. */
+   if( data->copied || SCIPgetSubscipDepth(scip) > 0 )
+      return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNConss(scip) != 1 || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > 121
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip) || SCIPgetNFixedVars(scip) != 0
@@ -367,6 +373,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
    PresolData* data = nullptr;
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
    data->enabled = FALSE;
+   data->copied = FALSE;
    SCIP_PRESOL* presol = nullptr;
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "booleanlowreach",
          "exact bounded-reach Boolean objective dynamic program", 100000000, 1, SCIP_PRESOLTIMING_FAST,
