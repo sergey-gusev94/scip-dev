@@ -195,13 +195,22 @@ using Polynomial = std::map<Term, Fraction>;
 
 struct Budget
 {
+   SCIP* scip = NULL;
+   double timelimit = 0.0;
+   unsigned polls = 0;
    int remaining = 200000;
    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+   explicit Budget(SCIP* solver = NULL) : scip(solver)
+   {
+      if( scip != NULL ) demand(SCIPgetRealParam(scip, "limits/time", &timelimit) == SCIP_OKAY);
+   }
    void use(std::size_t amount = 1)
    {
       demand(amount <= std::size_t(remaining));
       remaining -= int(amount);
       demand(std::chrono::steady_clock::now() <= deadline);
+      if( scip != NULL && (amount == 0 || (++polls & 63u) == 1u) )
+         demand(!SCIPisStopped(scip) && SCIPgetSolvingTime(scip) < timelimit);
    }
 };
 
@@ -419,7 +428,7 @@ struct Model
    int carrier = -1;
    Polynomial carrierformula;
 
-   explicit Model(SCIP* solver) : scip(solver) {}
+   explicit Model(SCIP* solver) : scip(solver), budget(solver) {}
    bool within(int i, Fraction value) const
    {
       double lower = SCIPvarGetLbGlobal(current[i]);
@@ -485,6 +494,7 @@ bool noVariableRelations(SCIP_VAR* variable)
 void capture(Model& model)
 {
    SCIP* scip = model.scip;
+   model.budget.use(0);
    demand(SCIPallowStrongDualReds(scip) && SCIPgetNActivePricers(scip) == 0 && SCIPgetNActiveBenders(scip) == 0);
    for( int h = 0; h < SCIPgetNEventhdlrs(scip); ++h )
    {
@@ -522,13 +532,15 @@ void capture(Model& model)
       demand(status == SCIP_VARSTATUS_LOOSE || status == SCIP_VARSTATUS_COLUMN || status == SCIP_VARSTATUS_FIXED);
       demand(SCIPvarGetType(original) == SCIPvarGetType(current));
       demand(noVariableRelations(original) && noVariableRelations(current));
-      demand(SCIPvarGetHolelistOriginal(original) == NULL && SCIPvarGetHolelistGlobal(current) == NULL);
+      demand(SCIPvarGetHolelistOriginal(original) == NULL && SCIPvarGetHolelistGlobal(current) == NULL
+         && SCIPvarGetHolelistLocal(current) == NULL);
       demand(SCIPisInfinity(scip, -SCIPvarGetLbLazy(original)) && SCIPisInfinity(scip, SCIPvarGetUbLazy(original)));
       demand(SCIPisInfinity(scip, -SCIPvarGetLbLazy(current)) && SCIPisInfinity(scip, SCIPvarGetUbLazy(current)));
       double olower = SCIPvarGetLbOriginal(original);
       double oupper = SCIPvarGetUbOriginal(original);
       double lower = SCIPvarGetLbGlobal(current);
       double upper = SCIPvarGetUbGlobal(current);
+      demand(SCIPvarGetLbLocal(current) == lower && SCIPvarGetUbLocal(current) == upper);
       demand(lower >= olower && upper <= oupper && lower <= upper);
       if( olower == oupper ) demand(lower == olower && upper == oupper);
       model.fixed[i] = lower == upper;
@@ -542,14 +554,27 @@ void capture(Model& model)
          model.active.push_back(i);
       else
       {
-         demand(SCIPvarGetType(original) == SCIP_VARTYPE_CONTINUOUS && model.carrier < 0);
+         demand(SCIPvarGetType(original) == SCIP_VARTYPE_CONTINUOUS && model.carrier < 0
+            && SCIPvarGetImplType(original) == SCIP_IMPLINTTYPE_NONE
+            && SCIPvarGetImplType(current) == SCIP_IMPLINTTYPE_NONE);
          demand(SCIPisInfinity(scip, -lower) && SCIPisInfinity(scip, upper));
          model.carrier = i;
       }
       insert(originalobjective, Term(-1, i), Fraction::real(SCIPvarGetObj(original)) * Fraction(sense));
       insert(currentobjective, Term(-1, i), Fraction::real(SCIPvarGetObj(current)));
    }
-   for( int i = 0; i < SCIPgetNVars(scip); ++i ) demand(currentmap.count(SCIPgetVars(scip)[i]) == 1);
+   demand(SCIPgetNVars(scip) <= nvars && SCIPgetNFixedVars(scip) <= nvars);
+   for( int i = 0; i < SCIPgetNVars(scip); ++i )
+   {
+      model.budget.use();
+      demand(currentmap.count(SCIPgetVars(scip)[i]) == 1);
+   }
+   for( int i = 0; i < SCIPgetNFixedVars(scip); ++i )
+   {
+      model.budget.use();
+      SCIP_VAR* variable = SCIPgetFixedVars(scip)[i];
+      demand(currentmap.count(variable) == 1 && SCIPvarGetStatus(variable) == SCIP_VARSTATUS_FIXED);
+   }
    originalobjective = substitute(originalobjective, model.fixed, model.point, model.budget);
    currentobjective = substitute(currentobjective, model.fixed, model.point, model.budget);
    Fraction factor(1);
@@ -1282,7 +1307,11 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
          SCIP_CALL( SCIPfreeSol(scip, &solution) );
          return code;
       }
-      if( std::chrono::steady_clock::now() > model.budget.deadline )
+      try
+      {
+         model.budget.use(0);
+      }
+      catch( const Decline& )
       {
          SCIP_CALL( SCIPfreeSol(scip, &solution) );
          return SCIP_OKAY;

@@ -151,6 +151,22 @@ Test(finiteenergycover_kernel, bounded_fraction_arithmetic)
    cr_assert(declined([&] { for( int i = 0; i < 40; ++i ) value = value * value; }));
 }
 
+Test(finiteenergycover_kernel, solver_stop_and_time_budget)
+{
+   {
+      Fixture fixture(1);
+      fixture.model->budget.use(0);
+      okay(SCIPinterruptSolve(fixture.scip));
+      cr_assert(declined([&]() { fixture.model->budget.use(0); }));
+   }
+   {
+      Fixture fixture(1);
+      okay(SCIPsetRealParam(fixture.scip, "limits/time", 0.0));
+      Budget budget(fixture.scip);
+      cr_assert(declined([&]() { budget.use(0); }));
+   }
+}
+
 Test(finiteenergycover_kernel, shared_source_and_budget_refusal)
 {
    {
