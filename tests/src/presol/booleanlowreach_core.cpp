@@ -15,7 +15,7 @@ static void addParity(Polynomial& polynomial, const std::vector<int>& support, I
       for( unsigned int j = 0; j < support.size(); ++j )
          if( subset & (1u << j) )
             mask = unite(mask, bit(support[j]));
-      int size = __builtin_popcount(subset);
+      int size = bitcount(subset);
       accumulate(polynomial, mask, coefficient * (Integer(1) << (size - 1)) * (size % 2 ? 1 : -1));
    }
 }
