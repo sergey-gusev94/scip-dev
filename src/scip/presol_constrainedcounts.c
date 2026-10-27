@@ -839,6 +839,24 @@ FINISH:
    return SCIP_OKAY;
 }
 
+/* Native domain stores can restrict a model without adding explicit rows.
+ * SCIPcheckSol() does not certify these stores, so the bounded source proof
+ * deliberately supports only their absence, including on the epigraph. */
+static SCIP_Bool nativeRestrictionsAbsent(const COUNTMODEL* model, SCIP_VAR** transformed)
+{
+   int i;
+   if( SCIPgetNCliques(model->scip) > 0 || SCIPgetNFixedVars(model->scip) > 0 )
+      return FALSE;
+   for( i = 0; i < model->ncols; ++i )
+      if( SCIPvarGetNVlbs(transformed[i]) > 0 || SCIPvarGetNVubs(transformed[i]) > 0
+         || SCIPvarGetNImpls(transformed[i], FALSE) > 0 || SCIPvarGetNImpls(transformed[i], TRUE) > 0
+         || SCIPvarGetHolelistOriginal(model->vars[i]) != NULL
+         || SCIPvarGetHolelistGlobal(transformed[i]) != NULL
+         || SCIPvarGetHolelistLocal(transformed[i]) != NULL )
+         return FALSE;
+   return TRUE;
+}
+
 static SCIP_DECL_PRESOLCOPY(presolCopyConstrainedcounts)
 {
    SCIP_CALL( SCIPincludePresolConstrainedcounts(scip) );
@@ -888,6 +906,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
          || SCIPvarGetObj(transformed[i]) != SCIPvarGetObj(model->vars[i]) )
          goto TERMINATE;
    }
+   if( !nativeRestrictionsAbsent(model, transformed) ) goto TERMINATE;
    SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
    if( !unchanged ) goto TERMINATE;
    SCIP_CALL( SCIPcreateSol(scip, &solution, NULL) );
@@ -898,7 +917,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    if( feasible )
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
    SCIP_CALL( SCIPfreeSol(scip, &solution) );
-   if( !feasible ) goto TERMINATE;
+   if( !feasible || !nativeRestrictionsAbsent(model, transformed) ) goto TERMINATE;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "constrainedcounts: certified assignment cost %.0f (%d items, %d groups, %d quotas, %s)\n",
       (SCIP_Real)model->best, model->nitems, model->ngroups, model->nquotas,

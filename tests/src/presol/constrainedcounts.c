@@ -135,7 +135,7 @@ static SCIP_Bool certificate(int64_t* optimum)
 }
 
 /* This oracle enumerates original assignments, not count vectors or blocks. */
-static int exhaustive(int quota, int signedprofile)
+static int exhaustiveRestricted(int quota, int signedprofile, int forbiddenfirst, int forbiddensecond)
 {
    int answer = 1000000;
    int code;
@@ -159,9 +159,16 @@ static int exhaustive(int quota, int signedprofile)
       for( i = 0; i < 5; ++i )
          for( j = i+1; j < 5; ++j )
             if( assignment[i] == assignment[j] ) cost += paircost(i, j, assignment[i], signedprofile);
+      if( forbiddenfirst >= 0 && assignment[forbiddenfirst/3] == forbiddenfirst%3
+         && assignment[forbiddensecond/3] == forbiddensecond%3 ) continue;
       if( cost < answer ) answer = cost;
    }
    return answer;
+}
+
+static int exhaustive(int quota, int signedprofile)
+{
+   return exhaustiveRestricted(quota, signedprofile, -1, -1);
 }
 
 Test(constrainedcounts, bounded_dynamic_program_matches_original_oracle)
@@ -454,6 +461,71 @@ Test(constrainedcounts, refuses_active_column_pricing)
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
+Test(constrainedcounts, native_clique_conflicting_with_attainer_preserves_hidden_model)
+{
+   COUNTMODEL* model = calloc(1, sizeof(*model));
+   SCIP_VAR* clique[2];
+   SCIP_Bool infeasible;
+   int selected[2];
+   int chosen = 0;
+   int i;
+   createModel(1, 0, 0, 0, 0);
+   cr_assert_not_null(model);
+   model->scip = scip;
+   model->vars = SCIPgetOrigVars(scip);
+   model->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(model) && solveCounts(model));
+   for( i = 0; i < model->ncols && chosen < 2; ++i )
+      if( model->point[i] && model->group[i] == 0 ) selected[chosen++] = i;
+   cr_assert_eq(chosen, 2);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   for( i = 0; i < 2; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[selected[i]], &clique[i]) );
+   SCIP_CALL( SCIPaddClique(scip, clique, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPgetNCliques(scip), 0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), exhaustiveRestricted(1, 0, selected[0], selected[1]));
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+   free(model);
+}
+
+Test(constrainedcounts, native_epigraph_implication_refuses_source_fixing)
+{
+   COUNTMODEL* model = calloc(1, sizeof(*model));
+   SCIP_VAR* antecedent;
+   SCIP_VAR* epigraph;
+   SCIP_Bool infeasible;
+   int selected = -1;
+   int threshold;
+   int i;
+   createModel(1, 0, 0, 0, 0);
+   cr_assert_not_null(model);
+   model->scip = scip;
+   model->vars = SCIPgetOrigVars(scip);
+   model->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(model) && solveCounts(model));
+   for( i = 0; i < model->ncols && selected < 0; ++i )
+      if( model->point[i] ) selected = i;
+   cr_assert_geq(selected, 0);
+   threshold = (int)model->best+100;
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[selected], &antecedent) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[model->epi], &epigraph) );
+   SCIP_CALL( SCIPaddVarImplication(scip, antecedent, TRUE, epigraph,
+      SCIP_BOUNDTYPE_LOWER, threshold, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPvarGetNImpls(antecedent, TRUE), 0);
+   cr_assert(SCIPisInfinity(scip, -SCIPvarGetLbGlobal(epigraph)));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+   free(model);
 }
 
 Test(constrainedcounts, refuses_active_benders_semantics)
