@@ -889,7 +889,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_integerquadratic.o \
+			scip/presol_milp.o \
 			scip/certificate.o \
 			scip/rational.o
 
@@ -1723,6 +1724,7 @@ ifeq ($(MPFR),true)
 endif
 ifeq ($(BOOST),true)
 		@echo "#define SCIP_WITH_BOOST" >> $@
+		@echo "#define SCIP_WITH_INTEGERQUADRATIC" >> $@
 endif
 ifeq ($(EXACTSOLVE),true)
 		@echo "#define SCIP_WITH_EXACTSOLVE" >> $@
