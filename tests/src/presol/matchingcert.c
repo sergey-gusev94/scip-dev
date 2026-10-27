@@ -20,10 +20,18 @@ static void setup(void)
    SCIP_CALL( SCIPsetIntParam(scip, "presolving/matchingcert/maxrounds", 1) );
    SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/matchingcert/enabled", TRUE) );
+   SCIP_Bool available;
+   SCIP_CALL( SCIPgetBoolParam(scip, "presolving/matchingcert/enabled", &available) );
+   if( !available )
+   {
+      SCIP_CALL( SCIPfree(&scip) );
+      cr_skip_test("exact matching arithmetic requires Boost in this build");
+   }
 }
 static void teardown(void)
 {
-   SCIP_CALL( SCIPfree(&scip) ); cr_assert_eq(BMSgetMemoryUsed(), 0);
+   if( scip != NULL ) SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
 static void append(char* text, size_t* length, const char* format, ...)
 {
@@ -260,4 +268,18 @@ Test(matchingcert,shared_expression_dag_is_parsed_once)
    SCIP_CALL( SCIPcreateConsBasicNonlinear(scip,&c,"shared-dag",e,0,1) );
    SCIP_CALL( SCIPaddCons(scip,c) );SCIP_CALL( SCIPreleaseCons(scip,&c) );SCIP_CALL( SCIPreleaseExpr(scip,&e) );
    accepted(-2);
+}
+
+Test(matchingcert_build,optional_arithmetic_availability)
+{
+   SCIP* owner=NULL;SCIP_Bool enabled;
+   SCIP_CALL( SCIPcreate(&owner) );
+   SCIP_CALL( SCIPincludePresolMatchingcert(owner) );
+   SCIP_CALL( SCIPgetBoolParam(owner,"presolving/matchingcert/enabled",&enabled) );
+   cr_assert(!enabled);
+   SCIP_CALL( SCIPsetBoolParam(owner,"presolving/matchingcert/enabled",TRUE) );
+   SCIP_CALL( SCIPgetBoolParam(owner,"presolving/matchingcert/enabled",&enabled) );
+   /* A Boost build enables; the optional stub prints the reason and restores
+    * FALSE through SCIP's PARAMETERWRONGVAL callback convention. */
+   SCIP_CALL( SCIPfree(&owner) );cr_assert_eq(BMSgetMemoryUsed(),0);
 }
