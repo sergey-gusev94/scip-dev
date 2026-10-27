@@ -1027,6 +1027,59 @@ static SCIP_Bool solveCounts(COUNTMODEL* model)
    return actual == model->best && addExact(model->best, -nativeobjective, &model->epivalue);
 }
 
+/* Verify the raw AST at the exact point, independently of polynomial
+ * collection. In particular, a zero scale must not hide overflowing child
+ * arithmetic that would make native evaluation invalid. No handler callbacks
+ * are used; all accepted operators have their exact integer semantics here. */
+static SCIP_Bool evaluateWitness(COUNTMODEL* model, SCIP_VAR** variables,
+   SCIP_EXPR* expr, int depth, int64_t* value)
+{
+   const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+   int n = SCIPexprGetNChildren(expr);
+   int j;
+   if( depth > 64 || !charge(model) || n > CC_WORK-model->work ) return FALSE;
+   if( strcmp(name, "var") == 0 )
+   {
+      for( j = 0; j < model->ncols && variables[j] != SCIPgetVarExprVar(expr); ++j ) {}
+      if( j == model->ncols ) return FALSE;
+      *value = j == model->epi ? model->epivalue : model->point[j];
+      return TRUE;
+   }
+   if( strcmp(name, "val") == 0 ) return toInteger(SCIPgetValueExprValue(expr), value);
+   if( strcmp(name, "sum") == 0 )
+   {
+      if( !toInteger(SCIPgetConstantExprSum(expr), value) ) return FALSE;
+      for( j = 0; j < n; ++j )
+      {
+         int64_t child;
+         int64_t coefficient;
+         if( !evaluateWitness(model, variables, SCIPexprGetChildren(expr)[j], depth+1, &child)
+            || !toInteger(SCIPgetCoefsExprSum(expr)[j], &coefficient)
+            || !multiplyExact(child, coefficient, &child) || !addExact(*value, child, value) ) return FALSE;
+      }
+      return TRUE;
+   }
+   if( strcmp(name, "prod") == 0 )
+   {
+      if( !toInteger(SCIPgetCoefExprProduct(expr), value) ) return FALSE;
+      for( j = 0; j < n; ++j )
+      {
+         int64_t child;
+         if( !evaluateWitness(model, variables, SCIPexprGetChildren(expr)[j], depth+1, &child)
+            || !multiplyExact(*value, child, value) ) return FALSE;
+      }
+      return TRUE;
+   }
+   if( strcmp(name, "pow") == 0 && n == 1 )
+   {
+      SCIP_Real exponent = SCIPgetExponentExprPow(expr);
+      if( (exponent != 1 && exponent != 2)
+         || !evaluateWitness(model, variables, SCIPexprGetChildren(expr)[0], depth+1, value) ) return FALSE;
+      return exponent == 1 || multiplyExact(*value, *value, value);
+   }
+   return FALSE;
+}
+
 /* A feasible original optimum need not optimize a weakened transformed model.
  * Check the complete live proof source as well as the eventual point. */
 static SCIP_RETCODE sourceUnchanged(COUNTMODEL* model, SCIP_VAR** transformed, SCIP_Bool* unchanged)
@@ -1197,6 +1250,16 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    if( !nativeRestrictionsAbsent(model, transformed) ) goto TERMINATE;
    SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
    if( !unchanged ) goto TERMINATE;
+   for( i = 0; i < SCIPgetNOrigConss(scip); ++i )
+      if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(SCIPgetOrigConss(scip)[i])), "nonlinear") == 0 )
+      {
+         SCIP_CONS* current = NULL;
+         int64_t value;
+         SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[i], &current) );
+         if( !evaluateWitness(model, model->vars, SCIPgetExprNonlinear(SCIPgetOrigConss(scip)[i]), 0, &value)
+            || value != 0 || !evaluateWitness(model, transformed, SCIPgetExprNonlinear(current), 0, &value)
+            || value != 0 ) goto TERMINATE;
+      }
    /* The exact point already satisfies every captured assignment/quota and
     * the epigraph polynomial. Do not invoke uninspected solution callbacks
     * between source validation and fixing. */
