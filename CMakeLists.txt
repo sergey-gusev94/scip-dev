@@ -794,9 +794,13 @@ else()
     set(MPFR_LIBRARIES "")
 endif()
 
-# The finite-log presolver uses header-only exact binary64 arithmetic.
-find_package(Boost 1.68.0 REQUIRED)
-include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+# The optional finite-log presolver uses header-only exact binary64 arithmetic.
+set(SCIP_WITH_FINITELOG FALSE)
+find_package(Boost 1.68.0 QUIET)
+if(Boost_FOUND)
+    set(SCIP_WITH_FINITELOG TRUE)
+    include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+endif()
 
 # Now we are sure about EXACTSOLVE.
 if(SCIP_WITH_EXACTSOLVE)
