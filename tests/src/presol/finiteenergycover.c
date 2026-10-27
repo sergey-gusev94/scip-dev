@@ -1,0 +1,512 @@
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+/*                                                                           */
+/*                  This file is part of the program and library             */
+/*         SCIP --- Solving Constraint Integer Programs                      */
+/*                                                                           */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
+/*                                                                           */
+/*  Licensed under the Apache License, Version 2.0 (the "License");          */
+/*  you may not use this file except in compliance with the License.         */
+/*  You may obtain a copy of the License at                                  */
+/*                                                                           */
+/*      http://www.apache.org/licenses/LICENSE-2.0                           */
+/*                                                                           */
+/*  Unless required by applicable law or agreed to in writing, software      */
+/*  distributed under the License is distributed on an "AS IS" BASIS,        */
+/*  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. */
+/*  See the License for the specific language governing permissions and      */
+/*  limitations under the License.                                           */
+/*                                                                           */
+/*  You should have received a copy of the Apache-2.0 license                */
+/*  along with SCIP; see the file LICENSE. If not visit scipopt.org.         */
+/*                                                                           */
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/**@file finiteenergycover.c
+ * @brief native activation and live-model regression tests for finite covers
+ */
+
+#include <string.h>
+
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_var.h"
+#include "scip/expr_log.h"
+#include "scip/expr_product.h"
+#include "scip/pub_cons.h"
+#include "scip/pub_expr.h"
+#include "scip/pub_presol.h"
+#include "scip/pub_var.h"
+#include "include/scip_test.h"
+
+#define NTESTVARS 40
+
+struct LiveMutation
+{
+   int operation;
+   SCIP_VAR* originalvar;
+   SCIP_CONS* originalcons;
+};
+
+struct Fixture
+{
+   SCIP* scip;
+   SCIP_VAR* vars[NTESTVARS];
+   int nvars;
+   SCIP_CONS* energy;
+   struct LiveMutation mutation;
+};
+
+static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
+{
+   struct LiveMutation* mutation = (struct LiveMutation*)SCIPpresolGetData(presol);
+   if( mutation->operation == 1 )
+   {
+      SCIP_CONS* cons = NULL;
+      SCIP_CALL( SCIPgetTransformedCons(scip, mutation->originalcons, &cons) );
+      cr_assert_not_null(cons);
+      SCIP_CALL( SCIPsetConsEnforced(scip, cons, FALSE) );
+   }
+   else if( mutation->operation == 2 )
+   {
+      SCIP_VAR* var = NULL;
+      SCIP_Bool infeasible = FALSE;
+      SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &var) );
+      cr_assert_not_null(var);
+      SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+      cr_assert_not(infeasible);
+   }
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
+static void setup(struct Fixture* fixture, SCIP_Bool enabled)
+{
+   memset(fixture, 0, sizeof(*fixture));
+   SCIP_CALL( SCIPcreate(&fixture->scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(fixture->scip) );
+   SCIP_CALL( SCIPcreateProbBasic(fixture->scip, "finite-cover-regression") );
+   SCIP_CALL( SCIPsetIntParam(fixture->scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(fixture->scip, "lp/threads", 1) );
+   SCIP_CALL( SCIPsetIntParam(fixture->scip, "parallel/maxnthreads", 1) );
+   SCIP_CALL( SCIPsetHeuristics(fixture->scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetSeparating(fixture->scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetPresolving(fixture->scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(fixture->scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(fixture->scip, "presolving/finiteenergycover/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(fixture->scip, "presolving/finiteenergycover/enabled", enabled) );
+   SCIP_CALL( SCIPsetLongintParam(fixture->scip, "limits/nodes", 0) );
+   SCIP_CALL( SCIPsetRealParam(fixture->scip, "limits/time", 600.0) );
+}
+
+static void addVar(struct Fixture* fixture, const char* name, SCIP_Real lb, SCIP_Real ub,
+   SCIP_Real obj, SCIP_VARTYPE type)
+{
+   SCIP_VAR* var = NULL;
+   cr_assert_lt(fixture->nvars, NTESTVARS);
+   SCIP_CALL( SCIPcreateVarBasic(fixture->scip, &var, name, lb, ub, obj, type) );
+   SCIP_CALL( SCIPaddVar(fixture->scip, var) );
+   fixture->vars[fixture->nvars++] = var;
+}
+
+static void addLinear(struct Fixture* fixture, const char* name, int count,
+   SCIP_VAR** vars, SCIP_Real* coefs, SCIP_Real lhs, SCIP_Real rhs)
+{
+   SCIP_CONS* cons = NULL;
+   SCIP_CALL( SCIPcreateConsBasicLinear(fixture->scip, &cons, name, count, vars, coefs, lhs, rhs) );
+   SCIP_CALL( SCIPaddCons(fixture->scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(fixture->scip, &cons) );
+}
+
+static void addQuadratic(struct Fixture* fixture, const char* name, int nlin,
+   SCIP_VAR** linvars, SCIP_Real* linear, int nquad, SCIP_VAR** first, SCIP_VAR** second,
+   SCIP_Real* quadratic, SCIP_Real lhs, SCIP_Real rhs, SCIP_Bool energy)
+{
+   SCIP_CONS* cons = NULL;
+   SCIP_CALL( SCIPcreateConsBasicQuadraticNonlinear(fixture->scip, &cons, name,
+      nlin, linvars, linear, nquad, first, second, quadratic, lhs, rhs) );
+   SCIP_CALL( SCIPaddCons(fixture->scip, cons) );
+   if( energy ) fixture->energy = cons;
+   else SCIP_CALL( SCIPreleaseCons(fixture->scip, &cons) );
+}
+
+static void minimumFiber(struct Fixture* fixture)
+{
+   SCIP_Real diagonal[3] = {1.0, 1.0, 1.0};
+   SCIP_Real linear[3] = {-0.987420882906575, -0.987420882906575, -0.987420882906575};
+   int i;
+   for( i = 0; i < 3; ++i )
+   {
+      char name[16];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", i);
+      addVar(fixture, name, -1.0, 1.0, -1.0, SCIP_VARTYPE_INTEGER);
+   }
+   addQuadratic(fixture, "energy", 3, fixture->vars, linear, 3, fixture->vars,
+      fixture->vars, diagonal, -SCIPinfinity(fixture->scip), 0.0, TRUE);
+}
+
+/** A 2x2 zero-balance fiber is x=(t,-t,-t,t), with |t|<=1 under the energy row. */
+static void rectangle(struct Fixture* fixture, SCIP_Bool quadraticobjective, SCIP_Bool cross)
+{
+   SCIP_Real ones[2] = {1.0, 1.0};
+   SCIP_VAR* pair[2];
+   SCIP_Real energy[4] = {1.0, 1.0, 1.0, 1.0};
+   int i;
+   for( i = 0; i < 4; ++i )
+   {
+      char name[16];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", i);
+      addVar(fixture, name, -2.0, 2.0, !quadraticobjective && i == 0 ? -1.0 : 0.0, SCIP_VARTYPE_INTEGER);
+   }
+   pair[0] = fixture->vars[0]; pair[1] = fixture->vars[1];
+   addLinear(fixture, "row0", 2, pair, ones, 0.0, 0.0);
+   pair[0] = fixture->vars[2]; pair[1] = fixture->vars[3];
+   addLinear(fixture, "row1", 2, pair, ones, 0.0, 0.0);
+   pair[0] = fixture->vars[0]; pair[1] = fixture->vars[2];
+   addLinear(fixture, "col0", 2, pair, ones, 0.0, 0.0);
+   pair[0] = fixture->vars[1]; pair[1] = fixture->vars[3];
+   addLinear(fixture, "col1", 2, pair, ones, 0.0, 0.0);
+   addQuadratic(fixture, "energy", 0, NULL, NULL, 4, fixture->vars, fixture->vars,
+      energy, -SCIPinfinity(fixture->scip), 5.0, TRUE);
+   if( quadraticobjective )
+   {
+      SCIP_VAR* carrier[1];
+      SCIP_Real linear[1] = {-1.0};
+      addVar(fixture, "tau", -SCIPinfinity(fixture->scip), SCIPinfinity(fixture->scip), 1.0, SCIP_VARTYPE_CONTINUOUS);
+      carrier[0] = fixture->vars[4];
+      if( !cross )
+      {
+         SCIP_Real objective[4] = {-1.0, -2.0, -2.0, -4.0};
+         addQuadratic(fixture, "objective-carrier", 1, carrier, linear, 4,
+            fixture->vars, fixture->vars, objective, 0.0, 0.0, FALSE);
+      }
+      else
+      {
+         SCIP_VAR* first[2] = {fixture->vars[0], fixture->vars[1]};
+         SCIP_VAR* second[2] = {fixture->vars[3], fixture->vars[2]};
+         SCIP_Real objective[2] = {-2.0, -1.0};
+         SCIP_VAR* linearvars[2] = {fixture->vars[0], fixture->vars[4]};
+         SCIP_Real affine[2] = {-1.0, -1.0};
+         addQuadratic(fixture, "objective-carrier", 2, linearvars, affine, 2,
+            first, second, objective, 0.0, 0.0, FALSE);
+      }
+   }
+}
+
+static int featureFixings(struct Fixture* fixture)
+{
+   SCIP_PRESOL* presol = SCIPfindPresol(fixture->scip, "finiteenergycover");
+   cr_assert_not_null(presol);
+   return SCIPpresolGetNFixedVars(presol);
+}
+
+static void teardown(struct Fixture* fixture)
+{
+   int i;
+   if( fixture->energy != NULL ) SCIP_CALL( SCIPreleaseCons(fixture->scip, &fixture->energy) );
+   for( i = 0; i < fixture->nvars; ++i ) SCIP_CALL( SCIPreleaseVar(fixture->scip, &fixture->vars[i]) );
+   SCIP_CALL( SCIPfree(&fixture->scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+static void requireOptimal(struct Fixture* fixture, SCIP_Real objective, int nfixed)
+{
+   /* One root node lets SCIP finish the constant residual after certified
+    * fixings. A zero-node limit stops before that final native processing. */
+   SCIP_CALL( SCIPsetLongintParam(fixture->scip, "limits/nodes", 1) );
+   SCIP_CALL( SCIPsolve(fixture->scip) );
+   cr_assert_eq(featureFixings(fixture), nfixed, "status=%d, nvars=%d",
+      (int)SCIPgetStatus(fixture->scip), SCIPgetNVars(fixture->scip));
+   cr_assert_eq(SCIPgetStatus(fixture->scip), SCIP_STATUS_OPTIMAL,
+      "feature fixed%d variables; status=%d", featureFixings(fixture), (int)SCIPgetStatus(fixture->scip));
+   cr_assert_not_null(SCIPgetBestSol(fixture->scip));
+   cr_assert_float_eq(SCIPgetPrimalbound(fixture->scip), objective, 1e-9);
+}
+
+static void installMutation(struct Fixture* fixture, int operation)
+{
+   SCIP_PRESOL* presol = NULL;
+   fixture->mutation.operation = operation;
+   fixture->mutation.originalvar = fixture->vars[0];
+   fixture->mutation.originalcons = fixture->energy;
+   SCIP_CALL( SCIPincludePresolBasic(fixture->scip, &presol, "mutate-live-model",
+      "test a change before finite-cover presolving", 13000000, 1, SCIP_PRESOLTIMING_FAST,
+      mutateLiveModel, (SCIP_PRESOLDATA*)&fixture->mutation) );
+}
+
+Test(finiteenergycover, minimum_fiber_on_and_off)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   requireOptimal(&fixture, 0.0, 3);
+   teardown(&fixture);
+
+   setup(&fixture, FALSE);
+   minimumFiber(&fixture);
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, rectangle_objectives)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   rectangle(&fixture, TRUE, FALSE);
+   requireOptimal(&fixture, -9.0, 5);
+   teardown(&fixture);
+
+   setup(&fixture, TRUE);
+   rectangle(&fixture, TRUE, TRUE);
+   requireOptimal(&fixture, -4.0, 5);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, carrier_epigraph_hypograph_and_mixed_objective)
+{
+   struct Fixture fixture;
+   int mode;
+   for( mode = 0; mode < 3; ++mode )
+   {
+      SCIP_VAR* carrier[1];
+      SCIP_Real carriercoef[1] = {-1.0};
+      SCIP_Real quadratic[3] = {-1.0, -1.0, -1.0};
+      int i;
+      setup(&fixture, TRUE);
+      minimumFiber(&fixture);
+      if( mode != 2 )
+         for( i = 0; i < 3; ++i ) SCIP_CALL( SCIPchgVarObj(fixture.scip, fixture.vars[i], 0.0) );
+      if( mode == 1 ) SCIP_CALL( SCIPsetObjsense(fixture.scip, SCIP_OBJSENSE_MAXIMIZE) );
+      addVar(&fixture, "tau", -SCIPinfinity(fixture.scip), SCIPinfinity(fixture.scip), 1.0, SCIP_VARTYPE_CONTINUOUS);
+      carrier[0] = fixture.vars[3];
+      /* tau = 5-sum(x_i^2) at the optimizing side. Mode0 is an epigraph,
+       * mode1 a maximizing hypograph, and mode2 has an equality plus the
+       * original direct linear objective coefficients on integer variables. */
+      addQuadratic(&fixture, "objective-carrier", 1, carrier, carriercoef, 3,
+         fixture.vars, fixture.vars, quadratic,
+         mode == 0 ? -SCIPinfinity(fixture.scip) : -5.0,
+         mode == 1 ? SCIPinfinity(fixture.scip) : -5.0, FALSE);
+      requireOptimal(&fixture, 5.0, 4);
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, weighted_binary_parallel_edges)
+{
+   struct Fixture fixture;
+   SCIP_Real first[2] = {1.0, 2.0};
+   SCIP_Real second[2] = {-3.0, -6.0};
+   setup(&fixture, TRUE);
+   addVar(&fixture, "x0", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(&fixture, "x1", 0.0, 1.0, -4.0, SCIP_VARTYPE_BINARY);
+   addLinear(&fixture, "balance0", 2, fixture.vars, first, 2.0, 2.0);
+   addLinear(&fixture, "balance1", 2, fixture.vars, second, -6.0, -6.0);
+   requireOptimal(&fixture, -4.0, 2);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, signed_binary_triangle)
+{
+   struct Fixture fixture;
+   SCIP_VAR* pair[2];
+   SCIP_Real coefficients[2] = {1.0, -1.0};
+   int i;
+   setup(&fixture, TRUE);
+   addVar(&fixture, "x0", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(&fixture, "x1", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   addVar(&fixture, "x2", 0.0, 1.0, -1.0, SCIP_VARTYPE_BINARY);
+   for( i = 0; i < 3; ++i )
+   {
+      char name[16];
+      pair[0] = fixture.vars[i]; pair[1] = fixture.vars[(i + 1) % 3];
+      (void)SCIPsnprintf(name, sizeof(name), "balance%d", i);
+      addLinear(&fixture, name, 2, pair, coefficients, 0.0, 0.0);
+   }
+   requireOptimal(&fixture, -3.0, 3);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, extra_transformed_constraint)
+{
+   struct Fixture fixture;
+   SCIP_VAR* current = NULL;
+   SCIP_Real coefficient = 1.0;
+   setup(&fixture, TRUE);
+   rectangle(&fixture, FALSE, FALSE);
+   SCIP_CALL( SCIPtransformProb(fixture.scip) );
+   SCIP_CALL( SCIPgetTransformedVar(fixture.scip, fixture.vars[0], &current) );
+   addLinear(&fixture, "added-after-transform", 1, &current, &coefficient,
+      -SCIPinfinity(fixture.scip), 0.0);
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, changed_live_expression)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      SCIP_CONS* current = NULL;
+      SCIP_EXPR* expression;
+      int i;
+      setup(&fixture, enabled);
+      minimumFiber(&fixture);
+      SCIP_CALL( SCIPtransformProb(fixture.scip) );
+      SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
+      expression = SCIPgetExprNonlinear(current);
+      cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(expression)), "sum");
+      /* The original zero-energy fiber was a singleton. The relaxed live
+       * row permits all ones, which attain the box objective bound -3. */
+      SCIPsetConstantExprSum(expression, -100.0);
+      SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 1) );
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), -3.0, 1e-9);
+      cr_assert_eq(featureFixings(&fixture), 0);
+      for( i = 0; i < 3; ++i )
+         cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), fixture.vars[i]), 1.0, 1e-9);
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, changed_live_objective_orientation)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      SCIP_VAR* current = NULL;
+      setup(&fixture, enabled);
+      rectangle(&fixture, FALSE, FALSE);
+      SCIP_CALL( SCIPchgVarObj(fixture.scip, fixture.vars[0], 1.0) );
+      SCIP_CALL( SCIPtransformProb(fixture.scip) );
+      SCIP_CALL( SCIPgetTransformedVar(fixture.scip, fixture.vars[0], &current) );
+      SCIP_CALL( SCIPchgVarObj(fixture.scip, current, -1.0) );
+      /* The live objective chooses t=+1; the source objective chose t=-1.
+       * Ordinary branching may use more than one root-processing node. */
+      SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 100) );
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), -1.0, 1e-9);
+      cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), current), 1.0, 1e-9);
+      cr_assert_eq(featureFixings(&fixture), 0);
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, relaxed_live_integrality)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   installMutation(&fixture, 2);
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, disabled_or_unchecked_live_row)
+{
+   struct Fixture fixture;
+   SCIP_CONS* current = NULL;
+   int operation;
+   for( operation = 0; operation < 2; ++operation )
+   {
+      setup(&fixture, TRUE);
+      minimumFiber(&fixture);
+      SCIP_CALL( SCIPtransformProb(fixture.scip) );
+      SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
+      if( operation == 0 ) SCIP_CALL( SCIPdisableCons(fixture.scip, current) );
+      else SCIP_CALL( SCIPsetConsChecked(fixture.scip, current, FALSE) );
+      SCIP_CALL( SCIPpresolve(fixture.scip) );
+      cr_assert_eq(featureFixings(&fixture), 0);
+      teardown(&fixture);
+   }
+}
+
+Test(finiteenergycover, unenforced_live_row)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   installMutation(&fixture, 1);
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+static SCIP_DECL_CONSENFOLP(hiddenEnfolp)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOPS(hiddenEnfops)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSCHECK(hiddenCheck)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSLOCK(hiddenLock)
+{
+   return SCIP_OKAY;
+}
+
+Test(finiteenergycover, unknown_handler_without_rows)
+{
+   struct Fixture fixture;
+   SCIP_CONSHDLR* handler = NULL;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   SCIP_CALL( SCIPincludeConshdlrBasic(fixture.scip, &handler, "unmodeled-checker",
+      "a checker whose semantics are not in source rows", 1, 1, 1, FALSE,
+      hiddenEnfolp, hiddenEnfops, hiddenCheck, hiddenLock, NULL) );
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, unsupported_child_under_zero_coefficient)
+{
+   struct Fixture fixture;
+   SCIP_EXPR* variable = NULL;
+   SCIP_EXPR* shifted = NULL;
+   SCIP_EXPR* logarithm = NULL;
+   SCIP_EXPR* energy;
+   setup(&fixture, TRUE);
+   rectangle(&fixture, TRUE, FALSE);
+   SCIP_CALL( SCIPcreateExprVar(fixture.scip, &variable, fixture.vars[0], NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprSum(fixture.scip, &shifted, 1, &variable, NULL, 3.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprLog(fixture.scip, &logarithm, shifted, NULL, NULL) );
+   energy = SCIPgetExprNonlinear(fixture.energy);
+   cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(energy)), "sum");
+   /* x0+3 is positive throughout[-2,2]. This is a source-grammar refusal,
+    * even if transformation simplifies the zero coefficient away. */
+   SCIP_CALL( SCIPappendExprSumExpr(fixture.scip, energy, logarithm, 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(fixture.scip, &logarithm) );
+   SCIP_CALL( SCIPreleaseExpr(fixture.scip, &shifted) );
+   SCIP_CALL( SCIPreleaseExpr(fixture.scip, &variable) );
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}
+
+Test(finiteenergycover, active_solution_counting)
+{
+   struct Fixture fixture;
+   setup(&fixture, TRUE);
+   minimumFiber(&fixture);
+   SCIP_CALL( SCIPsetBoolParam(fixture.scip, "constraints/countsols/active", TRUE) );
+   SCIP_CALL( SCIPpresolve(fixture.scip) );
+   cr_assert_eq(featureFixings(&fixture), 0);
+   teardown(&fixture);
+}

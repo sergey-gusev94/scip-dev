@@ -890,6 +890,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 
 
 SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+			scip/presol_finiteenergycover.o \
 			scip/certificate.o \
 			scip/rational.o
 
