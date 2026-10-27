@@ -219,7 +219,8 @@ Plan makePlan(SCIP* scip, SCIP_EXPR* expr, int& work, std::map<Q,std::pair<doubl
    {
       stopped(scip);
       SCIP_VAR* var = term.first;
-      if( !SCIPvarIsIntegral(var) ) throw Refusal();
+      if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY && SCIPvarGetType(var) != SCIP_VARTYPE_INTEGER )
+         throw Refusal();
       long long lb = integer(exact(SCIPvarGetLbGlobal(var)), MAXCOEF);
       long long ub = integer(exact(SCIPvarGetUbGlobal(var)), MAXCOEF);
       if( ub < lb || ub - lb > 16 ) throw Refusal();

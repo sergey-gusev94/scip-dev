@@ -199,6 +199,21 @@ Test(finitelog, mixed_unsupported_log_refuses_whole_model)
    cr_assert_eq(additions(), 0);
 }
 
+Test(finitelog, weakly_implied_continuous_arguments_refuse)
+{
+   SCIP_Bool infeasible;
+   variables(SCIP_VARTYPE_CONTINUOUS, 0, 3, 1);
+   SCIP_CALL( SCIPchgVarImplType(scip, x, SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert(!infeasible);
+   SCIP_CALL( SCIPchgVarImplType(scip, y, SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert(!infeasible);
+   cr_assert(SCIPvarIsIntegral(x));
+   cr_assert_eq(SCIPvarGetType(x), SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <obj>: <z> + 3*log(1+<x>+<y>) >= 0;");
+   solve(TRUE);
+   cr_assert_eq(additions(), 0);
+   cr_expect_float_eq(SCIPgetPrimalbound(scip), 2-3*log(3), 1e-6);
+}
 Test(finitelog, stopped_solve_adds_nothing)
 {
    variables(SCIP_VARTYPE_INTEGER, 0, 3, 1);
