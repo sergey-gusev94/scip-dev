@@ -869,7 +869,8 @@ void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& bud
       if( SCIPvarGetType(var) != model.types[i] ) throw Refusal();
       if( SCIPvarGetImplType(var) != model.impliedTypes[i] ) throw Refusal();
       if( answer.feasible && SCIPvarIsIntegral(var) && denominator(answer.point[i]) != 1 ) throw Refusal();
-      if( SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0 ) throw Refusal();
+      if( SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetHolelistLocal(var) != nullptr
+         || SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0 ) throw Refusal();
       if( SCIPvarIsActive(var) && (SCIPvarGetNImpls(var, FALSE) != 0 || SCIPvarGetNImpls(var, TRUE) != 0) ) throw Refusal();
       if( !mapped.insert(var).second ) throw Refusal();
       live.indices[var] = i;
@@ -893,6 +894,11 @@ void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& bud
       }
    }
    for( int i = 0; i < SCIPgetNVars(scip); ++i ) if( !mapped.count(SCIPgetVars(scip)[i]) ) throw Refusal();
+   for( int i = 0; i < SCIPgetNFixedVars(scip); ++i )
+   {
+      budget.step();
+      if( !mapped.count(SCIPgetFixedVars(scip)[i]) ) throw Refusal();
+   }
    std::map<SCIP_CONS*, Row> rows;
    for( int r = 0; r < SCIPgetNConss(scip); ++r )
    {

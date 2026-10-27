@@ -26,6 +26,24 @@ static SCIP_DECL_PRESOLEXEC(promoteFiber)
    return SCIP_OKAY;
 }
 
+static SCIP_DECL_PRESOLEXEC(addFixedOwner)
+{
+   SCIP_VAR* extra;
+   SCIP_Bool infeasible;
+   SCIP_Bool fixed;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 ) return SCIP_OKAY;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &extra, "later-fixed-owner", 0, 2, 0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, extra) );
+   SCIP_CALL( SCIPfixVar(scip, extra, 1, &infeasible, &fixed) );
+   cr_assert(!infeasible && fixed);
+   cr_assert_eq(SCIPvarGetStatus(extra), SCIP_VARSTATUS_FIXED);
+   SCIP_CALL( SCIPreleaseVar(scip, &extra) );
+   ++*nfixedvars;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 static SCIP_DECL_CONSCHECK(checkHidden)
 {
    ++hiddenChecks;
@@ -486,5 +504,18 @@ Test(finitefibers, active_countsols_mode_refuses)
    SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
    cr_assert(SCIPallowStrongDualReds(scip));
    SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, added_fixed_variable_owner_refuses)
+{
+   SCIP_PRESOL* presol;
+   variable("x", 0, 4, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: (<x>-2)^2-<t> <= 0;");
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "test-fixed-owner", "add a fixed transformed variable",
+      10000000, 1, SCIP_PRESOLTIMING_FAST, addFixedOwner, NULL) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
    cr_assert_eq(fixings(), 0);
 }
