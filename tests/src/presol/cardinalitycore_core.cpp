@@ -85,6 +85,9 @@ Test(cardinalitycore_core, signed_ties_and_safe_refusals)
    cr_expect_throw(minimize(0, l, q, 1), Refusal);
    cr_expect_throw(add(LIMIT - 1, 1), Refusal);
    cr_expect_throw(multiply(LIMIT / 2, 2), Refusal);
+   l[0] = 0;
+   q[119].clear();
+   cr_expect_throw(minimize(0, l, q, 60), Refusal);
 }
 
 Test(cardinalitycore_core, high_index_star_uses_one_core_vertex)
