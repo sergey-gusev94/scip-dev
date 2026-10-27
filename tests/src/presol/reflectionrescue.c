@@ -14,6 +14,7 @@
 static SCIP_VAR* original[26];
 static SCIP_CONS* sourcerow;
 static SCIP_VAR* extraowner;
+static SCIP_CONS* retainedrow;
 static int guardvariant;
 static int guardcalls;
 
@@ -47,12 +48,14 @@ static void create_model(SCIP** scip)
    SCIP_CALL_ABORT(SCIPsetIntParam(*scip, "lp/threads", 1));
    SCIP_CALL_ABORT(SCIPsetIntParam(*scip, "parallel/maxnthreads", 1));
    extraowner = NULL;
+   retainedrow = NULL;
 }
 
 static void free_model(SCIP** scip)
 {
    int i;
    if( extraowner ) SCIP_CALL_ABORT(SCIPreleaseVar(*scip, &extraowner));
+   if( retainedrow ) SCIP_CALL_ABORT(SCIPreleaseCons(*scip, &retainedrow));
    SCIP_CALL_ABORT(SCIPreleaseCons(*scip, &sourcerow));
    for( i = 0; i < 26; ++i ) SCIP_CALL_ABORT(SCIPreleaseVar(*scip, &original[i]));
    SCIP_CALL_ABORT(SCIPfree(scip));
@@ -97,6 +100,18 @@ static SCIP_DECL_PRESOLEXEC(changeSource)
       cr_assert_gt(SCIPvarGetNImpls(vars[0], TRUE), 0);
    }
    else if( guardvariant == 4 ) SCIP_CALL(SCIPinterruptSolve(scip));
+   else if( guardvariant == 5 )
+   {
+      SCIP_EXPR* expression = NULL;
+      SCIP_CALL(SCIPcreateExprVar(scip, &expression, vars[0], NULL, NULL));
+      SCIP_CALL(SCIPcreateConsBasicNonlinear(scip, &retainedrow, "retained-unadded", expression, 0, 1));
+      SCIP_CALL(SCIPreleaseExpr(scip, &expression));
+      /* This inactive owned constraint is not asserted to enforce a new row.
+       * It demonstrates that the global array does not close handler ownership. */
+      cr_assert_eq(SCIPgetNConss(scip), 1);
+      cr_assert_eq(SCIPgetNOrigConss(scip), 1);
+      cr_assert_eq(SCIPconshdlrGetNConss(SCIPconsGetHdlr(current)), 2);
+   }
    ++guardcalls;
    return SCIP_OKAY;
 }
@@ -130,7 +145,7 @@ Test(reflectionrescue, disabled_and_exact_native_activation)
 Test(reflectionrescue, current_authority_and_hidden_native_stores)
 {
    int variant;
-   for( variant = 0; variant < 5; ++variant )
+   for( variant = 0; variant < 6; ++variant )
    {
       SCIP* scip = NULL;
       SCIP_PRESOL* hook = NULL;

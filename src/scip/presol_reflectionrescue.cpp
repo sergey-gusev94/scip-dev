@@ -174,6 +174,8 @@ bool known(const char* name, const char* const* names)
  * custom event callbacks are outside this original-model proof owner. */
 void plugins(SCIP* scip)
 {
+   if( SCIPgetNConshdlrs(scip) > 128 || SCIPgetNEventhdlrs(scip) > 128 )
+      throw Refusal("plugin inventory allowance");
    const char* rowless[] = {"integral", "exactsol", "fixedvar", "benders", "benderslp", "countsols", "components", nullptr};
    const char* events[] = {"nlpEventHdlr", "nonlinear_boundchange", "nonlinear_newsolution", "linear", "exactlinear",
       "and", "bounddisjunction", "cardinality", "cumulative", "indicatorbound", "indicatorlinconsbound",
@@ -186,8 +188,6 @@ void plugins(SCIP* scip)
       SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
       if( !SCIPconshdlrNeedsCons(handler) && !known(SCIPconshdlrGetName(handler), rowless) )
          throw Refusal("custom rowless constraint handler");
-      if( std::strcmp(SCIPconshdlrGetName(handler), "nonlinear") != 0 && SCIPconshdlrGetNConss(handler) )
-         throw Refusal("unmapped native constraint store");
    }
    for( int i = 0; i < SCIPgetNEventhdlrs(scip); ++i )
       if( !known(SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[i]), events) ) throw Refusal("custom event handler");
@@ -232,6 +232,15 @@ Source capture(SCIP* scip, const std::function<bool()>& stop)
    if( SCIPgetTransformedCons(scip, source.constraint, &source.liveconstraint) != SCIP_OKAY
       || source.liveconstraint != SCIPgetConss(scip)[0] || !row(source.constraint, false)
       || !row(source.liveconstraint, true) ) throw Refusal("original/current row authority");
+   for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
+   {
+      SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
+      int expected = handler == SCIPconsGetHdlr(source.liveconstraint) ? 1 : 0;
+      if( SCIPconshdlrGetNConss(handler) != expected || SCIPconshdlrGetNCheckConss(handler) != expected
+         || (expected && (SCIPconshdlrGetConss(handler)[0] != source.liveconstraint
+            || SCIPconshdlrGetCheckConss(handler)[0] != source.liveconstraint)) )
+         throw Refusal("unmapped native constraint owner");
+   }
    std::unordered_map<SCIP_VAR*, int> original, current;
    std::set<SCIP_VAR*> owners;
    for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
