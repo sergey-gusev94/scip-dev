@@ -754,16 +754,14 @@ SCIP_DECL_PARAMCHGD(unavailableMatchingcert)
 extern "C" SCIP_RETCODE SCIPincludePresolMatchingcert(SCIP* scip)
 {
    SCIP_PRESOL* p = nullptr;
+   SCIP_DECL_PARAMCHGD((*changed)) = nullptr;
+#ifndef SCIP_WITH_MATCHINGCERT
+   changed = unavailableMatchingcert;
+#endif
    SCIP_CALL( SCIPincludePresolBasic(scip, &p, "matchingcert", "exact sparse matching objective with resource-attaining certificate",
       9000000, 1, SCIP_PRESOLTIMING_FAST, execMatchingcert, nullptr) );
    SCIP_CALL( SCIPsetPresolCopy(scip, p, copyMatchingcert) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/matchingcert/enabled", "enable exact sparse matching bound with checked attainment",
-      nullptr, TRUE, FALSE,
-#ifdef SCIP_WITH_MATCHINGCERT
-      nullptr,
-#else
-      unavailableMatchingcert,
-#endif
-      nullptr) );
+      nullptr, TRUE, FALSE, changed, nullptr) );
    return SCIP_OKAY;
 }
