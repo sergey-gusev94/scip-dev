@@ -526,7 +526,8 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
       SCIP_Real upper = SCIPvarGetUbGlobal(variable);
       if( SCIPvarGetNVlbs(variable) != 0 || SCIPvarGetNVubs(variable) != 0 )
          return FALSE;
-      if( (SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED && SCIPvarGetHolelistGlobal(variable) != NULL)
+      if( (SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED
+            && (SCIPvarGetHolelistGlobal(variable) != NULL || SCIPvarGetHolelistLocal(variable) != NULL))
          || (SCIPgetStage(scip) == SCIP_STAGE_PROBLEM && SCIPvarGetHolelistOriginal(variable) != NULL) )
          return FALSE;
       if( SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED
@@ -649,7 +650,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecDiagonal)
    {
       if( (SCIPvarGetStatus(plan.vars[j]) != SCIP_VARSTATUS_LOOSE
          && SCIPvarGetStatus(plan.vars[j]) != SCIP_VARSTATUS_COLUMN)
-         || winner < SCIPvarGetLbGlobal(plan.vars[j]) || winner > SCIPvarGetUbGlobal(plan.vars[j]) )
+         || winner < SCIPvarGetLbGlobal(plan.vars[j]) || winner > SCIPvarGetUbGlobal(plan.vars[j])
+         || winner < SCIPvarGetLbLocal(plan.vars[j]) || winner > SCIPvarGetUbLocal(plan.vars[j]) )
          return SCIP_OKAY;
    }
    *result = SCIP_DIDNOTFIND;
