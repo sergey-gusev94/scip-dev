@@ -1,0 +1,289 @@
+/* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Licensed under Apache-2.0. */
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_presol.h"
+#include "include/scip_test.h"
+
+static SCIP* scip;
+static void setup(void)
+{
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   if( SCIPfindPresol(scip, "integeraggrow") == NULL )
+      SCIP_CALL( SCIPincludePresolIntegeraggrow(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "integer-row") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetSeparating(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/integeraggrow/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integeraggrow/enabled", TRUE) );
+}
+static void teardown(void)
+{
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+TestSuite(integeraggrow, .init = setup, .fini = teardown);
+
+static void variable(const char* name, double lower, double upper, double objective, SCIP_VARTYPE type)
+{
+   SCIP_VAR* var;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &var, name, lower, upper, objective, type) );
+   SCIP_CALL( SCIPaddVar(scip, var) );
+   SCIP_CALL( SCIPreleaseVar(scip, &var) );
+}
+static void integers(void)
+{
+   variable("x", -5, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -5, 5, 0, SCIP_VARTYPE_INTEGER);
+}
+static void rowflags(const char* text, SCIP_Bool enforced, SCIP_Bool checked)
+{
+   SCIP_CONS* cons;
+   SCIP_Bool success;
+   SCIP_CALL( SCIPparseCons(scip, &cons, text, TRUE, TRUE, enforced, checked, TRUE,
+      FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success);
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+static void row(const char* text) { rowflags(text, TRUE, TRUE); }
+static int added(void) { return SCIPpresolGetNAddConss(SCIPfindPresol(scip, "integeraggrow")); }
+static SCIP_CONS* affine(void)
+{
+   int i;
+   for( i = 0; i < SCIPgetNConss(scip); ++i )
+      if( strcmp(SCIPconsGetName(SCIPgetConss(scip)[i]), "integeraggrow_q") == 0 )
+         return SCIPgetConss(scip)[i];
+   return NULL;
+}
+
+Test(integeraggrow, signed_dyadic_primitive_interval_retains_source)
+{
+   SCIP_CONS* cut;
+   integers();
+   row("[nonlinear] <q>: (0.5*<x>-0.75*<y>-2)^2 <= 2;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_not_null(SCIPfindCons(scip, "q"));
+   cut = affine(); cr_assert_not_null(cut);
+   cr_assert_eq(SCIPgetNVarsLinear(scip, cut), 2);
+   cr_assert_eq(SCIPgetLhsLinear(scip, cut), 3);
+   cr_assert_eq(SCIPgetRhsLinear(scip, cut), 13);
+   cr_assert_eq(SCIPgetValsLinear(scip, cut)[0], 2);
+   cr_assert_eq(SCIPgetValsLinear(scip, cut)[1], -3);
+}
+
+Test(integeraggrow, concave_lower_side)
+{
+   integers();
+   row("[nonlinear] <q>: -(2*<x>-3*<y>)^2 >= -5;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetLhsLinear(scip, affine()), -2);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 2);
+}
+
+Test(integeraggrow, equality_keeps_two_root_source)
+{
+   integers();
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 == 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetLhsLinear(scip, affine()), -2);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 2);
+   cr_assert_not_null(SCIPfindCons(scip, "q"));
+}
+
+Test(integeraggrow, nonproportional_linear_declines)
+{
+   integers();
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2+<x> <= 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, rank_two_declines)
+{
+   integers();
+   row("[nonlinear] <q>: <x>^2+<y>^2 <= 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, continuous_factor_declines)
+{
+   variable("x", -5, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -5, 5, 0, SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+
+Test(integeraggrow, unsupported_domain_under_zero_declines)
+{
+   integers();
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2+0*log(<x>) <= 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, source_owner_flags)
+{
+   integers();
+   rowflags("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;", FALSE, FALSE);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, disabled_current_owner_declines)
+{
+   SCIP_CONS* transformed;
+   integers();
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[0], &transformed) );
+   SCIP_CALL( SCIPdisableCons(scip, transformed) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+
+Test(integeraggrow, unchecked_current_owner_declines)
+{
+   integers();
+   rowflags("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;", TRUE, FALSE);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, unenforced_current_owner_declines)
+{
+   integers();
+   rowflags("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;", FALSE, TRUE);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+
+Test(integeraggrow, mutated_live_expression_supplies_math)
+{
+   SCIP_CONS* transformed;
+   SCIP_EXPR* expression;
+   integers();
+   row("[nonlinear] <q>: 1+<x>^2+2*<x>*<y>+<y>^2 <= 5;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[0], &transformed) );
+   expression = SCIPgetExprNonlinear(transformed);
+   cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(expression)), "sum");
+   SCIPsetConstantExprSum(expression, -95);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetLhsLinear(scip, affine()), -10);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 10);
+}
+
+Test(integeraggrow, hidden_clique_does_not_invalidate_row_consequence)
+{
+   SCIP_VAR* vars[2];
+   SCIP_Bool infeasible;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   row("[nonlinear] <q>: (2*<x>+3*<y>)^2 <= 10;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &vars[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "y"), &vars[1]) );
+   SCIP_CALL( SCIPaddClique(scip, vars, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 3);
+}
+
+Test(integeraggrow, feature_off)
+{
+   integers();
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integeraggrow/enabled", FALSE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+Test(integeraggrow, unrepresentable_primitive_coefficients_decline)
+{
+   integers();
+   row("[nonlinear] <q>: (<x>+8.67361737988403547205962240695953369140625e-19*<y>)^2 <= 4;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+
+Test(integeraggrow, arithmetic_bit_limit_declines)
+{
+   integers();
+   row("[nonlinear] <q>: 1e-300*(<x>+<y>)^2 <= 1;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 0);
+}
+
+Test(integeraggrow, no_integer_between_real_roots)
+{
+   variable("x", -5, 5, 1, SCIP_VARTYPE_INTEGER);
+   row("[nonlinear] <q>: (2*<x>-1)^2 <= 0.5;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integeraggrow, arbitrary_other_rows_and_continuous_objective)
+{
+   integers();
+   variable("z", -10, 10, 1, SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   row("[nonlinear] <other>: <x>^2-<z> <= 0;");
+   row("[linear] <coupling>: <x>+<y> >= 2;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 1, 1e-7);
+}
+
+Test(integeraggrow, randomized_exact_grid_truth)
+{
+   unsigned int seed = 0x918273u;
+   int trial;
+   integers();
+   for( trial = 0; trial < 120; ++trial )
+   {
+      char text[300];
+      int w0, w1, b, bound, x, y, i;
+      double a;
+      SCIP_CONS* cut;
+      SCIP_CONS** originals;
+      int noriginals;
+      seed = 1664525u*seed+1013904223u; w0 = 1+(int)(seed%5);
+      seed = 1664525u*seed+1013904223u; w1 = 1+(int)(seed%5);
+      if( trial%2 ) w1 = -w1;
+      seed = 1664525u*seed+1013904223u; b = (int)(seed%17)-8;
+      seed = 1664525u*seed+1013904223u; bound = (int)(seed%33)-8;
+      a = trial%3 == 0 ? 0.25 : trial%3 == 1 ? 0.5 : 1;
+      (void)SCIPsnprintf(text, sizeof(text),
+         "[nonlinear] <q>: %.17g*(%d*<x>%+d*<y>)^2%+.17g*(%d*<x>%+d*<y>) <= %.17g;",
+         a, w0, w1, b*0.5, w0, w1, bound*0.25);
+      row(text);
+      SCIP_CALL( SCIPpresolve(scip) );
+      cr_assert_eq(added(), 1, "trial%d", trial);
+      cut = affine(); cr_assert_not_null(cut, "trial%d", trial);
+      for( x = -5; x <= 5; ++x ) for( y = -5; y <= 5; ++y )
+      {
+         int t = w0*x+w1*y;
+         double value = 0;
+         SCIP_Bool truth = a*t*t+0.5*b*t <= 0.25*bound;
+         SCIP_Bool admitted;
+         for( i = 0; i < SCIPgetNVarsLinear(scip, cut); ++i )
+            value += SCIPgetValsLinear(scip, cut)[i]
+               *(strcmp(SCIPvarGetName(SCIPgetVarsLinear(scip, cut)[i]), "t_x") == 0 ? x : y);
+         admitted = value >= SCIPgetLhsLinear(scip, cut) && value <= SCIPgetRhsLinear(scip, cut);
+         cr_assert_eq(truth, admitted, "trial%d x%d y%d", trial, x, y);
+      }
+      SCIP_CALL( SCIPfreeTransform(scip) );
+      originals = SCIPgetOrigConss(scip); noriginals = SCIPgetNOrigConss(scip);
+      cr_assert_eq(noriginals, 1);
+      SCIP_CALL( SCIPdelCons(scip, originals[0]) );
+   }
+}
