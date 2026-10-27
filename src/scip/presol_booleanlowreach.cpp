@@ -326,6 +326,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       }
       SCIP_Bool stored = FALSE;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      if( SCIPisStopped(scip) )
+         return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;
       if( objective > 0 )
