@@ -6,6 +6,7 @@
  * cap produces no reduction. Source binary64 numbers are exact dyadic rationals.
  */
 #include "scip/presol_integerquadratic.h"
+#ifdef SCIP_WITH_INTEGERQUADRATIC
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include <boost/multiprecision/cpp_int.hpp>
@@ -149,12 +150,47 @@ long long floorInteger(const Rational& value)
    return quotient.convert_to<long long>();
 }
 
+struct CapturedRow
+{
+   Polynomial polynomial;
+   double lhs, rhs;
+};
+
+/** The same grammar owns both original capture and live transformed validation. */
+CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>& variables, Work& work)
+{
+   if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) ) throw Decline();
+   CapturedRow result;
+   const char* name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+   if( std::string(name)=="nonlinear" )
+   {
+      result.polynomial=capture(scip,SCIPgetExprNonlinear(cons),variables,work);
+      result.lhs=SCIPgetLhsNonlinear(cons); result.rhs=SCIPgetRhsNonlinear(cons);
+   }
+   else if( std::string(name)=="linear" )
+   {
+      result.lhs=SCIPgetLhsLinear(scip,cons); result.rhs=SCIPgetRhsLinear(scip,cons);
+      for( int j=0; j<SCIPgetNVarsLinear(scip,cons); ++j )
+      {
+         auto found=std::find(variables.begin(),variables.end(),SCIPgetVarsLinear(scip,cons)[j]);
+         if( found==variables.end() ) throw Decline();
+         add(result.polynomial,{static_cast<int>(found-variables.begin())},exact(SCIPgetValsLinear(scip,cons)[j],work),work);
+      }
+   }
+   else throw Decline();
+   return result;
+}
+
 struct Source
 {
    std::vector<SCIP_VAR*> variables;
    std::vector<long long> lower, upper;
    Polynomial objective;
    std::vector<Polynomial> rows; // Every retained row is <= 0.
+   std::vector<Polynomial> sourceinequalities; // Includes both sides and the carrier row.
+   SCIP_VAR* carrier=nullptr;
+   Polynomial carrierbody;
+   Rational carriercoefficient, carrierrhs;
 };
 
 /** Supports a direct linear objective or one free continuous objective carrier. */
@@ -162,11 +198,13 @@ Source source(SCIP* scip, Work& work)
 {
    Source result;
    int count = SCIPgetNOrigVars(scip);
-   if( count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0 ) throw Decline();
+   if( count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
+      || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
    SCIP_VAR* carrier = nullptr;
    for( int i=0; i<count; ++i )
    {
       SCIP_VAR* variable = SCIPgetOrigVars(scip)[i];
+      if( SCIPvarGetHolelistOriginal(variable)!=nullptr ) throw Decline();
       if( SCIPvarGetType(variable) == SCIP_VARTYPE_CONTINUOUS )
       {
          if( carrier != nullptr || SCIPvarGetObj(variable) == 0.0
@@ -192,30 +230,24 @@ Source source(SCIP* scip, Work& work)
    Rational sign = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
    add(result.objective, {}, work.checked(sign*exact(SCIPgetOrigObjoffset(scip),work)), work);
    for( int i=0; i<n; ++i ) add(result.objective, {i}, work.checked(sign*exact(SCIPvarGetObj(all[i]),work)), work);
+   result.carrier=carrier;
    bool carrierfound = carrier == nullptr;
    for( int i=0; i<SCIPgetNOrigConss(scip); ++i )
    {
       SCIP_CONS* cons = SCIPgetOrigConss(scip)[i];
-      if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) ) throw Decline();
-      Polynomial poly;
-      double lhs, rhs;
-      const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
-      if( std::string(name) == "nonlinear" )
+      CapturedRow captured=captureRow(scip,cons,all,work);
+      Polynomial poly=captured.polynomial;
+      double lhs=captured.lhs,rhs=captured.rhs;
+      if( !SCIPisInfinity(scip,rhs) )
       {
-         poly = capture(scip, SCIPgetExprNonlinear(cons), all, work);
-         lhs = SCIPgetLhsNonlinear(cons); rhs = SCIPgetRhsNonlinear(cons);
+         Polynomial inequality=poly; add(inequality,{},-exact(rhs,work),work);
+         result.sourceinequalities.push_back(inequality);
       }
-      else if( std::string(name) == "linear" )
+      if( !SCIPisInfinity(scip,-lhs) )
       {
-         lhs = SCIPgetLhsLinear(scip, cons); rhs = SCIPgetRhsLinear(scip, cons);
-         for( int j=0; j<SCIPgetNVarsLinear(scip,cons); ++j )
-         {
-            auto found = std::find(all.begin(),all.end(),SCIPgetVarsLinear(scip,cons)[j]);
-            if( found == all.end() ) throw Decline();
-            add(poly, {static_cast<int>(found-all.begin())}, exact(SCIPgetValsLinear(scip,cons)[j],work),work);
-         }
+         Polynomial inequality=scale(poly,-1,work); add(inequality,{},exact(lhs,work),work);
+         result.sourceinequalities.push_back(inequality);
       }
-      else throw Decline();
       bool hascarrier = false;
       for( const auto& term : poly ) if( std::find(term.first.begin(),term.first.end(),n) != term.first.end() ) hascarrier = true;
       if( hascarrier )
@@ -232,7 +264,10 @@ Source source(SCIP* scip, Work& work)
          Rational factor = work.checked(-sign*exact(SCIPvarGetObj(carrier),work)/coefficient);
          if( factor <= 0 ) throw Decline();
          poly.erase({n});
-         add(poly, {}, -exact(rhs,work), work);
+         result.carrierbody=poly;
+         result.carriercoefficient=coefficient;
+         result.carrierrhs=exact(rhs,work);
+         add(poly, {}, -result.carrierrhs, work);
          Polynomial normalized = scale(poly,factor,work);
          for( const auto& term : normalized ) add(result.objective,term.first,term.second,work);
          carrierfound = true;
@@ -364,6 +399,67 @@ std::vector<Rational> minimize(const Source& input, Work& work)
    return winner;
 }
 
+/** Original optimality alone cannot fix a point excluded by a changed live model. */
+std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work)
+{
+   if( input.carrier==nullptr || SCIPgetNConss(scip)>24 ) throw Decline();
+   std::vector<SCIP_VAR*> original=input.variables;
+   original.push_back(input.carrier);
+   std::vector<SCIP_VAR*> transformed(original.size());
+   std::vector<Rational> fullpoint=winner;
+   fullpoint.push_back(work.checked((input.carrierrhs-evaluate(input.carrierbody,winner,work))/input.carriercoefficient));
+   for( size_t i=0; i<original.size(); ++i )
+   {
+      if( SCIPgetTransformedVar(scip,original[i],&transformed[i])!=SCIP_OKAY ) throw Decline();
+      SCIP_VARTYPE type=SCIPvarGetType(transformed[i]);
+      if( (i<input.variables.size() && type!=SCIP_VARTYPE_INTEGER && type!=SCIP_VARTYPE_BINARY)
+         || (i==input.variables.size() && type!=SCIP_VARTYPE_CONTINUOUS)
+         || SCIPvarGetHolelistGlobal(transformed[i])!=nullptr ) throw Decline();
+      SCIP_VARSTATUS status=SCIPvarGetStatus(transformed[i]);
+      if( status!=SCIP_VARSTATUS_LOOSE && status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_FIXED ) throw Decline();
+      double lb=SCIPvarGetLbGlobal(transformed[i]),ub=SCIPvarGetUbGlobal(transformed[i]);
+      // A live expansion of an original box would invalidate the original proof.
+      if( lb<SCIPvarGetLbOriginal(original[i]) || ub>SCIPvarGetUbOriginal(original[i]) ) throw Decline();
+      if( (!SCIPisInfinity(scip,-lb) && fullpoint[i]<exact(lb,work))
+         || (!SCIPisInfinity(scip,ub) && fullpoint[i]>exact(ub,work)) ) throw Decline();
+   }
+   // Require the live objective to be a positive scaling of the signed source
+   // objective on unfixed coordinates. Offsets and fixed coordinates are constant.
+   Rational sign=SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
+   Rational ratio=work.checked(exact(SCIPvarGetObj(transformed.back()),work)/exact(SCIPvarGetObj(input.carrier),work));
+   if( ratio*sign<=0 ) throw Decline();
+   for( size_t i=0; i<original.size(); ++i )
+      if( SCIPvarGetStatus(transformed[i])!=SCIP_VARSTATUS_FIXED
+         && exact(SCIPvarGetObj(transformed[i]),work)!=ratio*exact(SCIPvarGetObj(original[i]),work) ) throw Decline();
+   for( int i=0; i<SCIPgetNVars(scip); ++i )
+      if( std::find(transformed.begin(),transformed.end(),SCIPgetVars(scip)[i])==transformed.end() ) throw Decline();
+   std::vector<Polynomial> liveinequalities;
+   for( int i=0; i<SCIPgetNConss(scip); ++i )
+   {
+      CapturedRow row=captureRow(scip,SCIPgetConss(scip)[i],transformed,work);
+      if( !SCIPisInfinity(scip,row.rhs) )
+      {
+         Polynomial inequality=row.polynomial; add(inequality,{},-exact(row.rhs,work),work);
+         liveinequalities.push_back(inequality);
+      }
+      if( !SCIPisInfinity(scip,-row.lhs) )
+      {
+         Polynomial inequality=scale(row.polynomial,-1,work); add(inequality,{},exact(row.lhs,work),work);
+         liveinequalities.push_back(inequality);
+      }
+      Rational value=evaluate(row.polynomial,fullpoint,work);
+      if( (!SCIPisInfinity(scip,-row.lhs) && value<exact(row.lhs,work))
+         || (!SCIPisInfinity(scip,row.rhs) && value>exact(row.rhs,work)) ) throw Decline();
+   }
+   // The live feasible set must be contained in the region proved above.
+   // Exact canonical row retention detects deletion and in-place weakening;
+   // point feasibility alone would not establish this direction of authority.
+   for( const auto& inequality : input.sourceinequalities )
+      if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
+   transformed.pop_back();
+   return transformed;
+}
+
 static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
 { /*lint --e{715}*/
    SCIP_Bool enabled;
@@ -376,19 +472,14 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
    Source input;
    Work work;
    work.scip=scip;
-   try { input=source(scip,work); winner=minimize(input,work); }
-   catch( const Decline& ) { return SCIP_OKAY; }
-   // No source callback runs inside the bounded proof. Check current transformed
-   // bounds for every coordinate before publishing any fixing.
-   std::vector<SCIP_VAR*> transformed(input.variables.size());
-   for( size_t i=0; i<input.variables.size(); ++i )
+   std::vector<SCIP_VAR*> transformed;
+   try
    {
-      SCIP_CALL( SCIPgetTransformedVar(scip,input.variables[i],&transformed[i]) );
-      double value=winner[i].convert_to<double>();
-      if( value<SCIPvarGetLbGlobal(transformed[i]) || value>SCIPvarGetUbGlobal(transformed[i]) ) return SCIP_OKAY;
-      SCIP_VARSTATUS status=SCIPvarGetStatus(transformed[i]);
-      if( status!=SCIP_VARSTATUS_LOOSE && status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_FIXED ) return SCIP_OKAY;
+      input=source(scip,work);
+      winner=minimize(input,work);
+      transformed=validateLive(scip,input,winner,work);
    }
+   catch( const Decline& ) { return SCIP_OKAY; }
    for( size_t i=0; i<input.variables.size(); ++i )
    {
       SCIP_Bool infeasible,fixed;
@@ -420,3 +511,25 @@ SCIP_RETCODE SCIPincludePresolIntegerquadratic(SCIP* scip)
       "enable exact bounded integer SPD quadratic optimization",nullptr,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
+
+#else
+/** Preserve builds without Boost; an explicitly requested unsupported feature fails. */
+static SCIP_DECL_PARAMCHGD(paramChgdIntegerquadraticUnavailable)
+{
+   (void)scip;
+   if( SCIPparamGetBool(param) )
+   {
+      SCIPerrorMessage("integerquadratic requires Boost headers; rebuild with Boost support\n");
+      SCIP_CALL( SCIPsetBoolParam(scip,SCIPparamGetName(param),FALSE) );
+      return SCIP_INVALIDCALL;
+   }
+   return SCIP_OKAY;
+}
+SCIP_RETCODE SCIPincludePresolIntegerquadratic(SCIP* scip)
+{
+   SCIP_CALL( SCIPaddBoolParam(scip,"presolving/integerquadratic/enabled",
+      "enable exact bounded integer SPD quadratic optimization (requires Boost)",nullptr,FALSE,FALSE,
+      paramChgdIntegerquadraticUnavailable,nullptr) );
+   return SCIP_OKAY;
+}
+#endif
