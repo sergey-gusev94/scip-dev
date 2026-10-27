@@ -64,6 +64,7 @@ constexpr int MAXVARS = 256;
 constexpr int MAXROWS = 128;
 constexpr int MAXTERMS = 4096;
 constexpr int MAXPOINTS = 2048;
+constexpr int MAXRESOURCEPAIRS = 32;
 
 struct Decline {};
 
@@ -1260,6 +1261,43 @@ Answer binaryChords(Model& model, const Graph& graph)
    return answer;
 }
 
+/** Each oriented source resource is nonpositive at every feasible point.
+ * Its exact midpoint with another such row is therefore necessary too.
+ * Try only a bounded number after all original-resource routes declined;
+ * no derived resource is reused to form another pair. */
+Answer midpointCover(Model& model, const std::vector<Polynomial>& candidates, const Graph* graph)
+{
+   std::vector<const Polynomial*> eligible;
+   for( const Polynomial& candidate : candidates )
+   {
+      std::vector<Fraction> weights;
+      std::vector<Fraction> linear;
+      if( diagonal(candidate, model, weights, linear) ) eligible.push_back(&candidate);
+   }
+   int pairs = 0;
+   for( std::size_t i = 0; i < eligible.size(); ++i )
+      for( std::size_t j = i + 1; j < eligible.size(); ++j )
+      {
+         if( pairs == MAXRESOURCEPAIRS ) return Answer();
+         ++pairs;
+         model.budget.use();
+         Polynomial midpoint = merged(scaled(*eligible[i], Fraction(1, 2), model.budget),
+            scaled(*eligible[j], Fraction(1, 2), model.budget), model.budget);
+         std::vector<Polynomial> resource;
+         resource.push_back(std::move(midpoint));
+         Answer answer = singleton(model, resource);
+         if( !answer.complete && graph != NULL ) answer = integerRectangles(model, *graph, resource);
+         if( answer.complete && answer.haspoint )
+         {
+            if( std::strcmp(answer.route, "singleton") == 0 ) answer.route = "midpoint-singleton";
+            else if( std::strcmp(answer.route, "implicit-rectangles") == 0 ) answer.route = "midpoint-implicit-rectangles";
+            else answer.route = "midpoint-quadratic-rectangles";
+            return answer;
+         }
+      }
+   return Answer();
+}
+
 static SCIP_DECL_PRESOLCOPY(presolCopyFiniteenergycover)
 {
    SCIP_CALL( SCIPincludePresolFiniteenergycover(scip) );
@@ -1282,11 +1320,13 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
       if( !answer.complete )
       {
          Graph graph;
-         if( network(model, graph) )
+         bool hasgraph = network(model, graph);
+         if( hasgraph )
          {
             answer = integerRectangles(model, graph, candidates);
             if( !answer.complete ) answer = binaryChords(model, graph);
          }
+         if( !answer.complete ) answer = midpointCover(model, candidates, hasgraph ? &graph : NULL);
       }
       if( !answer.complete ) return SCIP_OKAY;
       model.budget.use(0);
