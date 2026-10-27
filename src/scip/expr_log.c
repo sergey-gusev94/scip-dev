@@ -144,7 +144,11 @@ void addLogLinearization(
       /* log(x) -> secant between f=floor(refpoint) and f+1 = log((f+1.0)/f) * x + log(f) - log((f+1.0)/f) * f */
       SCIP_Real f;
 
-      f = SCIPfloor(scip, refpoint);
+      /* Positive integral log arguments are at least one. Reference points
+       * from an LP relaxation or initial estimator can still lie below one;
+       * use the first valid consecutive integer pair in this case.
+       */
+      f = MAX(1.0, SCIPfloor(scip, refpoint));
       assert(f > 0.0);
 
       coef     = log((f+1.0) / f);
