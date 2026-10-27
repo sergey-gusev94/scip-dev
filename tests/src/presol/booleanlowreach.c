@@ -7,6 +7,219 @@
 #include "scip/pub_presol.h"
 #include "include/scip_test.h"
 
+static SCIP_VAR* couplingvars[3];
+static SCIP_CONS* couplingrows[2];
+static int couplingmode;
+static SCIP_Bool couplinginstalled;
+static int hiddenchecks;
+static SCIP_VAR* boundedowner;
+static SCIP_CONS* boundedlink;
+
+static SCIP_DECL_PRESOLEXEC(aggregateBoundedOwner)
+{
+   SCIP_VAR* owner;
+   SCIP_VAR* vars[2];
+   SCIP_CONS* relation;
+   SCIP_Real coefs[2] = {1, 1};
+   SCIP_Bool infeasible;
+   SCIP_Bool aggregated;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, boundedowner, &owner) );
+   if( SCIPvarGetStatus(owner) != SCIP_VARSTATUS_LOOSE )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, couplingvars[0], &vars[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, couplingvars[1], &vars[1]) );
+   SCIP_CALL( SCIPmultiaggregateVar(scip, owner, 2, vars, coefs, 0, &infeasible, &aggregated) );
+   cr_assert(!infeasible);
+   cr_assert(aggregated);
+   SCIP_CALL( SCIPgetTransformedCons(scip, boundedlink, &relation) );
+   SCIP_CALL( SCIPdelCons(scip, relation) );
+   ++*naggrvars;
+   ++*ndelconss;
+   cr_assert_gt(SCIPgetNFixedVars(scip), 0);
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+/** Replace explicit original rows by equivalent native restrictions before the feature runs. */
+static SCIP_DECL_PRESOLEXEC(installCoupling)
+{
+   SCIP_VAR* vars[3];
+   SCIP_Bool infeasible = FALSE;
+   int boundchanges = 0;
+   int nrows = couplingmode == 0 ? 1 : 2;
+   int i;
+   *result = SCIP_DIDNOTRUN;
+   if( couplinginstalled )
+      return SCIP_OKAY;
+   couplinginstalled = TRUE;
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, couplingvars[i], &vars[i]) );
+   if( couplingmode == 0 )
+   {
+      SCIP_Bool first[2] = {TRUE, FALSE};
+      SCIP_Bool second[2] = {FALSE, TRUE};
+      SCIP_CALL( SCIPaddClique(scip, vars, first, 2, FALSE, &infeasible, &boundchanges) );
+      *nchgbds += boundchanges;
+      SCIP_CALL( SCIPaddClique(scip, vars, second, 2, FALSE, &infeasible, &boundchanges) );
+      *nchgbds += boundchanges;
+   }
+   else
+      for( i = 0; i < 2; ++i )
+      {
+         if( couplingmode == 1 )
+         {
+            SCIP_CALL( SCIPaddVarImplication(scip, vars[i], TRUE, vars[2], SCIP_BOUNDTYPE_LOWER,
+                  0.0, &infeasible, &boundchanges) );
+         }
+         else if( couplingmode == 2 )
+         {
+            SCIP_CALL( SCIPaddVarVlb(scip, vars[2], vars[i], 2.0, -2.0, &infeasible, &boundchanges) );
+         }
+         else
+         {
+            SCIP_CALL( SCIPaddVarVub(scip, vars[2], vars[i], -2.0, 2.0, &infeasible, &boundchanges) );
+         }
+         *nchgbds += boundchanges;
+      }
+   cr_assert(!infeasible);
+   for( i = 0; i < nrows; ++i )
+   {
+      SCIP_CONS* transformed;
+      SCIP_CALL( SCIPgetTransformedCons(scip, couplingrows[i], &transformed) );
+      SCIP_CALL( SCIPdelCons(scip, transformed) );
+      ++*ndelconss;
+   }
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSCHECK(checkHidden)
+{
+   ++hiddenchecks;
+   *result = SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "x"))
+      + SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "y")) > 0.5 ? SCIP_INFEASIBLE : SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOLP(enforceHiddenLp)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOPS(enforceHiddenPs)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSLOCK(lockHidden)
+{
+   return SCIP_OKAY;
+}
+
+/** Exercise publication only: zero nodes and no other primal or presolving shortcuts. */
+static void checkPublicationBoundary(int mode)
+{
+   SCIP* scip = NULL;
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_PRESOL* presol;
+   SCIP_CONSHDLR* handler;
+   SCIP_Bool feasible;
+   SCIP_SOL* sol;
+   int nrows = mode == 0 ? 1 : 2;
+   int i;
+   couplingmode = mode;
+   couplinginstalled = FALSE;
+   hiddenchecks = 0;
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "publication-boundary") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "parallel/maxnthreads", 1) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/booleanlowreach/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", TRUE) );
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[0], "x", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[1], "y", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[2], "z", mode == 3 ? -SCIPinfinity(scip) : -2,
+         SCIPinfinity(scip), mode == 3 ? -1 : 1, SCIP_VARTYPE_CONTINUOUS) );
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPaddVar(scip, couplingvars[i]) );
+   SCIP_CALL( SCIPparseExpr(scip, &expr, mode == 3 ? "-<x>-<y>+2*<x>*<y>+<z>"
+         : "-<x>-<y>+2*<x>*<y>-<z>", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "objective", expr, -SCIPinfinity(scip), 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   if( mode < 4 )
+   {
+      if( mode == 0 )
+      {
+         SCIP_Real coefs[2] = {1, -1};
+         SCIP_CALL( SCIPcreateConsBasicLinear(scip, &couplingrows[0], "equal", 2, couplingvars, coefs, 0, 0) );
+      }
+      else
+         for( i = 0; i < 2; ++i )
+         {
+            SCIP_VAR* vars[2] = {couplingvars[2], couplingvars[i]};
+            SCIP_Real coefs[2] = {1, mode == 3 ? 2 : -2};
+            SCIP_CALL( SCIPcreateConsBasicLinear(scip, &couplingrows[i], i ? "bound-y" : "bound-x", 2,
+                  vars, coefs, mode == 3 ? -SCIPinfinity(scip) : -2,
+                  mode == 3 ? 2 : SCIPinfinity(scip)) );
+         }
+      for( i = 0; i < nrows; ++i )
+         SCIP_CALL( SCIPaddCons(scip, couplingrows[i]) );
+      SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "native-coupling", "replace rows by equivalent native facts",
+            200000000, 1, SCIP_PRESOLTIMING_FAST, installCoupling, NULL) );
+   }
+   else if( mode == 4 )
+   {
+      SCIP_CALL( SCIPincludeConshdlrBasic(scip, &handler, "hidden-owner", "no explicit constraint objects",
+            1000000, 1000000, 1, FALSE, enforceHiddenLp, enforceHiddenPs, checkHidden, lockHidden, NULL) );
+   }
+   else
+      SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
+
+   SCIP_CALL( SCIPsolve(scip) );
+   presol = SCIPfindPresol(scip, "booleanlowreach");
+   cr_assert_eq(SCIPpresolGetNChgBds(presol), 0, "mode=%d", mode);
+   cr_assert_eq(SCIPgetNSols(scip), 0, "mode=%d", mode);
+   if( mode < 4 )
+   {
+      cr_assert(couplinginstalled);
+      for( i = 0; i < nrows; ++i )
+         SCIP_CALL( SCIPreleaseCons(scip, &couplingrows[i]) );
+   }
+   else if( mode == 4 )
+      cr_assert_gt(hiddenchecks, 0);
+   /* Unknown NeedsCons=FALSE owners and counting are checked by the current-point gate. */
+   if( mode >= 4 )
+   {
+      SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, couplingvars[0], 1) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, couplingvars[1], 0) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, couplingvars[2], -1) );
+      SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      cr_assert(!feasible);
+      SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   }
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPreleaseVar(scip, &couplingvars[i]) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
+}
+
 /** Solve a single-row Boolean epigraph and check the resulting original objective. */
 static void checkBoundedInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_Real cost, SCIP_OBJSENSE sense, SCIP_Real expected, SCIP_Bool enabled,
@@ -124,4 +337,77 @@ Test(booleanlowreach, nonzero_and_ranged_sides)
 {
    checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -8, -7, 1,
       SCIP_OBJSENSE_MINIMIZE, 4, TRUE, -10, 10, FALSE, 1);
+}
+
+Test(booleanlowreach, native_couplings_cannot_publish_an_unchecked_attainer)
+{
+   int mode;
+   for( mode = 0; mode < 4; ++mode )
+      checkPublicationBoundary(mode);
+}
+
+Test(booleanlowreach, constraint_owner_without_objects_checks_the_attainer)
+{
+   checkPublicationBoundary(4);
+}
+
+Test(booleanlowreach, active_counting_rejects_primal_publication)
+{
+   checkPublicationBoundary(5);
+}
+
+Test(booleanlowreach, inactive_bounded_owner_prevents_publication)
+{
+   SCIP* scip = NULL;
+   SCIP_VAR* third;
+   SCIP_VAR* rowvars[3];
+   SCIP_Real coefs[3] = {1, -1, -1};
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_PRESOL* presol;
+   int i;
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "inactive-bounded-owner") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "parallel/maxnthreads", 1) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/booleanlowreach/maxrounds", 1) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", TRUE) );
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[0], "x", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[1], "y", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &couplingvars[2], "t", -10, 10, 1, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &third, "u", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &boundedowner, "owner", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS) );
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPaddVar(scip, couplingvars[i]) );
+   SCIP_CALL( SCIPaddVar(scip, third) );
+   SCIP_CALL( SCIPaddVar(scip, boundedowner) );
+   rowvars[0] = boundedowner;
+   rowvars[1] = couplingvars[0];
+   rowvars[2] = couplingvars[1];
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &boundedlink, "owner-definition", 3, rowvars, coefs, 0, 0) );
+   SCIP_CALL( SCIPaddCons(scip, boundedlink) );
+   /* The free-cube winner (x,y,u)=(1,1,0) violates owner=x+y<=1. */
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "1+<y>-<u>-2*<x>*<y>+2*<x>*<u>-<t>", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "objective", expr, -SCIPinfinity(scip), 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "bounded-owner", "eliminate a bounded original coordinate",
+         200000000, 1, SCIP_PRESOLTIMING_FAST, aggregateBoundedOwner, NULL) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "booleanlowreach")), 0);
+   cr_assert_eq(SCIPgetNSols(scip), 0);
+   SCIP_CALL( SCIPreleaseCons(scip, &boundedlink) );
+   SCIP_CALL( SCIPreleaseVar(scip, &boundedowner) );
+   SCIP_CALL( SCIPreleaseVar(scip, &third) );
+   for( i = 0; i < 3; ++i )
+      SCIP_CALL( SCIPreleaseVar(scip, &couplingvars[i]) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
