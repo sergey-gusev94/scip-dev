@@ -41,8 +41,8 @@ struct Budget
    {
       step();
       auto a = numerator(x); if( a < 0 ) a = -a;
-      if( (a != 0 && boost::multiprecision::msb(a) > 2048)
-         || boost::multiprecision::msb(denominator(x)) > 2048 ) throw Refusal();
+      if( (a != 0 && boost::multiprecision::msb(a) >= 2048)
+         || boost::multiprecision::msb(denominator(x)) >= 2048 ) throw Refusal();
       return x;
    }
 };
@@ -79,6 +79,8 @@ struct Model
    std::vector<Box> boxes;
    std::vector<Box> originalBoxes;
    std::vector<bool> integral;
+   std::vector<SCIP_VARTYPE> types;
+   std::vector<SCIP_IMPLINTTYPE> impliedTypes;
    std::vector<bool> projectedIntegral;
    std::vector<bool> decoded;
    std::vector<Decoder> decoders;
@@ -338,6 +340,9 @@ Model capture(SCIP* scip, Budget& budget)
    SCIP_VAR** variables = SCIPgetOrigVars(scip);
    for( int i = 0; i < model.n; ++i )
    {
+      if( SCIPvarGetHolelistOriginal(variables[i]) != nullptr ) throw Refusal();
+      if( SCIPvarGetType(variables[i]) == SCIP_VARTYPE_CONTINUOUS
+         && SCIPvarGetImplType(variables[i]) != SCIP_IMPLINTTYPE_NONE ) throw Refusal();
       model.vars.push_back(variables[i]); model.indices[variables[i]] = i;
       double lo = SCIPvarGetLbOriginal(variables[i]), hi = SCIPvarGetUbOriginal(variables[i]);
       Box box;
@@ -351,6 +356,8 @@ Model capture(SCIP* scip, Budget& budget)
       }
       model.boxes.push_back(box);
       model.integral.push_back(SCIPvarGetType(variables[i]) != SCIP_VARTYPE_CONTINUOUS);
+      model.types.push_back(SCIPvarGetType(variables[i]));
+      model.impliedTypes.push_back(SCIPvarGetImplType(variables[i]));
       double coefficient = SCIPvarGetObj(variables[i]);
       if( !std::isfinite(coefficient) ) throw Refusal();
       if( coefficient != 0 )
@@ -832,6 +839,7 @@ Answer quadraticFiber(const Model& model, Budget& budget)
 
 void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& budget)
 {
+   if( SCIPgetNCliques(scip) != 0 ) throw Refusal();
    Model live(model);
    std::set<SCIP_VAR*> mapped;
    bool haveScale = false; Q scale = 0;
@@ -841,6 +849,11 @@ void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& bud
       if( SCIPgetTransformedVar(scip, model.vars[i], &var) != SCIP_OKAY || var == nullptr ) throw Refusal();
       SCIP_VARSTATUS status = SCIPvarGetStatus(var);
       if( status != SCIP_VARSTATUS_LOOSE && status != SCIP_VARSTATUS_COLUMN && status != SCIP_VARSTATUS_FIXED ) throw Refusal();
+      if( SCIPvarGetType(var) != model.types[i] ) throw Refusal();
+      if( SCIPvarGetImplType(var) != model.impliedTypes[i] ) throw Refusal();
+      if( answer.feasible && SCIPvarIsIntegral(var) && denominator(answer.point[i]) != 1 ) throw Refusal();
+      if( SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0 ) throw Refusal();
+      if( SCIPvarIsActive(var) && (SCIPvarGetNImpls(var, FALSE) != 0 || SCIPvarGetNImpls(var, TRUE) != 0) ) throw Refusal();
       if( !mapped.insert(var).second ) throw Refusal();
       live.indices[var] = i;
       double lo = SCIPvarGetLbGlobal(var), hi = SCIPvarGetUbGlobal(var);
@@ -881,6 +894,8 @@ void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& bud
       if( SCIPgetTransformedCons(scip, source.source, &transformed) != SCIP_OKAY ) throw Refusal();
       auto found = rows.find(transformed);
       if( found == rows.end() ) throw Refusal();
+      if( !SCIPconsIsActive(transformed) || !SCIPconsIsEnabled(transformed) || SCIPconsIsDeleted(transformed)
+         || !SCIPconsIsEnforced(transformed) || !SCIPconsIsChecked(transformed) ) throw Refusal();
       const Row& row = found->second;
       if( source.haslo != row.haslo || source.hashi != row.hashi || source.lo != row.lo
          || source.hi != row.hi || source.p != row.p ) throw Refusal();
