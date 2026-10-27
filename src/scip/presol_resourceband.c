@@ -196,6 +196,58 @@ static SCIP_Bool rbPolynomial(RB_MODEL* model, RB_SOURCE* source, SCIP_EXPR* exp
    return TRUE;
 }
 
+/* Polynomial collection is not a bound on raw child evaluation: a zero
+ * coefficient can hide overflowing nested arithmetic. Check the original
+ * and live expression at the exact witness without invoking callbacks. */
+static SCIP_Bool rbEvaluateWitness(RB_MODEL* model, SCIP_VAR** variables, int epi,
+   SCIP_EXPR* expr, int depth, int64_t* value)
+{
+   const char* operation = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+   int count = SCIPexprGetNChildren(expr);
+   int i;
+   if( depth > 64 || !rbSpend(model) || count > RB_WORK-model->work ) return FALSE;
+   if( strcmp(operation, "var") == 0 )
+   {
+      for( i = 0; i < model->ncols && variables[i] != SCIPgetVarExprVar(expr); ++i ) {}
+      if( i == model->ncols ) return FALSE;
+      *value = i == epi ? model->epivalue : (int64_t)((model->winner >> i)&UINT64_C(1));
+      return TRUE;
+   }
+   if( strcmp(operation, "val") == 0 ) return rbInteger(SCIPgetValueExprValue(expr), value);
+   if( strcmp(operation, "sum") == 0 )
+   {
+      if( !rbInteger(SCIPgetConstantExprSum(expr), value) ) return FALSE;
+      for( i = 0; i < count; ++i )
+      {
+         int64_t operand;
+         int64_t coefficient;
+         if( !rbEvaluateWitness(model, variables, epi, SCIPexprGetChildren(expr)[i], depth+1, &operand)
+            || !rbInteger(SCIPgetCoefsExprSum(expr)[i], &coefficient)
+            || !rbMul(coefficient, operand, &operand) || !rbAdd(*value, operand, value) ) return FALSE;
+      }
+      return TRUE;
+   }
+   if( strcmp(operation, "prod") == 0 )
+   {
+      if( !rbInteger(SCIPgetCoefExprProduct(expr), value) ) return FALSE;
+      for( i = 0; i < count; ++i )
+      {
+         int64_t operand;
+         if( !rbEvaluateWitness(model, variables, epi, SCIPexprGetChildren(expr)[i], depth+1, &operand)
+            || !rbMul(*value, operand, value) ) return FALSE;
+      }
+      return TRUE;
+   }
+   if( strcmp(operation, "pow") == 0 && count == 1 )
+   {
+      SCIP_Real exponent = SCIPgetExponentExprPow(expr);
+      if( (exponent != 1 && exponent != 2)
+         || !rbEvaluateWitness(model, variables, epi, SCIPexprGetChildren(expr)[0], depth+1, value) ) return FALSE;
+      return exponent == 1 || rbMul(*value, *value, value);
+   }
+   return FALSE;
+}
+
 static SCIP_Bool rbOwner(SCIP_CONS* cons, SCIP_Bool live)
 {
    return !SCIPconsIsDeleted(cons) && !SCIPconsIsLocal(cons) && !SCIPconsIsModifiable(cons)
@@ -645,6 +697,14 @@ static SCIP_DECL_PRESOLEXEC(rbExec)
       || memcmp(original, current, sizeof(*original)) != 0 || !rbAttains(&model, current)
       || !rbPlugins(scip) || !rbCheckOwners(&model, conss, nconss) ) goto FINISH;
    model.vars = originals;
+   {
+      int64_t value;
+      if( !rbEvaluateWitness(&model, originals, original->epi,
+            SCIPgetExprNonlinear(SCIPgetOrigConss(scip)[original->objectiveRow]), 0, &value)
+         || value != 0 || !rbEvaluateWitness(&model, live, original->epi,
+            SCIPgetExprNonlinear(conss[original->objectiveRow]), 0, &value)
+         || value != 0 ) goto FINISH;
+   }
    if( !rbNative(&model, live) || SCIPisStopped(scip) ) goto FINISH;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "resourceband: exact assignment cost %.0f, initial [%lld,%lld], final [%lld,%lld], %s\n",
