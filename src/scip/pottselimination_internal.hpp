@@ -74,6 +74,7 @@ inline Result eliminate(const Problem& problem, size_t maxstates = 16384, size_t
    {
       if( int(problem.unary[i].size()) != q ) throw Refusal("unary dimensions");
       for( Integer cost : problem.unary[i] ) (void)checked(cost);
+      if( cells > 262144-size_t(q) ) throw Refusal("input storage limit");
       factors.push_back({{i}, problem.unary[i]});
       cells += q;
    }
@@ -86,6 +87,7 @@ inline Result eliminate(const Problem& problem, size_t maxstates = 16384, size_t
       (void)checked(edge.second);
       graph[a].insert(b);
       graph[b].insert(a);
+      if( cells > 262144-size_t(q*q) ) throw Refusal("input storage limit");
       Factor factor{{a, b}, std::vector<Integer>(q*q, 0)};
       for( int label = 0; label < q; ++label ) factor.values[label*(q+1)] = edge.second;
       factors.push_back(std::move(factor));
