@@ -99,8 +99,11 @@ steady-clock ceiling, including capture and publication. It checks before
 work starts, in charged chunks and after complete search. A cooperative check
 does not preempt one in-flight bounded transform block.
 
-An incomplete enumeration, transform, source read, traceback or validation
-publishes nothing. Resource refusal is not infeasibility. The adapter also
+An incomplete enumeration, transform, source read or traceback publishes
+nothing. Before native point submission, validation refusal also changes
+nothing. A later cancellation can leave the already checked incumbent;
+it never publishes a partial or stale carrier bound. Resource refusal is
+not infeasibility. The adapter also
 declines an empty/unsupported reflection group or any nonrepresentable source
 coefficient rather than guessing a symmetry or rounding objective data.
 
@@ -119,7 +122,11 @@ any fixed/aggregated/multiaggregated/negated stored variable owner, original,
 global or local holes, implications or variable bounds on every mapped column.
 It requires the standard rowless constraint-handler and event-handler set,
 and refuses additional rowless checks, custom event handlers, active counting
-and unmapped handler constraint stores. General numerical solution checks do
+and unmapped handler constraint stores. Every handler's complete constraint
+array and checked-constraint array must contain exactly the captured live row,
+and no other owner, including inactive retained constraints outside SCIP's
+global array. Registered constraint and event handler counts are each capped
+at 128 before their inventory walks. General numerical solution checks do
 not establish ownership of those hidden restrictions.
 
 For a unit carrier objective in minimized direction `d` and row coefficient
