@@ -27,11 +27,15 @@ using Poly = std::map<Key, Q>;
 struct Refusal {};
 struct Budget
 {
+   SCIP* scip;
    int operations = 0;
    int nodes = 0;
+   bool stopped = false;
+   explicit Budget(SCIP* owner) : scip(owner) {}
    void step()
    {
-      if( ++operations > 1000000 ) throw Refusal();
+      if( stopped || ++operations > 1000000 ) throw Refusal();
+      if( operations % 1024 == 0 && SCIPisStopped(scip) ) { stopped = true; throw Refusal(); }
    }
    Q checked(const Q& x)
    {
@@ -393,7 +397,8 @@ Model capture(SCIP* scip, Budget& budget)
       if( !valid || target < 0 || targetcoef == 0 || sources.empty() || sources.size() > 16
          || model.decoded[target] ) continue;
       Model::Decoder decoder;
-      decoder.target = target; decoder.row = r; decoder.offset = (row.lo - constant) / targetcoef;
+      decoder.target = target; decoder.row = r;
+      decoder.offset = budget.checked((row.lo - constant) / targetcoef);
       decoder.binary = sources.size() > 1;
       if( denominator(decoder.offset) != 1 ) continue;
       std::vector<std::pair<Q, int>> weights;
@@ -404,7 +409,7 @@ Model capture(SCIP* scip, Budget& budget)
          for( const auto& term : model.objective ) if( term.first[index] ) valid = false;
          for( int s = 0; s < int(model.rows.size()); ++s ) if( s != r )
             for( const auto& term : model.rows[s].p ) if( term.first[index] ) valid = false;
-         weights.emplace_back(-source.second / targetcoef, index);
+         weights.emplace_back(budget.checked(-source.second / targetcoef), index);
       }
       if( !valid ) continue;
       std::sort(weights.begin(), weights.end());
@@ -436,6 +441,7 @@ Model capture(SCIP* scip, Budget& budget)
       if( model.boxes[target].haslo ) image.lo = std::max(image.lo, model.boxes[target].lo);
       if( model.boxes[target].hashi ) image.hi = std::min(image.hi, model.boxes[target].hi);
       if( image.lo > image.hi ) throw Refusal();
+      if( image.lo < -1000000 || image.hi > 1000000 ) continue;
       model.boxes[target] = image;
       model.projectedIntegral[target] = true;
       for( const auto& weight : weights )
@@ -897,7 +903,7 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
    *result = SCIP_DIDNOTFIND;
    try
    {
-      Budget budget;
+      Budget budget(scip);
       Model model = capture(scip, budget);
       Answer answer;
       try { answer = productImage(model, budget); }
@@ -907,6 +913,7 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
          catch( const Refusal& ) { answer = fibers(model, budget); }
       }
       checkLive(scip, model, answer, budget);
+      if( SCIPisStopped(scip) ) throw Refusal();
       if( !answer.feasible )
       {
          SCIPinfoMessage(scip, NULL, "finitefibers: complete exact infeasibility certificate\n");
