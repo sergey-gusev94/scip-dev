@@ -1325,3 +1325,8 @@ if(SCIP_WITH_MPFR)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/scip)
 endif()
 
+
+# The optional matching certificate keeps no-Boost baseline builds available.
+if(Boost_FOUND)
+    set_source_files_properties(scip/presol_matchingcert.cpp PROPERTIES COMPILE_DEFINITIONS SCIP_WITH_MATCHINGCERT)
+endif()
