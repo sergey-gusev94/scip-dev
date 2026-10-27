@@ -586,7 +586,12 @@ SCIP_DECL_EXPRMONOTONICITY(monotonicityLog)
    assert(result != NULL);
    assert(childidx == 0);
 
-   *result = SCIP_MONOTONE_INC;
+   /* A downward change of the child may leave the logarithm's domain. In this case, reporting increasing
+    * monotonicity would omit a down-lock and allow dual fixing to a nonpositive argument.
+    */
+   SCIP_CALL( SCIPevalExprActivity(scip, SCIPexprGetChildren(expr)[0]) );
+   *result = SCIPexprGetActivity(SCIPexprGetChildren(expr)[0]).inf > 0.0
+      ? SCIP_MONOTONE_INC : SCIP_MONOTONE_UNKNOWN;
 
    return SCIP_OKAY;
 }

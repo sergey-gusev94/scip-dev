@@ -149,6 +149,29 @@ Test(locks, sum)
    SCIP_CALL( SCIPreleaseCons(scip, &cons) );
 }
 
+/* A log child that can cross zero needs locks in both directions, even for a one-sided row. */
+Test(locks, logdomain)
+{
+   SCIP_CALL( chgBounds(-2.0, 2.0, -2.0, 2.0) );
+   SCIP_CALL( SCIPparseCons(scip, &cons, "[nonlinear] <test>: log(<x> + <y>) <= 1.0",
+      TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success);
+
+   SCIP_CALL( SCIPaddConsLocks(scip, cons, 1, 0) );
+   cr_expect( checkVarLocks(1, 1, 1, 1) );
+   SCIP_CALL( SCIPaddConsLocks(scip, cons, -1, 0) );
+   cr_expect( checkVarLocks(0, 0, 0, 0) );
+
+   /* Once the complete argument box is positive, the usual increasing locks suffice. */
+   SCIP_CALL( chgBounds(1.0, 2.0, 0.0, 2.0) );
+   SCIP_CALL( SCIPaddConsLocks(scip, cons, 1, 0) );
+   cr_expect( checkVarLocks(1, 0, 1, 0) );
+   SCIP_CALL( SCIPaddConsLocks(scip, cons, -1, 0) );
+   cr_expect( checkVarLocks(0, 0, 0, 0) );
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
 /* test for changing bounds between locking of a single constraint */
 Test(locks, chg_bounds)
 {
