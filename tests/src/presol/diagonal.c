@@ -251,6 +251,85 @@ Test(diagonal, public_transformed_expression_mutation_is_not_cached)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
 }
 
+static int hiddenChecks;
+
+/** a feasibility condition deliberately owned without any constraint objects */
+static SCIP_DECL_CONSCHECK(checkHidden)
+{
+   ++hiddenChecks;
+   *result = SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "x0")) < 3.0 ? SCIP_INFEASIBLE : SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_RETCODE enforceHidden(SCIP* solver, SCIP_RESULT* result)
+{
+   SCIP_VAR* variable;
+   SCIP_Bool infeasible;
+   SCIP_Bool tightened;
+   SCIP_CALL( SCIPgetTransformedVar(solver, SCIPfindVar(solver, "x0"), &variable) );
+   SCIP_CALL( SCIPtightenVarLb(solver, variable, 3.0, TRUE, &infeasible, &tightened) );
+   *result = infeasible ? SCIP_CUTOFF : (tightened ? SCIP_REDUCEDDOM : SCIP_FEASIBLE);
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOLP(enforceHiddenLp)
+{
+   return enforceHidden(scip, result);
+}
+
+static SCIP_DECL_CONSENFOPS(enforceHiddenPs)
+{
+   return enforceHidden(scip, result);
+}
+
+static SCIP_DECL_CONSLOCK(lockHidden)
+{
+   return SCIP_OKAY;
+}
+
+Test(diagonal, unknown_handler_can_reject_the_visible_source_winner_without_rows)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_CONSHDLR* handler;
+   SCIP_SOL* solution;
+   SCIP_Bool feasible;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, &handler, "diagonal-hidden-owner", "hidden coordinate restriction",
+      1000000, 1000000, 1, FALSE, enforceHiddenLp, enforceHiddenPs, checkHidden, lockHidden, NULL) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcreateSol(scip, &solution, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, solution, SCIPfindVar(scip, "x0"), 2.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, solution, SCIPfindVar(scip, "x1"), 2.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, solution, SCIPfindVar(scip, "x2"), 2.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, solution, SCIPfindVar(scip, "t"), 0.0) );
+   hiddenChecks = 0;
+   SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_assert_not(feasible);
+   cr_assert_gt(hiddenChecks, 0);
+   SCIP_CALL( SCIPsetSolVal(scip, solution, SCIPfindVar(scip, "x0"), 3.0) );
+   SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPfreeSol(scip, &solution) );
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
+Test(diagonal, active_solution_counting_refuses_even_with_dual_reductions_enabled)
+{
+   DIAGONAL_PLAN plan;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
+   cr_assert(SCIPallowStrongDualReds(scip));
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
 static SCIP_DECL_PRICERREDCOST(redcost)
 {
    *result = SCIP_SUCCESS;
