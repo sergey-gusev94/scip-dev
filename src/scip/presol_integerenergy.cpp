@@ -415,6 +415,34 @@ bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound)
    return true;
 }
 
+/** applies the same exact bound to the row's own expression and sides */
+bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polynomial& polynomial)
+{
+   for( int side = 0; side < 2; ++side )
+   {
+      double rhs = side == 0 ? SCIPgetRhsNonlinear(cons) : -SCIPgetLhsNonlinear(cons);
+      if( !std::isfinite(rhs) || SCIPisInfinity(scip, std::abs(rhs)) )
+         continue;
+      /* Charge the side copy and lower-bound passes before coefficient work. */
+      if( !capture.charge(3 * polynomial.size() + 20 * capture.variables.size()) )
+         return false;
+      Polynomial signedpoly = polynomial;
+      if( side == 1 )
+         for( auto& term : signedpoly )
+            term.second.value = -term.second.value;
+      Dyadic bound;
+      Dyadic sidevalue;
+      Dyadic gap;
+      Dyadic tolerance;
+      if( lowerBound(signedpoly, int(capture.variables.size()), bound)
+         && fromDouble(rhs, sidevalue) && fromDouble(SCIPfeastol(scip), tolerance)
+         && add(bound, Dyadic(-sidevalue.value, sidevalue.exponent), gap)
+         && compare(gap, tolerance) > 0 )
+         return true;
+   }
+   return false;
+}
+
 static SCIP_DECL_PRESOLCOPY(presolCopyIntegerenergy)
 {
    SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
@@ -447,7 +475,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
          || !SCIPconsIsEnforced(transformed) || !SCIPconsIsChecked(transformed)
          || SCIPconsIsDeleted(cons) || !SCIPconsIsEnforced(cons)
          || !SCIPconsIsChecked(cons) || SCIPconsIsModifiable(cons)
-         || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0 )
+         || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0
+         || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(transformed)), "nonlinear") != 0 )
          continue;
       Capture capture;
       capture.work = work;
@@ -472,36 +501,27 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       }
       if( !integral )
          continue;
-      for( int side = 0; side < 2; ++side )
-      {
-         double rhs = side == 0 ? SCIPgetRhsNonlinear(cons) : -SCIPgetLhsNonlinear(cons);
-         if( !std::isfinite(rhs) || SCIPisInfinity(scip, std::abs(rhs)) )
-            continue;
-         /* Charge the side copy and the bounded lower-bound passes before
-          * doing coefficient work outside expression expansion. */
-         if( !capture.charge(3 * polynomial.size() + 20 * capture.variables.size()) )
-            break;
-         work = capture.work;
-         Polynomial signedpoly = polynomial;
-         if( side == 1 )
-            for( auto& term : signedpoly )
-               term.second.value = -term.second.value;
-         Dyadic bound;
-         Dyadic sidevalue;
-         Dyadic gap;
-         Dyadic tolerance;
-         if( lowerBound(signedpoly, int(capture.variables.size()), bound)
-            && fromDouble(rhs, sidevalue) && fromDouble(SCIPfeastol(scip), tolerance)
-            && add(bound, Dyadic(-sidevalue.value, sidevalue.exponent), gap)
-            && compare(gap, tolerance) > 0 )
-         {
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
-               "integerenergy: exact graph-square certificate proves original row <%s> infeasible\n",
-               SCIPconsGetName(cons));
-            *result = SCIP_CUTOFF;
-            return SCIP_OKAY;
-         }
-      }
+      bool originalcontradiction = rowContradiction(scip, cons, capture, polynomial);
+      work = capture.work;
+      if( !originalcontradiction )
+         continue;
+
+      /* Generic expression setters can legally alter a transformed expression
+       * without altering retained original syntax. Prove a contradiction in
+       * the live row independently, rather than trusting source identity. */
+      Capture livecapture;
+      livecapture.work = work;
+      Polynomial livepolynomial;
+      bool livecontradiction = livecapture.read(SCIPgetExprNonlinear(transformed), livepolynomial)
+         && rowContradiction(scip, transformed, livecapture, livepolynomial);
+      work = livecapture.work;
+      if( !livecontradiction )
+         continue;
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
+         "integerenergy: exact graph-square certificate proves original and live row <%s> infeasible\n",
+         SCIPconsGetName(cons));
+      *result = SCIP_CUTOFF;
+      return SCIP_OKAY;
    }
    return SCIP_OKAY;
 }

@@ -124,6 +124,12 @@ static SCIP_STATUS solveRowState(
          SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
       else if( rowstate == 2 )
          SCIP_CALL_ABORT( SCIPsetConsChecked(scip, transformed, FALSE) );
+      else if( rowstate == 4 )
+      {
+         SCIP_EXPR* liveexpr = SCIPgetExprNonlinear(transformed);
+         cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(liveexpr)), "sum");
+         SCIPsetConstantExprSum(liveexpr, -1.0);
+      }
    }
    SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
    SCIP_CALL_ABORT( SCIPreleaseVar(scip, &vars[0]) );
@@ -200,5 +206,13 @@ Test(integerenergy, nonhalf_centers_and_disabled_row)
    cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, 2),
       SCIP_STATUS_INFEASIBLE);
    cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, 3),
+      SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, changed_live_expression)
+{
+   /* Original x(x-1)+y(y-1)<=-1/4 is impossible. The public expression
+    * setter relaxes its transformed body by1, so cutting it is invalid. */
+   cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, 4),
       SCIP_STATUS_INFEASIBLE);
 }
