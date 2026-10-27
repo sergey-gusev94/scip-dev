@@ -10,6 +10,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
+#include "scip/expr_value.h"
 #include "scip/expr_log.h"
 #include "scip/presol_resourceband.c"
 #include "include/scip_test.h"
@@ -677,4 +678,127 @@ Test(resourceband, zero_scaled_domain_operand_is_still_inspected)
       cr_assert_not(rbCapture(&model, source, SCIPgetOrigConss(scip), SCIPgetNOrigConss(scip), FALSE));
       free(source);
    }
+}
+
+/* A zero coefficient does not bound the native evaluation of its child. */
+static SCIP_EXPR* overflowingSumChain(void)
+{
+   SCIP_EXPR* child;
+   SCIP_Real coefficient = (SCIP_Real)RB_LIMIT;
+   int i;
+   SCIP_CALL( SCIPcreateExprValue(scip, &child, 1, NULL, NULL) );
+   for( i = 0; i < 30; ++i )
+   {
+      SCIP_EXPR* parent;
+      SCIP_CALL( SCIPcreateExprSum(scip, &parent, 1, &child, &coefficient, 0, NULL, NULL) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &child) );
+      child = parent;
+   }
+   return child;
+}
+
+static int rawWitnessFixes;
+static SCIP_RESULT rawWitnessResult;
+
+static SCIP_DECL_PRESOLEXEC(checkRawWitnessPublication)
+{
+   RB_MODEL model = {0};
+   RB_SOURCE* source;
+   SCIP_EXPR* expression;
+   int64_t value;
+   int fixes = 0;
+   int other = 0;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 ) return SCIP_OKAY;
+   model.scip = scip;
+   model.vars = SCIPgetOrigVars(scip);
+   model.ncols = SCIPgetNOrigVars(scip);
+   source = calloc(1, sizeof(*source));
+   cr_assert_not_null(source);
+   /* The finite polynomial certificate is valid; only the raw expression's
+    * numerical scope is unsupported. It must not reach publication. */
+   cr_assert(rbCapture(&model, source, SCIPgetOrigConss(scip), SCIPgetNOrigConss(scip), FALSE));
+   cr_assert(rbCapacity(&model, source, 0));
+   cr_assert(rbAttains(&model, source));
+   cr_assert_eq(model.best, -40000);
+   expression = SCIPgetExprNonlinear(costrow);
+   cr_assert_not(rbEvaluateWitness(&model, model.vars,
+      source->epi, expression, 0, &value));
+   free(source);
+   SCIP_CALL( rbExec(scip, SCIPfindPresol(scip, RB_NAME), 0, SCIP_PRESOLTIMING_FAST,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      &fixes, &other, &other, &other, &other, &other, &other, &other, &other, &other, &rawWitnessResult) );
+   rawWitnessFixes = fixes;
+   cr_assert_eq(fixes, 0);
+   cr_assert_eq(rawWitnessResult, SCIP_DIDNOTFIND);
+   return SCIP_OKAY;
+}
+
+static void rawWitnessRefusal(void)
+{
+   FIXTURE fixture = powerFixture();
+   SCIP_PRESOL* presolver;
+   makeModel(&fixture, FALSE, FALSE, 1, 0);
+   rawWitnessFixes = -1;
+   rawWitnessResult = SCIP_DIDNOTRUN;
+   {
+      SCIP_EXPR* hidden = overflowingSumChain();
+      SCIP_EXPR* wrapped;
+      SCIP_EXPR* children[2] = {SCIPgetExprNonlinear(costrow), hidden};
+      SCIP_Real coefficients[2] = {1, 0};
+      SCIP_CALL( SCIPevalExpr(scip, hidden, NULL, 0) );
+      cr_assert_eq(SCIPexprGetEvalValue(hidden), SCIP_INVALID);
+      SCIP_CALL( SCIPcreateExprSum(scip, &wrapped, 2, children, coefficients, 0, NULL, NULL) );
+      SCIP_CALL( SCIPchgExprNonlinear(scip, costrow, wrapped) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &wrapped) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &hidden) );
+   }
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presolver, "test-raw-witness",
+      "exercise raw source evaluation before resource fixing", 200000000, 1,
+      SCIP_PRESOLTIMING_FAST, checkRawWitnessPublication, NULL) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/resourceband/enabled", TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(rawWitnessFixes, 0);
+   cr_assert_eq(featureFixes(), 0);
+}
+
+Test(resourceband, zero_scaled_original_overflow_cannot_publish) { rawWitnessRefusal(); }
+
+Test(resourceband, transformed_witness_checks_all_raw_children)
+{
+   FIXTURE fixture = powerFixture();
+   RB_MODEL model = {0};
+   RB_SOURCE* source = calloc(1, sizeof(*source));
+   SCIP_VAR* transformed[RB_COLS];
+   SCIP_CONS* row;
+   SCIP_EXPR* hidden;
+   SCIP_EXPR* wrapped;
+   SCIP_EXPR* children[2];
+   SCIP_Real coefficients[2] = {1, 0};
+   int64_t value;
+   int i;
+   cr_assert_not_null(source);
+   makeModel(&fixture, FALSE, FALSE, 1, 0);
+   model.scip = scip;
+   model.vars = SCIPgetOrigVars(scip);
+   model.ncols = SCIPgetNOrigVars(scip);
+   cr_assert(rbCapture(&model, source, SCIPgetOrigConss(scip), SCIPgetNOrigConss(scip), FALSE));
+   cr_assert(rbCapacity(&model, source, 0));
+   SCIP_CALL( SCIPtransformProb(scip) );
+   for( i = 0; i < model.ncols; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, model.vars[i], &transformed[i]) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, costrow, &row) );
+   cr_assert(rbEvaluateWitness(&model, transformed, source->epi, SCIPgetExprNonlinear(row), 0, &value));
+   cr_assert_eq(value, 0);
+   /* A detached expression avoids changing nonlinear owner's initialized
+    * child bookkeeping. It exercises the transformed-variable witness map. */
+   hidden = overflowingSumChain();
+   children[0] = SCIPgetExprNonlinear(row);
+   children[1] = hidden;
+   SCIP_CALL( SCIPcreateExprSum(scip, &wrapped, 2, children, coefficients, 0, NULL, NULL) );
+   cr_assert_not(rbEvaluateWitness(&model, transformed, source->epi, wrapped, 0, &value));
+   SCIP_CALL( SCIPreleaseExpr(scip, &wrapped) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &hidden) );
+   free(source);
 }
