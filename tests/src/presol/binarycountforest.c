@@ -1,6 +1,10 @@
 /** Exact binary interaction-count forest regression tests. */
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_value.h"
+#include "scip/pub_expr.h"
 #include "include/scip_test.h"
 #ifdef SCIP_WITH_BINARYCOUNTFOREST
 static SCIP* scip;
@@ -42,6 +46,94 @@ static void model(void)
    variable("y",0,1,0,SCIP_VARTYPE_BINARY);
    variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
    row("[nonlinear] <objective>: -1.25*<x> - 0.75*<y> + 0.5*<x>*<y> - <e> <= 0;");
+}
+
+/** Keep an original operand even when its coefficient is zero. */
+static void zeroWeightedChain(SCIP_Real factor, SCIP_Bool invalid, SCIP_Bool cancellation)
+{
+   SCIP_CONS* cons=SCIPfindCons(scip,"objective");
+   SCIP_EXPR* chain;
+   SCIP_EXPR* wrapper;
+   SCIP_EXPR* children[2];
+   SCIP_Real coefficients[2]={1,0};
+   int i;
+   if( cancellation )
+   {
+      SCIP_EXPR* values[4];
+      SCIP_Real literals[4]={576460752303423488.0,1,-576460752303423488.0,-1};
+      SCIP_Real scales[4]={1,1,1,1};
+      for( i=0; i<4; ++i )
+         SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&values[i],literals[i],NULL,NULL) );
+      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&chain,4,values,scales,0,NULL,NULL) );
+      for( i=0; i<4; ++i ) SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&values[i]) );
+      SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,NULL,0) );
+      /* The exact sum is zero; ordered binary64 additions give -1. */
+      cr_assert_eq(SCIPexprGetEvalValue(chain),-1);
+   }
+   else
+      SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&chain,1,NULL,NULL) );
+   for( i=0; i<30; ++i )
+   {
+      SCIP_EXPR* next;
+      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&next,1,&chain,&factor,0,NULL,NULL) );
+      SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
+      chain=next;
+   }
+   SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,NULL,0) );
+   cr_assert_eq(SCIPexprGetEvalValue(chain)==SCIP_INVALID,invalid);
+   children[0]=SCIPgetExprNonlinear(cons);
+   children[1]=chain;
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&wrapper,2,children,coefficients,0,NULL,NULL) );
+   SCIP_CALL_ABORT( SCIPchgExprNonlinear(scip,cons,wrapper) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&wrapper) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
+}
+
+static SCIP_Bool originalWitnessFeasible(void)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool feasible;
+   SCIP_CALL_ABORT( SCIPcreateOrigSol(scip,&sol,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"x"),1) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"y"),1) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"e"),-1.5) );
+   SCIP_CALL_ABORT( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
+   SCIP_CALL_ABORT( SCIPfreeSol(scip,&sol) );
+   return feasible;
+}
+
+static void numericalWitnessModel(SCIP_Real factor, SCIP_Bool invalid, SCIP_Bool cancellation)
+{
+   model();
+   zeroWeightedChain(factor,invalid,cancellation);
+   SCIP_CALL_ABORT( SCIPsetSeparating(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/maxrounds",1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/binarycountforest/maxrounds",1) );
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/binarycountforest/enabled",TRUE) );
+   SCIP_CALL_ABORT( SCIPsetLongintParam(scip,"limits/nodes",0) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+}
+
+Test(binarycountforest,invalid_original_operand_under_zero_declines)
+{
+   numericalWitnessModel(549755813888.0,TRUE,FALSE); /* (2^39)^30 is outside binary64. */
+   cr_assert(!originalWitnessFeasible());
+   cr_assert_eq(fixings(),0);
+}
+
+Test(binarycountforest,finite_original_operand_under_zero_still_activates)
+{
+   numericalWitnessModel(2,FALSE,FALSE);
+   cr_assert(originalWitnessFeasible());
+   cr_assert_eq(fixings(),2);
+}
+
+Test(binarycountforest,canceled_original_sum_uses_binary64_evaluation)
+{
+   numericalWitnessModel(549755813888.0,TRUE,TRUE);
+   cr_assert(!originalWitnessFeasible());
+   cr_assert_eq(fixings(),0);
 }
 static void matrixModel(int n,const double* unary,const double* pair)
 {
