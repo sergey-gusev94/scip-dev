@@ -55,7 +55,13 @@ static void free_model(SCIP** scip)
 {
    int i;
    if( extraowner ) SCIP_CALL_ABORT(SCIPreleaseVar(*scip, &extraowner));
-   if( retainedrow ) SCIP_CALL_ABORT(SCIPreleaseCons(*scip, &retainedrow));
+   if( retainedrow )
+   {
+      /* The refusal assertions have finished. Adopt this redundant row only
+       * for teardown, so the ordinary nonlinear lifecycle drops its events. */
+      SCIP_CALL_ABORT(SCIPaddCons(*scip, retainedrow));
+      SCIP_CALL_ABORT(SCIPreleaseCons(*scip, &retainedrow));
+   }
    SCIP_CALL_ABORT(SCIPreleaseCons(*scip, &sourcerow));
    for( i = 0; i < 26; ++i ) SCIP_CALL_ABORT(SCIPreleaseVar(*scip, &original[i]));
    SCIP_CALL_ABORT(SCIPfree(scip));
