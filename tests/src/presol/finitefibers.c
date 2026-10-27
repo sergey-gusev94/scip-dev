@@ -11,6 +11,20 @@ static SCIP_DECL_PRICERREDCOST(noColumns)
    return SCIP_OKAY;
 }
 
+static SCIP_DECL_PRESOLEXEC(promoteFiber)
+{
+   SCIP_VAR* transformed;
+   SCIP_Bool infeasible;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 ) return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "y"), &transformed) );
+   if( SCIPvarGetType(transformed) == SCIP_VARTYPE_INTEGER ) return SCIP_OKAY;
+   SCIP_CALL( SCIPchgVarType(scip, transformed, SCIP_VARTYPE_INTEGER, &infeasible) );
+   if( infeasible ) *result = SCIP_CUTOFF;
+   else { ++*nchgvartypes; *result = SCIP_SUCCESS; }
+   return SCIP_OKAY;
+}
+
 static void setup(void)
 {
    SCIP_CALL( SCIPcreate(&scip) );
@@ -320,6 +334,93 @@ Test(finitefibers, nested_laurent_exponents_respect_degree_cap)
    variable("x", 1, 2, 0, SCIP_VARTYPE_INTEGER);
    variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
    constraint("[nonlinear] <objective>: ((<x>^(-8))^(-8))-<t> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, native_clique_restriction_prevents_source_fixing)
+{
+   SCIP_VAR* transformed[2];
+   SCIP_Bool infeasible;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <objective>: -6*<x>-6*<y>+<x>*<y>-<t> <= 0;");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "y"), &transformed[1]) );
+   SCIP_CALL( SCIPaddClique(scip, transformed, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert(!infeasible);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -6, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, disabled_transformed_source_row_prevents_fixing)
+{
+   SCIP_CONS* original;
+   SCIP_CONS* transformed;
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <source-row>: <x> >= 1;");
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   original = SCIPfindCons(scip, "source-row");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, original, &transformed) );
+   SCIP_CALL( SCIPdisableCons(scip, transformed) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, strengthened_continuous_fiber_integrality_prevents_fixing)
+{
+   SCIP_PRESOL* presol;
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <definition>: 3<y> -<x> == 0;");
+   constraint("[nonlinear] <objective>: (<y>-0.5)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "test-promote-fiber", "strengthen live integrality",
+      10000000, 1, SCIP_PRESOLTIMING_FAST, promoteFiber, NULL) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.25, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, generic_live_expression_edit_prevents_original_infeasibility)
+{
+   SCIP_CONS* original;
+   SCIP_CONS* transformed;
+   SCIP_EXPR* expression;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
+   constraint("[nonlinear] <source-row>: <x>^2-<x> <= -0.25;");
+   original = SCIPfindCons(scip, "source-row");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, original, &transformed) );
+   expression = SCIPgetExprNonlinear(transformed);
+   cr_assert(SCIPisExprSum(scip, expression));
+   SCIPsetConstantExprSum(expression, -1);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, implicit_integer_continuous_source_refuses)
+{
+   SCIP_Bool infeasible;
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <definition>: 3<y> -<x> == 0;");
+   constraint("[nonlinear] <objective>: (<y>-0.5)^2-<t> <= 0;");
+   SCIP_CALL( SCIPchgVarImplType(scip, SCIPfindVar(scip, "y"), SCIP_IMPLINTTYPE_STRONG, &infeasible) );
+   cr_assert(!infeasible);
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(fixings(), 0);
 }
