@@ -1,0 +1,222 @@
+/* Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+#include "scip/presol_diagonal.c"
+#include "include/scip_test.h"
+
+static SCIP* scip;
+
+static void setup(void)
+{
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "diagonal-test") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+}
+
+static void teardown(void)
+{
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+TestSuite(diagonal, .init = setup, .fini = teardown);
+
+/** builds a free objective carrier and three independent integer coordinates */
+static void model(const char* expression, SCIP_Real lower, SCIP_Real upper)
+{
+   SCIP_VAR* variable;
+   SCIP_EXPR* root;
+   SCIP_CONS* constraint;
+   int j;
+
+   for( j = 0; j < 3; ++j )
+   {
+      char name[16];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", j);
+      SCIP_CALL( SCIPcreateVarBasic(scip, &variable, name, lower, upper, 0.0, SCIP_VARTYPE_INTEGER) );
+      SCIP_CALL( SCIPaddVar(scip, variable) );
+      SCIP_CALL( SCIPreleaseVar(scip, &variable) );
+   }
+   SCIP_CALL( SCIPcreateVarBasic(scip, &variable, "t", -SCIPinfinity(scip), SCIPinfinity(scip), 1.0,
+      SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, variable) );
+   SCIP_CALL( SCIPreleaseVar(scip, &variable) );
+   SCIP_CALL( SCIPparseExpr(scip, &root, expression, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &constraint, "objective", root, -SCIPinfinity(scip), 0.0) );
+   SCIP_CALL( SCIPaddCons(scip, constraint) );
+   SCIP_CALL( SCIPreleaseCons(scip, &constraint) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &root) );
+}
+
+static const char* quadratic =
+   "(<x0>-2)^2+(<x1>-2)^2+(<x2>-2)^2-(<x0>*<x1>*<x2>)^0.2-<t>";
+
+Test(diagonal, certified_unique_integer_vector)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model(quadratic, 1.0, 3.0);
+   cr_assert(recognize(scip, &plan));
+   cr_assert(uniqueWinner(scip, &plan, &winner));
+   cr_assert_eq(winner, 2.0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 3);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -pow(8.0, 0.2), 1e-7);
+}
+
+Test(diagonal, positive_bounded_common_integer_domain_required)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPchgVarLb(scip, SCIPfindVar(scip, "x0"), 0.0) );
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPchgVarLb(scip, SCIPfindVar(scip, "x0"), 1.25) );
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPchgVarLb(scip, SCIPfindVar(scip, "x1"), 1.25) );
+   SCIP_CALL( SCIPchgVarLb(scip, SCIPfindVar(scip, "x2"), 1.25) );
+   cr_assert(recognize(scip, &plan));
+   cr_assert(uniqueWinner(scip, &plan, &winner));
+   cr_assert_eq(winner, 2.0);
+}
+
+Test(diagonal, mismatched_coordinate_template_refused)
+{
+   DIAGONAL_PLAN plan;
+   model("(<x0>-2)^2+(<x1>-2)^2+2*(<x2>-2)^2-(<x0>*<x1>*<x2>)^0.2-<t>", 1.0, 3.0);
+   cr_assert_not(recognize(scip, &plan));
+}
+
+Test(diagonal, positive_aggregate_coefficient_refused)
+{
+   DIAGONAL_PLAN plan;
+   model("(<x0>-2)^2+(<x1>-2)^2+(<x2>-2)^2+(<x0>*<x1>*<x2>)^0.2-<t>", 1.0, 3.0);
+   cr_assert_not(recognize(scip, &plan));
+}
+
+Test(diagonal, repeated_and_missing_product_factor_refused)
+{
+   DIAGONAL_PLAN plan;
+   model("(<x0>-2)^2+(<x1>-2)^2+(<x2>-2)^2-(<x0>*<x0>*<x1>*<x2>)^0.2-<t>", 1.0, 3.0);
+   cr_assert_not(recognize(scip, &plan));
+}
+
+Test(diagonal, undefined_univariate_candidate_refused)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model("log(<x0>-1)+log(<x1>-1)+log(<x2>-1)-(<x0>*<x1>*<x2>)^0.2-<t>", 1.0, 3.0);
+   cr_assert(recognize(scip, &plan));
+   cr_assert_not(uniqueWinner(scip, &plan, &winner));
+}
+
+Test(diagonal, zero_weight_does_not_erase_an_undefined_domain)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model("0*log(<x0>-1)+0*log(<x1>-1)+0*log(<x2>-1)-(<x0>*<x1>*<x2>)^0.2-<t>", 1.0, 3.0);
+   cr_assert(!recognize(scip, &plan) || !uniqueWinner(scip, &plan, &winner));
+}
+
+Test(diagonal, positive_product_scale_and_negative_source_exponent)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model("(<x0>-2)^2+(<x1>-2)^2+(<x2>-2)^2-(2*<x0>*<x1>*<x2>)^(-0.2)-<t>", 1.0, 3.0);
+   cr_assert(recognize(scip, &plan));
+   cr_assert(uniqueWinner(scip, &plan, &winner));
+   cr_assert_eq(winner, 2.0);
+}
+
+Test(diagonal, tied_diagonal_does_not_fix_a_vector)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   model("-(<x0>*<x1>*<x2>)^0-<t>", 1.0, 3.0);
+   cr_assert(recognize(scip, &plan));
+   cr_assert_not(uniqueWinner(scip, &plan, &winner));
+}
+
+Test(diagonal, additional_constraint_and_maximization_refused)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_CONS* constraint;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE) );
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetObjsense(scip, SCIP_OBJSENSE_MINIMIZE) );
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &constraint, "extra", 0, NULL, NULL, -1.0, 1.0) );
+   SCIP_CALL( SCIPaddCons(scip, constraint) );
+   SCIP_CALL( SCIPreleaseCons(scip, &constraint) );
+   cr_assert_not(recognize(scip, &plan));
+}
+
+Test(diagonal, transformed_source_edits_are_not_ignored)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_CONS* constraint;
+   SCIP_VAR* variable;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert(recognize(scip, &plan));
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x0"), &variable) );
+   SCIP_CALL( SCIPchgVarObj(scip, variable, 1.0) );
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPchgVarObj(scip, variable, 0.0) );
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &constraint, "transformed-extra", 0, NULL, NULL, -1.0, 1.0) );
+   SCIP_CALL( SCIPaddCons(scip, constraint) );
+   SCIP_CALL( SCIPreleaseCons(scip, &constraint) );
+   cr_assert_eq(SCIPgetNOrigConss(scip), 1);
+   cr_assert_not(recognize(scip, &plan));
+}
+
+static SCIP_DECL_PRICERREDCOST(redcost)
+{
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+Test(diagonal, active_pricing_and_disabled_dual_reductions_refused)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_PRICER* pricer;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE) );
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", TRUE) );
+   SCIP_CALL( SCIPincludePricerBasic(scip, &pricer, "diagonal-test-pricer", "test hidden columns", 0, FALSE,
+      redcost, NULL, NULL) );
+   SCIP_CALL( SCIPactivatePricer(scip, pricer) );
+   cr_assert_not(recognize(scip, &plan));
+}
+
+Test(diagonal, arithmetic_encloses_reference_values_and_refuses_saturation)
+{
+   SCIP_INTERVAL third;
+   SCIP_INTERVAL logtwo;
+   SCIP_INTERVAL result;
+   SCIPintervalSet(&third, 1.0);
+   SCIPintervalDivScalar(INTERVAL_INFINITY, &third, third, 3.0);
+   cr_assert(logSeries(third, &logtwo));
+   cr_assert(logtwo.inf <= 0.6931471805599453);
+   cr_assert(logtwo.sup >= 0.6931471805599453);
+   cr_assert(logPoint(1.0, logtwo, &result));
+   cr_assert_eq(result.inf, 0.0);
+   cr_assert_eq(result.sup, 0.0);
+   cr_assert(logPoint(8.0, logtwo, &result));
+   cr_assert(result.inf <= 2.0794415416798357);
+   cr_assert(result.sup >= 2.0794415416798357);
+   cr_assert(expPoint(1.0, &result));
+   cr_assert(result.inf <= 2.718281828459045);
+   cr_assert(result.sup >= 2.718281828459045);
+   cr_assert(expPoint(-1.0, &result));
+   cr_assert(result.inf <= 0.36787944117144233);
+   cr_assert(result.sup >= 0.36787944117144233);
+   cr_assert_not(logPoint(0.0, logtwo, &result));
+   cr_assert_not(expPoint(201.0, &result));
+}
