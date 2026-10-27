@@ -699,8 +699,12 @@ else()
 endif()
 
 # Header-only exact arithmetic for the integer quadratic presolver.
-find_package(Boost 1.68 REQUIRED)
-include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+set(SCIP_WITH_INTEGERQUADRATIC FALSE)
+find_package(Boost 1.68 QUIET)
+if(Boost_FOUND)
+    set(SCIP_WITH_INTEGERQUADRATIC TRUE)
+    include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+endif()
 
 # Boost
 if(SCIP_WITH_EXACTSOLVE)
