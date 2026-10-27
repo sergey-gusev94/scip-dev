@@ -1,0 +1,422 @@
+/**@file presol_integerquadratic.cpp
+ * @brief Exact small integer quadratic optimization by bounded LDL sphere enumeration.
+ *
+ * The only reduction fixes integer coordinates to a checked globally optimal
+ * feasible point. An incomplete search, unsupported source, or arithmetic/work
+ * cap produces no reduction. Source binary64 numbers are exact dyadic rationals.
+ */
+#include "scip/presol_integerquadratic.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include <boost/multiprecision/cpp_int.hpp>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace
+{
+using Integer = boost::multiprecision::cpp_int;
+using Rational = boost::multiprecision::cpp_rational;
+using Key = std::vector<int>;
+using Polynomial = std::map<Key, Rational>;
+struct Decline {};
+
+/** All arithmetic is bounded, including source expansion. */
+struct Work
+{
+   unsigned operations = 0;
+   SCIP* scip = nullptr;
+   void tick()
+   {
+      if( ++operations > 200000 ) throw Decline();
+      if( scip != nullptr && operations % 256 == 0 && SCIPisStopped(scip) ) throw Decline();
+   }
+   Rational checked(const Rational& value)
+   {
+      tick();
+      Integer num = numerator(value);
+      if( num < 0 ) num = -num;
+      if( (num != 0 && boost::multiprecision::msb(num) >= 4096)
+         || boost::multiprecision::msb(denominator(value)) >= 4096 ) throw Decline();
+      return value;
+   }
+};
+
+/** frexp preserves every finite binary64 coefficient, including subnormals. */
+Rational exact(double value, Work& work)
+{
+   if( !std::isfinite(value) ) throw Decline();
+   if( value == 0.0 ) return 0;
+   int exponent;
+   double mantissa = std::frexp(value, &exponent);
+   Integer num = static_cast<long long>(std::ldexp(mantissa, 53));
+   exponent -= 53;
+   return work.checked(exponent >= 0 ? Rational(num << exponent) : Rational(num, Integer(1) << -exponent));
+}
+
+void add(Polynomial& target, const Key& key, const Rational& value, Work& work)
+{
+   Rational updated = work.checked(target[key] + value);
+   if( updated == 0 ) target.erase(key);
+   else target[key] = updated;
+   if( target.size() > 78 ) throw Decline();
+}
+
+Polynomial scale(const Polynomial& source, const Rational& coefficient, Work& work)
+{
+   Polynomial result;
+   for( const auto& term : source ) add(result, term.first, work.checked(term.second * coefficient), work);
+   return result;
+}
+
+Polynomial product(const Polynomial& lhs, const Polynomial& rhs, Work& work)
+{
+   Polynomial result;
+   for( const auto& a : lhs ) for( const auto& b : rhs )
+   {
+      if( a.first.size() + b.first.size() > 2 ) throw Decline();
+      Key key = a.first;
+      key.insert(key.end(), b.first.begin(), b.first.end());
+      std::sort(key.begin(), key.end());
+      add(result, key, work.checked(a.second * b.second), work);
+   }
+   return result;
+}
+
+/** Parse every operand even when multiplied by zero: hidden domains may not disappear. */
+Polynomial capture(SCIP* scip, SCIP_EXPR* expression, const std::vector<SCIP_VAR*>& variables, Work& work, int depth=0)
+{
+   work.tick();
+   if( depth > 64 ) throw Decline();
+   Polynomial result;
+   if( SCIPisExprValue(scip, expression) ) add(result, {}, exact(SCIPgetValueExprValue(expression), work), work);
+   else if( SCIPisExprVar(scip, expression) )
+   {
+      auto found = std::find(variables.begin(), variables.end(), SCIPgetVarExprVar(expression));
+      if( found == variables.end() ) throw Decline();
+      add(result, {static_cast<int>(found-variables.begin())}, 1, work);
+   }
+   else if( SCIPisExprSum(scip, expression) )
+   {
+      add(result, {}, exact(SCIPgetConstantExprSum(expression), work), work);
+      for( int i=0; i<SCIPexprGetNChildren(expression); ++i )
+      {
+         Polynomial child = capture(scip, SCIPexprGetChildren(expression)[i], variables, work, depth+1);
+         Rational coefficient = exact(SCIPgetCoefsExprSum(expression)[i], work);
+         for( const auto& term : child ) add(result, term.first, work.checked(coefficient*term.second), work);
+      }
+   }
+   else if( SCIPisExprProduct(scip, expression) )
+   {
+      add(result, {}, exact(SCIPgetCoefExprProduct(expression), work), work);
+      for( int i=0; i<SCIPexprGetNChildren(expression); ++i )
+      {
+         Polynomial child = capture(scip, SCIPexprGetChildren(expression)[i], variables, work, depth+1);
+         result = product(result, child, work);
+      }
+   }
+   else if( SCIPisExprPower(scip, expression) )
+   {
+      double exponent = SCIPgetExponentExprPow(expression);
+      if( exponent != 0.0 && exponent != 1.0 && exponent != 2.0 ) throw Decline();
+      Polynomial child = capture(scip, SCIPexprGetChildren(expression)[0], variables, work, depth+1);
+      if( exponent == 0.0 ) add(result, {}, 1, work);
+      else result = exponent == 1.0 ? child : product(child, child, work);
+   }
+   else throw Decline();
+   return result;
+}
+
+Rational evaluate(const Polynomial& poly, const std::vector<Rational>& point, Work& work)
+{
+   Rational result = 0;
+   for( const auto& term : poly )
+   {
+      Rational value = term.second;
+      for( int i : term.first ) value = work.checked(value * point[i]);
+      result = work.checked(result + value);
+   }
+   return result;
+}
+
+long long floorInteger(const Rational& value)
+{
+   Integer quotient = numerator(value) / denominator(value);
+   if( value < 0 && numerator(value) % denominator(value) != 0 ) --quotient;
+   if( quotient < -2000000 || quotient > 2000000 ) throw Decline();
+   return quotient.convert_to<long long>();
+}
+
+struct Source
+{
+   std::vector<SCIP_VAR*> variables;
+   std::vector<long long> lower, upper;
+   Polynomial objective;
+   std::vector<Polynomial> rows; // Every retained row is <= 0.
+};
+
+/** Supports a direct linear objective or one free continuous objective carrier. */
+Source source(SCIP* scip, Work& work)
+{
+   Source result;
+   int count = SCIPgetNOrigVars(scip);
+   if( count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0 ) throw Decline();
+   SCIP_VAR* carrier = nullptr;
+   for( int i=0; i<count; ++i )
+   {
+      SCIP_VAR* variable = SCIPgetOrigVars(scip)[i];
+      if( SCIPvarGetType(variable) == SCIP_VARTYPE_CONTINUOUS )
+      {
+         if( carrier != nullptr || SCIPvarGetObj(variable) == 0.0
+            || !SCIPisInfinity(scip, -SCIPvarGetLbOriginal(variable))
+            || !SCIPisInfinity(scip, SCIPvarGetUbOriginal(variable)) ) throw Decline();
+         carrier = variable;
+      }
+      else
+      {
+         if( SCIPvarGetType(variable) != SCIP_VARTYPE_INTEGER && SCIPvarGetType(variable) != SCIP_VARTYPE_BINARY ) throw Decline();
+         double lb = SCIPvarGetLbOriginal(variable), ub = SCIPvarGetUbOriginal(variable);
+         if( !std::isfinite(lb) || !std::isfinite(ub) || lb < -1000000 || ub > 1000000
+            || std::ceil(lb) > std::floor(ub) ) throw Decline();
+         result.variables.push_back(variable);
+         result.lower.push_back(static_cast<long long>(std::ceil(lb)));
+         result.upper.push_back(static_cast<long long>(std::floor(ub)));
+      }
+   }
+   int n = static_cast<int>(result.variables.size());
+   if( n < 1 || n > 10 ) throw Decline();
+   std::vector<SCIP_VAR*> all = result.variables;
+   if( carrier != nullptr ) all.push_back(carrier);
+   Rational sign = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
+   add(result.objective, {}, work.checked(sign*exact(SCIPgetOrigObjoffset(scip),work)), work);
+   for( int i=0; i<n; ++i ) add(result.objective, {i}, work.checked(sign*exact(SCIPvarGetObj(all[i]),work)), work);
+   bool carrierfound = carrier == nullptr;
+   for( int i=0; i<SCIPgetNOrigConss(scip); ++i )
+   {
+      SCIP_CONS* cons = SCIPgetOrigConss(scip)[i];
+      if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) ) throw Decline();
+      Polynomial poly;
+      double lhs, rhs;
+      const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+      if( std::string(name) == "nonlinear" )
+      {
+         poly = capture(scip, SCIPgetExprNonlinear(cons), all, work);
+         lhs = SCIPgetLhsNonlinear(cons); rhs = SCIPgetRhsNonlinear(cons);
+      }
+      else if( std::string(name) == "linear" )
+      {
+         lhs = SCIPgetLhsLinear(scip, cons); rhs = SCIPgetRhsLinear(scip, cons);
+         for( int j=0; j<SCIPgetNVarsLinear(scip,cons); ++j )
+         {
+            auto found = std::find(all.begin(),all.end(),SCIPgetVarsLinear(scip,cons)[j]);
+            if( found == all.end() ) throw Decline();
+            add(poly, {static_cast<int>(found-all.begin())}, exact(SCIPgetValsLinear(scip,cons)[j],work),work);
+         }
+      }
+      else throw Decline();
+      bool hascarrier = false;
+      for( const auto& term : poly ) if( std::find(term.first.begin(),term.first.end(),n) != term.first.end() ) hascarrier = true;
+      if( hascarrier )
+      {
+         if( carrierfound || carrier == nullptr || poly.count({n}) == 0 ) throw Decline();
+         for( const auto& term : poly ) if( term.first.size() == 2
+            && std::find(term.first.begin(),term.first.end(),n) != term.first.end() ) throw Decline();
+         // Orient a one-sided carrier row to <=. Equalities and ranged rows decline.
+         if( SCIPisInfinity(scip,-lhs) && !SCIPisInfinity(scip,rhs) ) {}
+         else if( !SCIPisInfinity(scip,-lhs) && SCIPisInfinity(scip,rhs) )
+         { poly = scale(poly,-1,work); rhs = -lhs; }
+         else throw Decline();
+         Rational coefficient = poly.at({n});
+         Rational factor = work.checked(-sign*exact(SCIPvarGetObj(carrier),work)/coefficient);
+         if( factor <= 0 ) throw Decline();
+         poly.erase({n});
+         add(poly, {}, -exact(rhs,work), work);
+         Polynomial normalized = scale(poly,factor,work);
+         for( const auto& term : normalized ) add(result.objective,term.first,term.second,work);
+         carrierfound = true;
+      }
+      else
+      {
+         if( !SCIPisInfinity(scip,rhs) )
+         {
+            Polynomial row=poly; add(row,{},-exact(rhs,work),work); result.rows.push_back(row);
+         }
+         if( !SCIPisInfinity(scip,-lhs) )
+         {
+            Polynomial row=scale(poly,-1,work); add(row,{},exact(lhs,work),work); result.rows.push_back(row);
+         }
+      }
+   }
+   if( !carrierfound ) throw Decline();
+   return result;
+}
+
+/** Complete enumeration of every feasible point with objective strictly below an incumbent. */
+std::vector<Rational> minimize(const Source& input, Work& work)
+{
+   int n=static_cast<int>(input.variables.size());
+   std::vector<std::vector<Rational>> matrix(n,std::vector<Rational>(n,0));
+   std::vector<std::vector<Rational>> lower(n,std::vector<Rational>(n,0));
+   std::vector<Rational> linear(n,0), diagonal(n), center(n), temporary(n);
+   for( const auto& term : input.objective )
+   {
+      if( term.first.size() == 1 ) linear[term.first[0]] += term.second;
+      else if( term.first.size() == 2 )
+      {
+         int i=term.first[0],j=term.first[1];
+         if( i==j ) matrix[i][i] += term.second;
+         else { matrix[i][j] += term.second/2; matrix[j][i] += term.second/2; }
+      }
+   }
+   for( int k=0; k<n; ++k )
+   {
+      Rational pivot=matrix[k][k];
+      for( int j=0; j<k; ++j ) pivot=work.checked(pivot-lower[k][j]*lower[k][j]*diagonal[j]);
+      if( pivot <= 0 ) throw Decline();
+      diagonal[k]=pivot; lower[k][k]=1;
+      for( int i=k+1; i<n; ++i )
+      {
+         Rational value=matrix[i][k];
+         for( int j=0; j<k; ++j ) value=work.checked(value-lower[i][j]*lower[k][j]*diagonal[j]);
+         lower[i][k]=work.checked(value/pivot);
+      }
+   }
+   // Solve A*z=-b/2 using L, D, L^T.
+   for( int i=0; i<n; ++i )
+   {
+      Rational value=-linear[i]/2;
+      for( int j=0; j<i; ++j ) value=work.checked(value-lower[i][j]*temporary[j]);
+      temporary[i]=value;
+   }
+   for( int i=0; i<n; ++i ) temporary[i]=work.checked(temporary[i]/diagonal[i]);
+   for( int i=n-1; i>=0; --i )
+   {
+      Rational value=temporary[i];
+      for( int j=i+1; j<n; ++j ) value=work.checked(value-lower[j][i]*center[j]);
+      center[i]=value;
+   }
+   Rational continuous=evaluate(input.objective,center,work);
+   auto feasible = [&](const std::vector<Rational>& point)
+   {
+      for( const auto& row : input.rows ) if( evaluate(row,point,work) > 0 ) return false;
+      return true;
+   };
+   std::vector<Rational> point(n), winner;
+   Rational best;
+   // Vertices of the center's adjacent integer cell, clipped to the box.
+   std::vector<std::vector<long long>> choices(n);
+   for( int i=0; i<n; ++i )
+   {
+      long long below=floorInteger(center[i]);
+      choices[i].push_back(std::max(input.lower[i],std::min(input.upper[i],below)));
+      long long above=std::max(input.lower[i],std::min(input.upper[i],below+1));
+      if( above != choices[i][0] ) choices[i].push_back(above);
+   }
+   unsigned combinations=1;
+   for( const auto& choice : choices ) combinations*=static_cast<unsigned>(choice.size());
+   for( unsigned mask=0; mask<combinations; ++mask )
+   {
+      unsigned rest=mask;
+      for( int i=0; i<n; ++i ) { point[i]=choices[i][rest%choices[i].size()]; rest/=static_cast<unsigned>(choices[i].size()); }
+      if( feasible(point) )
+      {
+         Rational value=evaluate(input.objective,point,work);
+         winner=point; best=value; break;
+      }
+   }
+   if( winner.empty() ) throw Decline();
+   unsigned nodes=0;
+   auto visit = [&](auto&& self,int k,const Rational& used) -> void
+   {
+      work.tick();
+      if( k<0 )
+      {
+         Rational value=evaluate(input.objective,point,work);
+         if( value != continuous+used ) throw Decline(); // Independent arithmetic identity.
+         if( value<best && feasible(point) ) { best=value; winner=point; }
+         return;
+      }
+      Rational localcenter=center[k];
+      for( int i=k+1; i<n; ++i ) localcenter=work.checked(localcenter-lower[i][k]*(point[i]-center[i]));
+      long long left=std::min(input.upper[k],floorInteger(localcenter));
+      long long right=std::max(input.lower[k],left+1);
+      if( left<input.lower[k] ) left=input.lower[k]-1;
+      bool leftdone=left<input.lower[k],rightdone=right>input.upper[k];
+      while( !leftdone || !rightdone )
+      {
+         if( ++nodes>16384 ) throw Decline();
+         bool takeleft=rightdone || (!leftdone && Rational(left)-localcenter >= localcenter-Rational(right));
+         long long value=takeleft ? left-- : right++;
+         Rational displacement=work.checked(Rational(value)-localcenter);
+         Rational cost=work.checked(diagonal[k]*displacement*displacement);
+         if( used+cost>=best-continuous )
+         {
+            if( takeleft ) leftdone=true; else rightdone=true;
+         }
+         else { point[k]=value; self(self,k-1,work.checked(used+cost)); }
+         leftdone=leftdone || left<input.lower[k]; rightdone=rightdone || right>input.upper[k];
+      }
+   };
+   visit(visit,n-1,0);
+   if( !feasible(winner) || evaluate(input.objective,winner,work)!=best ) throw Decline();
+   return winner;
+}
+
+static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
+{ /*lint --e{715}*/
+   SCIP_Bool enabled;
+   SCIP_CALL( SCIPgetBoolParam(scip,"presolving/integerquadratic/enabled",&enabled) );
+   *result=SCIP_DIDNOTRUN;
+   if( !enabled ) return SCIP_OKAY;
+   if( nrounds != 0 || !SCIPallowStrongDualReds(scip) ) return SCIP_OKAY;
+   *result=SCIP_DIDNOTFIND;
+   std::vector<Rational> winner;
+   Source input;
+   Work work;
+   work.scip=scip;
+   try { input=source(scip,work); winner=minimize(input,work); }
+   catch( const Decline& ) { return SCIP_OKAY; }
+   // No source callback runs inside the bounded proof. Check current transformed
+   // bounds for every coordinate before publishing any fixing.
+   std::vector<SCIP_VAR*> transformed(input.variables.size());
+   for( size_t i=0; i<input.variables.size(); ++i )
+   {
+      SCIP_CALL( SCIPgetTransformedVar(scip,input.variables[i],&transformed[i]) );
+      double value=winner[i].convert_to<double>();
+      if( value<SCIPvarGetLbGlobal(transformed[i]) || value>SCIPvarGetUbGlobal(transformed[i]) ) return SCIP_OKAY;
+      SCIP_VARSTATUS status=SCIPvarGetStatus(transformed[i]);
+      if( status!=SCIP_VARSTATUS_LOOSE && status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_FIXED ) return SCIP_OKAY;
+   }
+   for( size_t i=0; i<input.variables.size(); ++i )
+   {
+      SCIP_Bool infeasible,fixed;
+      SCIP_CALL( SCIPfixVar(scip,transformed[i],winner[i].convert_to<double>(),&infeasible,&fixed) );
+      if( infeasible ) { *result=SCIP_CUTOFF; return SCIP_OKAY; }
+      *nfixedvars+=fixed;
+   }
+   *result=SCIP_SUCCESS;
+   SCIPinfoMessage(scip,nullptr,"integerquadratic: exact optimum certified; fixed %u integer coordinates (%u rational operations)\n",
+      static_cast<unsigned>(winner.size()),work.operations);
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLCOPY(presolCopyIntegerquadratic)
+{ /*lint --e{715}*/
+   SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
+   return SCIP_OKAY;
+}
+} // namespace
+
+SCIP_RETCODE SCIPincludePresolIntegerquadratic(SCIP* scip)
+{
+   SCIP_PRESOL* presol=nullptr;
+   SCIP_CALL( SCIPincludePresolBasic(scip,&presol,"integerquadratic",
+      "exact small bounded integer quadratic optimization",10000000,1,SCIP_PRESOLTIMING_FAST,
+      presolExecIntegerquadratic,nullptr) );
+   SCIP_CALL( SCIPsetPresolCopy(scip,presol,presolCopyIntegerquadratic) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"presolving/integerquadratic/enabled",
+      "enable exact bounded integer SPD quadratic optimization",nullptr,FALSE,FALSE,nullptr,nullptr) );
+   return SCIP_OKAY;
+}
