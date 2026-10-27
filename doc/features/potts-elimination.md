@@ -37,3 +37,5 @@ Commands:
     python tests/regression/potts_elimination.py /path/to/candidate/bin/scip --baseline /path/to/baseline/bin/scip
 
 CMake also provides `unittest-presol-pottselimination`, independent of Criterion, and the `presol-potts-native` CTest when Python is available.
+
+The Criterion target `unittest-presol-potts_registration` compiles the default-plugin registry with the PaPILO macro disabled. It verifies that the optional MILP presolver is absent while Potts and its default-off parameter remain available; the feature has no PaPILO dependency.
