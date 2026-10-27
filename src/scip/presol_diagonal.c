@@ -8,7 +8,7 @@
  * For independent identical domains and F(x)=sum_i f(x_i)+sum_j H_j(sum_i log(x_i)),
  * concavity gives F(x) >= sum_i F(x_i,...,x_i)/n. Thus a strictly best diagonal value
  * proves the unique optimizing integer vector. We admit H_j(s)=c_j exp(p_j s) with
- * c_j<0, represented by negative powers of a complete product. No assumption on f
+ * c_j<0, represented by powers of a complete product with negative coefficients. No assumption on f
  * other than its identical, defined univariate expression is needed.
  *
  * Only free objective epigraphs without other constraints are admitted. The source
@@ -38,6 +38,7 @@ struct SCIP_PresolData
 
 typedef struct
 {
+   SCIP* scip;
    SCIP_VAR* vars[MAXVARS];
    SCIP_VAR* carrier;
    SCIP_EXPR* expression;
@@ -60,6 +61,13 @@ typedef struct
    SCIP_Real value;
    int work;
 } DIAGONAL_EVAL;
+
+/** bounded work with periodic solver-stop checks inside source and evaluation walks */
+static SCIP_Bool spend(SCIP* scip, int* work)
+{
+   ++(*work);
+   return *work <= MAXWORK && ((*work % 64) != 0 || !SCIPisStopped(scip));
+}
 
 /** expression handler name */
 static const char* kind(SCIP_EXPR* expression)
@@ -236,7 +244,7 @@ static SCIP_Bool evaluate(DIAGONAL_EVAL* evaluator, SCIP_EXPR* expression, int d
    SCIP_INTERVAL child;
    int j;
 
-   if( depth > 128 || ++evaluator->work > MAXWORK )
+   if( depth > 128 || !spend(evaluator->plan->scip, &evaluator->work) )
       return FALSE;
    if( strcmp(name, "var") == 0 )
    {
@@ -310,7 +318,7 @@ static SCIP_Bool support(DIAGONAL_PLAN* plan, SCIP_EXPR* expression, int depth, 
    SCIP_EXPR** children = SCIPexprGetChildren(expression);
    int j;
 
-   if( depth > 128 || ++plan->work > MAXWORK )
+   if( depth > 128 || !spend(plan->scip, &plan->work) )
       return FALSE;
    if( strcmp(name, "var") == 0 )
    {
@@ -339,7 +347,7 @@ static SCIP_Bool product(DIAGONAL_PLAN* plan, SCIP_EXPR* expression, int depth, 
    const char* name = kind(expression);
    int j;
 
-   if( depth > 128 || ++plan->work > MAXWORK )
+   if( depth > 128 || !spend(plan->scip, &plan->work) )
       return FALSE;
    if( strcmp(name, "var") == 0 )
    {
@@ -372,7 +380,7 @@ static SCIP_Bool sameTemplate(DIAGONAL_PLAN* plan, SCIP_EXPR* left, SCIP_EXPR* r
    int nchildren = SCIPexprGetNChildren(left);
    int j;
 
-   if( depth > 128 || ++plan->work > MAXWORK || strcmp(name, kind(right)) != 0
+   if( depth > 128 || !spend(plan->scip, &plan->work) || strcmp(name, kind(right)) != 0
       || nchildren != SCIPexprGetNChildren(right) )
       return FALSE;
    if( strcmp(name, "var") == 0 )
@@ -405,7 +413,7 @@ static SCIP_Bool collect(DIAGONAL_PLAN* plan, SCIP_EXPR* expression, SCIP_Real c
    uint64_t all = plan->nvars == 64 ? UINT64_MAX : (UINT64_C(1) << plan->nvars)-1;
    int j;
 
-   if( depth > 128 || ++plan->work > MAXWORK )
+   if( depth > 128 || !spend(plan->scip, &plan->work) )
       return FALSE;
    if( strcmp(name, "sum") == 0 )
    {
@@ -463,6 +471,7 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
    int k;
 
    memset(plan, 0, sizeof(*plan));
+   plan->scip = scip;
    if( SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetNConss(scip) != 1
       || SCIPgetNActivePricers(scip) != 0 || SCIPgetNActiveBenders(scip) != 0
       || !SCIPallowStrongDualReds(scip) || nvariables < 3 || nvariables > MAXVARS+1 )
@@ -502,6 +511,8 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
       {
          int lo;
          int hi;
+         if( SCIPvarGetType(variable) != SCIP_VARTYPE_BINARY && SCIPvarGetType(variable) != SCIP_VARTYPE_INTEGER )
+            return FALSE;
          if( !isfinite(lower) || !isfinite(upper) || lower < 1.0 || upper > 1e9 || lower > upper
             || SCIPvarGetObj(variable) != 0.0 || plan->nvars == MAXVARS )
             return FALSE;

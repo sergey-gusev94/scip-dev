@@ -156,22 +156,61 @@ Test(diagonal, additional_constraint_and_maximization_refused)
    cr_assert_not(recognize(scip, &plan));
 }
 
-Test(diagonal, transformed_source_edits_are_not_ignored)
+static SCIP_Bool mutated;
+
+static SCIP_DECL_PRESOLEXEC(mutateSource)
 {
    DIAGONAL_PLAN plan;
    SCIP_CONS* constraint;
    SCIP_VAR* variable;
-   model(quadratic, 1.0, 3.0);
-   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_Real coefficient = 1.0;
+
+   *result = SCIP_DIDNOTRUN;
+   if( mutated )
+      return SCIP_OKAY;
+   cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_PRESOLVING);
    cr_assert(recognize(scip, &plan));
-   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x0"), &variable) );
+   variable = plan.vars[0];
    SCIP_CALL( SCIPchgVarObj(scip, variable, 1.0) );
    cr_assert_not(recognize(scip, &plan));
    SCIP_CALL( SCIPchgVarObj(scip, variable, 0.0) );
-   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &constraint, "transformed-extra", 0, NULL, NULL, -1.0, 1.0) );
+   cr_assert(recognize(scip, &plan));
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &constraint, "transformed-extra", 1, &plan.vars[0], &coefficient,
+      3.0, SCIPinfinity(scip)) );
    SCIP_CALL( SCIPaddCons(scip, constraint) );
    SCIP_CALL( SCIPreleaseCons(scip, &constraint) );
    cr_assert_eq(SCIPgetNOrigConss(scip), 1);
+   cr_assert_not(recognize(scip, &plan));
+   ++(*naddconss);
+   *result = SCIP_SUCCESS;
+   mutated = TRUE;
+   return SCIP_OKAY;
+}
+
+Test(diagonal, transformed_source_edits_are_not_ignored)
+{
+   SCIP_PRESOL* presolver;
+   model(quadratic, 1.0, 3.0);
+   mutated = FALSE;
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presolver, "mutate-source", "edit the live source before diagonal fixing",
+      11000000, 1, SCIP_PRESOLTIMING_FAST, mutateSource, NULL) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(mutated);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
+Test(diagonal, implied_integrality_is_not_a_declared_integer_domain)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Bool infeasible;
+   SCIP_VAR* variable;
+   model(quadratic, 1.0, 3.0);
+   variable = SCIPfindVar(scip, "x0");
+   SCIP_CALL( SCIPchgVarType(scip, variable, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+   cr_assert_not(infeasible);
+   SCIP_CALL( SCIPchgVarImplType(scip, variable, SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
    cr_assert_not(recognize(scip, &plan));
 }
 
