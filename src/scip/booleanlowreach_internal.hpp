@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -122,14 +123,28 @@ struct ExactResult
 /** Returns a minimum and a checked attainer of an integer polynomial on {0,1}^n.
  * The source is limited to degree four, natural reach sixteen, and complement symmetry.
  */
-inline ExactResult minimize(const Polynomial& polynomial, int n)
+inline ExactResult minimize(const Polynomial& polynomial, int n,
+   const std::function<bool()>& stopped = {})
 {
+   auto checkpoint = [&stopped]()
+   {
+      if( stopped && stopped() )
+         throw Refusal("solve stopped");
+   };
+   unsigned int visited = 0;
+   auto termcheckpoint = [&]()
+   {
+      if( (++visited & 63u) == 0 )
+         checkpoint();
+   };
+   checkpoint();
    if( n < 2 || n > 120 )
       throw Refusal("binary dimension limit");
    int maxdegree = 0;
    Integer magnitude = 0;
    for( const auto& term : polynomial )
    {
+      termcheckpoint();
       if( term.second >= ARITHMETIC_LIMIT || term.second <= -ARITHMETIC_LIMIT )
          throw Refusal("source coefficient limit");
       int first = n;
@@ -156,6 +171,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    Polynomial walsh;
    for( const auto& term : polynomial )
    {
+      termcheckpoint();
       std::vector<int> support;
       for( int i = 0; i < n; ++i )
          if( contains(term.first, i) )
@@ -174,6 +190,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    int gauges = 2;
    for( const auto& term : walsh )
    {
+      termcheckpoint();
       if( degree(term.first) % 2 )
          throw Refusal("objective is not complement invariant");
       int even = 0;
@@ -191,6 +208,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    Integer constant = 0;
    for( const auto& term : walsh )
    {
+      termcheckpoint();
       constant = add(constant, term.second);
       if( term.first == EMPTY )
          continue;
@@ -222,6 +240,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    Integer totalmagnitude = std::abs(constant);
    for( const auto& term : parity )
    {
+      termcheckpoint();
       int first = ny;
       int last = -1;
       for( int i = 0; i < ny; ++i )
@@ -248,6 +267,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    std::vector<std::vector<LocalTerm>> stages(ny);
    for( const auto& term : parity )
    {
+      termcheckpoint();
       int last = ny - 1;
       while( !contains(term.first, last) )
          --last;
@@ -259,11 +279,13 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    }
 
    const Integer infinity = ARITHMETIC_LIMIT;
+   checkpoint();
    std::vector<Integer> previous(states, infinity), next(states), costs(tablesize);
    std::vector<unsigned char> trace(uint64_t(ny) * states);
    previous[0] = 0;
    for( int stage = 0; stage < ny; ++stage )
    {
+      checkpoint();
       std::fill(costs.begin(), costs.end(), 0);
       Integer total = 0;
       for( const auto& term : stages[stage] )
@@ -275,6 +297,8 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
        * Hence the local parity cost is (sum a_S-H[z])/2, exactly.
        */
       for( unsigned int stride = 1; stride < tablesize; stride *= 2 )
+      {
+         checkpoint();
          for( unsigned int block = 0; block < tablesize; block += 2 * stride )
             for( unsigned int j = 0; j < stride; ++j )
             {
@@ -283,6 +307,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
                costs[block + j] = add(left, right);
                costs[block + stride + j] = add(left, -right);
             }
+      }
       for( auto& cost : costs )
       {
          Integer numerator = add(total, -cost);
@@ -323,6 +348,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    Integer actual = 0;
    for( const auto& term : polynomial )
    {
+      termcheckpoint();
       bool active = true;
       for( int i = 0; i < n; ++i )
          if( contains(term.first, i) && !x[i] )
@@ -332,6 +358,7 @@ inline ExactResult minimize(const Polynomial& polynomial, int n)
    }
    if( actual != numerator / scale )
       throw Refusal("original polynomial attainer mismatch");
+   checkpoint();
    return {actual, std::move(x), gauges, width, operations};
 }
 }
