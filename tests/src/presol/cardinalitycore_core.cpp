@@ -98,3 +98,25 @@ Test(cardinalitycore_core, high_index_star_uses_one_core_vertex)
    cr_expect_eq(result.point[119], 0);
    cr_expect_eq(std::count(result.point.begin(), result.point.end(), 1), 60);
 }
+
+static bool cancelAfterPolls(void* data)
+{
+   auto* remaining = static_cast<int*>(data);
+   return --*remaining == 0;
+}
+
+Test(cardinalitycore_core, cancellation_discards_incomplete_computation)
+{
+   std::vector<Integer> l(120, 0);
+   std::vector<std::vector<Integer>> q(120, std::vector<Integer>(120));
+   int polls = 1;
+   cr_expect_throw(minimize(0, l, q, 60, {cancelAfterPolls, &polls}), Refusal);
+   cr_expect_eq(polls, 0);
+   /* Seven validation polls precede residual construction. Cancellation at the
+    * twelfth poll therefore exercises periodic checks inside the actual solve.
+    */
+   polls = 12;
+   cr_expect_throw(minimize(0, l, q, 60, {cancelAfterPolls, &polls}), Refusal);
+   cr_expect_eq(polls, 0);
+   cr_expect_eq(minimize(0, l, q, 60).value, 0);
+}

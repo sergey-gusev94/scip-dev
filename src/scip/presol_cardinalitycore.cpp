@@ -107,12 +107,14 @@ class Extractor
    int carrier;
    size_t work = 0;
    size_t storage = 0;
+   Stop stop;
    std::unordered_map<SCIP_EXPR*, Polynomial> cache;
 
    void charge(size_t count = 1)
    {
       if( count > 200000 - work )
          throw Refusal("source expansion work limit");
+      if( (work >> 8) != ((work + count) >> 8) ) stop.check();
       work += count;
    }
 
@@ -141,8 +143,8 @@ class Extractor
    }
 
 public:
-   Extractor(const std::unordered_map<SCIP_VAR*, int>& positions_, int carrier_)
-      : positions(positions_), carrier(carrier_) {}
+   Extractor(const std::unordered_map<SCIP_VAR*, int>& positions_, int carrier_, Stop stop_)
+      : positions(positions_), carrier(carrier_), stop(stop_) { stop.check(); }
 
    Polynomial read(SCIP_EXPR* expr, int depth = 0)
    {
@@ -207,7 +209,8 @@ public:
 int cardinality(SCIP* scip, SCIP_CONS* cons, const std::unordered_map<SCIP_VAR*, int>& positions, int n)
 {
    SCIP_Real lhs = SCIPgetLhsLinear(scip, cons), rhs = SCIPgetRhsLinear(scip, cons);
-   if( lhs != rhs || !std::isfinite(lhs) || SCIPgetNVarsLinear(scip, cons) > 1000 )
+   if( lhs != rhs || !std::isfinite(lhs) || SCIPisInfinity(scip, std::abs(lhs))
+      || SCIPgetNVarsLinear(scip, cons) > 1000 )
       throw Refusal("bounded cardinality equality required");
    std::vector<Dyadic> coefs(n);
    for( int j = 0; j < SCIPgetNVarsLinear(scip, cons); ++j )
@@ -228,8 +231,11 @@ int cardinality(SCIP* scip, SCIP_CONS* cons, const std::unordered_map<SCIP_VAR*,
 bool staticRow(SCIP_CONS* cons)
 {
    return !SCIPconsIsLocal(cons) && !SCIPconsIsModifiable(cons)
-      && !SCIPconsIsDynamic(cons) && !SCIPconsIsRemovable(cons);
+      && !SCIPconsIsDynamic(cons) && !SCIPconsIsRemovable(cons)
+      && !SCIPconsIsDeleted(cons) && SCIPconsIsChecked(cons) && SCIPconsIsEnforced(cons);
 }
+
+bool stopped(void* data) { return SCIPisStopped(static_cast<SCIP*>(data)); }
 
 struct Data { SCIP_Bool enabled; };
 static SCIP_DECL_PRESOLCOPY(copyPresol)
@@ -253,9 +259,10 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip)
       || SCIPgetNOrigConss(scip) != 2 || SCIPgetNConss(scip) != 2
       || SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip)
-      || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) ) return SCIP_OKAY;
+      || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) || SCIPgetNCliques(scip) != 0 ) return SCIP_OKAY;
    try
    {
+      Stop stop = {stopped, scip};
       std::vector<SCIP_VAR*> original, live;
       SCIP_VAR* carrier = nullptr;
       SCIP_VAR* livecarrier = nullptr;
@@ -266,6 +273,11 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          SCIP_VAR* transformed = nullptr;
          SCIP_CALL( SCIPgetTransformedVar(scip, var, &transformed) );
          if( transformed == nullptr || !SCIPvarIsActive(transformed) ) throw Refusal("inactive source variable");
+         if( SCIPvarGetHolelistOriginal(var) || SCIPvarGetHolelistGlobal(transformed)
+            || SCIPvarGetHolelistLocal(transformed)
+            || SCIPvarGetNVlbs(transformed) || SCIPvarGetNVubs(transformed)
+            || SCIPvarGetNImpls(transformed, FALSE) || SCIPvarGetNImpls(transformed, TRUE) )
+            throw Refusal("hidden source variable restrictions");
          SCIP_Real cost = SCIPvarGetObj(var);
          if( cost != 0.0 )
          {
@@ -302,7 +314,8 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          SCIP_CONS* cons = SCIPgetOrigConss(scip)[i];
          SCIP_CONS* transformed = nullptr;
          SCIP_CALL( SCIPgetTransformedCons(scip, cons, &transformed) );
-         if( !transformed || !SCIPconsIsActive(transformed) || !staticRow(cons) || !staticRow(transformed)
+         if( !transformed || !SCIPconsIsActive(transformed) || !SCIPconsIsEnabled(transformed)
+            || !staticRow(cons) || !staticRow(transformed)
             || (transformed != SCIPgetConss(scip)[0] && transformed != SCIPgetConss(scip)[1]) )
             throw Refusal("changed original constraint ownership");
          const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
@@ -318,7 +331,7 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          || SCIPgetLhsNonlinear(sourcenonlinear) != SCIPgetLhsNonlinear(livenonlinear)
          || SCIPgetRhsNonlinear(sourcenonlinear) != SCIPgetRhsNonlinear(livenonlinear) )
          throw Refusal("changed current row");
-      Extractor source(origmap, n), current(livemap, n);
+      Extractor source(origmap, n, stop), current(livemap, n, stop);
       Polynomial polynomial = source.read(SCIPgetExprNonlinear(sourcenonlinear));
       if( polynomial != current.read(SCIPgetExprNonlinear(livenonlinear)) ) throw Refusal("changed current polynomial");
       auto carrierterm = polynomial.find({{n, -1}});
@@ -346,11 +359,13 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          else if( j < 0 ) linear[i] = coefficient;
          else quadratic[i][j] = quadratic[j][i] = coefficient;
       }
-      Result optimum = minimize(constant, linear, quadratic, k);
+      Result optimum = minimize(constant, linear, quadratic, k, stop);
       SCIP_Real value = std::ldexp(SCIP_Real(direction * optimum.value), exponent);
-      if( value < SCIPvarGetLbOriginal(carrier) || value > SCIPvarGetUbOriginal(carrier)
+      if( SCIPisInfinity(scip, std::abs(value))
+         || value < SCIPvarGetLbOriginal(carrier) || value > SCIPvarGetUbOriginal(carrier)
          || value < SCIPvarGetLbGlobal(livecarrier) || value > SCIPvarGetUbGlobal(livecarrier) )
          throw Refusal("source attainer outside carrier box");
+      stop.check();
       SCIP_SOL* sol = nullptr;
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
       for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip, sol, live[i], optimum.point[i]) );
@@ -358,15 +373,16 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
-      if( !feasible ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); return SCIP_OKAY; }
+      if( !feasible || SCIPisStopped(scip) ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); return SCIP_OKAY; }
       SCIP_Bool stored = FALSE, infeasible = FALSE, tightened = FALSE;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      if( SCIPisStopped(scip) ) return SCIP_OKAY;
       if( direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, livecarrier, value, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, livecarrier, value, TRUE, &infeasible, &tightened) );
       if( infeasible ) return SCIP_ERROR;
       if( tightened ) { ++*nchgbds; *result = SCIP_SUCCESS; }
       SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, nullptr,
-         "cardinalitycore: exact source optimum %.17g, %d binaries, k=%d, cover=%d\n", value, n, k, optimum.coversize);
+         "cardinalitycore: exact carrier value %.17g, %d binaries, k=%d, cover=%d\n", value, n, k, optimum.coversize);
    }
    catch( const Refusal& refusal )
    {
