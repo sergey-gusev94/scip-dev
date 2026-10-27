@@ -235,3 +235,136 @@ Test(binaryaliases, live_transformed_side_constraint)
    cr_assert_eq(reductions(), 0);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 6.0, 1e-8);
 }
+
+Test(binaryaliases, weak_implied_continuous_is_not_a_binary_source)
+{
+   SCIP_Bool infeasible;
+   SCIP_CALL( SCIPchgVarType(scip, vars[0], SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+   cr_assert_not(infeasible);
+   SCIP_CALL( SCIPchgVarImplType(scip, vars[0], SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
+   addcons("[nonlinear] <obj>: 6*<x0> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+Test(binaryaliases, disabled_transformed_row_declines)
+{
+   SCIP_CONS* transformed;
+   addcons("[nonlinear] <obj>: 6*<x0> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   transformed = SCIPgetConss(scip)[0];
+   SCIP_CALL( SCIPdisableCons(scip, transformed) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+
+Test(binaryaliases, hidden_clique_declines_objective_flips)
+{
+   SCIP_VAR* transformed[2];
+   SCIP_Bool infeasible;
+   addcons("[nonlinear] <obj>: -6*<x0> -6*<x1> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[0], &transformed[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[1], &transformed[1]) );
+   SCIP_CALL( SCIPaddClique(scip, transformed, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPgetNCliques(scip), 0);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+Test(binaryaliases, hidden_carrier_implication_declines)
+{
+   SCIP_VAR* transformed;
+   SCIP_VAR* carrier;
+   SCIP_Bool infeasible;
+   addcons("[nonlinear] <obj>: -6*<x0> -6*<x1> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[0], &transformed) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[3], &carrier) );
+   SCIP_CALL( SCIPaddVarImplication(scip, transformed, TRUE, carrier, SCIP_BOUNDTYPE_LOWER, 0.0,
+      &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+
+Test(binaryaliases, reviewer_scaled_signed_carrier_exact_cube)
+{
+   unsigned int seed = 73391u;
+   int trial;
+   for( trial = 0; trial < 64; ++trial )
+   {
+      SCIP_Real p[6];
+      SCIP_Real direct[3];
+      SCIP_Real cw = (trial % 4 < 2) ? 3.0 : -3.0;
+      SCIP_Real a;
+      SCIP_Real best;
+      SCIP_Bool maximize = trial % 2;
+      char row[1024];
+      int i;
+      int mask;
+      if( trial > 0 )
+      {
+         teardown();
+         setup();
+      }
+      a = ((maximize ? -cw : cw) > 0.0) ? -2.0 : 2.0;
+      if( maximize )
+         SCIP_CALL( SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE) );
+      SCIP_CALL( SCIPchgVarObj(scip, vars[3], cw) );
+      SCIP_CALL( SCIPaddOrigObjoffset(scip, 13.5) );
+      for( i = 0; i < 6; ++i )
+      {
+         seed = 1664525u * seed + 1013904223u;
+         p[i] = ((int)((seed >> 15) % 49u) - 24) / 4.0;
+      }
+      for( i = 0; i < 3; ++i )
+      {
+         seed = 1664525u * seed + 1013904223u;
+         direct[i] = ((int)((seed >> 15) % 17u) - 8) / 2.0;
+         SCIP_CALL( SCIPchgVarObj(scip, vars[i], direct[i]) );
+      }
+      (void)SCIPsnprintf(row, sizeof(row),
+         "[nonlinear] <obj>: %.17g*<x0> %+.17g*<x1> %+.17g*<x2> %+.17g*<x0>*<x1> %+.17g*<x0>*<x2> %+.17g*<x1>*<x2> %+.17g*<w> %s 1.75;",
+         p[0], p[1], p[2], p[3], p[4], p[5], a, trial % 3 ? "<=" : "==");
+      addcons(row);
+      best = maximize ? -SCIPinfinity(scip) : SCIPinfinity(scip);
+      for( mask = 0; mask < 8; ++mask )
+      {
+         int x = mask & 1;
+         int y = (mask >> 1) & 1;
+         int z = (mask >> 2) & 1;
+         SCIP_Real poly = p[0]*x + p[1]*y + p[2]*z + p[3]*x*y + p[4]*x*z + p[5]*y*z;
+         SCIP_Real value = cw*(1.75-poly)/a + direct[0]*x + direct[1]*y + direct[2]*z + 13.5;
+         best = maximize ? MAX(best, value) : MIN(best, value);
+      }
+      SCIP_CALL( SCIPsolve(scip) );
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL, "trial %d", trial);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), best, 1e-7, "trial %d", trial);
+      cr_assert_float_eq(SCIPgetDualbound(scip), best, 1e-7, "trial %d", trial);
+   }
+}
+
+Test(binaryaliases, reviewer_endpoint_weakening_uses_live_row)
+{
+   SCIP_CONS* live;
+   addcons("[linear] <link>: <x0> + <x1> -2<x2> == 0;");
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[0], &live) );
+   SCIP_CALL( SCIPchgLhsLinear(scip, live, -2.0) );
+   SCIP_CALL( SCIPchgRhsLinear(scip, live, 2.0) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+
+Test(binaryaliases, reviewer_two_sided_carrier_refuses)
+{
+   addcons("[nonlinear] <obj>: 6*<x0> + <x1> + <x2> - <w> >= -1;");
+   {
+      SCIP_CONS* cons = SCIPgetOrigConss(scip)[0];
+      SCIP_CALL( SCIPchgRhsNonlinear(scip, cons, 1.0) );
+   }
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
