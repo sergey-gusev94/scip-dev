@@ -180,7 +180,9 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNVars(scip) < 5 || SCIPgetNVars(scip) > 1025 || SCIPgetNConss(scip) < 3
       || SCIPgetNConss(scip) > 129 || SCIPgetNActivePricers(scip) != 0
-      || SCIPgetNActiveBenders(scip) != 0 || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) )
+      || SCIPgetNActiveBenders(scip) != 0 || SCIPgetNCliques(scip) != 0
+      || SCIPgetNOrigVars(scip) != SCIPgetNVars(scip)
+      || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) )
       return SCIP_OKAY;
    try
    {
@@ -191,6 +193,12 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       for( int i = 0; i < SCIPgetNVars(scip); ++i )
       {
          SCIP_VAR* var = SCIPgetVars(scip)[i];
+         // Complete handler checks do not cover every native metadata owner.
+         // This root proof supports explicit rows and interval boxes only.
+         if( SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0
+            || SCIPvarGetNImpls(var, FALSE) != 0 || SCIPvarGetNImpls(var, TRUE) != 0
+            || SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetHolelistLocal(var) != nullptr )
+            throw Refusal("unsupported native variable metadata");
          if( SCIPvarGetObj(var) != 0 )
          {
             if( auxiliary != nullptr || std::abs(SCIPvarGetObj(var)) != 1
@@ -211,9 +219,20 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       const int auxindex = int(binaries.size());
       indices[auxiliary] = auxindex;
       Capture capture(scip, indices, auxindex);
+      for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+      {
+         capture.tick();
+         SCIP_VAR* transformed = nullptr;
+         SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[i], &transformed) );
+         if( transformed == nullptr || !SCIPvarIsActive(transformed) || indices.find(transformed) == indices.end() )
+            throw Refusal("unowned original variable reconstruction");
+         if( SCIPvarGetHolelistOriginal(SCIPgetOrigVars(scip)[i]) != nullptr )
+            throw Refusal("unsupported original domain holes");
+      }
       std::set<SCIP_EXPR*> originalseen;
       for( int c = 0; c < SCIPgetNOrigConss(scip); ++c )
       {
+         capture.tick();
          SCIP_CONS* cons = SCIPgetOrigConss(scip)[c];
          const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          if( std::strcmp(handler, "nonlinear") == 0 ) originalSyntax(SCIPgetExprNonlinear(cons), originalseen);

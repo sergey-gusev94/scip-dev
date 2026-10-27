@@ -36,6 +36,98 @@ Test(potts_registration, without_papilo)
    cr_assert_eq(BMSgetMemoryUsed(), 0, "SCIP resources must be released");
 }
 
+typedef struct OwnerMetadata
+{
+   SCIP_VAR** originalvars;
+   int kind;
+   SCIP_Bool added;
+} OWNER_METADATA;
+
+/** Add metadata through public APIs at a stage where all four APIs are legal. */
+static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
+{
+   OWNER_METADATA* data = (OWNER_METADATA*) SCIPpresolGetData(presol);
+   SCIP_VAR* vars[5];
+   SCIP_Bool infeasible = FALSE;
+   int changed = 0;
+   int i;
+   *result = SCIP_DIDNOTFIND;
+   if( data->added ) return SCIP_OKAY;
+   data->added = TRUE;
+   for( i = 0; i < 5; ++i )
+      SCIP_CALL( SCIPgetTransformedVar(scip, data->originalvars[i], &vars[i]) );
+   if( data->kind == 1 )
+   {
+      SCIP_VAR* clique[] = { vars[1], vars[2] };
+      SCIP_CALL( SCIPaddClique(scip, clique, NULL, 2, FALSE, &infeasible, &changed) );
+   }
+   else if( data->kind == 2 )
+      SCIP_CALL( SCIPaddVarImplication(scip, vars[1], TRUE, vars[4], SCIP_BOUNDTYPE_LOWER,
+         2.0, &infeasible, &changed) );
+   else if( data->kind == 3 )
+      SCIP_CALL( SCIPaddVarVlb(scip, vars[4], vars[1], 2.0, 0.0, &infeasible, &changed) );
+   else if( data->kind == 4 )
+      SCIP_CALL( SCIPaddVarVub(scip, vars[4], vars[1], -2.0, 2.0, &infeasible, &changed) );
+   cr_assert_not(infeasible);
+   {
+      SCIP_SOL* witness = NULL;
+      SCIP_Bool feasible = FALSE;
+      int best = 100;
+      int a;
+      int b;
+      SCIP_CALL( SCIPcreateSol(scip, &witness, NULL) );
+      SCIP_CALL( SCIPsetSolVal(scip, witness, vars[0], 0.0) );
+      SCIP_CALL( SCIPsetSolVal(scip, witness, vars[1], 1.0) );
+      SCIP_CALL( SCIPsetSolVal(scip, witness, vars[2], 1.0) );
+      SCIP_CALL( SCIPsetSolVal(scip, witness, vars[3], 0.0) );
+      SCIP_CALL( SCIPsetSolVal(scip, witness, vars[4], 1.0) );
+      SCIP_CALL( SCIPcheckSol(scip, witness, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      cr_assert(feasible, "handler checks omit this native metadata");
+      SCIP_CALL( SCIPcheckSolOrig(scip, witness, &feasible, FALSE, TRUE) );
+      cr_assert(feasible, "original-row checks also omit this native metadata");
+      SCIP_CALL( SCIPfreeSol(scip, &witness) );
+      /* Enumerate the two one-hot labels, including the added native relation.
+       * The relaxed source minimum is 1; the restricted minimum is 2. */
+      for( a = 0; a < 2; ++a ) for( b = 0; b < 2; ++b )
+      {
+         int x0 = a == 0;
+         int x1 = a == 1;
+         int x2 = b == 0;
+         int x3 = b == 1;
+         int value = 1 + x0 + x0*x2 + x1*x3;
+         SCIP_Bool allowed = data->kind == 1 ? x1+x2 <= 1
+            : data->kind == 4 ? value <= 2-2*x1 : value >= 2*x1;
+         if( allowed && value < best ) best = value;
+      }
+      cr_assert_eq(best, 2, "a feasible higher-valued alternative exists");
+   }
+   *nchgbds += changed;
+   if( changed > 0 ) *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static int hiddenChecks;
+static SCIP_DECL_CONSCHECK(checkHiddenModel)
+{
+   ++hiddenChecks;
+   *result = SCIP_INFEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOLP(enforceHiddenLP)
+{
+   *result = SCIP_CUTOFF;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOPS(enforceHiddenPseudo)
+{
+   *result = SCIP_CUTOFF;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSLOCK(lockHiddenModel)
+{
+   return SCIP_OKAY;
+}
+
 /** A disabled live row remains addressable through the current model. It must
  * not authorize a new carrier floor even when a point satisfies its syntax.
  */
@@ -50,6 +142,9 @@ void checkLiveRows(int scenario)
    SCIP_CONS* cons = NULL;
    SCIP_CONS* extra = NULL;
    SCIP_Bool success = FALSE;
+   OWNER_METADATA owner = { vars, scenario >= 3 ? (scenario-3)/2+1 : 0, FALSE };
+   SCIP_PRESOL* ownerpresol = NULL;
+   SCIP_CONSHDLR* hidden = NULL;
    int i;
    const char* names[] = { "x0", "x1", "x2", "x3", "z" };
    SCIP_CALL( SCIPcreate(&scip) );
@@ -58,7 +153,16 @@ void checkLiveRows(int scenario)
    SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
    SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    SCIP_CALL( SCIPsetIntParam(scip, "presolving/pottselimination/maxrounds", 1) );
-   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", TRUE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", scenario < 3 || scenario >= 11 || scenario % 2 == 1) );
+   if( scenario == 11 )
+   {
+      hiddenChecks = 0;
+      SCIP_CALL( SCIPincludeConshdlrBasic(scip, &hidden, "hidden-potts-model",
+         "infeasible model with no explicit constraint objects", 300000000, 300000000, -1,
+         FALSE, enforceHiddenLP, enforceHiddenPseudo, checkHiddenModel, lockHiddenModel, NULL) );
+   }
+   if( scenario == 12 )
+      SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
    SCIP_CALL( SCIPcreateProbBasic(scip, "disabled-carrier") );
    for( i = 0; i < 5; ++i )
    {
@@ -89,6 +193,9 @@ void checkLiveRows(int scenario)
       cr_assert(success);
       SCIP_CALL( SCIPaddCons(scip, extra) );
    }
+   if( scenario >= 3 && scenario <= 10 )
+      SCIP_CALL( SCIPincludePresolBasic(scip, &ownerpresol, "owner-metadata", "test native metadata",
+         200000000, 1, SCIP_PRESOLTIMING_FAST, addOwnerMetadata, (SCIP_PRESOLDATA*) &owner) );
    SCIP_CALL( SCIPtransformProb(scip) );
    SCIP_CALL( SCIPgetTransformedCons(scip, objective, &transformed) );
    SCIP_CALL( SCIPgetTransformedVar(scip, vars[4], &carrier) );
@@ -106,9 +213,24 @@ void checkLiveRows(int scenario)
    SCIP_CALL( SCIPpresolve(scip) );
    if( scenario == 0 )
       cr_assert_eq(SCIPvarGetLbGlobal(carrier), 1.0, "positive control must execute exact Potts publication");
-   else
+   else if( scenario < 3 )
       cr_assert_eq(SCIPvarGetLbGlobal(carrier), -100.0,
          "inactive syntax or an original-infeasible point must not authorize publication");
+   if( scenario >= 3 && scenario <= 10 )
+   {
+      cr_assert(owner.added);
+      fprintf(stderr, "Potts owner kind=%d enabled=%d feature-bound-changes=%d solutions=%d\n",
+         owner.kind, scenario % 2 == 1,
+         SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), SCIPgetNSols(scip));
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
+      cr_assert_eq(SCIPgetNSols(scip), 0, "unsupported native metadata must withhold the source attainer");
+   }
+   if( scenario >= 11 )
+   {
+      if( scenario == 11 ) cr_assert_gt(hiddenChecks, 0, "the no-cons checker must see the candidate");
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
+      cr_assert_eq(SCIPgetNSols(scip), 0);
+   }
    if( extra != NULL ) SCIP_CALL( SCIPreleaseCons(scip, &extra) );
    SCIP_CALL( SCIPreleaseCons(scip, &objective) );
    for( i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
@@ -130,3 +252,15 @@ Test(potts_registration, live_rows_positive_control)
 {
    checkLiveRows(0);
 }
+
+Test(potts_registration, native_clique_on) { checkLiveRows(3); }
+Test(potts_registration, native_clique_off) { checkLiveRows(4); }
+Test(potts_registration, native_implication_on) { checkLiveRows(5); }
+Test(potts_registration, native_implication_off) { checkLiveRows(6); }
+Test(potts_registration, native_vlb_on) { checkLiveRows(7); }
+Test(potts_registration, native_vlb_off) { checkLiveRows(8); }
+Test(potts_registration, native_vub_on) { checkLiveRows(9); }
+Test(potts_registration, native_vub_off) { checkLiveRows(10); }
+
+Test(potts_registration, hidden_no_constraint_checker) { checkLiveRows(11); }
+Test(potts_registration, active_countsols_checker) { checkLiveRows(12); }
