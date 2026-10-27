@@ -72,6 +72,46 @@ Test(integerquadratic,disabled)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-4.6,1e-6);
    cr_assert_eq(fixings(),0);
 }
+
+Test(integerquadratic,public_subscip_depth_declines)
+{
+   model();
+   SCIPsetSubscipDepth(scip,1);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
+Test(integerquadratic,copied_plugin_declines_at_depth_zero_across_transforms)
+{
+   SCIP* original=scip;
+   SCIP* copied;
+   SCIP_Bool valid;
+   SCIP_Bool enabled=FALSE;
+   int iteration;
+   SCIP_CALL_ABORT( SCIPcreate(&copied) );
+   SCIP_CALL_ABORT( SCIPcopyPlugins(original,copied,
+      TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,
+      TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,&valid) );
+   cr_assert(valid);
+   SCIP_CALL_ABORT( SCIPcopyParamSettings(original,copied) );
+   SCIP_CALL_ABORT( SCIPcreateProbBasic(copied,"copied-q03-depth-zero") );
+   SCIP_CALL_ABORT( SCIPgetBoolParam(copied,"presolving/integerquadratic/enabled",&enabled) );
+   cr_assert(enabled);
+   cr_assert_eq(SCIPgetSubscipDepth(copied),0);
+   scip=copied;
+   model();
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/integerquadratic/maxrounds",1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/maxrounds",1) );
+   for( iteration=0; iteration<2; ++iteration )
+   {
+      SCIP_CALL_ABORT( SCIPpresolve(scip) );
+      cr_assert_eq(fixings(),0);
+      SCIP_CALL_ABORT( SCIPfreeTransform(scip) );
+   }
+   SCIP_CALL_ABORT( SCIPfree(&scip) );
+   scip=original;
+}
 Test(integerquadratic,wrong_carrier_direction)
 {
    variable("x",0,4,0,SCIP_VARTYPE_INTEGER);
@@ -426,6 +466,130 @@ Test(integerquadratic,unknown_fixed_variable_declines)
       SCIP_PRESOLTIMING_FAST,addTestFixedVariable,NULL) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
+}
+
+/* The observer reads the raw source at a legal early presolving stage. The
+ * actual feature then runs through ordinary public SCIPpresolve dispatch; the
+ * tests do not include or call private producer implementation functions. */
+#include "scip/expr_sum.h"
+#include "scip/expr_value.h"
+#include <math.h>
+static SCIP_CONS* rawWitnessRow;
+static SCIP_EXPR* rawWitnessChain;
+static SCIP_Bool rawWitnessInvalid;
+static SCIP_Bool rawWitnessLiveOnly;
+static int rawWitnessObserved;
+
+static SCIP_DECL_PRESOLEXEC(observeRawWitness)
+{
+   SCIP_SOL* solution;
+   SCIP_CONS* transformed;
+   SCIP_Real originalvalue,livevalue;
+   *result=SCIP_DIDNOTRUN;
+   if( nrounds!=0 || rawWitnessObserved ) return SCIP_OKAY;
+   ++rawWitnessObserved;
+   SCIP_CALL( SCIPgetTransformedCons(scip,rawWitnessRow,&transformed) );
+   SCIP_CALL( SCIPcreateSol(scip,&solution,NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip,solution,SCIPfindVar(scip,"x"),2.0) );
+   SCIP_CALL( SCIPsetSolVal(scip,solution,SCIPfindVar(scip,"e"),0.0) );
+   SCIP_CALL( SCIPevalExpr(scip,rawWitnessChain,solution,0) );
+   cr_assert_eq(SCIPexprGetEvalValue(rawWitnessChain)==SCIP_INVALID,rawWitnessInvalid);
+   SCIP_CALL( SCIPevalExpr(scip,SCIPgetExprNonlinear(rawWitnessRow),solution,0) );
+   originalvalue=SCIPexprGetEvalValue(SCIPgetExprNonlinear(rawWitnessRow));
+   SCIP_CALL( SCIPgetTransformedCons(scip,rawWitnessRow,&transformed) );
+   SCIP_CALL( SCIPevalExpr(scip,SCIPgetExprNonlinear(transformed),solution,0) );
+   livevalue=SCIPexprGetEvalValue(SCIPgetExprNonlinear(transformed));
+   if( rawWitnessInvalid || rawWitnessLiveOnly )
+   {
+      cr_assert_eq(originalvalue,rawWitnessLiveOnly ? 0.0 : SCIP_INVALID);
+      cr_assert_eq(livevalue,SCIP_INVALID);
+   }
+   else
+   {
+      cr_assert_float_eq(originalvalue,0.0,0.0);
+      cr_assert_float_eq(livevalue,0.0,0.0);
+   }
+   SCIP_CALL( SCIPfreeSol(scip,&solution) );
+   SCIP_CALL( SCIPreleaseExpr(scip,&rawWitnessChain) );
+   return SCIP_OKAY;
+}
+
+static void rawWitnessModel(int exponent,SCIP_Bool liveonly)
+{
+   SCIP_EXPR* chain;
+   SCIP_EXPR* next;
+   SCIP_EXPR* wrapped;
+   SCIP_EXPR* children[2];
+   SCIP_Real coefficients[2]={1.0,0.0};
+   SCIP_Real factor=ldexp(1.0,exponent);
+   SCIP_PRESOL* observer;
+   int i;
+   variable("x",0,4,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: (<x>-2)^2 -<e> <= 0;");
+   rawWitnessRow=SCIPfindCons(scip,"objective");
+   SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&chain,1.0,NULL,NULL) );
+   for( i=0; i<30; ++i )
+   {
+      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&next,1,&chain,&factor,0.0,NULL,NULL) );
+      SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
+      chain=next;
+   }
+   rawWitnessChain=chain;
+   rawWitnessLiveOnly=liveonly;
+   children[0]=SCIPgetExprNonlinear(rawWitnessRow);
+   children[1]=chain;
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&wrapped,2,children,coefficients,0.0,NULL,NULL) );
+   SCIP_CALL_ABORT( SCIPchgExprNonlinear(scip,rawWitnessRow,wrapped) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&wrapped) );
+   rawWitnessObserved=0;
+   rawWitnessInvalid=(exponent==40);
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&observer,"observerawwitness",
+      "observe zero-scaled raw source before ordinary simplification",200000000,1,
+      SCIP_PRESOLTIMING_FAST,observeRawWitness,NULL) );
+   SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   if( liveonly )
+   {
+      SCIP_CONS* transformed;
+      SCIP_EXPR* current;
+      SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+      SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,rawWitnessRow,&transformed) );
+      current=SCIPexprGetChildren(SCIPgetExprNonlinear(transformed))[1];
+      cr_assert_neq(current,SCIPexprGetChildren(SCIPgetExprNonlinear(rawWitnessRow))[1]);
+      /* Change only a scalar constant, preserving the owned tree's shape. */
+      while( SCIPisExprSum(scip,SCIPexprGetChildren(current)[0]) )
+         current=SCIPexprGetChildren(current)[0];
+      SCIPsetConstantExprSum(current,1e300);
+   }
+}
+
+Test(integerquadratic,zero_scaled_raw_overflow_declines_before_fixing)
+{
+   /* The exact child is 2^1200 (within the rational cap), but its raw floating
+    * value and both owning row trees evaluate to SCIP_INVALID. This is not a
+    * counterexample to the exact real polynomial optimum x=2,e=0. */
+   rawWitnessModel(40,FALSE);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(rawWitnessObserved,1);
+   cr_assert_eq(fixings(),0);
+}
+
+Test(integerquadratic,live_only_zero_scaled_raw_overflow_declines)
+{
+   /* Original replay alone passes: only the actual current AST overflows. */
+   rawWitnessModel(10,TRUE);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(rawWitnessObserved,1);
+   cr_assert_eq(fixings(),0);
+}
+
+Test(integerquadratic,zero_scaled_finite_raw_control_activates)
+{
+   /* A 2^300 child remains finite and gives the same canonical polynomial. */
+   rawWitnessModel(10,FALSE);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(rawWitnessObserved,1);
+   cr_assert_eq(fixings(),1);
 }
 #else
 Test(integerquadratic,unavailable_feature_rejected)
