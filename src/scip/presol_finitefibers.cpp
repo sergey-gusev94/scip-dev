@@ -925,6 +925,27 @@ void checkLive(SCIP* scip, const Model& model, const Answer& answer, Budget& bud
    }
 }
 
+/** Canonical exact rows do not establish numerical evaluability of their raw source trees. */
+SCIP_RETCODE checkNumericalWitness(
+   SCIP* scip,
+   const std::vector<SCIP_VAR*>& variables,
+   const std::vector<double>& values,
+   SCIP_Bool* feasible)
+{
+   SCIP_SOL* solution = nullptr;
+   *feasible = FALSE;
+   SCIP_CALL( SCIPcreateSol(scip, &solution, nullptr) );
+   SCIP_RETCODE code = SCIP_OKAY;
+   for( size_t i = 0; i < variables.size() && code == SCIP_OKAY; ++i )
+      code = SCIPsetSolVal(scip, solution, variables[i], values[i]);
+   if( code == SCIP_OKAY )
+      code = SCIPcheckSolOrig(scip, solution, feasible, FALSE, TRUE);
+   if( code == SCIP_OKAY && *feasible )
+      code = SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, feasible);
+   SCIP_RETCODE freecode = SCIPfreeSol(scip, &solution);
+   return code == SCIP_OKAY ? freecode : code;
+}
+
 SCIP_DECL_PRESOLCOPY(copyFinitefibers)
 {
    SCIP_CALL( SCIPincludePresolFinitefibers(scip) );
@@ -961,13 +982,22 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
        * deliberately left to the owning constraint handlers. Every retained
        * core has an exact feasible lift attaining the proved global optimum. */
       std::vector<SCIP_VAR*> transformed(model.n, nullptr);
-      for( int i = 0; i < model.n; ++i ) if( model.integral[i] )
+      std::vector<double> values(model.n);
+      for( int i = 0; i < model.n; ++i )
       {
-         double value = answer.point[i].convert_to<double>();
-         if( !std::isfinite(value) || Q(value) != answer.point[i] ) throw Refusal();
+         values[i] = answer.point[i].convert_to<double>();
+         if( !std::isfinite(values[i]) || SCIPisInfinity(scip, std::abs(values[i]))
+            || (model.integral[i] && Q(values[i]) != answer.point[i]) ) throw Refusal();
          SCIP_CALL( SCIPgetTransformedVar(scip, model.vars[i], &transformed[i]) );
          if( transformed[i] == nullptr ) throw Refusal();
       }
+      SCIP_Bool numerical = FALSE;
+      SCIP_CALL( checkNumericalWitness(scip, transformed, values, &numerical) );
+      if( !numerical ) throw Refusal();
+      /* Native feasibility checks may call handlers. Recheck proof authority
+       * and cancellation after those calls, before any domain reduction. */
+      checkLive(scip, model, answer, budget);
+      if( SCIPisStopped(scip) || !SCIPallowStrongDualReds(scip) ) throw Refusal();
       int fixed = 0;
       for( int i = 0; i < model.n; ++i ) if( model.integral[i] )
       {
