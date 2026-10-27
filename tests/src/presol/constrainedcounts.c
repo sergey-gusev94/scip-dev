@@ -318,6 +318,29 @@ Test(constrainedcounts, weakened_live_rows_cannot_reuse_original_lower_proof)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
 
+Test(constrainedcounts, disabled_redundant_live_row_refuses_closed_source_proof)
+{
+   SCIP_CONS* duplicate;
+   SCIP_CONS* live;
+   SCIP_VAR* vars[3];
+   SCIP_Real coefficients[] = {1, 1, 1};
+   createModel(1, 0, 0, 0, 0);
+   vars[0] = SCIPgetOrigVars(scip)[0];
+   vars[1] = SCIPgetOrigVars(scip)[1];
+   vars[2] = SCIPgetOrigVars(scip)[2];
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &duplicate, "redundant-assignment", 3, vars, coefficients, 1, 1) );
+   SCIP_CALL( SCIPaddCons(scip, duplicate) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, duplicate, &live) );
+   /* Disabling this duplicate honors disableCons's redundancy precondition.
+    * The optional producer nevertheless requires every source row enabled. */
+   SCIP_CALL( SCIPdisableCons(scip, live) );
+   SCIP_CALL( SCIPreleaseCons(scip, &duplicate) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
 Test(constrainedcounts, changed_live_objective_refuses_original_optimizer)
 {
    SCIP_VAR* target;
@@ -328,6 +351,25 @@ Test(constrainedcounts, changed_live_objective_refuses_original_optimizer)
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
    SCIP_CALL( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
+Test(constrainedcounts, generic_live_expression_mutation_cannot_reuse_original_cost)
+{
+   SCIP_CONS* live;
+   SCIP_EXPR* expression;
+   createModel(1, 0, 0, 0, 0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[SCIPgetNOrigConss(scip)-1], &live) );
+   expression = SCIPgetExprNonlinear(live);
+   cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(expression)), "sum");
+   /* Generic expression setters can mutate attached transformed expressions. */
+   SCIPsetConstantExprSum(expression, SCIPgetConstantExprSum(expression)-100);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), exhaustive(1, 0)-100);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
 
