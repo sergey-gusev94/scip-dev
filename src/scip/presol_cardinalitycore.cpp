@@ -257,6 +257,7 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNOrigVars(scip) < 3 || SCIPgetNOrigVars(scip) > 121
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip)
+      || SCIPgetNFixedVars(scip) != 0
       || SCIPgetNOrigConss(scip) != 2 || SCIPgetNConss(scip) != 2
       || SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip)
       || SCIPisReoptEnabled(scip) || SCIPisStopped(scip) || SCIPgetNCliques(scip) != 0 ) return SCIP_OKAY;
