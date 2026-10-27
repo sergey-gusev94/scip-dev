@@ -38,9 +38,11 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
+#include "scip/pub_event.h"
 #include "scip/pub_var.h"
 #include "scip/scip_benders.h"
 #include "scip/scip_pricer.h"
+#include "scip/scip_event.h"
 
 #include <algorithm>
 #include <chrono>
@@ -448,6 +450,25 @@ bool safeHandler(const char* name)
    return false;
 }
 
+bool safeEventHandler(const char* name)
+{
+   /* Only the pinned default plugin implementations are recognized. Added
+    * event handlers, and replacing default plugin callbacks or data, are
+    * outside this static-model proof contract. In particular, solution and
+    * fixing events must not let user code mutate a completed proof. */
+   const char* known[] = {
+      "ConflictStore", "Nlpdiving", "SOS1", "SOS2", "and", "bounddisjunction",
+      "cardinality", "cumulative", "estim", "event_shadowtree", "eventhdlr_distribution",
+      "eventhdlr_distributiondiving", "eventhdlrshiftandpropagate", "exactlinear", "genvbounds",
+      "indicatorbound", "indicatorlinconsbound", "indicatorrestart", "intobj", "knapsack", "linear",
+      "linking", "logicor", "nlpEventHdlr", "nonlinear_boundchange", "nonlinear_newsolution", "or",
+      "pseudoobj", "setppc", "softtimelimit", "solvingphase", "subnlp", "symmetry_orbital",
+      "symmetry_orbitopal_eventhdlr", "varbound", "vbounds", "xor"
+   };
+   for( const char* candidate : known ) if( std::strcmp(name, candidate) == 0 ) return true;
+   return false;
+}
+
 bool noVariableRelations(SCIP_VAR* variable)
 {
    /* These restrictions can exist without a source constraint and are not
@@ -465,6 +486,11 @@ void capture(Model& model)
 {
    SCIP* scip = model.scip;
    demand(SCIPallowStrongDualReds(scip) && SCIPgetNActivePricers(scip) == 0 && SCIPgetNActiveBenders(scip) == 0);
+   for( int h = 0; h < SCIPgetNEventhdlrs(scip); ++h )
+   {
+      model.budget.use();
+      demand(safeEventHandler(SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[h])));
+   }
    if( SCIPgetParam(scip, "constraints/countsols/active") != NULL )
    {
       SCIP_Bool counting;
@@ -1269,6 +1295,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
       }
       SCIP_Bool stored;
       SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      model.budget.use(0);
       int fixings = 0;
       for( std::size_t i = 0; i < values.size(); ++i )
          if( !model.fixed[i] )

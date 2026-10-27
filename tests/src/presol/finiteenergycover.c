@@ -37,6 +37,7 @@
 #include "scip/expr_log.h"
 #include "scip/expr_product.h"
 #include "scip/pub_cons.h"
+#include "scip/pub_event.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
@@ -51,6 +52,19 @@ struct LiveMutation
    SCIP_CONS* originalcons;
 };
 
+struct EventMutation
+{
+   SCIP_EVENTTYPE eventtype;
+   SCIP_VAR* originalvar;
+   SCIP_CONS* originalcons;
+   SCIP_VAR* currentvar;
+   SCIP_CONS* currentcons;
+   int filterpos;
+   int ninit;
+   int nexit;
+   int ncalls;
+};
+
 struct Fixture
 {
    SCIP* scip;
@@ -58,7 +72,51 @@ struct Fixture
    int nvars;
    SCIP_CONS* energy;
    struct LiveMutation mutation;
+   struct EventMutation eventmutation;
 };
+
+static SCIP_DECL_EVENTINIT(initMutatingEvent)
+{
+   struct EventMutation* mutation = (struct EventMutation*)SCIPeventhdlrGetData(eventhdlr);
+   SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &mutation->currentvar) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, mutation->originalcons, &mutation->currentcons) );
+   cr_assert_not_null(mutation->currentvar);
+   cr_assert_not_null(mutation->currentcons);
+   if( mutation->eventtype == SCIP_EVENTTYPE_BESTSOLFOUND )
+      SCIP_CALL( SCIPcatchEvent(scip, mutation->eventtype, eventhdlr, NULL, &mutation->filterpos) );
+   else
+      SCIP_CALL( SCIPcatchVarEvent(scip, mutation->currentvar, mutation->eventtype,
+         eventhdlr, NULL, &mutation->filterpos) );
+   ++mutation->ninit;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXIT(exitMutatingEvent)
+{
+   struct EventMutation* mutation = (struct EventMutation*)SCIPeventhdlrGetData(eventhdlr);
+   if( mutation->eventtype == SCIP_EVENTTYPE_BESTSOLFOUND )
+      SCIP_CALL( SCIPdropEvent(scip, mutation->eventtype, eventhdlr, NULL, mutation->filterpos) );
+   else
+      SCIP_CALL( SCIPdropVarEvent(scip, mutation->currentvar, mutation->eventtype,
+         eventhdlr, NULL, mutation->filterpos) );
+   mutation->currentvar = NULL;
+   mutation->currentcons = NULL;
+   ++mutation->nexit;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXEC(executeMutatingEvent)
+{
+   struct EventMutation* mutation = (struct EventMutation*)SCIPeventhdlrGetData(eventhdlr);
+   SCIP_EXPR* expression = SCIPgetExprNonlinear(mutation->currentcons);
+   cr_assert_neq(SCIPeventGetType(event) & mutation->eventtype, 0);
+   cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(expression)), "sum");
+   ++mutation->ncalls;
+   /* This public setter can change the live model while an optimizer is
+    * publishing a solution or fixing a variable from an earlier proof. */
+   SCIPsetConstantExprSum(expression, -100.0);
+   return SCIP_OKAY;
+}
 
 static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
 {
@@ -247,6 +305,43 @@ static void installMutation(struct Fixture* fixture, int operation)
    SCIP_CALL( SCIPincludePresolBasic(fixture->scip, &presol, "mutate-live-model",
       "test a change before finite-cover presolving", 13000000, 1, SCIP_PRESOLTIMING_FAST,
       mutateLiveModel, (SCIP_PRESOLDATA*)&fixture->mutation) );
+}
+
+static void installMutatingEvent(struct Fixture* fixture, SCIP_EVENTTYPE eventtype, const char* name)
+{
+   SCIP_EVENTHDLR* eventhdlr = NULL;
+   fixture->eventmutation.eventtype = eventtype;
+   fixture->eventmutation.originalvar = fixture->vars[0];
+   fixture->eventmutation.originalcons = fixture->energy;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(fixture->scip, &eventhdlr, name,
+      "an unknown callback that mutates the attached energy expression",
+      executeMutatingEvent, (SCIP_EVENTHDLRDATA*)&fixture->eventmutation) );
+   SCIP_CALL( SCIPsetEventhdlrInit(fixture->scip, eventhdlr, initMutatingEvent) );
+   SCIP_CALL( SCIPsetEventhdlrExit(fixture->scip, eventhdlr, exitMutatingEvent) );
+}
+
+static void requireUnknownEventRefusal(SCIP_EVENTTYPE eventtype, const char* name)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      SCIP_EXPR* expression;
+      setup(&fixture, enabled);
+      minimumFiber(&fixture);
+      installMutatingEvent(&fixture, eventtype, name);
+      /* No search nodes or heuristics run. A source-cover publication would
+       * emit BESTSOLFOUND and its fixings would emit bound-change events. */
+      SCIP_CALL( SCIPpresolve(fixture.scip) );
+      cr_assert_eq(fixture.eventmutation.ninit, 1);
+      cr_assert_eq(featureFixings(&fixture), 0);
+      cr_assert_eq(fixture.eventmutation.ncalls, 0);
+      expression = SCIPgetExprNonlinear(fixture.eventmutation.currentcons);
+      cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(expression)), "sum");
+      cr_assert_float_eq(SCIPgetConstantExprSum(expression), 0.0, 1e-12);
+      teardown(&fixture);
+      cr_assert_eq(fixture.eventmutation.nexit, 1);
+   }
 }
 
 Test(finiteenergycover, minimum_fiber_on_and_off)
@@ -482,6 +577,44 @@ Test(finiteenergycover, disabled_or_unchecked_live_row)
    }
 }
 
+Test(finiteenergycover, ignored_original_row_does_not_constrain_optimum)
+{
+   struct Fixture fixture;
+   int enabled;
+   for( enabled = 0; enabled < 2; ++enabled )
+   {
+      SCIP_CONS* current = NULL;
+      int i;
+      setup(&fixture, enabled);
+      minimumFiber(&fixture);
+      SCIP_CALL( SCIPsetConsChecked(fixture.scip, fixture.energy, FALSE) );
+      SCIP_CALL( SCIPsetConsEnforced(fixture.scip, fixture.energy, FALSE) );
+      SCIP_CALL( SCIPtransformProb(fixture.scip) );
+      SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
+      cr_assert_not_null(current);
+      SCIP_CALL( SCIPcaptureCons(fixture.scip, current) );
+      /* The retained original row has no checking or enforcement authority.
+       * Remove its disabled counterpart too: a disabled nonlinear row can
+       * otherwise still initialize its auxiliary LP relaxation. */
+      SCIP_CALL( SCIPdisableCons(fixture.scip, current) );
+      SCIP_CALL( SCIPdelCons(fixture.scip, current) );
+      cr_assert_eq(SCIPgetNOrigConss(fixture.scip), 1);
+      cr_assert_eq(SCIPgetOrigConss(fixture.scip)[0], fixture.energy);
+      SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 1) );
+      SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), -3.0, 1e-9,
+         "enabled=%d objective=%g active=%d enabledrow=%d checked=%d enforced=%d", enabled,
+         SCIPgetPrimalbound(fixture.scip), SCIPconsIsActive(current), SCIPconsIsEnabled(current),
+         SCIPconsIsChecked(current), SCIPconsIsEnforced(current));
+      cr_assert_eq(featureFixings(&fixture), 0);
+      for( i = 0; i < 3; ++i )
+         cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), fixture.vars[i]), 1.0, 1e-9);
+      SCIP_CALL( SCIPreleaseCons(fixture.scip, &current) );
+      teardown(&fixture);
+   }
+}
+
 Test(finiteenergycover, unenforced_live_row)
 {
    struct Fixture fixture;
@@ -561,6 +694,16 @@ Test(finiteenergycover, active_solution_counting)
    SCIP_CALL( SCIPpresolve(fixture.scip) );
    cr_assert_eq(featureFixings(&fixture), 0);
    teardown(&fixture);
+}
+
+Test(finiteenergycover, unknown_best_solution_callback)
+{
+   requireUnknownEventRefusal(SCIP_EVENTTYPE_BESTSOLFOUND, "mutate-cover-on-best-solution");
+}
+
+Test(finiteenergycover, unknown_bound_change_callback)
+{
+   requireUnknownEventRefusal(SCIP_EVENTTYPE_BOUNDCHANGED, "mutate-cover-on-bound-change");
 }
 
 Test(finiteenergycover, fixed_scalar_objective_offset)
