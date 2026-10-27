@@ -189,6 +189,7 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_integerquadratic.cpp
     scip/presol_milp.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
@@ -736,6 +737,7 @@ set(scipheaders
     scip/nodesel_uct.h
     scip/paramset.h
     scip/presol_boundshift.h
+    scip/presol_integerquadratic.h
     scip/presol_milp.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
