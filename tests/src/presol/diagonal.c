@@ -214,6 +214,43 @@ Test(diagonal, implied_integrality_is_not_a_declared_integer_domain)
    cr_assert_not(recognize(scip, &plan));
 }
 
+/** finds a univariate shifted argument in the synthetic source */
+static SCIP_EXPR* shiftedArgument(DIAGONAL_PLAN* plan, SCIP_EXPR* expression)
+{
+   SCIP_EXPR* found;
+   uint64_t mask = 0;
+   int j;
+   if( strcmp(kind(expression), "sum") == 0 && support(plan, expression, 0, &mask)
+      && mask != 0 && (mask & (mask-1)) == 0 )
+      return expression;
+   for( j = 0; j < SCIPexprGetNChildren(expression); ++j )
+   {
+      found = shiftedArgument(plan, SCIPexprGetChildren(expression)[j]);
+      if( found != NULL )
+         return found;
+   }
+   return NULL;
+}
+
+Test(diagonal, public_transformed_expression_mutation_is_not_cached)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_EXPR* argument;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert(recognize(scip, &plan));
+   argument = shiftedArgument(&plan, SCIPgetExprNonlinear(SCIPgetConss(scip)[0]));
+   cr_assert_not_null(argument);
+   /* This generic public setter has no SCIP-stage argument. It changes only
+    * one current univariate template, so an original-source snapshot is stale.
+    */
+   SCIPsetConstantExprSum(argument, SCIPgetConstantExprSum(argument)-2.0);
+   cr_assert_not(recognize(scip, &plan));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+}
+
 static SCIP_DECL_PRICERREDCOST(redcost)
 {
    *result = SCIP_SUCCESS;
