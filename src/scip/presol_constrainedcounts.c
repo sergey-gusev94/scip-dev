@@ -788,7 +788,8 @@ static SCIP_RETCODE sourceUnchanged(COUNTMODEL* model, SCIP_VAR** transformed, S
       const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(originals[i]));
       int position;
       SCIP_CALL( SCIPgetTransformedCons(model->scip, originals[i], &current) );
-      if( current == NULL || SCIPconsIsDeleted(current) || SCIPconsIsLocal(current)
+      if( current == NULL || SCIPconsIsDeleted(current) || !SCIPconsIsActive(current)
+         || !SCIPconsIsEnabled(current) || SCIPconsIsLocal(current)
          || SCIPconsIsModifiable(current) || !SCIPconsIsChecked(current) || !SCIPconsIsEnforced(current)
          || strcmp(name, SCIPconshdlrGetName(SCIPconsGetHdlr(current))) != 0 )
          goto FINISH;
