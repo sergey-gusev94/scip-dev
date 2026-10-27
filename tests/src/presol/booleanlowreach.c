@@ -10,7 +10,7 @@
 /** Solve a single-row Boolean epigraph and check the resulting original objective. */
 static void checkBoundedInstance(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_Real cost, SCIP_OBJSENSE sense, SCIP_Real expected, SCIP_Bool enabled,
-   SCIP_Real auxlb, SCIP_Real auxub, SCIP_Bool extrarow, int expectedchanges)
+   SCIP_Real auxlb, SCIP_Real auxub, int extrarow, int expectedchanges)
 {
    SCIP* scip = NULL;
    SCIP_VAR* vars[4] = {NULL, NULL, NULL, NULL};
@@ -37,7 +37,14 @@ static void checkBoundedInstance(const char* expression, SCIP_Real lhs, SCIP_Rea
    if( extrarow )
    {
       SCIP_Real coefs[2] = {1.0, -1.0};
-      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "extra", 2, vars, coefs, 0.0, 0.0) );
+      SCIP_VAR* rowvars[2] = {vars[0], vars[1]};
+      if( extrarow == 2 )
+      {
+         SCIP_CALL( SCIPtransformProb(scip) );
+         SCIP_CALL( SCIPgetTransformedVar(scip, vars[0], &rowvars[0]) );
+         SCIP_CALL( SCIPgetTransformedVar(scip, vars[1], &rowvars[1]) );
+      }
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "extra", 2, rowvars, coefs, 0.0, 0.0) );
       SCIP_CALL( SCIPaddCons(scip, cons) );
       SCIP_CALL( SCIPreleaseCons(scip, &cons) );
    }
@@ -99,6 +106,8 @@ Test(booleanlowreach, finite_auxiliary_bounds_and_extra_rows_fall_back)
       SCIP_OBJSENSE_MINIMIZE, 0, TRUE, 0, 10, FALSE, 0);
    checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -1e20, 0, 1,
       SCIP_OBJSENSE_MINIMIZE, 0, TRUE, -10, 10, TRUE, 0);
+   checkBoundedInstance("-3*<x> - 3*<y> + 6*<x>*<y> - <z>", -1e20, 0, 1,
+      SCIP_OBJSENSE_MINIMIZE, 0, TRUE, -10, 10, 2, 0);
 }
 
 Test(booleanlowreach, noninteger_and_unsupported_sources_fall_back)

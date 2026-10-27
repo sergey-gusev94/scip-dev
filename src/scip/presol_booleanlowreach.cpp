@@ -14,6 +14,7 @@
 #include "scip/pub_var.h"
 
 #include <cstring>
+#include <new>
 #include <unordered_map>
 
 namespace
@@ -36,10 +37,11 @@ class Extractor
    size_t cachedterms = 0;
    std::unordered_map<SCIP_EXPR*, Polynomial> cache;
 
-   void tick()
+   void tick(size_t count = 1)
    {
-      if( ++operations > 200000 )
+      if( count > 200000 - operations )
          throw Refusal("polynomial work limit");
+      operations += count;
    }
 
    Polynomial product(const Polynomial& left, const Polynomial& right)
@@ -68,7 +70,10 @@ public:
          throw Refusal("expression depth limit");
       auto found = cache.find(expr);
       if( found != cache.end() )
+      {
+         tick(found->second.size()); /* returning a cached polynomial copies its terms */
          return found->second;
+      }
       const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
       SCIP_EXPR** children = SCIPexprGetChildren(expr);
       int nchildren = SCIPexprGetNChildren(expr);
@@ -140,6 +145,7 @@ class Preflight
    const std::unordered_map<SCIP_VAR*, int>& indices;
    int auxiliary;
    std::unordered_map<SCIP_EXPR*, Reach> cache;
+   size_t visits = 0;
 
 public:
    Preflight(const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
@@ -147,7 +153,7 @@ public:
 
    Reach visit(SCIP_EXPR* expr, int depth = 0)
    {
-      if( depth > 128 || cache.size() >= 50000 )
+      if( depth > 128 || ++visits > 100000 || cache.size() >= 50000 )
          throw Refusal("expression scan limit");
       auto found = cache.find(expr);
       if( found != cache.end() )
@@ -214,7 +220,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
    /* No source construction, allocation, parameter changes, or random draws while disabled. */
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNConss(scip) != 1 || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > 121
-      || SCIPgetNActivePricers(scip) != 0 || SCIPisStopped(scip) )
+      || SCIPgetNActivePricers(scip) != 0 || SCIPgetNActiveBenders(scip) != 0 || SCIPisStopped(scip) )
       return SCIP_OKAY;
    SCIP_CONS* cons = SCIPgetConss(scip)[0];
    if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0
