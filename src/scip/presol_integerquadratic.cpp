@@ -219,7 +219,7 @@ Source source(SCIP* scip, Work& work)
 {
    Source result;
    int count = SCIPgetNOrigVars(scip);
-   if( count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
+   if( SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
    requireOrdinaryHandlers(scip,work);
    SCIP_VAR* carrier = nullptr;
