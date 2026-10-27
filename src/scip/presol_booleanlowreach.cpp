@@ -237,7 +237,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       return SCIP_OKAY;
    SCIP_CONS* cons = SCIPgetConss(scip)[0];
    if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0
-      || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) )
+      || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || SCIPconsIsDeleted(cons)
+      || !SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons)
+      || !SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) )
       return SCIP_OKAY;
 
    try
