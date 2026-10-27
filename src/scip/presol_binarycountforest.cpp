@@ -629,8 +629,10 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    for( const auto& inequality : input.sourceinequalities )
       if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
    std::vector<double> nativepoint;
+   Rational nativelimit=exact(SCIPinfinity(scip),work);
    for( size_t i=0; i<fullpoint.size(); ++i )
    {
+      if( fullpoint[i]<=-nativelimit || fullpoint[i]>=nativelimit ) throw Decline();
       double rounded=rawChecked(fullpoint[i].convert_to<double>(),work);
       if( SCIPisInfinity(scip,std::fabs(rounded)) ) throw Decline();
       if( SCIPisFeasLT(scip,rounded,SCIPvarGetLbOriginal(original[i]))
