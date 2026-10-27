@@ -698,6 +698,14 @@ else()
     message(STATUS "Support QSO: OFF")
 endif()
 
+# Header-only exact arithmetic for binary count-forest presolving.
+set(SCIP_WITH_BINARYCOUNTFOREST FALSE)
+find_package(Boost 1.68 QUIET)
+if(Boost_FOUND)
+    set(SCIP_WITH_BINARYCOUNTFOREST TRUE)
+    include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+endif()
+
 # Boost
 if(SCIP_WITH_EXACTSOLVE)
     set(BOOST_REQUIRED_VERSION 1.68.0)
