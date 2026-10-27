@@ -459,18 +459,67 @@ static SCIP_Bool collect(DIAGONAL_PLAN* plan, SCIP_EXPR* expression, SCIP_Real c
    return FALSE;
 }
 
+/** checks that an inactive variable is a genuine independent finite constant */
+static SCIP_Bool constantExtra(SCIP* scip, SCIP_VAR* variable)
+{
+   SCIP_Real value;
+   if( SCIPvarGetStatus(variable) != SCIP_VARSTATUS_FIXED )
+      return FALSE;
+   value = SCIPvarGetLbGlobal(variable);
+   return isfinite(value) && !SCIPisInfinity(scip, fabs(value))
+      && value == SCIPvarGetUbGlobal(variable)
+      && value >= SCIPvarGetLbLocal(variable) && value <= SCIPvarGetUbLocal(variable)
+      && SCIPvarGetNVlbs(variable) == 0 && SCIPvarGetNVubs(variable) == 0
+      && SCIPvarGetHolelistGlobal(variable) == NULL && SCIPvarGetHolelistLocal(variable) == NULL;
+}
+
 /** rules out unmodeled feasibility owners and solution-enumeration semantics */
-static SCIP_Bool completeOwnership(SCIP* scip)
+static SCIP_Bool completeOwnership(SCIP* scip, int* work)
 {
    SCIP_CONSHDLR** handlers = SCIPgetConshdlrs(scip);
+   SCIP_VAR** inactive = SCIPgetFixedVars(scip);
    int j;
 
+   /* Removed aggregate variables can retain bounds or integrality conditions
+    * on active columns even when no constraint row remains. Genuine constant
+    * fixed extras do not couple the active box and can be retained.
+    */
+   for( j = 0; j < SCIPgetNFixedVars(scip); ++j )
+   {
+      if( !spend(scip, work) || !constantExtra(scip, inactive[j]) )
+         return FALSE;
+   }
+   if( SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED )
+   {
+      SCIP_VAR** originals = SCIPgetOrigVars(scip);
+      for( j = 0; j < SCIPgetNOrigVars(scip); ++j )
+      {
+         SCIP_VAR* transformed;
+         SCIP_VARSTATUS status;
+         if( !spend(scip, work) || SCIPvarGetHolelistOriginal(originals[j]) != NULL
+            || SCIPgetTransformedVar(scip, originals[j], &transformed) != SCIP_OKAY || transformed == NULL )
+            return FALSE;
+         status = SCIPvarGetStatus(transformed);
+         if( status == SCIP_VARSTATUS_FIXED )
+         {
+            SCIP_Real value = SCIPvarGetLbGlobal(transformed);
+            if( !constantExtra(scip, transformed) || value < SCIPvarGetLbOriginal(originals[j])
+               || value > SCIPvarGetUbOriginal(originals[j])
+               || (SCIPvarGetType(originals[j]) != SCIP_VARTYPE_CONTINUOUS && value != floor(value)) )
+               return FALSE;
+         }
+         else if( status != SCIP_VARSTATUS_LOOSE && status != SCIP_VARSTATUS_COLUMN )
+            return FALSE;
+      }
+   }
    /* A handler without constraint objects can still impose global feasibility.
     * Only understood default handlers in their ordinary modes are admitted.
     */
    for( j = 0; j < SCIPgetNConshdlrs(scip); ++j )
    {
       const char* name;
+      if( !spend(scip, work) )
+         return FALSE;
       if( SCIPconshdlrNeedsCons(handlers[j]) )
          continue;
       name = SCIPconshdlrGetName(handlers[j]);
@@ -506,7 +555,7 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
       || SCIPgetNActivePricers(scip) != 0 || SCIPgetNActiveBenders(scip) != 0
       || !SCIPallowStrongDualReds(scip) || nvariables < 3 || nvariables > MAXVARS+1 )
       return FALSE;
-   if( !completeOwnership(scip) )
+   if( !completeOwnership(scip, &plan->work) )
       return FALSE;
    if( SCIPgetStage(scip) >= SCIP_STAGE_TRANSFORMED && SCIPgetNCliques(scip) != 0 )
       return FALSE;
@@ -536,6 +585,7 @@ static SCIP_Bool recognize(SCIP* scip, DIAGONAL_PLAN* plan)
       if( SCIPvarGetType(variable) == SCIP_VARTYPE_CONTINUOUS )
       {
          if( plan->carrier != NULL || SCIPvarGetObj(variable) != 1.0
+            || SCIPvarGetImplType(variable) != SCIP_IMPLINTTYPE_NONE
             || !SCIPisInfinity(scip, -lower) || !SCIPisInfinity(scip, upper) )
             return FALSE;
          plan->carrier = variable;
