@@ -698,6 +698,22 @@ else()
     message(STATUS "Support QSO: OFF")
 endif()
 
+# Integer aggregate-row cuts use Boost headers independently of exact-solving mode.
+set(SCIP_WITH_INTEGERAGGROW FALSE)
+if(NOT CMAKE_DISABLE_FIND_PACKAGE_Boost)
+    find_path(INTEGERAGGROW_BOOST_INCLUDE_DIR boost/multiprecision/cpp_int.hpp
+        HINTS ${Boost_INCLUDE_DIRS} ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
+    if(INTEGERAGGROW_BOOST_INCLUDE_DIR)
+        file(STRINGS "${INTEGERAGGROW_BOOST_INCLUDE_DIR}/boost/version.hpp" INTEGERAGGROW_BOOST_VERSION
+            REGEX "^#define BOOST_VERSION [0-9]+$")
+        string(REGEX REPLACE "^#define BOOST_VERSION " "" INTEGERAGGROW_BOOST_VERSION "${INTEGERAGGROW_BOOST_VERSION}")
+        if(INTEGERAGGROW_BOOST_VERSION GREATER_EQUAL 106800)
+            set(SCIP_WITH_INTEGERAGGROW TRUE)
+            include_directories(SYSTEM ${INTEGERAGGROW_BOOST_INCLUDE_DIR})
+        endif()
+    endif()
+endif()
+
 # Boost
 if(SCIP_WITH_EXACTSOLVE)
     set(BOOST_REQUIRED_VERSION 1.68.0)
