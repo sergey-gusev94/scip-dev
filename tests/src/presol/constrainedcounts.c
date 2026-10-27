@@ -257,6 +257,18 @@ Test(constrainedcounts, native_linear_objective_and_epigraph_have_distinct_attai
    cr_assert_gt(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
 
+Test(constrainedcounts, original_objective_offset_is_preserved)
+{
+   createModelCoefficients(1, 0, 0, 0, 0, TRUE);
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 17) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), exhaustive(1, 0)+17);
+   cr_assert_eq(SCIPgetDualbound(scip), exhaustive(1, 0)+17);
+   cr_assert_gt(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
+}
+
 Test(constrainedcounts, off_switch_preserves_ordinary_solver)
 {
    createModel(1, 0, 0, 0, 0);

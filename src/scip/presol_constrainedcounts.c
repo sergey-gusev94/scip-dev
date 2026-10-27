@@ -884,7 +884,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    SCIP_CALL( SCIPfreeSol(scip, &solution) );
    if( !feasible ) goto TERMINATE;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
-      "constrainedcounts: certified optimum %.0f (%d items, %d groups, %d quotas, %s)\n",
+      "constrainedcounts: certified assignment cost %.0f (%d items, %d groups, %d quotas, %s)\n",
       (SCIP_Real)model->best, model->nitems, model->ngroups, model->nquotas,
       model->coupled ? "complete count enumeration" : "count dynamic program");
    for( i = 0; i < model->ncols; ++i )
