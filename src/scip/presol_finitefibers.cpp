@@ -299,6 +299,7 @@ bool feasible(const Model& model, const std::vector<Q>& point, Budget& budget)
 
 Row captureRow(SCIP* scip, SCIP_CONS* cons, const Model& model, Budget& budget)
 {
+      budget.step();
       if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons) ) throw Refusal();
       const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
       Row row; row.source = cons;
