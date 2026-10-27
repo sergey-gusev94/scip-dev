@@ -95,7 +95,9 @@ void charge(int& work, int amount = 1)
 }
 bool fullbinary(SCIP_VAR* var)
 {
-   return SCIPvarIsBinary(var) && SCIPvarGetLbGlobal(var) == 0.0 && SCIPvarGetUbGlobal(var) == 1.0;
+   SCIP_VARTYPE type = SCIPvarGetType(var);
+   return (type == SCIP_VARTYPE_BINARY || type == SCIP_VARTYPE_INTEGER)
+      && SCIPvarGetLbGlobal(var) == 0.0 && SCIPvarGetUbGlobal(var) == 1.0;
 }
 
 /* Validate children even when their multiplier or power is zero. Unsupported
@@ -158,6 +160,7 @@ bool polynomialModel(SCIP* scip, int& work)
       SCIP_CONS** conss = original ? SCIPgetOrigConss(scip) : SCIPgetConss(scip);
       for( int c = 0; c < nconss; ++c )
       {
+         charge(work);
          SCIP_CONS* cons = conss[c];
          const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          if( std::strcmp(name, "nonlinear") == 0 )
@@ -186,8 +189,10 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
       return proposals;
    for( int c = 0; c < SCIPgetNConss(scip); ++c )
    {
+      charge(work);
       SCIP_CONS* cons = SCIPgetConss(scip)[c];
-      if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)
+      if( !SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons) || SCIPconsIsDeleted(cons)
+         || SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)
          || !SCIPconsIsEnforced(cons) || !SCIPconsIsChecked(cons)
          || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear") != 0 )
          continue;
@@ -365,11 +370,12 @@ Polynomial capture(SCIP_EXPR* expr, const std::map<SCIP_VAR*, int>& indices, int
 std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
 {
    std::vector<Relation> proposals;
-   if( !SCIPallowStrongDualReds(scip) || SCIPgetNConss(scip) != 1
+   if( !SCIPallowStrongDualReds(scip) || SCIPgetNConss(scip) != 1 || SCIPgetNCliques(scip) != 0
       || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > MAX_VARIABLES + 1 )
       return proposals;
    SCIP_CONS* cons = SCIPgetConss(scip)[0];
-   if( SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)
+   if( !SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons) || SCIPconsIsDeleted(cons)
+      || SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)
       || !SCIPconsIsEnforced(cons) || !SCIPconsIsChecked(cons)
       || std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0 )
       return proposals;
@@ -378,8 +384,15 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
    for( int i = 0; i < SCIPgetNVars(scip); ++i )
    {
       SCIP_VAR* var = SCIPgetVars(scip)[i];
+      if( SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetNVlbs(var) > 0 || SCIPvarGetNVubs(var) > 0 )
+         return proposals;
       if( fullbinary(var) )
+      {
+         if( SCIPvarGetNImpls(var, FALSE) > 0 || SCIPvarGetNImpls(var, TRUE) > 0
+            || SCIPvarGetNCliques(var, FALSE) > 0 || SCIPvarGetNCliques(var, TRUE) > 0 )
+            return proposals;
          binaries.push_back(var);
+      }
       else if( carriervar == nullptr && SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS
          && SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var))
          && SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)) && SCIPvarGetObj(var) != 0.0 )
@@ -562,7 +575,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBinaryaliases)
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled )
       return SCIP_OKAY;
-   if( SCIPisExact(scip) || SCIPdoNotAggr(scip) || SCIPisStopped(scip)
+   if( !SCIPintervalHasRoundingControl() || SCIPisExact(scip) || SCIPdoNotAggr(scip) || SCIPisStopped(scip)
       || SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0 )
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
