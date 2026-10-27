@@ -14,6 +14,12 @@
 #include "scip/presol_gridcounts.c"
 #include "include/scip_test.h"
 
+static SCIP_DECL_PRICERREDCOST(emptyPricing)
+{
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 static SCIP* scip;
 
 static void setup(void)
@@ -242,4 +248,20 @@ Test(gridcounts, integration_and_default_off)
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_eq(SCIPgetPrimalbound(scip), 3.0);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 11);
+}
+
+Test(gridcounts, refuses_incomplete_column_set)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   SCIP_PRICER* pricer;
+   createModel(5, 2, a, b, c, 0);
+   SCIP_CALL_ABORT( SCIPincludePricerBasic(scip, &pricer, "test-pricing", "incomplete column set",
+      0, FALSE, emptyPricing, NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPactivatePricer(scip, pricer) );
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetNActivePricers(scip), 1);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
 }
