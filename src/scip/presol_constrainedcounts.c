@@ -1095,12 +1095,55 @@ static SCIP_Bool nativeRestrictionsAbsent(const COUNTMODEL* model, SCIP_VAR** tr
    if( SCIPgetNCliques(model->scip) > 0 || SCIPgetNFixedVars(model->scip) > 0 )
       return FALSE;
    for( i = 0; i < model->ncols; ++i )
-      if( SCIPvarGetNVlbs(transformed[i]) > 0 || SCIPvarGetNVubs(transformed[i]) > 0
+      if( SCIPvarGetLbLocal(transformed[i]) != SCIPvarGetLbGlobal(transformed[i])
+         || SCIPvarGetUbLocal(transformed[i]) != SCIPvarGetUbGlobal(transformed[i])
+         || SCIPvarGetNVlbs(transformed[i]) > 0 || SCIPvarGetNVubs(transformed[i]) > 0
          || SCIPvarGetNImpls(transformed[i], FALSE) > 0 || SCIPvarGetNImpls(transformed[i], TRUE) > 0
          || SCIPvarGetHolelistOriginal(model->vars[i]) != NULL
          || SCIPvarGetHolelistGlobal(transformed[i]) != NULL
          || SCIPvarGetHolelistLocal(transformed[i]) != NULL )
          return FALSE;
+   return TRUE;
+}
+
+/* Closed static ownership is needed in addition to explicit source equality.
+ * An unknown row-free checker may own feasibility without constraint objects.
+ * Checked rows outside SCIP's active inventory are likewise not in our proof. */
+static SCIP_Bool proofOwnersComplete(COUNTMODEL* model)
+{
+   SCIP_CONSHDLR** handlers = SCIPgetConshdlrs(model->scip);
+   SCIP_CONS** active = SCIPgetConss(model->scip);
+   int nactive = SCIPgetNConss(model->scip);
+   int h;
+   if( SCIPgetNConshdlrs(model->scip) > 256 ) return FALSE;
+   for( h = 0; h < SCIPgetNConshdlrs(model->scip); ++h )
+   {
+      SCIP_CONSHDLR* handler = handlers[h];
+      SCIP_CONS** checked = SCIPconshdlrGetCheckConss(handler);
+      int nchecked = SCIPconshdlrGetNCheckConss(handler);
+      int c;
+      if( !charge(model) || nchecked > CC_WORK-model->work ) return FALSE;
+      if( !SCIPconshdlrNeedsCons(handler) )
+      {
+         const char* name = SCIPconshdlrGetName(handler);
+         if( strcmp(name, "integral") != 0 && strcmp(name, "fixedvar") != 0
+            && strcmp(name, "components") != 0 && strcmp(name, "countsols") != 0
+            && strcmp(name, "benders") != 0 && strcmp(name, "benderslp") != 0
+            && strcmp(name, "exactsol") != 0 ) return FALSE;
+         if( strcmp(name, "countsols") == 0 )
+         {
+            SCIP_Bool enabled;
+            if( SCIPgetBoolParam(model->scip, "constraints/countsols/active", &enabled) != SCIP_OKAY || enabled ) return FALSE;
+         }
+      }
+      for( c = 0; c < nchecked; ++c )
+      {
+         int r;
+         if( !charge(model) ) return FALSE;
+         for( r = 0; r < nactive && active[r] != checked[c]; ++r ) {}
+         if( r == nactive ) return FALSE;
+      }
+   }
    return TRUE;
 }
 
@@ -1123,8 +1166,6 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    SCIP_PRESOLDATA* data = SCIPpresolGetData(presol);
    COUNTMODEL* model;
    SCIP_VAR* transformed[CC_COLS];
-   SCIP_SOL* solution = NULL;
-   SCIP_Bool feasible;
    SCIP_Bool unchanged;
    int i;
    *result = SCIP_DIDNOTRUN;
@@ -1140,7 +1181,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    model->scip = scip;
    model->vars = SCIPgetOrigVars(scip);
    model->ncols = SCIPgetNOrigVars(scip);
-   if( !recognize(model) || !solveCounts(model) ) goto TERMINATE;
+   if( !proofOwnersComplete(model) || !recognize(model) || !solveCounts(model) ) goto TERMINATE;
    for( i = 0; i < model->ncols; ++i )
    {
       SCIP_CALL( SCIPgetTransformedVar(scip, model->vars[i], &transformed[i]) );
@@ -1156,15 +1197,11 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    if( !nativeRestrictionsAbsent(model, transformed) ) goto TERMINATE;
    SCIP_CALL( sourceUnchanged(model, transformed, &unchanged) );
    if( !unchanged ) goto TERMINATE;
-   SCIP_CALL( SCIPcreateSol(scip, &solution, NULL) );
-   for( i = 0; i < model->ncols; ++i )
-      SCIP_CALL( SCIPsetSolVal(scip, solution, transformed[i],
-         i == model->epi ? (SCIP_Real)model->epivalue : model->point[i]) );
-   SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
-   if( feasible )
-      SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
-   SCIP_CALL( SCIPfreeSol(scip, &solution) );
-   if( !feasible || !nativeRestrictionsAbsent(model, transformed) || SCIPisStopped(scip) ) goto TERMINATE;
+   /* The exact point already satisfies every captured assignment/quota and
+    * the epigraph polynomial. Do not invoke uninspected solution callbacks
+    * between source validation and fixing. */
+   if( !proofOwnersComplete(model) || !nativeRestrictionsAbsent(model, transformed) || SCIPisStopped(scip) )
+      goto TERMINATE;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "constrainedcounts: certified assignment cost %.0f (%d items, %d groups, %d quotas, %s)\n",
       (SCIP_Real)model->best, model->nitems, model->ngroups, model->nquotas,
