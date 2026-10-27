@@ -167,6 +167,143 @@ Test(finiteenergycover_kernel, solver_stop_and_time_budget)
    }
 }
 
+Test(finiteenergycover_kernel, midpoint_orientation_and_strict_slack)
+{
+   for( Fraction allowance : {Fraction(3, 4), Fraction(1)} )
+   {
+      Fixture fixture(2);
+      Polynomial upper;
+      Polynomial lower;
+      for( int i = 0; i < 2; ++i )
+      {
+         /* Unequal weights and gradients cancel exactly, including the
+          * lower row's orientation and the two finite sides. */
+         insert(upper, Term(i, i), Fraction(i + 1));
+         insert(upper, Term(-1, i), Fraction(2 * (i + 1)));
+         insert(lower, Term(i, i), Fraction(-(i + 1)));
+         insert(lower, Term(-1, i), Fraction(2 * (i + 1)));
+         insert(fixture.model->objective, Term(-1, i), Fraction(-1));
+      }
+      fixture.row(upper, allowance, false);
+      Row row;
+      row.polynomial = lower;
+      row.haslower = true;
+      row.hasupper = false;
+      row.lower = -allowance;
+      fixture.model->rows.push_back(row);
+      auto candidates = resources(*fixture.model);
+      cr_assert_not(singleton(*fixture.model, candidates).complete);
+      Answer answer = midpointCover(*fixture.model, candidates, NULL);
+      if( allowance == Fraction(3, 4) )
+      {
+         cr_assert(answer.complete && answer.haspoint && answer.value.zero());
+         cr_assert_str_eq(answer.route, "midpoint-singleton");
+      }
+      else cr_assert_not(answer.complete);
+   }
+}
+
+Test(finiteenergycover_kernel, midpoint_pair_cap_and_full_source)
+{
+   Fixture fixture(1);
+   Polynomial plusrow;
+   Polynomial minusrow;
+   insert(plusrow, Term(0, 0), Fraction(1));
+   insert(plusrow, Term(-1, 0), Fraction(2));
+   insert(minusrow, Term(0, 0), Fraction(1));
+   insert(minusrow, Term(-1, 0), Fraction(-2));
+   fixture.row(plusrow, Fraction(), false);
+   fixture.row(minusrow, Fraction(), false);
+   std::vector<Polynomial> candidates(33, plusrow);
+   candidates.push_back(minusrow);
+   cr_assert_not(midpointCover(*fixture.model, candidates, NULL).complete);
+   candidates.erase(candidates.begin());
+   Answer answer = midpointCover(*fixture.model, candidates, NULL);
+   cr_assert(answer.complete && answer.haspoint && answer.point[0].zero());
+   /* A derived necessary row never replaces an original side condition. */
+   Polynomial exclude;
+   insert(exclude, Term(-1, 0), Fraction(-1));
+   fixture.row(exclude, Fraction(-1), false);
+   cr_assert_not(midpointCover(*fixture.model, {plusrow, minusrow}, NULL).complete);
+}
+
+Test(finiteenergycover_kernel, midpoint_exact_coefficients_and_eligibility)
+{
+   {
+      Fixture fixture(1, true);
+      const Int large = Int(1) << 54;
+      Polynomial first;
+      Polynomial second;
+      insert(first, Term(0, 0), Fraction(large + 4));
+      insert(first, Term(-1, 0), Fraction(-large));
+      insert(first, Term(-1, -1), Fraction(-4));
+      insert(second, Term(0, 0), Fraction(2));
+      insert(second, Term(-1, 0), Fraction(-2));
+      fixture.row(first, Fraction(), false);
+      fixture.row(second, Fraction(), false);
+      insert(fixture.model->objective, Term(-1, 0), Fraction(-1));
+      /* A rounded double midpoint would wrongly exclude x=1. The exact
+       * midpoint retains its zero activity, so no singleton is certified. */
+      cr_assert_not(midpointCover(*fixture.model, {first, second}, NULL).complete);
+      std::vector<Fraction> one(1, Fraction(1));
+      cr_assert(fixture.model->feasible(one));
+   }
+   {
+      Fixture fixture(2);
+      Polynomial first;
+      Polynomial second;
+      insert(first, Term(0, 0), Fraction(3));
+      insert(first, Term(1, 1), Fraction(-1));
+      insert(second, Term(0, 0), Fraction(-1));
+      insert(second, Term(1, 1), Fraction(3));
+      fixture.row(first, Fraction(), false);
+      fixture.row(second, Fraction(), false);
+      /* Their midpoint is positive, but neither original resource is in
+       * the admitted positive-diagonal pair scope. */
+      cr_assert_not(midpointCover(*fixture.model, {first, second}, NULL).complete);
+   }
+}
+
+Test(finiteenergycover_kernel, midpoint_rectangle_and_resource_refusal)
+{
+   {
+      Fixture fixture(4);
+      grid(fixture, 2, 5);
+      Polynomial first = fixture.model->rows.back().polynomial;
+      Polynomial second = first;
+      fixture.model->rows.pop_back();
+      fixture.model->objective.clear();
+      insert(fixture.model->objective, Term(-1, 0), Fraction(-1));
+      insert(first, Term(-1, 0), Fraction(2));
+      insert(second, Term(-1, 0), Fraction(-2));
+      fixture.row(first, Fraction(5), false);
+      fixture.row(second, Fraction(5), false);
+      Graph graph;
+      cr_assert(network(*fixture.model, graph));
+      auto candidates = resources(*fixture.model);
+      cr_assert_not(singleton(*fixture.model, candidates).complete);
+      cr_assert_not(integerRectangles(*fixture.model, graph, candidates).complete);
+      Answer answer = midpointCover(*fixture.model, candidates, &graph);
+      cr_assert(answer.complete && answer.haspoint && answer.value.zero());
+      /* The relaxed implicit minimum violates an original resource, so the
+       * ordinary explicit quadratic scan must complete before publication. */
+      cr_assert_str_eq(answer.route, "midpoint-quadratic-rectangles");
+   }
+   for( bool expired : {false, true} )
+   {
+      Fixture fixture(1);
+      Polynomial first;
+      Polynomial second;
+      insert(first, Term(0, 0), Fraction(1));
+      insert(first, Term(-1, 0), Fraction(2));
+      insert(second, Term(0, 0), Fraction(1));
+      insert(second, Term(-1, 0), Fraction(-2));
+      if( expired ) fixture.model->budget.deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+      else fixture.model->budget.remaining = 1;
+      cr_assert(declined([&]() { (void)midpointCover(*fixture.model, {first, second}, NULL); }));
+   }
+}
+
 Test(finiteenergycover_kernel, shared_source_and_budget_refusal)
 {
    {
