@@ -50,13 +50,27 @@ inline Integer absolute(Integer value)
    return std::abs(value);
 }
 
+/** Optional caller-owned cancellation. Standalone exact-kernel users need none. */
+struct Stop
+{
+   bool (*callback)(void*) = nullptr;
+   void* data = nullptr;
+   void check() const
+   {
+      if( callback != nullptr && callback(data) ) throw Refusal("solver stopped");
+   }
+};
+
 struct Work
 {
    uint64_t used = 0;
+   Stop stop;
+   explicit Work(Stop stop_ = {}) : stop(stop_) { stop.check(); }
    void charge(uint64_t count = 1)
    {
       if( count > 20000000 - used )
          throw Refusal("total cardinality work limit");
+      if( (used >> 10) != ((used + count) >> 10) ) stop.check();
       used += count;
    }
 };
@@ -125,8 +139,9 @@ inline bool coverSearch(const std::vector<std::pair<int, int>>& edges,
 }
 
 inline Result minimize(Integer constant, const std::vector<Integer>& linear,
-   const std::vector<std::vector<Integer>>& q, int cardinality)
+   const std::vector<std::vector<Integer>>& q, int cardinality, Stop stop = {})
 {
+   Work work(stop);
    const int n = int(linear.size());
    if( n < 2 || n > 120 || int(q.size()) != n || cardinality < 0 || cardinality > n )
       throw Refusal("source dimension or cardinality");
@@ -139,6 +154,7 @@ inline Result minimize(Integer constant, const std::vector<Integer>& linear,
       magnitude = add(magnitude, absolute(linear[i]));
       for( int j = i + 1; j < n; ++j )
       {
+         work.charge();
          if( q[i][j] != q[j][i] )
             throw Refusal("quadratic symmetry");
          magnitude = add(magnitude, absolute(q[i][j]));
@@ -150,9 +166,10 @@ inline Result minimize(Integer constant, const std::vector<Integer>& linear,
    if( cardinality == 0 || cardinality == n )
    {
       std::vector<unsigned char> point(n, cardinality == n);
-      return {evaluate(constant, linear, q, point), point, 0, 0};
+      Integer value = evaluate(constant, linear, q, point);
+      stop.check();
+      return {value, point, 0, work.used};
    }
-   Work work;
    std::vector<Integer> potentials(n, 0);
    const int anchors = std::min(n, 13);
    std::vector<std::array<int, 3>> proposals;
@@ -264,6 +281,7 @@ inline Result minimize(Integer constant, const std::vector<Integer>& linear,
       Integer actual = evaluate(constant, linear, q, bestpoint);
       if( actual != best / 2 )
          throw Refusal("source witness replay mismatch");
+      stop.check();
       return {actual, bestpoint, int(core.size()), work.used};
    }
    throw Refusal("no bounded residual cover found");

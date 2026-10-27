@@ -147,3 +147,105 @@ Test(cardinalitycore, disabled_and_refused_scopes)
    solveCase(8, 3, TRUE, SCIP_OBJSENSE_MINIMIZE, 1, 5);
    solveCase(8, 3, TRUE, SCIP_OBJSENSE_MINIMIZE, 1, 6);
 }
+
+static SCIP_CONS* guardedcard = NULL;
+static SCIP_VAR* guardedvars[5];
+static int guardedvariant;
+static int guardedcalls;
+
+static SCIP_DECL_PRESOLEXEC(changeAuthority)
+{
+   SCIP_CONS* current = NULL;
+   SCIP_VAR* vars[5];
+   int i;
+   *result = SCIP_DIDNOTFIND;
+   SCIP_CALL( SCIPgetTransformedCons(scip, guardedcard, &current) );
+   for( i = 0; i < 5; ++i ) SCIP_CALL( SCIPgetTransformedVar(scip, guardedvars[i], &vars[i]) );
+   if( guardedvariant == 0 )
+   {
+      SCIP_CALL( SCIPdisableCons(scip, current) );
+      cr_assert(SCIPconsIsActive(current));
+      cr_assert(!SCIPconsIsEnabled(current));
+   }
+   else if( guardedvariant == 3 ) SCIP_CALL( SCIPsetConsEnforced(scip, current, FALSE) );
+   else if( guardedvariant == 4 )
+   {
+      SCIP_Bool infeasible = FALSE;
+      int changes = 0;
+      SCIP_CALL( SCIPaddClique(scip, vars, NULL, 2, FALSE, &infeasible, &changes) );
+      cr_assert(!infeasible);
+      cr_assert_gt(SCIPgetNCliques(scip), 0);
+   }
+   else if( guardedvariant == 5 )
+   {
+      SCIP_Bool infeasible = FALSE;
+      int changes = 0;
+      SCIP_CALL( SCIPaddVarImplication(scip, vars[0], TRUE, vars[4], SCIP_BOUNDTYPE_LOWER,
+         0.0, &infeasible, &changes) );
+      cr_assert(!infeasible);
+      cr_assert_gt(SCIPvarGetNImpls(vars[0], TRUE), 0);
+   }
+   else if( guardedvariant == 6 ) SCIP_CALL( SCIPinterruptSolve(scip) );
+   ++guardedcalls;
+   return SCIP_OKAY;
+}
+
+Test(cardinalitycore, changed_row_authority_hidden_restrictions_and_stop_are_refused)
+{
+   int variant;
+   for( variant = 0; variant < 7; ++variant )
+   {
+      SCIP* scip = NULL;
+      SCIP_CONS* epigraph = NULL;
+      SCIP_EXPR* expr = NULL;
+      SCIP_PRESOL* hook = NULL;
+      SCIP_Real coefficients[4] = {1, 1, 1, 1};
+      int i;
+      guardedvariant = variant;
+      guardedcalls = 0;
+      SCIP_CALL( SCIPcreate(&scip) );
+      SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+      SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+      SCIP_CALL( SCIPcreateProbBasic(scip, "authority-guards") );
+      for( i = 0; i < 5; ++i )
+      {
+         char name[16];
+         snprintf(name, sizeof(name), i == 4 ? "z" : "x%d", i);
+         SCIP_CALL( SCIPcreateVarBasic(scip, &guardedvars[i], name, i == 4 ? -1 : 0,
+            i == 4 ? 0 : 1, i == 4 ? 1 : 0, i == 4 ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_BINARY) );
+         SCIP_CALL( SCIPaddVar(scip, guardedvars[i]) );
+      }
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &guardedcard, "redundant-count", 4,
+         guardedvars, coefficients, 2, 2) );
+      if( variant == 1 ) SCIP_CALL( SCIPsetConsChecked(scip, guardedcard, FALSE) );
+      if( variant == 2 ) SCIP_CALL( SCIPsetConsEnforced(scip, guardedcard, FALSE) );
+      SCIP_CALL( SCIPaddCons(scip, guardedcard) );
+      /* The carrier box and this row alone imply sum(x)=2 and z=0. Therefore
+       * disabling the separate count row is a legal redundant-row operation.
+       */
+      SCIP_CALL( SCIPparseExpr(scip, &expr, "(<x0>+<x1>+<x2>+<x3>-2)^2-<z>", NULL, NULL, NULL) );
+      SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &epigraph, "carrier", expr, -1e20, 0) );
+      SCIP_CALL( SCIPaddCons(scip, epigraph) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+      SCIP_CALL( SCIPincludePresolBasic(scip, &hook, "change-authority", "test source admission",
+         100000001, 1, SCIP_PRESOLTIMING_FAST, changeAuthority, NULL) );
+      SCIP_CALL( SCIPsetBoolParam(scip, "presolving/cardinalitycore/enabled", TRUE) );
+      SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
+      SCIP_CALL( SCIPsetIntParam(scip, "parallel/maxnthreads", 1) );
+      SCIP_CALL( SCIPsolve(scip) );
+      cr_expect_eq(guardedcalls, 1);
+      cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "cardinalitycore")), 0);
+      if( variant == 6 ) cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_USERINTERRUPT);
+      else
+      {
+         cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+         cr_expect_float_eq(SCIPgetPrimalbound(scip), 0, 1e-8);
+         cr_expect_float_eq(SCIPgetDualbound(scip), 0, 1e-8);
+      }
+      SCIP_CALL( SCIPreleaseCons(scip, &epigraph) );
+      SCIP_CALL( SCIPreleaseCons(scip, &guardedcard) );
+      for( i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseVar(scip, &guardedvars[i]) );
+      SCIP_CALL( SCIPfree(&scip) );
+      cr_expect_eq(BMSgetMemoryUsed(), 0);
+   }
+}
