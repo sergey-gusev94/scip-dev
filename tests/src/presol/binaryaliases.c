@@ -473,3 +473,61 @@ Test(binaryaliases, active_counting_mode_declines_objective_reductions)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(reductions(), 0);
 }
+
+static SCIP_CONS* boundedLink;
+static SCIP_VAR* boundedExtra;
+static SCIP_DECL_PRESOLEXEC(aggregateBoundedExtra)
+{
+   SCIP_VAR* target;
+   SCIP_VAR* xs[2];
+   SCIP_CONS* row;
+   SCIP_Real coefficients[2] = {1.0, 1.0};
+   SCIP_Bool infeasible;
+   SCIP_Bool aggregated;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 ) return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, boundedExtra, &target) );
+   if( SCIPvarGetStatus(target) != SCIP_VARSTATUS_LOOSE ) return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[0], &xs[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, vars[1], &xs[1]) );
+   SCIP_CALL( SCIPmultiaggregateVar(scip, target, 2, xs, coefficients, 0.0, &infeasible, &aggregated) );
+   cr_assert(!infeasible && aggregated);
+   SCIP_CALL( SCIPgetTransformedCons(scip, boundedLink, &row) );
+   SCIP_CALL( SCIPdelCons(scip, row) );
+   ++*naggrvars;
+   ++*ndelconss;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+Test(binaryaliases, bounded_inactive_original_variable_declines)
+{
+   SCIP_PRESOL* presol;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &boundedExtra, "bounded-extra", 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, boundedExtra) );
+   addcons("[linear] <bounded-link>: <bounded-extra> -<x0> -<x1> == 0;");
+   boundedLink = SCIPfindCons(scip, "bounded-link");
+   addcons("[nonlinear] <obj>: -6*<x0> -6*<x1> +<x0>*<x1> -<w> <= 0;");
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "test-bounded-extra", "eliminate a defining source equality",
+      300000000, 1, SCIP_PRESOLTIMING_FAST, aggregateBoundedExtra, NULL) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPgetNFixedVars(scip), 0);
+   cr_assert_eq(reductions(), 0);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -6.0, 1e-7);
+   SCIP_CALL( SCIPreleaseVar(scip, &boundedExtra) );
+}
+
+Test(binaryaliases, implied_integral_carrier_declines)
+{
+   SCIP_Bool infeasible;
+   SCIP_CALL( SCIPchgVarImplType(scip, vars[3], SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
+   addcons("[nonlinear] <obj>: 6*<x0> +6*<x1> +<x0>*<x1> -<w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-7);
+}
