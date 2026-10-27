@@ -578,6 +578,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
       return SCIP_OKAY;
    if( nrounds != 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || !SCIPallowStrongDualReds(scip)
       || SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0
+      || SCIPgetNCliques(scip) > 0 || SCIPgetNFixedVars(scip) > 0
       || SCIPgetNOrigVars(scip) < 5 || SCIPgetNOrigVars(scip) > MAXVARS
       || SCIPgetNOrigConss(scip) < 3 || SCIPgetNOrigConss(scip) > MAXROWS + 1
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip)
@@ -596,6 +597,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
       if( SCIPvarGetStatus(transformed[i]) != SCIP_VARSTATUS_LOOSE
          || SCIPvarGetLbGlobal(transformed[i]) != SCIPvarGetLbOriginal(grid.vars[i])
          || SCIPvarGetUbGlobal(transformed[i]) != SCIPvarGetUbOriginal(grid.vars[i])
+         /* These native restriction stores are not checked by SCIPcheckSol().
+          * This bounded presolver supports only the explicit source model. */
+         || SCIPvarGetNVlbs(transformed[i]) > 0 || SCIPvarGetNVubs(transformed[i]) > 0
+         || SCIPvarGetNImpls(transformed[i], FALSE) > 0 || SCIPvarGetNImpls(transformed[i], TRUE) > 0
+         || SCIPvarGetHolelistOriginal(grid.vars[i]) != NULL
+         || SCIPvarGetHolelistGlobal(transformed[i]) != NULL || SCIPvarGetHolelistLocal(transformed[i]) != NULL
          || (i == grid.epi ? SCIPvarGetType(transformed[i]) != SCIP_VARTYPE_CONTINUOUS
                || !isfinite(SCIPvarGetObj(transformed[i])) || SCIPvarGetObj(transformed[i]) <= 0.0
             : SCIPvarGetType(transformed[i]) > SCIP_VARTYPE_INTEGER || SCIPvarGetObj(transformed[i]) != 0.0) )

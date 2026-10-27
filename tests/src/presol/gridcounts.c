@@ -330,3 +330,48 @@ Test(gridcounts, refuses_changed_live_objective)
    cr_assert(objectivechanged);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
 }
+
+Test(gridcounts, refuses_hidden_clique_conflicting_with_attainer)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   SCIP_VAR* clique[2];
+   SCIP_Bool infeasible;
+   createModel(5, 2, a, b, c, 0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   /* The ordinary count attainer selects these two group-zero variables.
+    * Reversing the block order remains feasible and has the same optimum3. */
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[2], &clique[0]) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[4], &clique[1]) );
+   SCIP_CALL( SCIPaddClique(scip, clique, NULL, 2, FALSE, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPgetNCliques(scip), 0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 3.0);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
+}
+
+Test(gridcounts, refuses_hidden_implication_on_epigraph)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   SCIP_VAR* antecedent;
+   SCIP_VAR* epigraph;
+   SCIP_Bool infeasible;
+   createModel(5, 2, a, b, c, 0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[4], &antecedent) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[10], &epigraph) );
+   SCIP_CALL( SCIPaddVarImplication(scip, antecedent, TRUE, epigraph, SCIP_BOUNDTYPE_LOWER,
+      100.0, &infeasible, NULL) );
+   cr_assert_not(infeasible);
+   cr_assert_gt(SCIPvarGetNImpls(antecedent, TRUE), 0);
+   cr_assert(SCIPisInfinity(scip, -SCIPvarGetLbGlobal(epigraph)));
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
+}
