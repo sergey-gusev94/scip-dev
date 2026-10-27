@@ -368,3 +368,108 @@ Test(binaryaliases, reviewer_two_sided_carrier_refuses)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(reductions(), 0);
 }
+
+/* A no-constraint handler owns a global x0+x1>=1 restriction. It installs
+ * the corresponding downward locks independently of constraint objects. */
+static SCIP_VAR* hiddenLocked[2];
+static SCIP_Bool hiddenLocksInstalled;
+static int hiddenChecks;
+
+static SCIP_DECL_CONSINIT(initHiddenRestriction)
+{
+   int i;
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_CALL( SCIPgetTransformedVar(scip, vars[i], &hiddenLocked[i]) );
+      SCIP_CALL( SCIPaddVarLocksType(scip, hiddenLocked[i], SCIP_LOCKTYPE_MODEL, 1, 0) );
+   }
+   hiddenLocksInstalled = TRUE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSEXIT(exitHiddenRestriction)
+{
+   int i;
+   if( hiddenLocksInstalled )
+      for( i = 0; i < 2; ++i )
+         SCIP_CALL( SCIPaddVarLocksType(scip, hiddenLocked[i], SCIP_LOCKTYPE_MODEL, -1, 0) );
+   hiddenLocksInstalled = FALSE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSCHECK(checkHiddenRestriction)
+{
+   ++hiddenChecks;
+   *result = SCIPgetSolVal(scip, sol, vars[0]) + SCIPgetSolVal(scip, sol, vars[1]) < 1.0 - 1e-6
+      ? SCIP_INFEASIBLE : SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_RETCODE enforceHiddenRestriction(SCIP* scip, SCIP_RESULT* result)
+{
+   if( SCIPgetSolVal(scip, NULL, vars[0]) + SCIPgetSolVal(scip, NULL, vars[1]) < 1.0 - 1e-6 )
+   {
+      SCIP_CONS* row;
+      SCIP_VAR* variables[2] = {vars[0], vars[1]};
+      SCIP_Real values[2] = {1.0, 1.0};
+      SCIP_CALL( SCIPcreateConsBasicLinear(scip, &row, "hidden-owner-row", 2, variables, values,
+         1.0, SCIPinfinity(scip)) );
+      SCIP_CALL( SCIPaddCons(scip, row) );
+      SCIP_CALL( SCIPreleaseCons(scip, &row) );
+      *result = SCIP_CONSADDED;
+   }
+   else
+      *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOLP(enforceHiddenRestrictionLp)
+{
+   return enforceHiddenRestriction(scip, result);
+}
+static SCIP_DECL_CONSENFOPS(enforceHiddenRestrictionPs)
+{
+   return enforceHiddenRestriction(scip, result);
+}
+static SCIP_DECL_CONSLOCK(lockHiddenRestriction)
+{
+   /* Global variable locks are installed/removed in init/exit, since this
+    * handler has no constraint objects whose lock callbacks could own them. */
+   return SCIP_OKAY;
+}
+Test(binaryaliases, unknown_global_feasibility_handler_with_locks_declines)
+{
+   SCIP_CONSHDLR* handler;
+   SCIP_SOL* point;
+   SCIP_Bool feasible;
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, &handler, "hidden-alias-feasibility", "global test restriction",
+      1000000, 1000000, 1, FALSE, enforceHiddenRestrictionLp, enforceHiddenRestrictionPs,
+      checkHiddenRestriction, lockHiddenRestriction, NULL) );
+   SCIP_CALL( SCIPsetConshdlrInit(scip, handler, initHiddenRestriction) );
+   SCIP_CALL( SCIPsetConshdlrExit(scip, handler, exitHiddenRestriction) );
+   addcons("[nonlinear] <obj>: 6*<x0> +6*<x1> +<x0>*<x1> -<w> <= 0;");
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert(hiddenLocksInstalled);
+   cr_assert_gt(SCIPvarGetNLocksDownType(hiddenLocked[0], SCIP_LOCKTYPE_MODEL), 0);
+   cr_assert_gt(SCIPvarGetNLocksDownType(hiddenLocked[1], SCIP_LOCKTYPE_MODEL), 0);
+   SCIP_CALL( SCIPcreateSol(scip, &point, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, vars[0], 0.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, vars[1], 0.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, vars[2], 0.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, vars[3], 0.0) );
+   hiddenChecks = 0;
+   SCIP_CALL( SCIPcheckSol(scip, point, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_assert_not(feasible);
+   cr_assert_gt(hiddenChecks, 0);
+   SCIP_CALL( SCIPfreeSol(scip, &point) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 6.0, 1e-7);
+}
+
+Test(binaryaliases, active_counting_mode_declines_objective_reductions)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
+   cr_assert(SCIPallowStrongDualReds(scip));
+   addcons("[nonlinear] <obj>: 6*<x0> +6*<x1> +<x0>*<x1> -<w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
