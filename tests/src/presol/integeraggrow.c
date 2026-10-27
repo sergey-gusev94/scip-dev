@@ -6,13 +6,13 @@
 #include "scip/pub_presol.h"
 #include "include/scip_test.h"
 
+#if defined(SCIP_WITH_INTEGERAGGROW) || defined(SCIP_WITH_BOOST)
 static SCIP* scip;
 static void setup(void)
 {
    SCIP_CALL( SCIPcreate(&scip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
-   if( SCIPfindPresol(scip, "integeraggrow") == NULL )
-      SCIP_CALL( SCIPincludePresolIntegeraggrow(scip) );
+   cr_assert_not_null(SCIPfindPresol(scip, "integeraggrow"));
    SCIP_CALL( SCIPcreateProbBasic(scip, "integer-row") );
    SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
    SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
@@ -287,3 +287,18 @@ Test(integeraggrow, randomized_exact_grid_truth)
       SCIP_CALL( SCIPdelCons(scip, originals[0]) );
    }
 }
+#else
+Test(integeraggrow, unavailable_enable_reports_and_remains_off)
+{
+   SCIP* owner;
+   SCIP_Bool enabled = TRUE;
+   SCIP_CALL( SCIPcreate(&owner) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(owner) );
+   cr_assert_not_null(SCIPfindPresol(owner, "integeraggrow"));
+   cr_assert_eq(SCIPsetBoolParam(owner, "presolving/integeraggrow/enabled", TRUE), SCIP_INVALIDCALL);
+   SCIP_CALL( SCIPgetBoolParam(owner, "presolving/integeraggrow/enabled", &enabled) );
+   cr_assert_not(enabled);
+   SCIP_CALL( SCIPfree(&owner) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+#endif
