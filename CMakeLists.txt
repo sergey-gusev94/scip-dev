@@ -794,6 +794,10 @@ else()
     set(MPFR_LIBRARIES "")
 endif()
 
+# The finite-log presolver uses header-only exact binary64 arithmetic.
+find_package(Boost 1.68.0 REQUIRED)
+include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+
 # Now we are sure about EXACTSOLVE.
 if(SCIP_WITH_EXACTSOLVE)
     message(STATUS "Building SCIP with support for exact solving mode using exact LP solver ${SCIP_WITH_LPSEXACT}.")
