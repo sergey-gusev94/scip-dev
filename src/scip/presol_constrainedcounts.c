@@ -30,14 +30,18 @@
 #include <string.h>
 
 #define CC_NAME "constrainedcounts"
-#define CC_COLS 257
+#define CC_COLS 513
 #define CC_ITEMS 64
 #define CC_GROUPS 8
 #define CC_ROWS 96
-#define CC_QUOTAS 24
+#define CC_QUOTAS 32
 #define CC_LIMIT INT64_C(1099511627776)
 #define CC_WORK 500000
 #define CC_VECTORS 20000
+#define CC_INTERVAL_STATES 100000
+#define CC_INTERVAL_WORK 5000000
+#define CC_INTERVAL_HASH 262144
+#define CC_OPEN_STARTS 2
 
 struct SCIP_PresolData
 {
@@ -64,6 +68,8 @@ typedef struct
    int nquotas;
    int work;
    int vectors;
+   int intervalwork;
+   int intervalstates;
    int group[CC_COLS];
    int item[CC_COLS];
    int choice[CC_GROUPS][CC_ITEMS];
@@ -86,6 +92,7 @@ typedef struct
    COUNTROW quota[CC_QUOTAS];
    SCIP_Bool found;
    SCIP_Bool coupled;
+   SCIP_Bool intervaldp;
 } COUNTMODEL;
 
 /* The absolute bound includes intermediate operations, not just stored output. */
@@ -749,6 +756,240 @@ static SCIP_Bool dynamicCounts(COUNTMODEL* model)
    return TRUE;
 }
 
+/* A two-level coefficient row is an interval quota after removing base*N.
+ * Trying both levels also recognizes a contiguous complement. */
+typedef struct
+{
+   int start;
+   int end;
+   int lower;
+   int upper;
+} COUNTINTERVAL;
+
+typedef struct
+{
+   uint32_t key;
+   uint64_t history;
+   int64_t value;
+   unsigned char used;
+   unsigned char prefix[CC_OPEN_STARTS];
+} INTERVALSTATE;
+
+static SCIP_Bool classifyInterval(COUNTMODEL* model, const COUNTROW* row, COUNTINTERVAL* interval)
+{
+   int64_t levels[2];
+   int nlevels = 0;
+   int g;
+   int trial;
+   for( g = 0; g < model->ngroups; ++g )
+   {
+      int64_t a = row->a[model->grouporder[g]];
+      if( nlevels == 0 || a != levels[0] )
+      {
+         if( nlevels == 2 && a != levels[1] ) return FALSE;
+         if( nlevels < 2 ) levels[nlevels++] = a;
+      }
+   }
+   if( nlevels != 2 ) return FALSE;
+   /* Prefer a prefix interval when both a set and its complement are
+    * intervals: S_0 is known and consumes no saved-start coordinate. */
+   for( trial = 1; trial >= 0; --trial )
+   {
+      int64_t base = levels[trial];
+      int64_t delta;
+      int64_t offset;
+      int64_t lhs = 0;
+      int64_t rhs = 0;
+      int64_t lo = 0;
+      int64_t hi = model->nitems;
+      int first = -1;
+      int last = -1;
+      SCIP_Bool gap = FALSE;
+      SCIP_Bool contiguous = TRUE;
+      for( g = 0; g < model->ngroups; ++g )
+      {
+         if( row->a[model->grouporder[g]] == base )
+         {
+            if( first >= 0 ) gap = TRUE;
+         }
+         else
+         {
+            if( gap ) contiguous = FALSE;
+            if( first < 0 ) first = g;
+            last = g;
+         }
+      }
+      if( !contiguous || first < 0 ) continue;
+      if( !addExact(levels[1-trial], -base, &delta) || !multiplyExact(base, model->nitems, &offset)
+         || (row->haslhs && !addExact(row->lhs, -offset, &lhs))
+         || (row->hasrhs && !addExact(row->rhs, -offset, &rhs)) ) return FALSE;
+      if( delta > 0 )
+      {
+         if( row->haslhs ) lo = ceilQuotient(lhs, delta);
+         if( row->hasrhs ) hi = floorQuotient(rhs, delta);
+      }
+      else
+      {
+         if( row->hasrhs ) lo = ceilQuotient(-rhs, -delta);
+         if( row->haslhs ) hi = floorQuotient(-lhs, -delta);
+      }
+      interval->start = first;
+      interval->end = last;
+      interval->lower = lo < 0 ? 0 : (lo > model->nitems ? model->nitems+1 : (int)lo);
+      interval->upper = hi > model->nitems ? model->nitems : (hi < 0 ? -1 : (int)hi);
+      return TRUE;
+   }
+   return FALSE;
+}
+
+static SCIP_Bool intervalCharge(COUNTMODEL* model)
+{
+   ++model->intervalwork;
+   return model->intervalwork <= CC_INTERVAL_WORK
+      && ((model->intervalwork & 255) != 0 || !SCIPisStopped(model->scip));
+}
+
+/* Frontier equality means equal future feasible continuations and costs.
+ * Keep only used total and S_start for each still-open nonzero start. The
+ * chosen count history needs 7 bits/group and avoids retaining all layers. */
+static SCIP_Bool intervalCounts(COUNTMODEL* model, SCIP_Bool* applicable)
+{
+   COUNTINTERVAL interval[CC_QUOTAS];
+   int starts[CC_GROUPS+1][CC_OPEN_STARTS];
+   int nstarts[CC_GROUPS+1] = {0};
+   INTERVALSTATE* frontier = NULL;
+   INTERVALSTATE* next = NULL;
+   int* table = NULL;
+   int nfrontier = 1;
+   int level;
+   int r;
+   SCIP_Bool complete = FALSE;
+   *applicable = FALSE;
+   for( r = 0; r < model->nquotas; ++r )
+      if( !classifyInterval(model, &model->quota[r], &interval[r]) ) return FALSE;
+   for( level = 0; level <= model->ngroups; ++level )
+   {
+      int start;
+      for( start = 1; start < level; ++start )
+      {
+         SCIP_Bool needed = FALSE;
+         for( r = 0; r < model->nquotas; ++r )
+            if( interval[r].start == start && interval[r].end >= level ) needed = TRUE;
+         if( needed )
+         {
+            if( nstarts[level] == CC_OPEN_STARTS ) return FALSE;
+            starts[level][nstarts[level]++] = start;
+         }
+      }
+   }
+   *applicable = TRUE;
+   frontier = (INTERVALSTATE*)calloc(CC_INTERVAL_STATES, sizeof(*frontier));
+   next = (INTERVALSTATE*)malloc(CC_INTERVAL_STATES*sizeof(*next));
+   table = (int*)malloc(CC_INTERVAL_HASH*sizeof(*table));
+   if( frontier == NULL || next == NULL || table == NULL ) goto FINISH;
+   frontier[0].value = model->constant;
+   for( level = 0; level < model->ngroups; ++level )
+   {
+      int nnext = 0;
+      int index;
+      int group = model->grouporder[level];
+      memset(table, 0, CC_INTERVAL_HASH*sizeof(*table));
+      for( index = 0; index < nfrontier; ++index )
+      {
+         INTERVALSTATE* state = &frontier[index];
+         int k;
+         for( k = model->lower[group]; k <= model->upper[group] && state->used+k <= model->nitems; ++k )
+         {
+            INTERVALSTATE candidate;
+            int64_t cost;
+            uint32_t hash;
+            int pos;
+            SCIP_Bool feasible = TRUE;
+            if( !intervalCharge(model) ) goto FINISH;
+            memset(&candidate, 0, sizeof(candidate));
+            candidate.used = (unsigned char)(state->used+k);
+            for( r = 0; r < model->nquotas; ++r )
+               if( interval[r].end == level )
+               {
+                  int saved = 0;
+                  int start = interval[r].start;
+                  if( start == level ) saved = state->used;
+                  else if( start > 0 )
+                  {
+                     for( pos = 0; pos < nstarts[level] && starts[level][pos] != start; ++pos ) {}
+                     if( pos == nstarts[level] ) goto FINISH;
+                     saved = state->prefix[pos];
+                  }
+                  if( candidate.used-saved < interval[r].lower || candidate.used-saved > interval[r].upper )
+                     feasible = FALSE;
+               }
+            if( !feasible ) continue;
+            candidate.key = candidate.used;
+            for( pos = 0; pos < nstarts[level+1]; ++pos )
+            {
+               int start = starts[level+1][pos];
+               int saved = state->used;
+               if( start != level )
+               {
+                  int old;
+                  for( old = 0; old < nstarts[level] && starts[level][old] != start; ++old ) {}
+                  if( old == nstarts[level] ) goto FINISH;
+                  saved = state->prefix[old];
+               }
+               candidate.prefix[pos] = (unsigned char)saved;
+               candidate.key = candidate.key*(uint32_t)(model->nitems+1)+(uint32_t)saved;
+            }
+            if( !blockCost(model, group, state->used, k, &cost) || !addExact(state->value, cost, &candidate.value) ) goto FINISH;
+            candidate.history = state->history | ((uint64_t)k << (7*level));
+            /* An injective tuple key is mixed only for bounded open addressing. */
+            hash = candidate.key;
+            hash ^= hash >> 16;
+            hash *= UINT32_C(0x7feb352d);
+            hash ^= hash >> 15;
+            hash *= UINT32_C(0x846ca68b);
+            hash ^= hash >> 16;
+            hash &= CC_INTERVAL_HASH-1;
+            while( table[hash] != 0 && next[table[hash]-1].key != candidate.key )
+            {
+               if( !intervalCharge(model) ) goto FINISH;
+               hash = (hash+1)&(CC_INTERVAL_HASH-1);
+            }
+            if( table[hash] == 0 )
+            {
+               if( nnext == CC_INTERVAL_STATES ) goto FINISH;
+               next[nnext] = candidate;
+               table[hash] = ++nnext;
+               if( nnext > model->intervalstates ) model->intervalstates = nnext;
+            }
+            else if( candidate.value < next[table[hash]-1].value ) next[table[hash]-1] = candidate;
+         }
+      }
+      if( nnext == 0 ) goto FINISH;
+      {
+         INTERVALSTATE* swap = frontier;
+         frontier = next;
+         next = swap;
+      }
+      nfrontier = nnext;
+   }
+   for( r = 0; r < nfrontier; ++r )
+      if( frontier[r].used == model->nitems )
+      {
+         model->best = frontier[r].value;
+         for( level = 0; level < model->ngroups; ++level )
+            model->winner[model->grouporder[level]] = (int)((frontier[r].history >> (7*level))&UINT64_C(127));
+         model->found = TRUE;
+         model->intervaldp = TRUE;
+         complete = TRUE;
+         break;
+      }
+FINISH:
+   free(table);
+   free(next);
+   free(frontier);
+   return complete;
+}
+
 static SCIP_Bool solveCounts(COUNTMODEL* model)
 {
    int64_t actual = model->constant;
@@ -758,8 +999,14 @@ static SCIP_Bool solveCounts(COUNTMODEL* model)
    int g;
    int i;
    int j;
-   if( !(model->coupled ? enumerateCounts(model, 0, 0, model->constant) : dynamicCounts(model)) || !model->found )
-      return FALSE;
+   if( model->coupled )
+   {
+      SCIP_Bool applicable;
+      SCIP_Bool solved = intervalCounts(model, &applicable);
+      if( applicable ? !solved : !enumerateCounts(model, 0, 0, model->constant) ) return FALSE;
+   }
+   else if( !dynamicCounts(model) ) return FALSE;
+   if( !model->found ) return FALSE;
    memcpy(model->count, model->winner, sizeof(model->count));
    if( !quotasSatisfied(model, &satisfied) || !satisfied ) return FALSE;
    for( g = 0; g < model->ngroups; ++g )
@@ -917,11 +1164,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecConstrainedcounts)
    if( feasible )
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
    SCIP_CALL( SCIPfreeSol(scip, &solution) );
-   if( !feasible || !nativeRestrictionsAbsent(model, transformed) ) goto TERMINATE;
+   if( !feasible || !nativeRestrictionsAbsent(model, transformed) || SCIPisStopped(scip) ) goto TERMINATE;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "constrainedcounts: certified assignment cost %.0f (%d items, %d groups, %d quotas, %s)\n",
       (SCIP_Real)model->best, model->nitems, model->ngroups, model->nquotas,
-      model->coupled ? "complete count enumeration" : "count dynamic program");
+      model->intervaldp ? "interval quota dynamic program"
+         : (model->coupled ? "complete count enumeration" : "count dynamic program"));
    for( i = 0; i < model->ncols; ++i )
    {
       SCIP_Bool infeasible;
