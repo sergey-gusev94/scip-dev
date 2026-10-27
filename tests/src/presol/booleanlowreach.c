@@ -411,3 +411,62 @@ Test(booleanlowreach, inactive_bounded_owner_prevents_publication)
    SCIP_CALL( SCIPfree(&scip) );
    cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
+
+Test(booleanlowreach, disabled_or_optional_row_cannot_supply_a_bound)
+{
+   int mode;
+   for( mode = 0; mode < 3; ++mode )
+   {
+      SCIP* scip = NULL;
+      SCIP_VAR* vars[3];
+      SCIP_EXPR* expr;
+      SCIP_CONS* row;
+      SCIP_CONS* current;
+      int i;
+      SCIP_CALL( SCIPcreate(&scip) );
+      SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+      SCIP_CALL( SCIPcreateProbBasic(scip, "optional-source-row") );
+      SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+      SCIP_CALL( SCIPsetIntParam(scip, "lp/threads", 1) );
+      SCIP_CALL( SCIPsetIntParam(scip, "parallel/maxnthreads", 1) );
+      SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+      SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+      SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+      SCIP_CALL( SCIPsetIntParam(scip, "presolving/booleanlowreach/maxrounds", 1) );
+      SCIP_CALL( SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", TRUE) );
+      SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+      SCIP_CALL( SCIPcreateVarBasic(scip, &vars[0], "x", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPcreateVarBasic(scip, &vars[1], "y", 0, 1, 0, SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPcreateVarBasic(scip, &vars[2], "z", -10, 10, 1, SCIP_VARTYPE_CONTINUOUS) );
+      for( i = 0; i < 3; ++i )
+         SCIP_CALL( SCIPaddVar(scip, vars[i]) );
+      SCIP_CALL( SCIPparseExpr(scip, &expr, "-<x>-<y>+2*<x>*<y>-<z>", NULL, NULL, NULL) );
+      SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &row, "source", expr, -SCIPinfinity(scip), 0) );
+      SCIP_CALL( SCIPaddCons(scip, row) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+      if( mode != 1 )
+         SCIP_CALL( SCIPsetConsChecked(scip, row, FALSE) );
+      if( mode != 0 )
+         SCIP_CALL( SCIPsetConsEnforced(scip, row, FALSE) );
+      if( mode == 2 )
+      {
+         SCIP_CALL( SCIPsetConsSeparated(scip, row, FALSE) );
+         SCIP_CALL( SCIPsetConsPropagated(scip, row, FALSE) );
+      }
+      SCIP_CALL( SCIPtransformProb(scip) );
+      SCIP_CALL( SCIPgetTransformedCons(scip, row, &current) );
+      if( mode == 2 )
+         SCIP_CALL( SCIPdisableCons(scip, current) );
+      cr_assert_eq(SCIPgetNConss(scip), 1);
+      cr_assert(SCIPconsIsActive(current));
+      cr_assert(!SCIPconsIsChecked(current) || !SCIPconsIsEnforced(current));
+      SCIP_CALL( SCIPsolve(scip) );
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "booleanlowreach")), 0, "mode=%d", mode);
+      cr_assert_eq(SCIPgetNSols(scip), 0, "mode=%d", mode);
+      SCIP_CALL( SCIPreleaseCons(scip, &row) );
+      for( i = 0; i < 3; ++i )
+         SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
+      SCIP_CALL( SCIPfree(&scip) );
+      cr_expect_eq(BMSgetMemoryUsed(), 0);
+   }
+}
