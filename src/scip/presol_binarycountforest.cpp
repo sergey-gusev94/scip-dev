@@ -150,6 +150,89 @@ Rational evaluate(const Polynomial& poly, const std::vector<Rational>& point, Wo
    return result;
 }
 
+/** Keep native witness arithmetic finite without invoking feasibility callbacks. */
+double rawChecked(double value,Work& work)
+{
+   work.tick();
+   if( !std::isfinite(value) || std::fabs(value)>=SCIP_INVALID ) throw Decline();
+   return value;
+}
+
+/** Replay every raw child, including children later erased by zero or cancellation.
+ *
+ * The arithmetic order matches the stock sum, product and power evaluators.
+ * This numerical admission check supplements the exact polynomial proof; it
+ * must not replace that proof or treat rounded equality as mathematical equality.
+ */
+double rawValue(SCIP* scip,SCIP_EXPR* expression,const std::vector<SCIP_VAR*>& variables,
+   const std::vector<double>& point,Work& work,int depth=0)
+{
+   work.tick();
+   if( depth>64 ) throw Decline();
+   if( SCIPisExprValue(scip,expression) ) return rawChecked(SCIPgetValueExprValue(expression),work);
+   if( SCIPisExprVar(scip,expression) )
+   {
+      auto found=std::find(variables.begin(),variables.end(),SCIPgetVarExprVar(expression));
+      if( found==variables.end() ) throw Decline();
+      return point[static_cast<size_t>(found-variables.begin())];
+   }
+   if( SCIPisExprSum(scip,expression) )
+   {
+      double value=rawChecked(SCIPgetConstantExprSum(expression),work);
+      for( int i=0; i<SCIPexprGetNChildren(expression); ++i )
+      {
+         double child=rawValue(scip,SCIPexprGetChildren(expression)[i],variables,point,work,depth+1);
+         double term=rawChecked(SCIPgetCoefsExprSum(expression)[i]*child,work);
+         value=rawChecked(value+term,work);
+      }
+      return value;
+   }
+   if( SCIPisExprProduct(scip,expression) )
+   {
+      double value=rawChecked(SCIPgetCoefExprProduct(expression),work);
+      for( int i=0; i<SCIPexprGetNChildren(expression); ++i )
+      {
+         double child=rawValue(scip,SCIPexprGetChildren(expression)[i],variables,point,work,depth+1);
+         value=rawChecked(value*child,work);
+      }
+      return value;
+   }
+   if( SCIPisExprPower(scip,expression) )
+   {
+      double exponent=SCIPgetExponentExprPow(expression);
+      if( exponent!=0.0 && exponent!=1.0 && exponent!=2.0 ) throw Decline();
+      double child=rawValue(scip,SCIPexprGetChildren(expression)[0],variables,point,work,depth+1);
+      return rawChecked(std::pow(child,exponent),work);
+   }
+   throw Decline();
+}
+
+void validateRawRow(SCIP* scip,SCIP_CONS* cons,const std::vector<SCIP_VAR*>& variables,
+   const std::vector<double>& point,Work& work)
+{
+   double value=0.0,lhs,rhs;
+   std::string name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+   if( name=="nonlinear" )
+   {
+      value=rawValue(scip,SCIPgetExprNonlinear(cons),variables,point,work);
+      lhs=SCIPgetLhsNonlinear(cons); rhs=SCIPgetRhsNonlinear(cons);
+   }
+   else if( name=="linear" )
+   {
+      lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
+      for( int i=0; i<SCIPgetNVarsLinear(scip,cons); ++i )
+      {
+         auto found=std::find(variables.begin(),variables.end(),SCIPgetVarsLinear(scip,cons)[i]);
+         if( found==variables.end() ) throw Decline();
+         double term=rawChecked(SCIPgetValsLinear(scip,cons)[i]*point[static_cast<size_t>(found-variables.begin())],work);
+         value=rawChecked(value+term,work);
+      }
+   }
+   else throw Decline();
+   if( (!SCIPisInfinity(scip,-lhs) && SCIPisFeasLT(scip,value,lhs))
+      || (!SCIPisInfinity(scip,rhs) && SCIPisFeasGT(scip,value,rhs)) ) throw Decline();
+}
+
 struct CapturedRow
 {
    Polynomial polynomial;
@@ -545,6 +628,23 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    // point feasibility alone would not establish this direction of authority.
    for( const auto& inequality : input.sourceinequalities )
       if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
+   std::vector<double> nativepoint;
+   for( size_t i=0; i<fullpoint.size(); ++i )
+   {
+      double rounded=rawChecked(fullpoint[i].convert_to<double>(),work);
+      if( SCIPisInfinity(scip,std::fabs(rounded)) ) throw Decline();
+      if( SCIPisFeasLT(scip,rounded,SCIPvarGetLbOriginal(original[i]))
+         || SCIPisFeasGT(scip,rounded,SCIPvarGetUbOriginal(original[i]))
+         || SCIPisFeasLT(scip,rounded,SCIPvarGetLbGlobal(transformed[i]))
+         || SCIPisFeasGT(scip,rounded,SCIPvarGetUbGlobal(transformed[i]))
+         || SCIPisFeasLT(scip,rounded,SCIPvarGetLbLocal(transformed[i]))
+         || SCIPisFeasGT(scip,rounded,SCIPvarGetUbLocal(transformed[i])) ) throw Decline();
+      nativepoint.push_back(rounded);
+   }
+   for( int i=0; i<SCIPgetNOrigConss(scip); ++i )
+      validateRawRow(scip,SCIPgetOrigConss(scip)[i],original,nativepoint,work);
+   for( int i=0; i<SCIPgetNConss(scip); ++i )
+      validateRawRow(scip,SCIPgetConss(scip)[i],transformed,nativepoint,work);
    transformed.pop_back();
    return transformed;
 }
