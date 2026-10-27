@@ -113,6 +113,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolFinitelog(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );

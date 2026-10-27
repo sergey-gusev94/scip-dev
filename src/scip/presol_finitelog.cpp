@@ -1,0 +1,398 @@
+/** @file presol_finitelog.cpp
+ *  @brief redundant finite-image formulations for affine integer logarithms
+ *
+ * The original nonlinear expressions remain authoritative. Each formulation
+ * links a one-hot image selector to its exact affine integer argument and a
+ * log-value variable to the original logarithm. Rational series give outward
+ * table bounds without assumptions about libm logarithm accuracy.
+ */
+#include "scip/presol_finitelog.h"
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_var.h"
+#include <boost/multiprecision/cpp_int.hpp>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+using boost::multiprecision::cpp_int;
+using boost::multiprecision::cpp_rational;
+namespace
+{
+using Q = cpp_rational;
+struct Refusal {};
+constexpr int MAXNODES = 2048;
+constexpr int MAXGROUPS = 8;
+constexpr int MAXBITS = 8192;
+constexpr int MAXIMAGE = 32;
+constexpr long long MAXCOEF = 1048576;
+
+void check(const Q& q)
+{
+   cpp_int a = numerator(q);
+   if( a < 0 ) a = -a;
+   if( (a != 0 && boost::multiprecision::msb(a) >= MAXBITS)
+      || boost::multiprecision::msb(denominator(q)) >= MAXBITS ) throw Refusal();
+}
+Q exact(double x)
+{
+   if( !std::isfinite(x) ) throw Refusal();
+   if( x == 0.0 ) return Q(0);
+   int exponent;
+   double mantissa = std::frexp(x, &exponent);
+   long long bits = static_cast<long long>(std::ldexp(mantissa, 53));
+   Q q(bits);
+   exponent -= 53;
+   if( exponent >= 0 ) q *= cpp_int(1) << exponent;
+   else q /= cpp_int(1) << -exponent;
+   return q;
+}
+long long integer(const Q& q, long long bound)
+{
+   if( denominator(q) != 1 || q < -bound || q > bound ) throw Refusal();
+   return numerator(q).convert_to<long long>();
+}
+long long gcd(long long a, long long b)
+{
+   a = std::abs(a); b = std::abs(b);
+   while( b != 0 ) { long long r = a % b; a = b; b = r; }
+   return a;
+}
+/** For 1 <= x <= 2, the positive atanh series has the stated geometric tail. */
+std::pair<Q,Q> logReduced(const Q& x)
+{
+   Q z = (x - 1) / (x + 1);
+   Q square = z * z;
+   Q power = z;
+   Q sum = 0;
+   for( int j = 0; j < 24; ++j )
+   {
+      sum += power / (2*j+1);
+      power *= square;
+      check(sum); check(power);
+   }
+   Q lower = 2 * sum;
+   Q upper = lower + 2 * power / (49 * (1-square));
+   check(upper);
+   return {lower, upper};
+}
+std::pair<double,double> logBounds(Q x)
+{
+   if( x <= 0 ) throw Refusal();
+   int k = 0;
+   while( x < 1 ) { x *= 2; if( --k < -128 ) throw Refusal(); }
+   while( x >= 2 ) { x /= 2; if( ++k > 128 ) throw Refusal(); }
+   auto m = logReduced(x);
+   static const auto two = logReduced(Q(2));
+   Q lo = m.first + k * (k >= 0 ? two.first : two.second);
+   Q hi = m.second + k * (k >= 0 ? two.second : two.first);
+   double lower = lo.convert_to<double>();
+   double upper = hi.convert_to<double>();
+   while( exact(lower) > lo ) lower = std::nextafter(lower, -INFINITY);
+   while( exact(upper) < hi ) upper = std::nextafter(upper, INFINITY);
+   if( !std::isfinite(lower) || !std::isfinite(upper) ) throw Refusal();
+   return {lower, upper};
+}
+struct Affine
+{
+   Q constant = 0;
+   std::map<SCIP_VAR*,Q> coefs;
+};
+Affine affine(SCIP* scip, SCIP_EXPR* expr, int& work, int depth)
+{
+   if( ++work > MAXNODES || depth > 64 ) throw Refusal();
+   Affine a;
+   if( SCIPisExprValue(scip, expr) ) a.constant = exact(SCIPgetValueExprValue(expr));
+   else if( SCIPisExprVar(scip, expr) ) a.coefs[SCIPgetVarExprVar(expr)] = 1;
+   else if( SCIPisExprSum(scip, expr) )
+   {
+      a.constant = exact(SCIPgetConstantExprSum(expr));
+      for( int i = 0; i < SCIPexprGetNChildren(expr); ++i )
+      {
+         Affine b = affine(scip, SCIPexprGetChildren(expr)[i], work, depth+1);
+         Q scale = exact(SCIPgetCoefsExprSum(expr)[i]);
+         a.constant += scale * b.constant;
+         for( const auto& term : b.coefs ) a.coefs[term.first] += scale * term.second;
+      }
+   }
+   else if( SCIPisExprProduct(scip, expr) )
+   {
+      Q scale = exact(SCIPgetCoefExprProduct(expr));
+      bool variable = false;
+      a.constant = 1;
+      // Consume every child before simplifying a zero multiplier.
+      for( int i = 0; i < SCIPexprGetNChildren(expr); ++i )
+      {
+         Affine b = affine(scip, SCIPexprGetChildren(expr)[i], work, depth+1);
+         if( b.coefs.empty() ) scale *= b.constant;
+         else
+         {
+            if( variable ) throw Refusal();
+            a = b; variable = true;
+         }
+         check(scale);
+      }
+      a.constant *= scale;
+      for( auto& term : a.coefs ) term.second *= scale;
+   }
+   else throw Refusal();
+   check(a.constant);
+   for( auto it = a.coefs.begin(); it != a.coefs.end(); )
+   {
+      check(it->second);
+      if( it->second == 0 ) it = a.coefs.erase(it); else ++it;
+   }
+   if( a.coefs.size() > 16 ) throw Refusal();
+   return a;
+}
+/** Admit the complete affine-plus-weighted-log source, rather than adding
+ * selectors opportunistically inside an unrelated nonlinear model. */
+void checkSource(SCIP* scip, SCIP_EXPR* expr, int& work, int depth)
+{
+   if( ++work > MAXNODES || depth > 64 ) throw Refusal();
+   if( SCIPisExprValue(scip, expr) || SCIPisExprVar(scip, expr) ) return;
+   if( std::string(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr))) == "log" )
+   {
+      (void) affine(scip, SCIPexprGetChildren(expr)[0], work, depth+1);
+      return;
+   }
+   if( SCIPisExprProduct(scip, expr) )
+   {
+      int nonconstant = 0;
+      for( int i = 0; i < SCIPexprGetNChildren(expr); ++i )
+         nonconstant += !SCIPisExprValue(scip, SCIPexprGetChildren(expr)[i]);
+      if( nonconstant > 1 ) throw Refusal();
+   }
+   else if( !SCIPisExprSum(scip, expr) ) throw Refusal();
+   for( int i = 0; i < SCIPexprGetNChildren(expr); ++i )
+      checkSource(scip, SCIPexprGetChildren(expr)[i], work, depth+1);
+}
+struct Plan
+{
+   SCIP_EXPR* logexpr;
+   std::vector<SCIP_VAR*> vars;
+   std::vector<double> link;
+   std::vector<long long> values;
+   std::vector<double> lower;
+   std::vector<double> upper;
+   long long offset;
+};
+Plan makePlan(SCIP* scip, SCIP_EXPR* expr, int& work, std::map<Q,std::pair<double,double>>& cache)
+{
+   Affine a = affine(scip, SCIPexprGetChildren(expr)[0], work, 0);
+   if( a.coefs.empty() ) throw Refusal();
+   // Binary64 coefficients have power-of-two denominators, so the largest
+   // denominator is a common denominator without a rounded division.
+   cpp_int denom = denominator(a.constant);
+   for( const auto& term : a.coefs ) denom = std::max(denom, denominator(term.second));
+   if( boost::multiprecision::msb(denom) > 128 ) throw Refusal();
+   std::vector<long long> coeffs;
+   long long divisor = 0;
+   for( const auto& term : a.coefs )
+   {
+      long long value = integer(term.second * denom, MAXCOEF);
+      divisor = gcd(divisor, value); coeffs.push_back(value);
+   }
+   if( divisor == 0 ) throw Refusal();
+   Plan plan;
+   plan.logexpr = expr;
+   std::set<long long> reachable{0};
+   size_t v = 0;
+   for( const auto& term : a.coefs )
+   {
+      SCIP_VAR* var = term.first;
+      if( !SCIPvarIsIntegral(var) ) throw Refusal();
+      long long lb = integer(exact(SCIPvarGetLbGlobal(var)), MAXCOEF);
+      long long ub = integer(exact(SCIPvarGetUbGlobal(var)), MAXCOEF);
+      if( ub < lb || ub - lb > 16 ) throw Refusal();
+      long long coef = coeffs[v++] / divisor;
+      plan.vars.push_back(var); plan.link.push_back(static_cast<double>(coef));
+      std::set<long long> next;
+      for( long long old : reachable )
+         for( long long x = lb; x <= ub; ++x )
+         {
+            next.insert(old + coef*x);
+            if( next.size() > MAXIMAGE ) throw Refusal();
+         }
+      reachable.swap(next);
+   }
+   if( reachable.size() <= 1 ) throw Refusal();
+   plan.offset = *reachable.begin();
+   // The native integer-log secant code requires a positive box lower bound.
+   // Keep domain-hole and tiny-scale cases on the ordinary solver path.
+   if( a.constant + Q(divisor)*plan.offset/denom < 1 ) throw Refusal();
+   for( long long t : reachable )
+   {
+      Q arg = a.constant + Q(divisor)*t/denom;
+      if( arg <= 0 ) continue;
+      auto entry = cache.find(arg);
+      if( entry == cache.end() ) entry = cache.emplace(arg, logBounds(arg)).first;
+      auto bounds = entry->second;
+      plan.values.push_back(t-plan.offset);
+      plan.lower.push_back(bounds.first); plan.upper.push_back(bounds.second);
+   }
+   // Empty positive images are left to the original domain propagator.
+   if( plan.values.empty() ) throw Refusal();
+   return plan;
+}
+SCIP_RETCODE addLinear(SCIP* scip, const std::string& name,
+   const std::vector<SCIP_VAR*>& vars, const std::vector<double>& coefs, double lhs, double rhs)
+{
+   SCIP_CONS* cons = nullptr;
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, name.c_str(), static_cast<int>(vars.size()),
+      const_cast<SCIP_VAR**>(vars.data()), const_cast<double*>(coefs.data()), lhs, rhs) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   return SCIP_OKAY;
+}
+SCIP_RETCODE install(SCIP* scip, const Plan& p, int id)
+{
+   std::string prefix = "finitelog_" + std::to_string(id) + "_";
+   std::vector<SCIP_VAR*> selectors;
+   for( size_t i = 0; i < p.values.size(); ++i )
+   {
+      SCIP_VAR* var = nullptr;
+      std::string name = prefix + "image_" + std::to_string(i);
+      SCIP_CALL( SCIPcreateVarBasic(scip, &var, name.c_str(), 0, 1, 0, SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPaddVar(scip, var) );
+      selectors.push_back(var);
+      SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   }
+   SCIP_VAR* value = nullptr;
+   std::string name = prefix + "value";
+   SCIP_CALL( SCIPcreateVarBasic(scip, &value, name.c_str(),
+      *std::min_element(p.lower.begin(), p.lower.end()), *std::max_element(p.upper.begin(), p.upper.end()),
+      0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, value) );
+   std::vector<double> ones(selectors.size(), 1.0);
+   SCIP_CALL( addLinear(scip, prefix+"one", selectors, ones, 1, 1) );
+   std::vector<SCIP_VAR*> vars = p.vars;
+   std::vector<double> coefs = p.link;
+   vars.insert(vars.end(), selectors.begin(), selectors.end());
+   for( long long t : p.values ) coefs.push_back(-static_cast<double>(t));
+   SCIP_CALL( addLinear(scip, prefix+"link", vars, coefs,
+      static_cast<double>(p.offset), static_cast<double>(p.offset)) );
+   vars = selectors; vars.push_back(value);
+   coefs.clear(); for( double bound : p.lower ) coefs.push_back(-bound); coefs.push_back(1);
+   SCIP_CALL( addLinear(scip, prefix+"lower", vars, coefs, 0, SCIPinfinity(scip)) );
+   coefs.clear(); for( double bound : p.upper ) coefs.push_back(-bound); coefs.push_back(1);
+   SCIP_CALL( addLinear(scip, prefix+"upper", vars, coefs, -SCIPinfinity(scip), 0) );
+   SCIP_EXPR* varexpr = nullptr;
+   SCIP_EXPR* equality = nullptr;
+   SCIP_EXPR* children[2];
+   double weights[2] = {1, -1};
+   SCIP_CALL( SCIPcreateExprVar(scip, &varexpr, value, nullptr, nullptr) );
+   children[0] = p.logexpr; children[1] = varexpr;
+   SCIP_CALL( SCIPcreateExprSum(scip, &equality, 2, children, weights, 0, nullptr, nullptr) );
+   SCIP_CONS* cons = nullptr;
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, (prefix+"original").c_str(), equality, 0, 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &equality) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &varexpr) );
+   SCIP_CALL( SCIPreleaseVar(scip, &value) );
+   return SCIP_OKAY;
+}
+} // namespace
+
+struct SCIP_PresolData
+{
+   SCIP_Bool enabled;
+   SCIP_Bool done;
+};
+static SCIP_DECL_PRESOLCOPY(copyFinitelog)
+{
+   SCIP_CALL( SCIPincludePresolFinitelog(scip) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLFREE(freeFinitelog)
+{
+   SCIP_PRESOLDATA* data = SCIPpresolGetData(presol);
+   SCIPfreeBlockMemory(scip, &data);
+   SCIPpresolSetData(presol, nullptr);
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLINIT(initFinitelog)
+{
+   SCIPpresolGetData(presol)->done = FALSE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLEXEC(execFinitelog)
+{
+   SCIP_PRESOLDATA* data = SCIPpresolGetData(presol);
+   *result = SCIP_DIDNOTRUN;
+   if( !data->enabled ) return SCIP_OKAY;
+   if( data->done ) return SCIP_OKAY;
+   data->done = TRUE;
+   if( SCIPisReoptEnabled(scip) || SCIPgetNActivePricers(scip) > 0
+      || SCIPgetNVars(scip) > 128 || SCIPgetNConss(scip) > 128 ) return SCIP_OKAY;
+   *result = SCIP_DIDNOTFIND;
+   std::vector<Plan> plans;
+   std::set<SCIP_EXPR*> seen;
+   std::map<Q,std::pair<double,double>> cache;
+   int work = 0;
+   // Complete all source and arithmetic checks before adding any formulation.
+   try
+   {
+      std::vector<SCIP_EXPR*> stack;
+      for( int c = 0; c < SCIPgetNConss(scip); ++c )
+      {
+         SCIP_CONS* cons = SCIPgetConss(scip)[c];
+         if( SCIPconsIsModifiable(cons) ) return SCIP_OKAY;
+         if( std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cons))) == "nonlinear" )
+         {
+            checkSource(scip, SCIPgetExprNonlinear(cons), work, 0);
+            stack.push_back(SCIPgetExprNonlinear(cons));
+         }
+      }
+      while( !stack.empty() )
+      {
+         SCIP_EXPR* expr = stack.back(); stack.pop_back();
+         if( !seen.insert(expr).second ) continue;
+         if( ++work > MAXNODES ) throw Refusal();
+         if( std::string(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr))) == "log" )
+         {
+            plans.push_back(makePlan(scip, expr, work, cache));
+            if( plans.size() > MAXGROUPS ) throw Refusal();
+         }
+         for( int i = 0; i < SCIPexprGetNChildren(expr); ++i )
+            stack.push_back(SCIPexprGetChildren(expr)[i]);
+      }
+   }
+   catch( const Refusal& ) { return SCIP_OKAY; }
+   for( size_t i = 0; i < plans.size(); ++i )
+   {
+      SCIP_CALL( install(scip, plans[i], static_cast<int>(i)) );
+      *naddconss += 5;
+   }
+   if( !plans.empty() )
+   {
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, nullptr,
+         "finite log images: added %d exact image links and outward log tables\n", static_cast<int>(plans.size()));
+      *result = SCIP_SUCCESS;
+   }
+   return SCIP_OKAY;
+}
+SCIP_RETCODE SCIPincludePresolFinitelog(SCIP* scip)
+{
+   SCIP_PRESOL* presol = nullptr;
+   SCIP_PRESOLDATA* data = nullptr;
+   SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   data->enabled = FALSE; data->done = FALSE;
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "finitelog", "bounded affine integer log images",
+      9000001, 1, SCIP_PRESOLTIMING_FAST, execFinitelog, data) );
+   SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyFinitelog) );
+   SCIP_CALL( SCIPsetPresolFree(scip, presol, freeFinitelog) );
+   SCIP_CALL( SCIPsetPresolInit(scip, presol, initFinitelog) );
+   SCIP_CALL( SCIPaddBoolParam(scip, "presolving/finitelog/enabled",
+      "add redundant finite-image tables for bounded affine integer logarithms", &data->enabled,
+      FALSE, FALSE, nullptr, nullptr) );
+   return SCIP_OKAY;
+}

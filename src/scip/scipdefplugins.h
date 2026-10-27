@@ -191,6 +191,7 @@
 #include "scip/presol_milp.h"
 #include "scip/presol_redvub.h"
 #include "scip/presol_qpkktref.h"
+#include "scip/presol_finitelog.h"
 #include "scip/presol_trivial.h"
 #include "scip/presol_tworowbnd.h"
 #include "scip/presol_sparsify.h"
