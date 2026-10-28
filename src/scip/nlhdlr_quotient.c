@@ -401,7 +401,9 @@ SCIP_INTERVAL intEvalQuotient(
    SCIPintervalSet(&bc, b);
    SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &bc, bc, c);
    SCIPintervalSub(SCIP_INTERVAL_INFINITY, &determinant, ad, bc);
-   if( determinant.inf == 0.0 && determinant.sup == 0.0 )
+   if( ad.inf > -SCIP_INTERVAL_INFINITY && ad.sup < SCIP_INTERVAL_INFINITY
+      && bc.inf > -SCIP_INTERVAL_INFINITY && bc.sup < SCIP_INTERVAL_INFINITY
+      && determinant.inf == 0.0 && determinant.sup == 0.0 )
    {
       SCIPintervalSet(&result, c != 0.0 ? a : b);
       SCIPintervalDivScalar(SCIP_INTERVAL_INFINITY, &result, result, c != 0.0 ? c : d);
