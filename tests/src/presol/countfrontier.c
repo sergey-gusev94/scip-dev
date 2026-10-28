@@ -68,6 +68,42 @@ static SCIP_DECL_CONSLOCK(lockHidden)
    return SCIP_OKAY;
 }
 
+/* Native variable-bound metadata may be installed during presolving, not in
+ * the TRANSFORMED stage. Keep the feature refusal test in that legal stage. */
+static SCIP_VAR* metadatabit;
+static SCIP_VAR* metadataauxiliary;
+static int metadatakind;
+static SCIP_Bool metadatainstalled;
+
+static SCIP_DECL_PRESOLEXEC(installNativeBoundMetadata)
+{
+   SCIP_VAR* bit;
+   SCIP_VAR* auxiliary;
+   SCIP_Bool infeasible = FALSE;
+   int changes;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, metadatabit, &bit) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, metadataauxiliary, &auxiliary) );
+   if( metadatakind == 10 )
+   {
+      SCIP_CALL( SCIPaddVarVlb(scip, auxiliary, bit, 1000, -500, &infeasible, &changes) );
+      cr_assert_gt(SCIPvarGetNVlbs(auxiliary), 0);
+   }
+   else
+   {
+      cr_assert_eq(metadatakind, 11);
+      SCIP_CALL( SCIPaddVarVub(scip, auxiliary, bit, 1000, -500, &infeasible, &changes) );
+      cr_assert_gt(SCIPvarGetNVubs(auxiliary), 0);
+   }
+   cr_assert(!infeasible);
+   metadatainstalled = TRUE;
+   *nchgbds += changes;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 /** The zero-node limit isolates this presolver's proof and incumbent publication. */
 static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    const SCIP_Real* weights, SCIP_Real lower, SCIP_Real upper, int n,
@@ -143,7 +179,7 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    }
    if( refusal == 5 )
       SCIP_CALL( SCIPsetBoolParam(scip, "constraints/countsols/active", TRUE) );
-   if( refusal >= 9 && refusal <= 11 )
+   if( refusal == 9 )
    {
       SCIP_VAR* bit;
       SCIP_VAR* auxiliary;
@@ -152,23 +188,21 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
       SCIP_CALL( SCIPtransformProb(scip) );
       SCIP_CALL( SCIPgetTransformedVar(scip, vars[0], &bit) );
       SCIP_CALL( SCIPgetTransformedVar(scip, carrier, &auxiliary) );
-      if( refusal == 9 )
-      {
-         SCIP_CALL( SCIPaddVarImplication(scip, bit, TRUE, auxiliary, SCIP_BOUNDTYPE_LOWER,
-               500, &infeasible, &changes) );
-         cr_assert_gt(SCIPvarGetNImpls(bit, TRUE), 0);
-      }
-      else if( refusal == 10 )
-      {
-         SCIP_CALL( SCIPaddVarVlb(scip, auxiliary, bit, 1000, -500, &infeasible, &changes) );
-         cr_assert_gt(SCIPvarGetNVlbs(auxiliary), 0);
-      }
-      else
-      {
-         SCIP_CALL( SCIPaddVarVub(scip, auxiliary, bit, 1000, -500, &infeasible, &changes) );
-         cr_assert_gt(SCIPvarGetNVubs(auxiliary), 0);
-      }
+      SCIP_CALL( SCIPaddVarImplication(scip, bit, TRUE, auxiliary, SCIP_BOUNDTYPE_LOWER,
+            500, &infeasible, &changes) );
+      cr_assert_gt(SCIPvarGetNImpls(bit, TRUE), 0);
       cr_assert(!infeasible);
+   }
+   if( refusal == 10 || refusal == 11 )
+   {
+      SCIP_PRESOL* earlier;
+      metadatabit = vars[0];
+      metadataauxiliary = carrier;
+      metadatakind = refusal;
+      metadatainstalled = FALSE;
+      SCIP_CALL( SCIPincludePresolBasic(scip, &earlier, "native-bound-metadata",
+            "install metadata before feature recognition", 300000000, 1,
+            SCIP_PRESOLTIMING_FAST, installNativeBoundMetadata, NULL) );
    }
    if( refusal == 13 )
    {
@@ -195,6 +229,8 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
             200000000, 1, SCIP_PRESOLTIMING_FAST, aggregateOwner, NULL) );
    }
    SCIP_CALL( SCIPsolve(scip) );
+   if( refusal == 10 || refusal == 11 )
+      cr_assert(metadatainstalled);
    if( !enabled || refusal > 0 )
    {
       cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "countfrontier")), 0);
