@@ -41,6 +41,8 @@
 #include "scip/expr_exp.h"
 #include "scip/expr_abs.h"
 #include "scip/expr_entropy.h"
+#include "scip/expr_var.h"
+#include "scip/pub_var.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_misc.h"
 #include "scip/nlhdlr_bilinear.h"
@@ -545,23 +547,55 @@ SCIP_RETCODE mergeProductExprlist(
 
          if( !issignpower1 && !issignpower2 )
          {
-            /* and both are normal power, then add to unsimplifiedchildren the resulting expr of simplify(base^(expo1 + expo2)) */
-#ifdef SCIP_DISABLED_CODE
-            /* TODO we should not loose the implicit base >= 0 constraint, if there is one, but then we should look at bounds on base; simplify currently doesn't */
-            /*
-             * unless expo1 or expo2 are fractional but expo1+expo2 is not fractional, then we better keep the original
-             * the reason for that is that x^fractional implies a constraint x >= 0
+            SCIP_Bool nonnegative;
+            SCIP_Bool nonzero;
+
+            /* Besides equal values on their common domain, the merged power must retain the original
+             * nonnegative-base and nonzero-base restrictions. Only global variable bounds may discharge
+             * a restriction that the new exponent no longer imposes.
              */
-            if( (EPSISINT(expo1, 0.0) && EPSISINT(expo2, 0.0)) || !EPSISINT(expo1+expo2, 0.0) )  /*lint !e835*/
-#endif
+            nonnegative = !EPSISINT(expo1 + expo2, 0.0)
+               || (EPSISINT(expo1, 0.0) && EPSISINT(expo2, 0.0)); /*lint !e835*/
+            nonzero = expo1 + expo2 < 0.0 || (expo1 >= 0.0 && expo2 >= 0.0);
+            if( SCIPisExprVar(scip, base1) )
+            {
+               SCIP_VAR* var = SCIPgetVarExprVar(base1);
+
+               nonnegative = nonnegative || SCIPvarGetLbGlobal(var) >= 0.0;
+               nonzero = nonzero || SCIPvarGetLbGlobal(var) > 0.0 || SCIPvarGetUbGlobal(var) < 0.0;
+            }
+            if( nonnegative && nonzero )
             {
                SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+            }
+            else if( SCIPcompareExpr(scip, current->expr, tomergenode->expr) == 0 )
+            {
+               /* Keep the restricted inner power when collecting identical factors into a square. */
+               SCIP_CALL( SCIPcreateExprPow(scip, &power, current->expr, 2.0, ownercreate, ownercreatedata) );
             }
          }
          else if( issignpower1 ^ issignpower2 )
          {
+            SCIP_Bool preservespole;
+
+            if( issignpower2 )
+            {
+               SCIP_Real tmp = expo1;
+
+               expo1 = expo2;
+               expo2 = tmp;
+            }
+
+            preservespole = expo2 >= 0.0 || expo1 + expo2 < 0.0;
+            if( !preservespole && SCIPisExprVar(scip, base1) )
+            {
+               SCIP_VAR* var = SCIPgetVarExprVar(base1);
+
+               preservespole = SCIPvarGetLbGlobal(var) > 0.0 || SCIPvarGetUbGlobal(var) < 0.0;
+            }
+
             /* exactly one is signpower: sign(x) |x|^expo1 x^expo2 = sign(x)^(1+expo2) |x|^(expo1+expo2),  with x = base */
-            if( EPSISINT(expo2, 0.0) )  /*lint !e835*/
+            if( preservespole && EPSISINT(expo2, 0.0) )  /*lint !e835*/
             {
                if( (int)expo2 % 2 == 0 )
                {
@@ -570,7 +604,10 @@ SCIP_RETCODE mergeProductExprlist(
                    * |expr|^even -> expr^even, since the call to SCIPcallExprSimplify(scip, conshdlr, power,
                    * &simplifiedpower) below will take care of this.
                    */
-                  SCIP_CALL( SCIPcreateExprSignpower(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+                  if( expo1 + expo2 >= 1.0 )
+                  {
+                     SCIP_CALL( SCIPcreateExprSignpower(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+                  }
                }
                else
                {
@@ -582,7 +619,7 @@ SCIP_RETCODE mergeProductExprlist(
                   SCIP_CALL( SCIPreleaseExpr(scip, &absbase) );
                }
             }
-            else if( !EPSISINT(expo1+expo2, 0.0) )  /*lint !e835*/
+            else if( preservespole && !EPSISINT(expo1+expo2, 0.0) )  /*lint !e835*/
             {
                /* if expo2 is fractional and expo1+expo2 is fractional, then we need x >= 0, so we can use x^(expo1+expo2) */
                SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );

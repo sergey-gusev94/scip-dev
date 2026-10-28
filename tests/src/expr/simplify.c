@@ -72,13 +72,13 @@ ParameterizedTestParameters(simplify /* test suite */, simplify_test /* test nam
       {"(<x>^0.25)^2*(<x>^0.25)^2", "var"},
       {"(<x>)^0.25*(<x>)^0.25*(<x>)^0.25*(<x>)^0.25", "var"},
       {"(<x>^0.2)^1.25*(<x>^0.2)^1.25*(<x>^0.2)^1.25*(<x>^0.2)^1.25", "var"},
-      {"<x>^0.5 * (<x>^0.8)^(-0.625)", "val"},
+      {"<x>^0.5 * (<x>^0.8)^(-0.625)", "prod"},  /* retain the implicit x != 0 restriction */
       {"<x>^0.5 * (<x>^2)^(-0.5)", "pow"},
       {"(<x>^0.5*<y>^0.5)^0.5*(<x>^0.5*<y>^0.5)^0.5 * <y>", "prod"},
       {"2+3*<x>^2-<y>*<x>*4*(<x>+<y>)", "sum"},
       {"2*<x>*<y>", "sum"},
       {"<x>^10 + <x>^9.5 + <x>^9 + <x>^8.5 + <x>^8 + <x>^7.5", "sum"},
-      {"<x>/<x>", "val"},
+      {"<x>/<x>", "prod"},  /* x may be zero under the global bounds */
       {"(2*<x>)^2", "sum"},
       {"(<x> + <y>)^2", "sum"},
       {"(<x> + <y> + 2)^2", "sum"},
@@ -87,9 +87,9 @@ ParameterizedTestParameters(simplify /* test suite */, simplify_test /* test nam
       {"(<x> + <y>)*(<x> + 1)^2 - <x>^3 - <x>^2*<y> - 2*<x>^2 - 2*<y>*<x> -<y> -<x>", "val"},
       {"(<x> + <y>)^2 - <x>^2 - 2*<x>*<y>", "pow"},
       {"-<x>^2 + (<x> + <y>)^2 - 2*<x>*<y> - <y>^2", "val"}, // order is important to test the internal algorithms
-      {"<x>^2 * (1.0 / (<x>^2 * <y>)) * <y>", "val"}, // order is important to test the internal algorithms
+      {"<x>^2 * (1.0 / (<x>^2 * <y>)) * <y>", "prod"}, /* retain both denominator domains */
       {"(<x> + <y> + <fixvar>)^2 - <x>^2 - 2*<x>*<y> - <y>^2 - <fixvar>^2 -2*<x>*<fixvar> - 2*<fixvar>*<y>", "val"},
-      {"(1 + (<x>*<y>^2)^0.5)^2 - 1 - 2*(<x>*<y>^2)^0.5 -<y>^2*<x>", "val"},
+      {"(1 + (<x>*<y>^2)^0.5)^2 - 1 - 2*(<x>*<y>^2)^0.5 -<y>^2*<x>", "sum"}, /* retain the compound root domain */
       {"((<x>-<y>)^2 + (<x>+<y>)^2)^2/4 - <x>^4 - 2*(<x>*<y>)^2 - <y>^4", "val"},
       {"(2*<x>)*(2*<x>) - 4 * <x>^2", "val"},
       {"abs(-3.0)", "val"},

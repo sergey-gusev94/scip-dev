@@ -43,6 +43,7 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_exp.h"
 #include "scip/expr_abs.h"
+#include "scip/pub_var.h"
 #include "symmetry/struct_symmetry.h"
 
 #define POWEXPRHDLR_NAME         "pow"
@@ -1699,9 +1700,17 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
    {
       SCIP_Real newexponent;
       SCIP_Real baseexponent;
+      SCIP_Bool preservespole;
 
       baseexponent = SCIPgetExponentExprPow(base);
       newexponent = baseexponent * exponent;
+      preservespole = newexponent < 0.0 || (baseexponent >= 0.0 && exponent >= 0.0);
+      if( !preservespole && SCIPisExprVar(scip, SCIPexprGetChildren(base)[0]) )
+      {
+         SCIP_VAR* var = SCIPgetVarExprVar(SCIPexprGetChildren(base)[0]);
+
+         preservespole = SCIPvarGetLbGlobal(var) > 0.0 || SCIPvarGetUbGlobal(var) < 0.0;
+      }
 
       /* some checks (see POW8 definition in scip_expr.h) to make sure we don't loose an
        * implicit SCIPexprGetChildren(base)[0] >= 0 constraint
@@ -1711,9 +1720,9 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
        * if base exponent was an even integer, then we did not require expr >= 0
        * (but may need to use |expr|^newexponent)
        */
-      if( !EPSISINT(newexponent, 0.0) ||
+      if( preservespole && (!EPSISINT(newexponent, 0.0) ||
           (EPSISINT(baseexponent, 0.0) && EPSISINT(exponent, 0.0)) ||
-          (EPSISINT(baseexponent, 0.0) && ((int)baseexponent) % 2 == 0) )
+          (EPSISINT(baseexponent, 0.0) && ((int)baseexponent) % 2 == 0)) )
       {
          SCIP_EXPR* aux;
 
@@ -2578,31 +2587,38 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySignpower)
 
    /* TODO if( SCIPisExprSignpower(scip, base) ... */
 
-   /* enforces SPOW8
-    * given (signpow n (pow expo expr)) we distribute the exponent:
-    * -> (signpow n*expo expr) for even n  (i.e., sign(x^n) * |x|^n = 1 * x^n)
-    * notes: n is an even integer (see SPOW6 above)
-    * FIXME: doesn't this extend to any exponent?
-    * If (pow expo expr) can be negative, it should mean that (-1)^expo = -1
-    * then (signpow n (pow expo expr)) = sign(expr^expo) * |expr^expo|^n
-    * then sign(expr^expo) = sign(expr) and |expr^expo| = |expr|^expo and so
-    * (signpow n (pow expo expr)) = sign(expr^expo) * |expr^expo|^n = sign(expr) * |expr|^(expo*n) = signpow n*expo expr
-    */
+   /* enforces SPOW8, retaining the inner power's sign and domain */
    if( EPSISINT(exponent, 0.0) && SCIPisExprPower(scip, base) )
    {
       SCIP_EXPR* aux;
+      SCIP_Real baseexponent;
       SCIP_Real newexponent;
 
       assert(((int)exponent) % 2 == 0 ); /* odd case should have been handled by SPOW6 */
 
-      newexponent = SCIPgetExponentExprPow(base) * exponent;
-      SCIP_CALL( SCIPcreateExprSignpower(scip, &aux, SCIPexprGetChildren(base)[0], newexponent,
-                 ownercreate, ownercreatedata) );
-      SCIP_CALL( simplifySignpower(scip, aux, simplifiedexpr, ownercreate, ownercreatedata) );
-
-      SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
-
-      return SCIP_OKAY;
+      baseexponent = SCIPgetExponentExprPow(base);
+      newexponent = baseexponent * exponent;
+      if( !EPSISINT(baseexponent, 0.0) || fmod(baseexponent, 2.0) == 0.0 )
+      {
+         /* A fractional or even power is nonnegative on its domain. Use the ordinary-power
+          * simplifier, whose nested-power guards retain that domain.
+          */
+         SCIP_CALL( SCIPcreateExprPow(scip, &aux, base, exponent, ownercreate, ownercreatedata) );
+         SCIP_CALL( simplifyPow(scip, aux, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
+         return SCIP_OKAY;
+      }
+      if( newexponent >= 1.0 )
+      {
+         /* An odd integer inner power preserves the sign. Negative resulting signpowers are
+          * unsupported, so keep those compositions instead of creating an invalid handler node.
+          */
+         SCIP_CALL( SCIPcreateExprSignpower(scip, &aux, SCIPexprGetChildren(base)[0], newexponent,
+                    ownercreate, ownercreatedata) );
+         SCIP_CALL( simplifySignpower(scip, aux, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
+         return SCIP_OKAY;
+      }
    }
 
    /* enforces SPOW9 */
