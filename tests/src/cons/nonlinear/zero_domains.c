@@ -173,3 +173,70 @@ Test(nonlinear_zero_domains, marker_detection_visits_shared_dag_once)
    SCIP_CALL( SCIPfree(&scip) );
    cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
+
+Test(nonlinear_zero_domains, zero_product_is_not_bilinear)
+{
+   SCIP* scip;
+   SCIP_VAR* x;
+   SCIP_VAR* y;
+   SCIP_EXPR* xexpr;
+   SCIP_EXPR* yexpr;
+   SCIP_EXPR* logexpr;
+   SCIP_EXPR* product;
+   SCIP_EXPR* children[2];
+   SCIP_CONS* cons;
+   SCIP_CONS* transformed;
+   SCIP_EXPR* root;
+   SCIP_CONSHDLR* conshdlr;
+   SCIP_VAR* xaux;
+   SCIP_VAR* yaux;
+   SCIP_VAR* waux;
+   SCIP_Bool cutoff;
+
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "zero-product-bilinear-registry") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &x, "x", 1.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &y, "y", 0.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, x) );
+   SCIP_CALL( SCIPaddVar(scip, y) );
+   SCIP_CALL( SCIPcreateExprVar(scip, &xexpr, x, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprVar(scip, &yexpr, y, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprLog(scip, &logexpr, yexpr, NULL, NULL) );
+   children[0] = xexpr;
+   children[1] = logexpr;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &product, 2, children, 0.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "domain-marker", product, -SCIPinfinity(scip), 1.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_SOLVING, FALSE) );
+   SCIP_CALL( SCIPgetTransformedCons(scip, cons, &transformed) );
+   cr_assert_not_null(transformed);
+   root = SCIPgetExprNonlinear(transformed);
+   cr_assert(SCIPisExprProduct(scip, root));
+   cr_assert_eq(SCIPgetCoefExprProduct(root), 0.0);
+   SCIP_CALL( SCIPconstructLP(scip, &cutoff) );
+   cr_assert_not(cutoff);
+   xaux = SCIPgetExprAuxVarNonlinear(SCIPexprGetChildren(root)[0]);
+   yaux = SCIPgetExprAuxVarNonlinear(SCIPexprGetChildren(root)[1]);
+   waux = SCIPgetExprAuxVarNonlinear(root);
+   cr_assert_not_null(xaux);
+   cr_assert_not_null(yaux);
+   cr_assert_not_null(waux);
+   cr_expect_eq(SCIPvarGetLbLocal(waux), 0.0);
+   cr_expect_eq(SCIPvarGetUbLocal(waux), 0.0);
+   conshdlr = SCIPfindConshdlr(scip, "nonlinear");
+   /* w is zero, whereas x*log(y) is nonzero at x=1,y=2. No bilinear identity relates them. */
+   cr_expect_null(SCIPgetBilinTermNonlinear(conshdlr, xaux, yaux));
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &product) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &logexpr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &yexpr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &xexpr) );
+   SCIP_CALL( SCIPreleaseVar(scip, &y) );
+   SCIP_CALL( SCIPreleaseVar(scip, &x) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
+}
