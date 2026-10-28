@@ -251,12 +251,9 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyEntropy)
    assert(child != NULL);
 
    /* check for value expression */
-   if( SCIPisExprValue(scip, child) )
+   if( SCIPisExprValue(scip, child) && SCIPgetValueExprValue(child) >= 0.0 )
    {
       SCIP_Real childvalue = SCIPgetValueExprValue(child);
-
-      /* TODO how to handle a negative value? */
-      assert(childvalue >= 0.0);
 
       if( childvalue == 0.0 || childvalue == 1.0 )
       {
@@ -270,6 +267,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyEntropy)
    }
    else
    {
+      /* Retain an invalid constant argument so domain propagation can detect infeasibility. */
       *simplifiedexpr = expr;
 
       /* we have to capture it, since it must simulate a "normal" simplified call in which a new expression is created */

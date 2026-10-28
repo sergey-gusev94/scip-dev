@@ -95,6 +95,12 @@ Test(nonlinear_zero_domains, strict_log_product, .timeout = 30)
    checkSolve("(<x>+<y>) * log(<x>+<y>) == 0", TRUE, 0.0, TRUE);
 }
 
+Test(nonlinear_zero_domains, invalid_entropy_constants, .timeout = 30)
+{
+   checkSolve("0 * entropy(-1) == 0", FALSE, 0.0, TRUE);
+   checkSolve("0 * entropy(<x>+<y>-1) == 0", TRUE, 0.0, TRUE);
+}
+
 Test(nonlinear_zero_domains, redundant_domain_rows, .timeout = 30)
 {
    checkSolve("log(<x>+<y>) >= -100", FALSE, 1.0, FALSE);

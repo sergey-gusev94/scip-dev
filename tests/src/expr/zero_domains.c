@@ -152,6 +152,20 @@ Test(zero_domains, invalid_constant_powers)
    }
 }
 
+Test(zero_domains, entropy_domains)
+{
+   const char* inputs[] = {"entropy(-1)", "0 * entropy(-1)", "entropy(<x>)-entropy(<x>)",
+      "0 * entropy(<x>)", "(entropy(<x>))^0", "0 * entropy(0)"};
+   int i;
+   for( i = 0; i < 6; ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
+      checkDomain(expr);
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   }
+}
+
 Test(zero_domains, zero_product_callbacks)
 {
    SCIP_EXPR* child;
