@@ -245,7 +245,9 @@ Test(integerquadratic,tightened_transformed_box_excludes_winner)
    SCIP_CALL_ABORT( SCIPtransformProb(scip) );
    SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&transformed) );
    SCIP_CALL_ABORT( SCIPchgVarLbGlobal(scip,transformed,1) );
-   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),0.2,1e-6);
    cr_assert_eq(fixings(),0);
 }
 
