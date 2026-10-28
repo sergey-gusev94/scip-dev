@@ -464,7 +464,7 @@ SCIP_DECL_EXPRESTIMATE(estimateEntropy)
          refpoint[0] = SCIPepsilon(scip);
       }
 
-      /* -x*(1+log(x*)) + x* <= -x*log(x) */
+      /* -x*log(x) <= -x*(1+log(x*)) + x* */
       coefs[0] = -(1.0 + log(refpoint[0]));
       *constant = refpoint[0];
 
@@ -497,10 +497,11 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
 
    SCIP_STRINGEQ( SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), EXPRHDLR_NAME, SCIP_INVALIDCALL );
 
-   lb = bounds[0].inf;
+   *nreturned = 0;
+   lb = MAX(0.0, bounds[0].inf);
    ub = bounds[0].sup;
 
-   if( SCIPisEQ(scip, lb, ub) )
+   if( ub < 0.0 || SCIPisEQ(scip, lb, ub) )
       return SCIP_OKAY;
 
    if( overestimate )
@@ -513,8 +514,6 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
       refpointsover[2] = SCIPisInfinity(scip, ub) ? lb + 20.0 : ub;
    }
 
-   *nreturned = 0;
-
    for( i = 0; i < 4; ++i )
    {
       if( (overest[i] && !overestimate) || (!overest[i] && (overestimate || SCIPisInfinity(scip, ub))) )
@@ -524,7 +523,7 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
 
       if( overest[i] )
       { /*lint !e661*/
-         /* -x*(1+log(x*)) + x* <= -x*log(x) */
+         /* -x*log(x) <= -x*(1+log(x*)) + x* */
          assert(i < 3);
          /* coverity[overrun] */
          coefs[*nreturned][0] = -(1.0 + log(refpointsover[i]));
@@ -533,12 +532,15 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesEntropy)
       }
       else
       {
-         assert(lb > 0.0 && ub >= 0.0);
+         SCIP_Real vallb = lb == 0.0 ? 0.0 : -lb * log(lb);
+         SCIP_Real valub = ub == 0.0 ? 0.0 : -ub * log(ub);
+
+         assert(lb >= 0.0 && ub >= 0.0);
          assert(ub - lb != 0.0);
 
-         coefs[*nreturned][0] = (-ub * log(ub) + lb * log(lb)) / (ub - lb);
-         constant[*nreturned] = -ub * log(ub) - coefs[*nreturned][0] * ub;
-         assert(SCIPisEQ(scip, constant[*nreturned], -lb * log(lb) - coefs[*nreturned][0] * lb));  /* cppcheck-suppress assertWithSideEffect */
+         coefs[*nreturned][0] = (valub - vallb) / (ub - lb);
+         constant[*nreturned] = valub - coefs[*nreturned][0] * ub;
+         assert(SCIPisEQ(scip, constant[*nreturned], vallb - coefs[*nreturned][0] * lb));  /* cppcheck-suppress assertWithSideEffect */
       }
 
       ++(*nreturned);

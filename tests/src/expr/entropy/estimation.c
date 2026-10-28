@@ -79,3 +79,65 @@ Test(separation, entropy, .init = setup, .fini = teardown,
    /* release expression */
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
 }
+
+Test(separation, entropy_initial_zero, .init = setup, .fini = teardown,
+   .description = "initial entropy secants retain the valid zero endpoint")
+{
+   SCIP_EXPR* expr;
+   SCIP_INTERVAL bounds;
+   SCIP_Real storage[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real* coefs[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real constants[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real lower[] = {0.0, -0.125, 0.0};
+   SCIP_Real upper[] = {0.25, 0.25, 4.0};
+   int nreturned;
+   int i;
+   int k;
+
+   SCIP_CALL( SCIPcreateExprEntropy(scip, &expr, zexpr, NULL, NULL) );
+   for( i = 0; i < SCIP_EXPR_MAXINITESTIMATES; ++i )
+      coefs[i] = &storage[i];
+   for( k = 0; k < 3; ++k )
+   {
+      SCIPintervalSetBounds(&bounds, lower[k], upper[k]);
+      nreturned = -1;
+      SCIP_CALL( initestimatesEntropy(scip, expr, &bounds, FALSE, coefs, constants, &nreturned) );
+      cr_assert_eq(nreturned, 1);
+      cr_assert(isfinite(storage[0]));
+      cr_assert(isfinite(constants[0]));
+      cr_expect_float_eq(constants[0], 0.0, 1e-12);
+      cr_expect_float_eq(storage[0] * upper[k] + constants[0], -upper[k] * log(upper[k]), 1e-12);
+      for( i = 1; i <= 16; ++i )
+      {
+         SCIP_Real point = upper[k] * i / 16.0;
+         cr_expect_leq(storage[0] * point + constants[0], -point * log(point) + 1e-12);
+      }
+   }
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+}
+
+Test(separation, entropy_initial_refusals, .init = setup, .fini = teardown,
+   .description = "initial entropy secants refuse empty, fixed, and unbounded domains")
+{
+   SCIP_EXPR* expr;
+   SCIP_INTERVAL bounds;
+   SCIP_Real storage[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real* coefs[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real constants[SCIP_EXPR_MAXINITESTIMATES];
+   SCIP_Real lower[] = {-1.0, 0.0, 1.0, 0.0, -1.0};
+   SCIP_Real upper[] = {-0.5, 0.0, 1.0, SCIPinfinity(scip), 0.0};
+   int nreturned;
+   int i;
+
+   SCIP_CALL( SCIPcreateExprEntropy(scip, &expr, zexpr, NULL, NULL) );
+   for( i = 0; i < SCIP_EXPR_MAXINITESTIMATES; ++i )
+      coefs[i] = &storage[i];
+   for( i = 0; i < 5; ++i )
+   {
+      SCIPintervalSetBounds(&bounds, lower[i], upper[i]);
+      nreturned = -1;
+      SCIP_CALL( initestimatesEntropy(scip, expr, &bounds, FALSE, coefs, constants, &nreturned) );
+      cr_expect_eq(nreturned, 0);
+   }
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+}
