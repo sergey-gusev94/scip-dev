@@ -1471,7 +1471,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
        * notes: - since base is simplified and its coefficient is 1.0 (SP8)
        *        - n is an integer (excluding 1 and 0; see POW1-2 above)
        */
-      if( SCIPisExprProduct(scip, base) )
+      if( SCIPisExprProduct(scip, base) && SCIPgetCoefExprProduct(base) == 1.0 )
       {
          SCIP_EXPR* auxproduct;
          int i;
@@ -1663,7 +1663,8 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
        * notes: - since base is simplified and its coefficient is 1.0 (SP8)
        * TODO we can enable this more often by default when simplify makes use of bounds on factors
        */
-      if( exprhdlrdata->distribfracexponent && SCIPisExprProduct(scip, base) )
+      if( exprhdlrdata->distribfracexponent && SCIPisExprProduct(scip, base)
+         && SCIPgetCoefExprProduct(base) == 1.0 )
       {
          SCIP_EXPR* aux;
          SCIP_EXPR* simplifiedaux;

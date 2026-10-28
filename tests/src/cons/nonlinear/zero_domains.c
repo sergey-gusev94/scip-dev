@@ -101,6 +101,12 @@ Test(nonlinear_zero_domains, invalid_entropy_constants, .timeout = 30)
    checkSolve("0 * entropy(<x>+<y>-1) == 0", TRUE, 0.0, TRUE);
 }
 
+Test(nonlinear_zero_domains, powered_domain_zero, .timeout = 30)
+{
+   /* The left side is zero wherever the square-root child is defined, so it cannot equal one. */
+   checkSolve("(0 * ((<x>+<y>)^0.5))^2 == 1", FALSE, 0.0, TRUE);
+}
+
 Test(nonlinear_zero_domains, redundant_domain_rows, .timeout = 30)
 {
    checkSolve("log(<x>+<y>) >= -100", FALSE, 1.0, FALSE);
