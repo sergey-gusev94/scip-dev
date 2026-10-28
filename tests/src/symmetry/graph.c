@@ -134,8 +134,11 @@ Test(symgraph, variable_labels)
    int i;
 
    for( i = 0; i < 9; ++i )
-      addVar(&vars[i], i, i == 4 ? 5e-10 : 0.0, i == 7 ? 1.0 + 5e-10 : 1.0,
+      addVar(&vars[i], i, i == 4 ? 1.0 + 5e-10 : 1.0, i == 7 ? 2.0 + 5e-10 : 2.0,
          i < 3 ? (i == 1 ? 2e-13 : 1e-13) : 0.0);
+   /* Variable creation canonicalizes bounds close to zero, so use distinct nonzero bounds. */
+   cr_expect_neq(SCIPvarGetLbGlobal(vars[3]), SCIPvarGetLbGlobal(vars[4]));
+   cr_expect_neq(SCIPvarGetUbGlobal(vars[6]), SCIPvarGetUbGlobal(vars[7]));
    SCIP_CALL( SCIPcreateSymgraph(scip, SYM_SYMTYPE_PERM, &graph, vars, 9, 0, 0, 0, 0) );
    SCIP_CALL( SCIPcomputeSymgraphColors(scip, graph, 0) );
    for( i = 0; i < 9; i += 3 )
