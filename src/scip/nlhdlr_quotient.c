@@ -489,18 +489,27 @@ SCIP_INTERVAL reversepropQuotient(
       SCIP_INTERVAL quotient;
       SCIP_Real val = (i == 0) ? bnds.inf : bnds.sup;
 
-      /* (d * x' - b) */
-      SCIPintervalSet(&numerator, d);
-      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, val);
-      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, -b);
+      if( c != 0.0 && (val <= -SCIP_INTERVAL_INFINITY || val >= SCIP_INTERVAL_INFINITY) )
+      {
+         /* The inverse approaches the excluded pole -d/c at an infinite target endpoint. */
+         SCIPintervalSet(&quotient, -d);
+         SCIPintervalDivScalar(SCIP_INTERVAL_INFINITY, &quotient, quotient, c);
+      }
+      else
+      {
+         /* (d * x' - b) */
+         SCIPintervalSet(&numerator, d);
+         SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, val);
+         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, -b);
 
-      /* (a - c * x') */
-      SCIPintervalSet(&denominator, -c);
-      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, val);
-      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, a);
+         /* (a - c * x') */
+         SCIPintervalSet(&denominator, -c);
+         SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, val);
+         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, a);
 
-      /* (d * x' - b) / (a - c * x') */
-      SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotient, numerator, denominator);
+         /* (d * x' - b) / (a - c * x') */
+         SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotient, numerator, denominator);
+      }
 
       /* unify with the resulting interval */
       SCIPintervalUnify(&result, result, quotient);
