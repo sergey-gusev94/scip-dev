@@ -462,17 +462,17 @@ Test(nlhdlrquotient, proportional_quotient_domains)
    /* A nonrepresentable constant is enclosed, rather than rounded to a point. */
    result = intEvalQuotient(scip, bnds, 1.0, 0.0, 3.0, 0.0, 0.0);
    cr_expect(result.inf < result.sup);
-   cr_expect(result.inf <= 1.0 / 3.0 && result.sup >= 1.0 / 3.0);
+   cr_expect((long double)result.inf <= 1.0L / 3.0L && (long double)result.sup >= 1.0L / 3.0L);
 
    /* Both cross products underflow in ordinary arithmetic, but this quotient is not constant. */
    result = intEvalQuotient(scip, bnds, 1e-200, 1e-200, 1e-200, 2e-200, 0.0);
    cr_expect(result.inf <= 0.5);
-   cr_expect(result.sup >= 2.0 / 3.0);
+   cr_expect((long double)result.sup >= 2.0L / 3.0L);
 
    /* Cross products outside the interval arithmetic range cannot prove proportionality either. */
    result = intEvalQuotient(scip, bnds, 1e200, 1e200, 1e200, 2e200, 0.0);
    cr_expect(result.inf <= 0.5);
-   cr_expect(result.sup >= 2.0 / 3.0);
+   cr_expect((long double)result.sup >= 2.0L / 3.0L);
 
    {
       SCIP_Real t = ldexp(1.0, -27);
