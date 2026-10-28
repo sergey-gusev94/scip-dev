@@ -310,6 +310,26 @@ Test(readernl, nlobjvar, .description = "check whether initial value of introduc
    cr_expect(SCIPgetNSols(scip) == 1);
 }
 
+/* A variable exponent must reach the exp(y*log(x)) rewrite without asserting that y is constant. */
+Test(readernl, variablepower, .timeout = 30,
+   .description = "read and solve a positive variable-base, variable-exponent power")
+{
+   char filename[SCIP_MAXSTRLEN];
+
+   if( SCIPfindReader(scip, "nlreader") == NULL )
+      return;
+
+   TESTsetTestfilename(filename, __FILE__, "variablepower.nl");
+   SCIP_CALL( SCIPreadProb(scip, filename, NULL) );
+
+   /* x,y in [2,3] imply x^y >= 4, attained at x=y=2. */
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_expect_float_eq(SCIPgetPrimalbound(scip), 4.0, 1e-6);
+   cr_expect_float_eq(SCIPgetDualbound(scip), 4.0, 1e-6);
+}
+
 /* check writing of nl file with negative variable in expression */
 Test(readernl, writenegvar, .description = "check writing of nl file with negated variable")
 {
