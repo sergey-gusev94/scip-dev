@@ -23,7 +23,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /**@file   farkas.c
- * @brief  Farkas validation retains small coefficients with material bound contributions
+ * @brief  LP certificates retain material contributions and requested validation
  */
 
 #include "scip/scip.h"
@@ -44,9 +44,108 @@ SCIP_RETCODE suppliedDualfarkas(
    return SCIP_OKAY;
 }
 
+static SCIP_Real solutionValue;
+static SCIP_Real solutionRedcost;
+static SCIP_Real solutionObjective;
+
+/** Supply solver values; primal and dual validation remain entirely in production code. */
+static
+SCIP_RETCODE suppliedSol(
+   SCIP_LPI*             lpi,
+   SCIP_Real*            objval,
+   SCIP_Real*            primsol,
+   SCIP_Real*            dualsol,
+   SCIP_Real*            activity,
+   SCIP_Real*            redcost
+   )
+{
+   assert(lpi != NULL);
+   if( objval != NULL )
+      *objval = solutionObjective;
+   if( primsol != NULL )
+      primsol[0] = solutionValue;
+   if( dualsol != NULL )
+      dualsol[0] = 0.0;
+   if( activity != NULL )
+      activity[0] = solutionValue;
+   if( redcost != NULL )
+      redcost[0] = solutionRedcost;
+   return SCIP_OKAY;
+}
+
 #define SCIPlpiGetDualfarkas suppliedDualfarkas
+#define SCIPlpiGetSol suppliedSol
 #include "scip/lp.c"
+#undef SCIPlpiGetSol
 #undef SCIPlpiGetDualfarkas
+
+struct CheckerFixture
+{
+   SCIP*                 scip;
+   SCIP_VAR*             origvar;
+   SCIP_COL*             col;
+   SCIP_ROW*             row;
+   SCIP_LP               lp;
+};
+
+/** Construct one real SCIP column and row, with LP result metadata supplied by the test. */
+static
+void createFixture(
+   struct CheckerFixture* fixture,
+   SCIP_Real             lb,
+   SCIP_Real             ub,
+   SCIP_Real             obj,
+   SCIP_Real             coef,
+   SCIP_Real             lhs
+   )
+{
+   SCIP* scip;
+   SCIP_VAR* var;
+
+   BMSclearMemory(fixture);
+   SCIP_CALL( SCIPcreate(&fixture->scip) );
+   scip = fixture->scip;
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "lp_certificate") );
+   SCIP_CALL( SCIPsetBoolParam(scip, "lp/checkfarkas", TRUE) );
+   SCIP_CALL( SCIPsetRealParam(scip, "numerics/dualfeastol", 1e-7) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &fixture->origvar, "x", lb, ub, obj, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, fixture->origvar) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, fixture->origvar, &var) );
+   SCIP_CALL( SCIPvarColumn(var, SCIPblkmem(scip), scip->set, scip->stat, scip->transprob, scip->lp) );
+   fixture->col = SCIPvarGetCol(var);
+   SCIP_CALL( SCIProwCreate(&fixture->row, SCIPblkmem(scip), scip->set, scip->stat, "row", 1,
+      &fixture->col, &coef, lhs, SCIPinfinity(scip), SCIP_ROWORIGINTYPE_UNSPEC, NULL, FALSE, FALSE, FALSE) );
+
+   fixture->lp.lpi = scip->lp->lpi;
+   fixture->lp.lpicols = &fixture->col;
+   fixture->lp.lpirows = &fixture->row;
+   fixture->lp.nlpicols = 1;
+   fixture->lp.nlpirows = 1;
+   fixture->lp.flushed = TRUE;
+   fixture->lp.solved = TRUE;
+   fixture->lp.validfarkaslp = -1;
+   fixture->lp.validsollp = -1;
+   fixture->lp.feastol = SCIPfeastol(scip);
+   fixture->col->lppos = 0;
+   fixture->col->lpdepth = 0;
+}
+
+static
+void freeFixture(
+   struct CheckerFixture* fixture
+   )
+{
+   SCIP* scip = fixture->scip;
+
+   fixture->col->lppos = -1;
+   fixture->col->lpdepth = -1;
+   SCIP_CALL( SCIProwRelease(&fixture->row, SCIPblkmem(scip), scip->set, scip->lp) );
+   SCIP_CALL( SCIPreleaseVar(scip, &fixture->origvar) );
+   SCIP_CALL( SCIPfree(&fixture->scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
 
 enum CertificateSequence
 {
@@ -65,64 +164,33 @@ void checkCertificate(
    enum CertificateSequence sequence
    )
 {
+   struct CheckerFixture fixture;
    SCIP* scip;
-   SCIP_VAR* origvar;
-   SCIP_VAR* var;
-   SCIP_COL* col;
-   SCIP_ROW* row;
-   SCIP_LP checker = {0};
    SCIP_Bool valid;
 
-   SCIP_CALL( SCIPcreate(&scip) );
-   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
-   SCIP_CALL( SCIPcreateProbBasic(scip, "small_farkas_coefficient") );
-   SCIP_CALL( SCIPsetBoolParam(scip, "lp/checkfarkas", TRUE) );
-   SCIP_CALL( SCIPsetRealParam(scip, "numerics/dualfeastol", 1e-7) );
-   SCIP_CALL( SCIPcreateVarBasic(scip, &origvar, "x", lb, ub, 0.0, SCIP_VARTYPE_CONTINUOUS) );
-   SCIP_CALL( SCIPaddVar(scip, origvar) );
-   SCIP_CALL( SCIPtransformProb(scip) );
-   SCIP_CALL( SCIPgetTransformedVar(scip, origvar, &var) );
-   SCIP_CALL( SCIPvarColumn(var, SCIPblkmem(scip), scip->set, scip->stat, scip->transprob, scip->lp) );
-   col = SCIPvarGetCol(var);
-   SCIP_CALL( SCIProwCreate(&row, SCIPblkmem(scip), scip->set, scip->stat, "small_row", 1, &col, &coef,
-      0.5, SCIPinfinity(scip), SCIP_ROWORIGINTYPE_UNSPEC, NULL, FALSE, FALSE, FALSE) );
+   createFixture(&fixture, lb, ub, 0.0, coef, 0.5);
+   scip = fixture.scip;
+   fixture.lp.lpsolstat = SCIP_LPSOLSTAT_INFEASIBLE;
 
    /* The coefficient survives row creation, but the old checker treats it as dual-feasibly zero. */
    cr_assert_not(SCIPisZero(scip, coef));
    cr_assert(SCIPisDualfeasZero(scip, coef));
-   cr_assert_eq(row->vals[0], coef);
-
-   checker.lpi = scip->lp->lpi;
-   checker.lpicols = &col;
-   checker.lpirows = &row;
-   checker.nlpicols = 1;
-   checker.nlpirows = 1;
-   checker.flushed = TRUE;
-   checker.solved = TRUE;
-   checker.lpsolstat = SCIP_LPSOLSTAT_INFEASIBLE;
-   checker.validfarkaslp = -1;
-   col->lppos = 0;
-   col->lpdepth = 0;
+   cr_assert_eq(fixture.row->vals[0], coef);
 
    if( sequence == FETCH_THEN_CHECK )
    {
-      SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, NULL) );
+      SCIP_CALL( SCIPlpGetDualfarkas(&fixture.lp, scip->set, scip->stat, FALSE, NULL) );
    }
-   SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, &valid) );
+   SCIP_CALL( SCIPlpGetDualfarkas(&fixture.lp, scip->set, scip->stat, FALSE, &valid) );
    cr_expect_eq(valid, expectedvalid, "coefficient %g and bounds [%g,%g] give the wrong certificate result", coef, lb, ub);
 
    if( sequence == CHECK_TWICE )
    {
-      SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, &valid) );
+      SCIP_CALL( SCIPlpGetDualfarkas(&fixture.lp, scip->set, scip->stat, FALSE, &valid) );
       cr_expect_eq(valid, expectedvalid, "the cached certificate changed validity for bounds [%g,%g]", lb, ub);
    }
 
-   col->lppos = -1;
-   col->lpdepth = -1;
-   SCIP_CALL( SCIProwRelease(&row, SCIPblkmem(scip), scip->set, scip->lp) );
-   SCIP_CALL( SCIPreleaseVar(scip, &origvar) );
-   SCIP_CALL( SCIPfree(&scip) );
-   cr_assert_eq(BMSgetMemoryUsed(), 0);
+   freeFixture(&fixture);
 }
 
 Test(farkas, small_coefficients)
@@ -147,4 +215,66 @@ Test(farkas, validation_after_fetch)
 {
    /* Fetching multipliers without a validity request must not suppress a later check. */
    checkCertificate(0.0, 1e8, 1e-8, FALSE, FETCH_THEN_CHECK);
+}
+
+/** Validate a reported solution for min x, 0 <= x <= 1, x >= 0. */
+static
+void checkSolution(
+   SCIP_Real             primsol,
+   SCIP_Real             redcost,
+   SCIP_Real             objval,
+   SCIP_Bool             expectedprimal,
+   SCIP_Bool             expecteddual,
+   enum CertificateSequence sequence,
+   SCIP_Bool             checkprimal,
+   SCIP_Bool             checkdual
+   )
+{
+   struct CheckerFixture fixture;
+   SCIP* scip;
+   SCIP_Bool primalfeasible;
+   SCIP_Bool dualfeasible;
+   int checks;
+   int i;
+
+   createFixture(&fixture, 0.0, 1.0, 1.0, 1.0, 0.0);
+   scip = fixture.scip;
+   fixture.lp.lpsolstat = SCIP_LPSOLSTAT_OPTIMAL;
+   fixture.lp.lpobjval = objval;
+   fixture.lp.lastlpalgo = SCIP_LPALGO_DUALSIMPLEX;
+   fixture.lp.solisbasic = FALSE;
+   solutionValue = primsol;
+   solutionRedcost = redcost;
+   solutionObjective = objval;
+
+   if( sequence == FETCH_THEN_CHECK )
+   {
+      SCIP_CALL( SCIPlpGetSol(&fixture.lp, scip->set, scip->stat, NULL, NULL) );
+   }
+   checks = sequence == CHECK_TWICE ? 2 : 1;
+   for( i = 0; i < checks; ++i )
+   {
+      SCIP_CALL( SCIPlpGetSol(&fixture.lp, scip->set, scip->stat,
+         checkprimal ? &primalfeasible : NULL, checkdual ? &dualfeasible : NULL) );
+      if( checkprimal )
+         cr_expect_eq(primalfeasible, expectedprimal, "primal validation changed for reported x=%g on check %d", primsol, i);
+      if( checkdual )
+         cr_expect_eq(dualfeasible, expecteddual, "dual validation changed for reported x=%g on check %d", primsol, i);
+   }
+   freeFixture(&fixture);
+}
+
+Test(farkas, solution_repeated_validation)
+{
+   /* Feasible primal x=0.5, but its claimed objective 0.5 is unsupported by the dual bound zero. */
+   checkSolution(0.5, 0.0, 0.5, TRUE, FALSE, CHECK_TWICE, TRUE, TRUE);
+   checkSolution(2.0, 0.0, 0.5, FALSE, FALSE, CHECK_TWICE, TRUE, TRUE);
+   checkSolution(0.0, 1.0, 0.0, TRUE, TRUE, CHECK_TWICE, TRUE, TRUE);
+}
+
+Test(farkas, solution_validation_after_fetch)
+{
+   checkSolution(0.5, 0.0, 0.5, TRUE, FALSE, FETCH_THEN_CHECK, FALSE, TRUE);
+   checkSolution(2.0, 0.0, 0.5, FALSE, FALSE, FETCH_THEN_CHECK, TRUE, FALSE);
+   checkSolution(0.0, 1.0, 0.0, TRUE, TRUE, FETCH_THEN_CHECK, TRUE, TRUE);
 }
