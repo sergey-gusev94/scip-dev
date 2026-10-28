@@ -433,6 +433,30 @@ Test(nlhdlrquotient, inteval, .description = "tests interval evaluation of simpl
    cr_expect(SCIPisEQ(scip, result.sup, 5.0 / 6.0 - 2.0));
 }
 
+Test(nlhdlrquotient, infinite_endpoint_offsets)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   SCIPintervalSetBounds(&bnds, 0.0, SCIP_INTERVAL_INFINITY);
+   result = intEvalQuotient(scip, bnds, 0.0, 1.0, 1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -2.0 && result.sup >= -1.0);
+   cr_expect(result.sup < 0.0);
+
+   result = intEvalQuotient(scip, bnds, 1.0, 2.0, 1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -1.0 && result.sup >= 0.0);
+   cr_expect(result.inf < -0.5);
+
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, 0.0);
+   result = intEvalQuotient(scip, bnds, 0.0, 1.0, -1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -2.0 && result.sup >= -1.0);
+   cr_expect(result.sup < 0.0);
+
+   result = intEvalQuotient(scip, bnds, -1.0, 2.0, -1.0, 1.0, 2.0);
+   cr_expect(result.inf <= 3.0 && result.sup >= 4.0);
+   cr_expect(result.inf > 2.0);
+}
+
 Test(nlhdlrquotient, proportional_quotient_domains)
 {
    SCIP_INTERVAL bnds;

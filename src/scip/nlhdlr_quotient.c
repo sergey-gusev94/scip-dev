@@ -441,8 +441,8 @@ SCIP_INTERVAL intEvalQuotient(
 
          /* (a x' + b) / (c x' + d) + e */
          SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotinterval, numinterval, denominterval);
-         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &quotinterval, quotinterval, e);
       }
+      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &quotinterval, quotinterval, e);
 
       /* unify with the resulting interval */
       SCIPintervalUnify(&result, result, quotinterval);
