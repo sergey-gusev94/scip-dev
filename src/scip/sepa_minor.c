@@ -34,6 +34,7 @@
 
 #include "scip/sepa_minor.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/expr_product.h"
 #include "scip/lapack_calls.h"
 
 #define SEPA_NAME              "minor"
@@ -213,6 +214,7 @@ SCIP_Bool isPackingCons(
       }
       /* case: expr = x * y; x and y are no auxiliary variables */
       else if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2
+         && SCIPgetCoefExprProduct(expr) == 1.0
          && SCIPisExprVar(scip, children[0]) && SCIPisExprVar(scip, children[1]) )
       {
          SCIP_VAR* x;
@@ -399,6 +401,7 @@ SCIP_RETCODE detectMinors(
          }
          /* check for expr = x * y */
          else if( SCIPexprGetNChildren(expr) == 2 && SCIPisExprProduct(scip, expr)
+            && SCIPgetCoefExprProduct(expr) == 1.0
             && SCIPgetExprAuxVarNonlinear(children[0]) != NULL && SCIPgetExprAuxVarNonlinear(children[1]) != NULL )
          {
             SCIP_VAR* x;

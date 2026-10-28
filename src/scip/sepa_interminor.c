@@ -382,6 +382,7 @@ SCIP_RETCODE detectMinors(
          }
          /* check for expr = x_i * x_k */
          else if( SCIPexprGetNChildren(expr) == 2 && SCIPisExprProduct(scip, expr)
+            && SCIPgetCoefExprProduct(expr) == 1.0
             && SCIPgetExprAuxVarNonlinear(children[0]) != NULL && SCIPgetExprAuxVarNonlinear(children[1]) != NULL )
          {
             SCIP_VAR* xi;

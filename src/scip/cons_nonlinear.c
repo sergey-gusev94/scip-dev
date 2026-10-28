@@ -9008,7 +9008,8 @@ SCIP_RETCODE bilinearTermsInsertAll(
             y = x;
          }
          /* check whether the expression is of the form f(..) * g(..) */
-         else if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2 )
+         else if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2
+            && SCIPgetCoefExprProduct(expr) == 1.0 )
          {
             x = SCIPgetExprAuxVarNonlinear(children[0]);
             y = SCIPgetExprAuxVarNonlinear(children[1]);

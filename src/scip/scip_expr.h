@@ -649,6 +649,11 @@ SCIP_RETCODE SCIPhashExpr(
  *
  * \par Definition of simplified expressions
  *
+ * A product with coefficient zero can be retained to preserve the domains of its simplified children.
+ * Such a domain-only zero has at least one child and is exempt from the other product normalization
+ * rules below. Consumers must account for its coefficient and retain its child domains. In particular,
+ * an unscaled product identity requires coefficient one.
+ *
  * An expression is simplified if it
  * - is a value expression
  * - is a var expression
@@ -658,7 +663,7 @@ SCIP_RETCODE SCIPhashExpr(
  *   - SP4: no two children are the same expression (those should be multiplied)
  *   - SP5: the children are sorted [commutative rule]
  *   - SP7: no child is a value
- *   - SP8: its coefficient is 1.0 (otherwise should be written as sum)
+ *   - SP8: its coefficient is 1.0 (otherwise should be written as sum, except for a domain-only zero)
  *   - SP10: it has at least two children
  *   - TODO?: at most one child is an `abs`
  *   - SP11: no two children are `expr*log(expr)`
