@@ -433,6 +433,43 @@ Test(nlhdlrquotient, inteval, .description = "tests interval evaluation of simpl
    cr_expect(SCIPisEQ(scip, result.sup, 5.0 / 6.0 - 2.0));
 }
 
+Test(nlhdlrquotient, proportional_quotient_domains)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   /* x/x is one on its domain, including when zero is an interval endpoint. */
+   SCIPintervalSetBounds(&bnds, 0.0, 1.0);
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 1.0, 0.0, 0.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   /* The only point in this box is excluded by the denominator. */
+   SCIPintervalSet(&bnds, 0.0);
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 1.0, 0.0, 0.0);
+   cr_expect(SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, result));
+
+   SCIPintervalSetBounds(&bnds, -1.0, 0.0);
+   result = intEvalQuotient(scip, bnds, 2.0, 0.0, -1.0, 0.0, 3.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   SCIPintervalSetBounds(&bnds, 0.0, 1.0);
+   result = intEvalQuotient(scip, bnds, 2.0, 4.0, 1.0, 2.0, -1.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   /* A nonrepresentable constant is enclosed, rather than rounded to a point. */
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 3.0, 0.0, 0.0);
+   cr_expect(result.inf < result.sup);
+   cr_expect(result.inf <= 1.0 / 3.0 && result.sup >= 1.0 / 3.0);
+
+   /* Both cross products underflow in ordinary arithmetic, but this quotient is not constant. */
+   result = intEvalQuotient(scip, bnds, 1e-200, 1e-200, 1e-200, 2e-200, 0.0);
+   cr_expect(result.inf <= 0.5);
+   cr_expect(result.sup >= 2.0 / 3.0);
+}
+
 /* tests reverse propagation for univariate quotients */
 Test(nlhdlrquotient, reverseprop, .description = "tests reverse propagation simple univariate quotient expressions")
 {
