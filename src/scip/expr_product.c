@@ -335,8 +335,10 @@ SCIP_RETCODE simplifyFactor(
    {
       *changed = TRUE;
 
-      /* assert SP8 */
-      assert(SCIPgetCoefExprProduct(factor) == 1.0);
+      /* Domain-only zero products are exempt from SP8.  Flattening must retain their coefficient,
+       * including when such a product was generated while expanding a sum factor.
+       */
+      *simplifiedcoef *= SCIPgetCoefExprProduct(factor);
       debugSimplify("[simplifyFactor] seeing a product: include its children\n");
 
       SCIP_CALL( createExprlistFromExprs(scip, SCIPexprGetChildren(factor), SCIPexprGetNChildren(factor), simplifiedfactor) );
