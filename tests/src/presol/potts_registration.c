@@ -63,16 +63,31 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
    {
       SCIP_CONS* live = NULL;
       SCIP_CALL( SCIPgetTransformedCons(scip, data->authorityrow, &live) );
-      /* Restore the live copy for original-only probes; alter only the live
-       * copy for the other two. This tests both owners independently. */
-      SCIP_CALL( SCIPsetConsChecked(scip, live, data->kind != 8) );
-      SCIP_CALL( SCIPsetConsEnforced(scip, live, data->kind != 9) );
+      SCIP_CONS* replacement = NULL;
+      SCIP_EXPR* expression = SCIPgetExprNonlinear(live);
+      /* Build the desired flags before registration. Never toggle checking on
+       * a registered nonlinear row; preserve the exact expression and sides. */
+      SCIPcaptureExpr(expression);
+      SCIP_CALL( SCIPcreateConsNonlinear(scip, &replacement, "replacement-authority", expression,
+         SCIPgetLhsNonlinear(live), SCIPgetRhsNonlinear(live),
+         SCIPconsIsInitial(live), SCIPconsIsSeparated(live), data->kind != 9, data->kind != 8,
+         SCIPconsIsPropagated(live), SCIPconsIsLocal(live), SCIPconsIsModifiable(live),
+         SCIPconsIsDynamic(live), SCIPconsIsRemovable(live)) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &expression) );
+      SCIP_CALL( SCIPdelCons(scip, live) );
+      SCIP_CALL( SCIPaddCons(scip, replacement) );
+      live = replacement;
+      cr_assert_not(SCIPconsIsOriginal(live));
+      ++*ndelconss;
+      ++*naddconss;
+      *result = SCIP_SUCCESS;
       cr_assert_eq(SCIPconsIsChecked(data->authorityrow), data->kind != 6);
       cr_assert_eq(SCIPconsIsEnforced(data->authorityrow), data->kind != 7);
       cr_assert(SCIPconsIsEnabled(live));
       cr_assert(SCIPconsIsActive(live));
       cr_assert_eq(SCIPconsIsChecked(live), data->kind != 8);
       cr_assert_eq(SCIPconsIsEnforced(live), data->kind != 9);
+      SCIP_CALL( SCIPreleaseCons(scip, &replacement) );
       return SCIP_OKAY;
    }
    else if( data->kind == 1 )
@@ -257,17 +272,11 @@ void checkLiveRows(int scenario)
    }
    SCIP_CALL( SCIPparseCons(scip, &objective,
       "[nonlinear] <objective>: <x0>*<x2> + <x1>*<x3> + <x0> + 1 - <z> == 0;",
-      TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+      TRUE, scenario < 14, scenario != 15, scenario != 14, scenario < 14,
+      FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip, objective) );
    owner.authorityrow = objective;
-   if( scenario >= 14 )
-   {
-      SCIP_CALL( SCIPsetConsSeparated(scip, objective, FALSE) );
-      SCIP_CALL( SCIPsetConsPropagated(scip, objective, FALSE) );
-      SCIP_CALL( SCIPsetConsChecked(scip, objective, scenario != 14) );
-      SCIP_CALL( SCIPsetConsEnforced(scip, objective, scenario != 15) );
-   }
    SCIP_CALL( SCIPparseCons(scip, &cons, "[linear] <group0>: <x0> + <x1> == 1;",
       TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
    cr_assert(success);
