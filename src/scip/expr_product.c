@@ -546,8 +546,18 @@ SCIP_RETCODE mergeProductExprlist(
       {
          /* the bases are the same, so we should try to merge the multiplication of the powers */
          SCIP_EXPR* power = NULL;
+         SCIP_INTERVAL exponentbounds;
+         SCIP_Real newexponent;
+         SCIP_Bool exactexponent;
 
-         if( !issignpower1 && !issignpower2 )
+         /* Rounding a combined exponent can change parity or turn a nonzero exponent into zero. */
+         SCIPintervalSet(&exponentbounds, expo1);
+         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &exponentbounds, exponentbounds, expo2);
+         newexponent = exponentbounds.inf;
+         exactexponent = exponentbounds.inf == exponentbounds.sup
+            && exponentbounds.inf > -SCIP_INTERVAL_INFINITY && exponentbounds.sup < SCIP_INTERVAL_INFINITY;
+
+         if( exactexponent && !issignpower1 && !issignpower2 )
          {
             SCIP_Bool nonnegative;
             SCIP_Bool nonzero;
@@ -556,9 +566,9 @@ SCIP_RETCODE mergeProductExprlist(
              * nonnegative-base and nonzero-base restrictions. Only global variable bounds may discharge
              * a restriction that the new exponent no longer imposes.
              */
-            nonnegative = !EPSISINT(expo1 + expo2, 0.0)
+            nonnegative = !EPSISINT(newexponent, 0.0)
                || (EPSISINT(expo1, 0.0) && EPSISINT(expo2, 0.0)); /*lint !e835*/
-            nonzero = expo1 + expo2 < 0.0 || (expo1 >= 0.0 && expo2 >= 0.0);
+            nonzero = newexponent < 0.0 || (expo1 >= 0.0 && expo2 >= 0.0);
             if( SCIPisExprVar(scip, base1) )
             {
                SCIP_VAR* var = SCIPgetVarExprVar(base1);
@@ -568,7 +578,7 @@ SCIP_RETCODE mergeProductExprlist(
             }
             if( nonnegative && nonzero )
             {
-               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, newexponent, ownercreate, ownercreatedata) );
             }
             else if( SCIPcompareExpr(scip, current->expr, tomergenode->expr) == 0 )
             {
@@ -576,7 +586,7 @@ SCIP_RETCODE mergeProductExprlist(
                SCIP_CALL( SCIPcreateExprPow(scip, &power, current->expr, 2.0, ownercreate, ownercreatedata) );
             }
          }
-         else if( issignpower1 ^ issignpower2 )
+         else if( exactexponent && (issignpower1 ^ issignpower2) )
          {
             SCIP_Bool preservespole;
 
@@ -588,7 +598,7 @@ SCIP_RETCODE mergeProductExprlist(
                expo2 = tmp;
             }
 
-            preservespole = expo2 >= 0.0 || expo1 + expo2 < 0.0;
+            preservespole = expo2 >= 0.0 || newexponent < 0.0;
             if( !preservespole && SCIPisExprVar(scip, base1) )
             {
                SCIP_VAR* var = SCIPgetVarExprVar(base1);
@@ -596,57 +606,61 @@ SCIP_RETCODE mergeProductExprlist(
                preservespole = SCIPvarGetLbGlobal(var) > 0.0 || SCIPvarGetUbGlobal(var) < 0.0;
             }
 
-            /* exactly one is signpower: sign(x) |x|^expo1 x^expo2 = sign(x)^(1+expo2) |x|^(expo1+expo2),  with x = base */
+            /* exactly one is signpower: sign(x) |x|^expo1 x^expo2 = sign(x)^(1+expo2) |x|^(newexponent),  with x = base */
             if( preservespole && EPSISINT(expo2, 0.0) )  /*lint !e835*/
             {
                if( fmod(expo2, 2.0) == 0.0 )
                {
-                  /* if expo2 is even, then sign(x)^(1+expo2) = sign(x), so we have signpower: sign(x) |x|^(expo1+expo2)
+                  /* if expo2 is even, then sign(x)^(1+expo2) = sign(x), so we have signpower: sign(x) |x|^(newexponent)
                    * TODO: we can remove this case distinction once the simplification of power expressions tranform
                    * |expr|^even -> expr^even, since the call to SCIPcallExprSimplify(scip, conshdlr, power,
                    * &simplifiedpower) below will take care of this.
                    */
-                  if( expo1 + expo2 >= 1.0 )
+                  if( newexponent >= 1.0 )
                   {
-                     SCIP_CALL( SCIPcreateExprSignpower(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+                     SCIP_CALL( SCIPcreateExprSignpower(scip, &power, base1, newexponent, ownercreate, ownercreatedata) );
                   }
                }
                else
                {
-                  /* if expo2 is odd, then sign(x)^(1+expo2) = 1, so we have |x|^(expo1+expo2) */
+                  /* if expo2 is odd, then sign(x)^(1+expo2) = 1, so we have |x|^(newexponent) */
                   SCIP_EXPR* absbase;
 
                   SCIP_CALL( SCIPcreateExprAbs(scip, &absbase, base1, ownercreate, ownercreatedata) );
-                  SCIP_CALL( SCIPcreateExprPow(scip, &power, absbase, expo1 + expo2, ownercreate, ownercreatedata) );
+                  SCIP_CALL( SCIPcreateExprPow(scip, &power, absbase, newexponent, ownercreate, ownercreatedata) );
                   SCIP_CALL( SCIPreleaseExpr(scip, &absbase) );
                }
             }
-            else if( preservespole && !EPSISINT(expo1+expo2, 0.0) )  /*lint !e835*/
+            else if( preservespole && !EPSISINT(newexponent, 0.0) )  /*lint !e835*/
             {
-               /* if expo2 is fractional and expo1+expo2 is fractional, then we need x >= 0, so we can use x^(expo1+expo2) */
-               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+               /* if expo2 is fractional and newexponent is fractional, then we need x >= 0, so we can use x^(newexponent) */
+               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, newexponent, ownercreate, ownercreatedata) );
             }
-            /* else: expo2 is fractional but expo1+expo2 is integral, then we better do not do anything for now
+            /* else: expo2 is fractional but newexponent is integral, then we better do not do anything for now
              * (leave power at NULL)
              */
          }
-         else
+         else if( exactexponent )
          {
-            /* if both are signpower, then we have |base|^(expo1+expo2)
-             * if expo1+expo2 is even, then we can change this to base^(expo1+expo2)
+            /* if both are signpower, then we have |base|^(newexponent)
+             * if newexponent is even, then we can change this to base^(newexponent)
              */
-            if( EPSISINT(expo1+expo2, 0.0) && fmod(expo1+expo2, 2.0) == 0.0 ) /*lint !e835*/
+            if( EPSISINT(newexponent, 0.0) && fmod(newexponent, 2.0) == 0.0 ) /*lint !e835*/
             {
-               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, expo1 + expo2, ownercreate, ownercreatedata) );
+               SCIP_CALL( SCIPcreateExprPow(scip, &power, base1, newexponent, ownercreate, ownercreatedata) );
             }
             else
             {
                SCIP_EXPR* absbase;
 
                SCIP_CALL( SCIPcreateExprAbs(scip, &absbase, base1, ownercreate, ownercreatedata) );
-               SCIP_CALL( SCIPcreateExprPow(scip, &power, absbase, expo1 + expo2, ownercreate, ownercreatedata) );
+               SCIP_CALL( SCIPcreateExprPow(scip, &power, absbase, newexponent, ownercreate, ownercreatedata) );
                SCIP_CALL( SCIPreleaseExpr(scip, &absbase) );
             }
+         }
+         else if( SCIPcompareExpr(scip, current->expr, tomergenode->expr) == 0 )
+         {
+            SCIP_CALL( SCIPcreateExprPow(scip, &power, current->expr, 2.0, ownercreate, ownercreatedata) );
          }
 
          if( power != NULL )
