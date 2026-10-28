@@ -77,6 +77,83 @@ static void checkSolve(const char* expression, SCIP_Bool fixzero, SCIP_Real expe
    cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
 
+/** Exercise domain-only zero products through default nonlinear detection and an actual LP solve. */
+static
+void checkLiteralZeroProductLP(
+   SCIP_Bool             underflow
+   )
+{
+   SCIP* scip;
+   SCIP_VAR* x;
+   SCIP_VAR* z;
+   SCIP_EXPR* scalar;
+   SCIP_EXPR* reciprocal;
+   SCIP_EXPR* curve;
+   SCIP_EXPR* zexpr;
+   SCIP_EXPR* marker;
+   SCIP_EXPR* root;
+   SCIP_EXPR* children[3];
+   SCIP_Real coefs[3] = {1.0, 1.0, -1.0};
+   SCIP_CONS* cons;
+   SCIP_SOL* sol;
+
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "literal-zero-product-lp") );
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &x, "x", 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &z, "z", -1.0, 5.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, x) );
+   SCIP_CALL( SCIPaddVar(scip, z) );
+   SCIP_CALL( SCIPparseExpr(scip, &reciprocal, "1/(0.001+0.999*<x>)", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPparseExpr(scip, &curve, "(<x>-0.7)^2", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprVar(scip, &zexpr, z, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprValue(scip, &scalar, underflow ? 1e-200 : 0.0, NULL, NULL) );
+   children[0] = scalar;
+   children[1] = underflow ? scalar : reciprocal;
+   children[2] = reciprocal;
+   /* In the second path, folding two nonzero literal factors produces a zero coefficient. */
+   SCIP_CALL( SCIPcreateExprProduct(scip, &marker, underflow ? 3 : 2, children,
+      underflow ? 1.0 : 0.0, NULL, NULL) );
+   children[0] = curve;
+   children[1] = marker;
+   children[2] = zexpr;
+   SCIP_CALL( SCIPcreateExprSum(scip, &root, 3, children, coefs, 0.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "epigraph", root, -SCIPinfinity(scip), 0.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_expect_gt(SCIPgetNLPs(scip), 0);
+   cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   sol = SCIPgetBestSol(scip);
+   cr_assert_not_null(sol);
+   cr_expect_float_eq(SCIPgetSolOrigObj(scip, sol), 0.0, 1e-6);
+   cr_expect_float_eq(SCIPgetDualbound(scip), 0.0, 1e-6);
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &root) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &marker) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &scalar) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &zexpr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &curve) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &reciprocal) );
+   SCIP_CALL( SCIPreleaseVar(scip, &z) );
+   SCIP_CALL( SCIPreleaseVar(scip, &x) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
+}
+
+Test(nonlinear_zero_domains, literal_factors_in_zero_product, .timeout = 30)
+{
+   checkLiteralZeroProductLP(FALSE);
+}
+
+Test(nonlinear_zero_domains, underflowed_factors_in_zero_product, .timeout = 30)
+{
+   checkLiteralZeroProductLP(TRUE);
+}
+
 Test(nonlinear_zero_domains, canceled_partial_terms, .timeout = 30)
 {
    checkSolve("log(<x>+<y>)-log(<x>+<y>) == 0", TRUE, 0.0, TRUE);
