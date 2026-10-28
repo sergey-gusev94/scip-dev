@@ -238,11 +238,12 @@ Test(zero_domains, feasibility_margin_boundary)
 
 Test(zero_domains, powered_zero_products)
 {
-   const char* inputs[] = {"(0 * (<x>^0.5))^2", "(0 * log(<x>+1))^2",
+   const char* inputs[] = {"((<x>^0.5)-(<x>^0.5))^2", "((<x>^0.5)-(<x>^0.5))^(-1)",
+      "((<x>^(-1))^0-1)^2", "(0 * (<x>^0.5))^2", "(0 * log(<x>+1))^2",
       "(0 * entropy(<x>+1))^2", "(0 * (<x>^0.5))^(-1)",
       "(2 * (0 * (<x>^0.5)))^2", "(0 * (<x>^0.5))^0.5", "(0 * (<x>^0.5))^(-0.5)"};
    int i;
-   for( i = 0; i < 7; ++i )
+   for( i = 0; i < 10; ++i )
    {
       SCIP_EXPR* expr;
       SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
@@ -250,7 +251,7 @@ Test(zero_domains, powered_zero_products)
       SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    }
    SCIP_CALL( SCIPsetBoolParam(scip, "expr/pow/distribfracexponent", TRUE) );
-   for( i = 5; i < 7; ++i )
+   for( i = 8; i < 10; ++i )
    {
       SCIP_EXPR* expr;
       SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
