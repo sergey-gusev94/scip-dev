@@ -4,6 +4,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
+#include "scip/expr_var.h"
 #include "scip/pub_expr.h"
 #include "include/scip_test.h"
 #ifdef SCIP_WITH_BINARYCOUNTFOREST
@@ -56,22 +57,26 @@ static void zeroWeightedChain(SCIP_Real factor, SCIP_Bool invalid, SCIP_Bool can
    SCIP_EXPR* wrapper;
    SCIP_EXPR* children[2];
    SCIP_Real coefficients[2]={1,0};
+   SCIP_SOL* point;
    int i;
+   SCIP_CALL_ABORT( SCIPcreateOrigSol(scip,&point,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,point,SCIPfindVar(scip,"x"),1) );
    if( cancellation )
    {
       SCIP_EXPR* values[4];
-      SCIP_Real literals[4]={576460752303423488.0,1,-576460752303423488.0,-1};
-      SCIP_Real scales[4]={1,1,1,1};
+      SCIP_Real scales[4]={576460752303423488.0,1,-576460752303423488.0,-1};
       for( i=0; i<4; ++i )
-         SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&values[i],literals[i],NULL,NULL) );
+         SCIP_CALL_ABORT( SCIPcreateExprVar(scip,&values[i],SCIPfindVar(scip,"x"),NULL,NULL) );
       SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&chain,4,values,scales,0,NULL,NULL) );
       for( i=0; i<4; ++i ) SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&values[i]) );
-      SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,NULL,0) );
-      /* The exact sum is zero; ordered binary64 additions give -1. */
+      SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,point,0) );
+      /* At x=1 the exact sum is zero; ordered binary64 additions give -1.
+       * Retaining a variable prevents constant-only simplification from
+       * attempting to construct an infinity-valued literal. */
       cr_assert_eq(SCIPexprGetEvalValue(chain),-1);
    }
    else
-      SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&chain,1,NULL,NULL) );
+      SCIP_CALL_ABORT( SCIPcreateExprVar(scip,&chain,SCIPfindVar(scip,"x"),NULL,NULL) );
    for( i=0; i<30; ++i )
    {
       SCIP_EXPR* next;
@@ -79,8 +84,9 @@ static void zeroWeightedChain(SCIP_Real factor, SCIP_Bool invalid, SCIP_Bool can
       SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
       chain=next;
    }
-   SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,NULL,0) );
+   SCIP_CALL_ABORT( SCIPevalExpr(scip,chain,point,0) );
    cr_assert_eq(SCIPexprGetEvalValue(chain)==SCIP_INVALID,invalid);
+   SCIP_CALL_ABORT( SCIPfreeSol(scip,&point) );
    children[0]=SCIPgetExprNonlinear(cons);
    children[1]=chain;
    SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&wrapper,2,children,coefficients,0,NULL,NULL) );
@@ -262,6 +268,11 @@ Test(binarycountforest,reoptimization_declines)
    SCIP_CALL_ABORT( SCIPenableReoptimization(scip,TRUE) );
    cr_assert(!SCIPallowStrongDualReds(scip));
    SCIP_CALL_ABORT( SCIPpresolve(scip) ); cr_assert_eq(fixings(),0);
+   /* Finish the solve and release reoptimization solve data before teardown.
+    * The preceding presolve assertion is the feature refusal contract. */
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(fixings(),0);
+   SCIP_CALL_ABORT( SCIPfreeReoptSolve(scip) );
 }
 Test(binarycountforest,unchecked_source_objective_declines)
 {
@@ -276,6 +287,12 @@ static SCIP_DECL_CONSINIT(initHiddenRestriction)
    (void)conshdlr; (void)conss; (void)nconss;
    SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&hiddenVariable) );
    SCIP_CALL( SCIPaddVarLocks(scip,hiddenVariable,1,1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSEXIT(exitHiddenRestriction)
+{
+   SCIP_CALL( SCIPaddVarLocks(scip,hiddenVariable,-1,-1) );
+   hiddenVariable=NULL;
    return SCIP_OKAY;
 }
 static SCIP_DECL_CONSCHECK(checkHiddenRestriction)
@@ -318,6 +335,7 @@ Test(binarycountforest,hidden_handler_without_constraint_objects_declines)
       1000000,1000000,1,FALSE,enforceHiddenRestrictionLp,enforceHiddenRestrictionPs,
       checkHiddenRestriction,lockHiddenRestriction,NULL) );
    SCIP_CALL_ABORT( SCIPsetConshdlrInit(scip,handler,initHiddenRestriction) );
+   SCIP_CALL_ABORT( SCIPsetConshdlrExit(scip,handler,exitHiddenRestriction) );
    SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
