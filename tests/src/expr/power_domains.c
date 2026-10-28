@@ -157,6 +157,7 @@ Test(power_domains, fractional_products)
    checkDomain("<x>^0.2 * <x>^0.8", x, points, 5);
    checkDomain("<x>^(-0.5) * <x>^(-0.5)", x, points, 5);
    checkDomain("<x>^(-0.5) * <x>", x, points, 5);
+   checkDomain("(<x>^0.2)^1.25*(<x>^0.2)^1.25*(<x>^0.2)^1.25*(<x>^0.2)^1.25", x, points, 5);
 }
 
 Test(power_domains, product_and_nested_poles)
@@ -168,6 +169,7 @@ Test(power_domains, product_and_nested_poles)
    checkDomain("(<x>^(-1))^(-1)", x, points, 5);
    checkDomain("(<x>^(-2))^(-0.5)", x, points, 5);
    checkDomain("(<x>^(-0.5))^(-0.5)", x, points, 5);
+   checkDomain("<x>^0.5 * (<x>^2)^(-0.5)", x, points, 5);
 }
 
 Test(power_domains, signed_power_values_and_domains)
