@@ -520,6 +520,31 @@ Test(nlhdlrquotient, proportional_quotient_domains)
    cr_expect(SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, result));
 }
 
+Test(nlhdlrquotient, reverseprop_infinite_endpoints)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   /* (x+2)/(x+1) >= 2 permits every x in (-1,0]. */
+   SCIPintervalSetBounds(&bnds, 2.0, SCIP_INTERVAL_INFINITY);
+   result = reversepropQuotient(bnds, 1.0, 2.0, 1.0, 1.0, 0.0);
+   cr_expect(result.inf <= -1.0 && result.sup >= 0.0);
+
+   /* x/(x-1) <= -1 permits x in [0.5,1). */
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, -1.0);
+   result = reversepropQuotient(bnds, 1.0, 0.0, 1.0, -1.0, 0.0);
+   cr_expect(result.inf <= 0.5 && result.sup >= 1.0);
+
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, 1.0);
+   result = reversepropQuotient(bnds, 1.0, 0.0, 1.0, -1.0, 2.0);
+   cr_expect(result.inf <= 0.5 && result.sup >= 1.0);
+
+   /* A constant denominator gives a linear inverse, rather than a finite pole. */
+   SCIPintervalSetBounds(&bnds, 2.0, SCIP_INTERVAL_INFINITY);
+   result = reversepropQuotient(bnds, 1.0, 2.0, 0.0, 1.0, 0.0);
+   cr_expect(result.inf <= 0.0 && result.sup >= SCIP_INTERVAL_INFINITY);
+}
+
 /* tests reverse propagation for univariate quotients */
 Test(nlhdlrquotient, reverseprop, .description = "tests reverse propagation simple univariate quotient expressions")
 {
