@@ -159,6 +159,16 @@ Test(power_domains, signed_power_values_and_domains)
    checkDomain("signpower(<x>,2) * <x>^(-0.5)", x, points, 5);
 }
 
+Test(power_domains, nested_negative_odd_powers)
+{
+   SCIP_Real points[] = {-2.0, -1.0, 0.0, 1.0, 2.0};
+
+   checkDomain("(<x>^2)^(-0.5)", x, points, 5);
+   checkDomain("(<x>^4)^(-0.75)", x, points, 5);
+   checkDomain("(<x>^(-2))^0.5", x, points, 5);
+   checkDomain("(<x>^2)^(-1)", x, points, 5);
+}
+
 Test(power_domains, globally_valid_merges)
 {
    SCIP_EXPR* expr;
