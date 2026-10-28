@@ -4,6 +4,8 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
+#include "scip/expr_var.h"
+#include <math.h>
 #include "include/scip_test.h"
 
 static SCIP* scip;
@@ -258,17 +260,34 @@ Test(finitefibers, added_transformed_constraint_prevents_source_fixing)
    cr_assert_eq(fixings(), 0);
 }
 
+static int objectiveChanges;
+static SCIP_DECL_PRESOLEXEC(changeLiveObjective)
+{
+   SCIP_VAR* transformed;
+   *result = SCIP_DIDNOTRUN;
+   if( nrounds != 0 || objectiveChanges != 0 ) return SCIP_OKAY;
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed) );
+   SCIP_CALL( SCIPchgVarObj(scip, transformed, -10) );
+   ++objectiveChanges;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 Test(finitefibers, changed_transformed_objective_prevents_source_fixing)
 {
    SCIP_VAR* transformed;
+   SCIP_PRESOL* changer;
    variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
    variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
    constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
    SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
-   SCIP_CALL( SCIPtransformProb(scip) );
-   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed) );
-   SCIP_CALL( SCIPchgVarObj(scip, transformed, -10) );
+   objectiveChanges = 0;
+   /* Change the live objective at a legal stage, before finitefibers (priority 9000000). */
+   SCIP_CALL( SCIPincludePresolBasic(scip, &changer, "test-live-objective", "change only the live objective",
+      10000000, 1, SCIP_PRESOLTIMING_FAST, changeLiveObjective, NULL) );
    SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(objectiveChanges, 1);
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &transformed) );
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetSolVal(scip, SCIPgetBestSol(scip), transformed), 2, 1e-8);
    cr_assert_eq(fixings(), 0);
@@ -524,28 +543,26 @@ Test(finitefibers, added_fixed_variable_owner_refuses)
 }
 
 /* Expression parsing/simplification may remove this zero term too early. */
-static SCIP_RETCODE wrapNumericalZero(SCIP* owner, SCIP_CONS* cons, SCIP_Real factor)
+static SCIP_RETCODE wrapNumericalZero(SCIP* owner, SCIP_CONS* cons, SCIP_Bool invalid)
 {
-   SCIP_EXPR* chain;
+   SCIP_EXPR* variable;
+   SCIP_EXPR* affine;
    SCIP_EXPR* wrapper;
    SCIP_EXPR* children[2];
    SCIP_Real coefficients[2] = {1, 0};
-   int i;
+   SCIP_Real factor = invalid ? 5e307 : ldexp(1.0, 299);
 
-   SCIP_CALL( SCIPcreateExprValue(owner, &chain, 1, NULL, NULL) );
-   for( i = 0; i < 30; ++i )
-   {
-      SCIP_EXPR* next;
-      SCIP_CALL( SCIPcreateExprSum(owner, &next, 1, &chain, &factor, 0, NULL, NULL) );
-      SCIP_CALL( SCIPreleaseExpr(owner, &chain) );
-      chain = next;
-   }
+   /* Keep all stored scalars finite. At x=2 the invalid child overflows only
+    * during evaluation, while the control child equals 2^300. */
+   SCIP_CALL( SCIPcreateExprVar(owner, &variable, SCIPfindVar(owner, "x"), NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprSum(owner, &affine, 1, &variable, &factor, invalid ? 1e308 : 0.0, NULL, NULL) );
    children[0] = SCIPgetExprNonlinear(cons);
-   children[1] = chain;
+   children[1] = affine;
    SCIP_CALL( SCIPcreateExprSum(owner, &wrapper, 2, children, coefficients, 0, NULL, NULL) );
    SCIP_CALL( SCIPchgExprNonlinear(owner, cons, wrapper) );
    SCIP_CALL( SCIPreleaseExpr(owner, &wrapper) );
-   SCIP_CALL( SCIPreleaseExpr(owner, &chain) );
+   SCIP_CALL( SCIPreleaseExpr(owner, &affine) );
+   SCIP_CALL( SCIPreleaseExpr(owner, &variable) );
    return SCIP_OKAY;
 }
 
@@ -559,20 +576,20 @@ static void isolateNumericalWitness(void)
    SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
 }
 
-static void numericalWitness(SCIP_Real factor, SCIP_Bool expectedfeasible)
+static void numericalWitness(SCIP_Bool expectedfeasible)
 {
    SCIP_CONS* original;
    SCIP_SOL* point;
    SCIP_Bool isfeasible;
-   variable("x", -1, 1, 1, SCIP_VARTYPE_INTEGER);
-   constraint("[nonlinear] <raw-source>: <x>^2 <= 0;");
+   variable("x", 0, 4, 1, SCIP_VARTYPE_INTEGER);
+   constraint("[nonlinear] <raw-source>: (<x>-2)^2 <= 0;");
    original = SCIPfindCons(scip, "raw-source");
-   SCIP_CALL( wrapNumericalZero(scip, original, factor) );
+   SCIP_CALL( wrapNumericalZero(scip, original, !expectedfeasible) );
    isolateNumericalWitness();
    SCIP_CALL( SCIPpresolve(scip) );
 
    SCIP_CALL( SCIPcreateOrigSol(scip, &point, NULL) );
-   SCIP_CALL( SCIPsetSolVal(scip, point, SCIPfindVar(scip, "x"), 0) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, SCIPfindVar(scip, "x"), 2) );
    SCIP_CALL( SCIPevalExpr(scip, SCIPgetExprNonlinear(original), point, 0) );
    cr_assert_eq(SCIPexprGetEvalValue(SCIPgetExprNonlinear(original)) != SCIP_INVALID, expectedfeasible);
    SCIP_CALL( SCIPcheckSolOrig(scip, point, &isfeasible, FALSE, TRUE) );
@@ -584,10 +601,10 @@ static void numericalWitness(SCIP_Real factor, SCIP_Bool expectedfeasible)
 
 Test(finitefibers, cancelled_invalid_original_witness_refuses)
 {
-   numericalWitness(549755813888.0, FALSE);
+   numericalWitness(FALSE);
 }
 
 Test(finitefibers, cancelled_finite_original_witness_still_activates)
 {
-   numericalWitness(2, TRUE);
+   numericalWitness(TRUE);
 }
