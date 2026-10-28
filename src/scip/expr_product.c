@@ -1054,7 +1054,6 @@ SCIP_RETCODE enforceSP12(
 
             factorscoef = coef1 * coef2;
             SCIP_CALL( simplifyMultiplyChildren(scip, factors, 2, &factorscoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
-            assert(factorscoef != 0.0);
 
 #ifdef SIMPLIFY_DEBUG
             {
@@ -1075,7 +1074,7 @@ SCIP_RETCODE enforceSP12(
             }
 #endif
 
-            SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
+            SCIP_CALL( buildSimplifiedProduct(scip, factorscoef == 0.0 ? 0.0 : 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
             assert(finalfactors == NULL);
             assert(term != NULL);
 
@@ -1086,6 +1085,9 @@ SCIP_RETCODE enforceSP12(
             SCIPinfoMessage(scip, NULL, "\n");
 #endif
 
+            /* Keep zero inside the expression so that sum simplification retains its domains. */
+            if( factorscoef == 0.0 )
+               factorscoef = 1.0;
             SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, factorscoef * simplifiedcoef) );
 
             SCIP_CALL( SCIPreleaseExpr(scip, &term) );
@@ -1140,12 +1142,13 @@ SCIP_RETCODE enforceSP12(
 
          termcoef = coef;
          SCIP_CALL( simplifyMultiplyChildren(scip, factors, 2, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
-         assert(termcoef != 0.0);
 
-         SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
+         SCIP_CALL( buildSimplifiedProduct(scip, termcoef == 0.0 ? 0.0 : 1.0, &finalfactors, expandalways, TRUE, &term, ownercreate, ownercreatedata) );
          assert(finalfactors == NULL);
          assert(term != NULL);
 
+         if( termcoef == 0.0 )
+            termcoef = 1.0;
          SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, termcoef * simplifiedcoef) );
          SCIP_CALL( SCIPreleaseExpr(scip, &term) );
       }
@@ -1224,12 +1227,13 @@ SCIP_RETCODE enforceSP12b(
          SCIP_EXPR* term = NULL;
 
          SCIP_CALL( simplifyMultiplyChildren(scip, factors, nfactors, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
-         assert(termcoef != 0.0);
 
-         SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
+         SCIP_CALL( buildSimplifiedProduct(scip, termcoef == 0.0 ? 0.0 : 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
          assert(finalfactors == NULL);
          assert(term != NULL);
 
+         if( termcoef == 0.0 )
+            termcoef = 1.0;
          SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, termcoef * simplifiedcoef * SCIPgetConstantExprSum(sum_node->expr)) );
          SCIP_CALL( SCIPreleaseExpr(scip, &term) );
       }
@@ -1248,12 +1252,13 @@ SCIP_RETCODE enforceSP12b(
 
       termcoef = coef;
       SCIP_CALL( simplifyMultiplyChildren(scip, factors, nfactors + 1, &termcoef, &finalfactors, &dummy, ownercreate, ownercreatedata) );
-      assert(termcoef != 0.0);
 
-      SCIP_CALL( buildSimplifiedProduct(scip, 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
+      SCIP_CALL( buildSimplifiedProduct(scip, termcoef == 0.0 ? 0.0 : 1.0, &finalfactors, TRUE, TRUE, &term, ownercreate, ownercreatedata) );
       assert(finalfactors == NULL);
       assert(term != NULL);
 
+      if( termcoef == 0.0 )
+         termcoef = 1.0;
       SCIP_CALL( SCIPappendExprSumExpr(scip, expanded, term, termcoef * simplifiedcoef) );
       SCIP_CALL( SCIPreleaseExpr(scip, &term) );
    }
