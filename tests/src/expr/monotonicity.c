@@ -196,6 +196,9 @@ Test(monotonicity, entropy)
    SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_UNKNOWN) );
 
    SCIP_CALL( chgBounds(x, -10.0, exp(-1.0)) );
+   SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_UNKNOWN) );
+
+   SCIP_CALL( chgBounds(x, 0.0, exp(-1.0)) );
    SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_INC) );
 
    SCIP_CALL( chgBounds(x, exp(-1.0), 10.0) );
