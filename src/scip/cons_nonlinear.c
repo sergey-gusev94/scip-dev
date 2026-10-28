@@ -3301,7 +3301,8 @@ static
 SCIP_RETCODE detectNlhdlr(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_EXPR*            expr,               /**< expression for which to run detection routines */
-   SCIP_CONS*            cons                /**< constraint for which expr == consdata->expr, otherwise NULL */
+   SCIP_CONS*            cons,               /**< constraint for which expr == consdata->expr, otherwise NULL */
+   SCIP_Bool             hasdomainzero       /**< whether this subtree contains a zero product retaining domains */
    )
 {
    SCIP_EXPR_OWNERDATA* ownerdata;
@@ -3374,6 +3375,9 @@ SCIP_RETCODE detectNlhdlr(
 
       /* skip disabled nlhdlrs */
       if( !SCIPnlhdlrIsEnabled(nlhdlr) )
+         continue;
+
+      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 )
          continue;
 
       /* call detect routine of nlhdlr */
@@ -3461,6 +3465,34 @@ SCIP_RETCODE detectNlhdlr(
    return SCIP_OKAY;
 }
 
+/** marks subtrees containing domain-only zero products, visiting each DAG node once across roots
+ *
+ * The iterator must be initialized for DFS without revisits, stopping at LEAVEEXPR.
+ * Returns the number of newly visited nodes.
+ */
+static
+int markDomainZeroExprs(
+   SCIP*                 scip,
+   SCIP_EXPRITER*        it,
+   SCIP_EXPR*            root
+   )
+{
+   SCIP_EXPR* expr;
+   int nvisited = 0;
+
+   for( expr = SCIPexpriterRestartDFS(it, root); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+   {
+      SCIP_EXPRITER_USERDATA data;
+      int c;
+      data.intval = SCIPisExprProduct(scip, expr) && SCIPgetCoefExprProduct(expr) == 0.0;
+      for( c = 0; c < SCIPexprGetNChildren(expr) && !data.intval; ++c )
+         data.intval = SCIPexpriterGetExprUserData(it, SCIPexprGetChildren(expr)[c]).intval;
+      SCIPexpriterSetCurrentUserData(it, data);
+      ++nvisited;
+   }
+   return nvisited;
+}
+
 /** detect nlhdlrs that can handle the expressions */
 static
 SCIP_RETCODE detectNlhdlrs(
@@ -3475,6 +3507,7 @@ SCIP_RETCODE detectNlhdlrs(
    SCIP_EXPR* expr;
    SCIP_EXPR_OWNERDATA* ownerdata;
    SCIP_EXPRITER* it;
+   SCIP_EXPRITER* domainiter;
    int i;
 
    assert(conss != NULL || nconss == 0);
@@ -3486,6 +3519,9 @@ SCIP_RETCODE detectNlhdlrs(
 
    SCIP_CALL( SCIPcreateExpriter(scip, &it) );
    SCIP_CALL( SCIPexpriterInit(it, NULL, SCIP_EXPRITER_DFS, TRUE) );
+   SCIP_CALL( SCIPcreateExpriter(scip, &domainiter) );
+   SCIP_CALL( SCIPexpriterInit(domainiter, NULL, SCIP_EXPRITER_DFS, FALSE) );
+   SCIPexpriterSetStagesDFS(domainiter, SCIP_EXPRITER_LEAVEEXPR);
 
    if( SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPgetDepth(scip) != 0 )
    {
@@ -3559,6 +3595,10 @@ SCIP_RETCODE detectNlhdlrs(
       SCIP_CALL( SCIPcomputeExprIntegrality(scip, consdata->expr) );
 
       /* run detectNlhdlr on all expr where required */
+      /* Specialized handlers may absorb zero products and lose their domains.  The default
+       * handler retains all children and their activities.  Mark once per DAG, not per subtree.
+       */
+      (void)markDomainZeroExprs(scip, domainiter, consdata->expr);
       for( expr = SCIPexpriterRestartDFS(it, consdata->expr); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
       {
          ownerdata = SCIPexprGetOwnerData(expr);
@@ -3577,7 +3617,8 @@ SCIP_RETCODE detectNlhdlrs(
           */
          if( ownerdata->nauxvaruses > 0 || ownerdata->nactivityusesprop > 0 || ownerdata->nactivityusessepa > 0 )
          {
-            SCIP_CALL( detectNlhdlr(scip, expr, expr == consdata->expr ? conss[i] : NULL) );
+            SCIP_CALL( detectNlhdlr(scip, expr, expr == consdata->expr ? conss[i] : NULL,
+                  SCIPexpriterGetExprUserData(domainiter, expr).intval) );
 
             assert(ownerdata->nenfos >= 0);
          }
@@ -3613,6 +3654,7 @@ SCIP_RETCODE detectNlhdlrs(
    }
 
    SCIPfreeExpriter(&it);
+   SCIPfreeExpriter(&domainiter);
 
    return SCIP_OKAY;
 }
@@ -5465,6 +5507,16 @@ SCIP_RETCODE presolveRedundantConss(
       assert(SCIPexprGetActivityTag(consdata->expr) == conshdlrdata->curboundstag);
       activity = SCIPexprGetActivity(consdata->expr);
 
+      /* An interval image describes only points where all subexpressions are defined.
+       * Containment in the sides does not make those domain conditions redundant.
+       */
+      {
+         SCIP_Bool unproven;
+         SCIP_CALL( SCIPexprHasUnprovenDomain(scip, consdata->expr, &unproven) );
+         if( unproven )
+            continue;
+      }
+
       /* relax sides by feastol
        * we could accept every solution that violates constraints up to feastol as redundant, so this is the most permissive we can be
        */
@@ -5541,6 +5593,16 @@ SCIP_RETCODE presolveUpgrade(
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
+
+   {
+      SCIP_Bool unproven;
+      SCIP_CALL( SCIPexprHasUnprovenDomain(scip, consdata->expr, &unproven) );
+      if( unproven )
+      {
+         SCIPfreeBufferArray(scip, &upgdconss);
+         return SCIP_OKAY;
+      }
+   }
 
    /* try all upgrading methods in priority order in case the upgrading step is enabled */
    for( i = 0; i < conshdlrdata->nconsupgrades; ++i )

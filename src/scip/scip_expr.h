@@ -594,6 +594,20 @@ SCIP_RETCODE SCIPevalExprActivity(
    SCIP_EXPR*            expr                /**< expression */
    );
 
+/** reports whether an expression may impose a domain restriction not proved by global variable bounds
+ *
+ * Global variable bounds are enlarged by the feasibility tolerance. This deliberately does not use
+ * owner activities or propagated expression bounds: these may already
+ * incorporate the domain of the expression whose removal is being considered. Unknown handlers are
+ * treated conservatively. A FALSE result concerns real domains, not floating-point range errors.
+ */
+SCIP_EXPORT
+SCIP_RETCODE SCIPexprHasUnprovenDomain(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR*            expr,               /**< expression to inspect */
+   SCIP_Bool*            unproven            /**< whether a domain restriction may remain */
+   );
+
 /** compare expressions
  * @return -1, 0 or 1 if expr1 <, =, > expr2, respectively
  * @note The given expressions are assumed to be simplified.

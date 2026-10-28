@@ -3373,7 +3373,7 @@ SCIP_RETCODE SCIPexprCheckQuadratic(
    }
 
    /* handle single bilinear term */
-   if( SCIPexprIsProduct(set, expr) && SCIPexprGetNChildren(expr) == 2 )
+   if( SCIPexprIsProduct(set, expr) && SCIPexprGetNChildren(expr) == 2 && SCIPgetCoefExprProduct(expr) == 1.0 )
    {
       SCIPsetDebugMsg(set, "expr %p looks like bilinear product: fill data structures\n", (void*)expr);
       SCIP_ALLOC( BMSallocClearBlockMemory(blkmem, &expr->quaddata) );
@@ -3424,7 +3424,8 @@ SCIP_RETCODE SCIPexprCheckQuadratic(
       {
          SCIP_CALL( quadDetectProcessExpr(SCIPexprGetChildren(child)[0], seenexpr, &nquadterms, &nlinterms) );
       }
-      else if( SCIPexprIsProduct(set, child) && SCIPexprGetNChildren(child) == 2 ) /* bilinear term */
+      else if( SCIPexprIsProduct(set, child) && SCIPexprGetNChildren(child) == 2
+         && SCIPgetCoefExprProduct(child) == 1.0 ) /* bilinear term */
       {
          ++nbilinterms;
          SCIP_CALL( quadDetectProcessExpr(SCIPexprGetChildren(child)[0], seenexpr, &nquadterms, &nlinterms) );
@@ -3502,7 +3503,8 @@ SCIP_RETCODE SCIPexprCheckQuadratic(
          if( expr->quaddata->allexprsarevars )
             expr->quaddata->allexprsarevars = SCIPexprIsVar(set, quadexprterm->expr);
       }
-      else if( SCIPexprIsProduct(set, child) && SCIPexprGetNChildren(child) == 2 ) /* bilinear term */
+      else if( SCIPexprIsProduct(set, child) && SCIPexprGetNChildren(child) == 2
+         && SCIPgetCoefExprProduct(child) == 1.0 ) /* bilinear term */
       {
          SCIP_QUADEXPR_BILINTERM* bilinexprterm;
          SCIP_QUADEXPR_QUADTERM* quadexprterm;

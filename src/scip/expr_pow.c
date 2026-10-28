@@ -1351,9 +1351,20 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
    /* enforces POW1 */
    if( exponent == 0.0 )
    {
+      SCIP_Bool unproven;
       SCIPdebugPrintf("[simplifyPow] POW1\n");
-      /* TODO: more checks? */
-      assert(!SCIPisExprValue(scip, base) || SCIPgetValueExprValue(base) != 0.0);
+      SCIP_CALL( SCIPexprHasUnprovenDomain(scip, base, &unproven) );
+      if( unproven )
+      {
+         SCIP_EXPR* domainzero;
+         /* The value is one wherever the child is defined. Keep that domain without
+          * retaining a zero exponent, which other power callbacks do not support.
+          */
+         SCIP_CALL( SCIPcreateExprProduct(scip, &domainzero, 1, &base, 0.0, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPcreateExprSum(scip, simplifiedexpr, 1, &domainzero, NULL, 1.0, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &domainzero) );
+         return SCIP_OKAY;
+      }
       SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, 1.0, ownercreate, ownercreatedata) );
       return SCIP_OKAY;
    }
@@ -1375,19 +1386,10 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
       SCIPdebugPrintf("[simplifyPow] POW3\n");
       baseval = SCIPgetValueExprValue(base);
 
-      /* the assert below was failing on st_e35 for baseval=-1e-15 and fractional exponent
-       * in the subNLP heuristic; I assume that this was because baseval was evaluated after
-       * variable fixings and that there were just floating-point inaccuracies and 0 was meant,
-       * so I treat -1e-15 as 0 here
+      /* Variable substitution can produce a constant outside the real domain. Retain the
+       * power in that case, so evaluation and domain propagation can detect infeasibility.
        */
-      if( baseval < 0.0 && fmod(exponent, 1.0) != 0.0 && baseval > -SCIPepsilon(scip) )
-         baseval = 0.0;
-
-      /* TODO check if those are all important asserts */
-      assert(baseval >= 0.0 || fmod(exponent, 1.0) == 0.0);
-      assert(baseval != 0.0 || exponent != 0.0);
-
-      if( baseval != 0.0 || exponent > 0.0 )
+      if( (baseval >= 0.0 || fmod(exponent, 1.0) == 0.0) && (baseval != 0.0 || exponent > 0.0) )
       {
          SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, pow(baseval, exponent), ownercreate, ownercreatedata) );
          return SCIP_OKAY;
