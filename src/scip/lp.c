@@ -15545,8 +15545,8 @@ SCIP_RETCODE SCIPlpGetDualfarkas(
          assert(farkascoefs != NULL);
          assert(SCIPcolGetLPPos(lpicols[c]) == c);
 
-         /* skip coefficients that are too close to zero */
-         if( SCIPsetIsDualfeasZero(set, farkascoefs[c]) )
+         /* A small coefficient can still contribute substantially when multiplied by a large bound. */
+         if( farkascoefs[c] == 0.0 ) /*lint !e777*/
             continue;
 
          /* calculate the maximal activity */
