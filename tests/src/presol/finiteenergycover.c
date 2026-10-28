@@ -55,6 +55,7 @@ struct LiveMutation
    SCIP_VAR* auxiliary;
    SCIP_IMPLINTTYPE impltype;
    int nobjectivechanges;
+   int nreplacedrows;
 };
 
 struct EventMutation
@@ -232,6 +233,34 @@ static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
       SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &var) );
       SCIP_CALL( SCIPchgVarObj(scip, var, -1.0) );
       ++mutation->nobjectivechanges;
+   }
+   else if( mutation->operation == 8 )
+   {
+      SCIP_CONS* current = NULL;
+      SCIP_CONS* replacement = NULL;
+      SCIP_EXPR* expression;
+      SCIP_CALL( SCIPgetTransformedCons(scip, mutation->originalcons, &current) );
+      expression = SCIPgetExprNonlinear(current);
+      /* Add the replacement in PRESOLVING, when activation initializes the
+       * nonlinear variable-expression events before enabling the row. */
+      SCIPcaptureExpr(expression);
+      SCIP_CALL( SCIPcreateConsNonlinear(scip, &replacement, "unchecked-live-energy", expression,
+         SCIPgetLhsNonlinear(current), SCIPgetRhsNonlinear(current),
+         SCIPconsIsInitial(current), SCIPconsIsSeparated(current), SCIPconsIsEnforced(current), FALSE,
+         SCIPconsIsPropagated(current), SCIPconsIsLocal(current), SCIPconsIsModifiable(current),
+         SCIPconsIsDynamic(current), SCIPconsIsRemovable(current)) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &expression) );
+      SCIP_CALL( SCIPdelCons(scip, current) );
+      SCIP_CALL( SCIPaddCons(scip, replacement) );
+      cr_assert(SCIPconsIsChecked(mutation->originalcons));
+      cr_assert_not(SCIPconsIsOriginal(replacement));
+      cr_assert_not(SCIPconsIsChecked(replacement));
+      SCIP_CALL( SCIPreleaseCons(scip, &replacement) );
+      ++mutation->nreplacedrows;
+      ++*ndelconss;
+      ++*naddconss;
+      *result = SCIP_SUCCESS;
+      return SCIP_OKAY;
    }
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
@@ -763,34 +792,22 @@ Test(finiteenergycover, relaxed_live_integrality)
 Test(finiteenergycover, disabled_or_unchecked_live_row)
 {
    struct Fixture fixture;
-   SCIP_CONS* current = NULL;
    int operation;
    for( operation = 0; operation < 2; ++operation )
    {
       setup(&fixture, TRUE);
       minimumFiber(&fixture);
-      SCIP_CALL( SCIPtransformProb(fixture.scip) );
-      SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
-      if( operation == 0 ) SCIP_CALL( SCIPdisableCons(fixture.scip, current) );
-      else
+      if( operation == 0 )
       {
-         SCIP_CONS* replacement = NULL;
-         SCIP_EXPR* expression = SCIPgetExprNonlinear(current);
-         SCIPcaptureExpr(expression);
-         SCIP_CALL( SCIPcreateConsNonlinear(fixture.scip, &replacement, "unchecked-live-energy", expression,
-            SCIPgetLhsNonlinear(current), SCIPgetRhsNonlinear(current),
-            SCIPconsIsInitial(current), SCIPconsIsSeparated(current), SCIPconsIsEnforced(current), FALSE,
-            SCIPconsIsPropagated(current), SCIPconsIsLocal(current), SCIPconsIsModifiable(current),
-            SCIPconsIsDynamic(current), SCIPconsIsRemovable(current)) );
-         SCIP_CALL( SCIPreleaseExpr(fixture.scip, &expression) );
-         SCIP_CALL( SCIPdelCons(fixture.scip, current) );
-         SCIP_CALL( SCIPaddCons(fixture.scip, replacement) );
-         cr_assert(SCIPconsIsChecked(fixture.energy));
-         cr_assert_not(SCIPconsIsOriginal(replacement));
-         cr_assert_not(SCIPconsIsChecked(replacement));
-         SCIP_CALL( SCIPreleaseCons(fixture.scip, &replacement) );
+         SCIP_CONS* current = NULL;
+         SCIP_CALL( SCIPtransformProb(fixture.scip) );
+         SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
+         SCIP_CALL( SCIPdisableCons(fixture.scip, current) );
       }
+      else
+         installMutation(&fixture, 8);
       SCIP_CALL( SCIPpresolve(fixture.scip) );
+      if( operation == 1 ) cr_assert_eq(fixture.mutation.nreplacedrows, 1);
       cr_assert_eq(featureFixings(&fixture), 0);
       teardown(&fixture);
    }
