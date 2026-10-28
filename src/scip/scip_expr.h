@@ -594,6 +594,20 @@ SCIP_RETCODE SCIPevalExprActivity(
    SCIP_EXPR*            expr                /**< expression */
    );
 
+/** reports whether an expression may impose a domain restriction not proved by global variable bounds
+ *
+ * Global variable bounds are enlarged by the feasibility tolerance. This deliberately does not use
+ * owner activities or propagated expression bounds: these may already
+ * incorporate the domain of the expression whose removal is being considered. Unknown handlers are
+ * treated conservatively. A FALSE result concerns real domains, not floating-point range errors.
+ */
+SCIP_EXPORT
+SCIP_RETCODE SCIPexprHasUnprovenDomain(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR*            expr,               /**< expression to inspect */
+   SCIP_Bool*            unproven            /**< whether a domain restriction may remain */
+   );
+
 /** compare expressions
  * @return -1, 0 or 1 if expr1 <, =, > expr2, respectively
  * @note The given expressions are assumed to be simplified.
@@ -635,6 +649,11 @@ SCIP_RETCODE SCIPhashExpr(
  *
  * \par Definition of simplified expressions
  *
+ * A product with coefficient zero can be retained to preserve the domains of its simplified children.
+ * Such a domain-only zero has at least one child and is exempt from the other product normalization
+ * rules below. Consumers must account for its coefficient and retain its child domains. In particular,
+ * an unscaled product identity requires coefficient one.
+ *
  * An expression is simplified if it
  * - is a value expression
  * - is a var expression
@@ -644,7 +663,7 @@ SCIP_RETCODE SCIPhashExpr(
  *   - SP4: no two children are the same expression (those should be multiplied)
  *   - SP5: the children are sorted [commutative rule]
  *   - SP7: no child is a value
- *   - SP8: its coefficient is 1.0 (otherwise should be written as sum)
+ *   - SP8: its coefficient is 1.0 (otherwise should be written as sum, except for a domain-only zero)
  *   - SP10: it has at least two children
  *   - TODO?: at most one child is an `abs`
  *   - SP11: no two children are `expr*log(expr)`

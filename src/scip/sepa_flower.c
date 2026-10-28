@@ -244,7 +244,7 @@ SCIP_RETCODE constructHypergraph(
             expr = SCIPgetExprNonlinear(conss[c]);
             for( expr = SCIPexpriterRestartDFS(it, expr); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) ) /*lint !e441 *//*lint !e440 */
             {
-               if( SCIPisExprProduct(scip, expr) )
+               if( SCIPisExprProduct(scip, expr) && SCIPgetCoefExprProduct(expr) != 0.0 )
                {
                   SCIP_VAR* exprvar;
                   SCIP_EXPR** children;

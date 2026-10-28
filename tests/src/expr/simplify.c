@@ -109,7 +109,7 @@ ParameterizedTestParameters(simplify /* test suite */, simplify_test /* test nam
       {"<x>*(<x>+1)", "sum"},
       {"2*<x>*(<x>+1)", "sum"},
       {"<x>*(<x>+1)*<y>", "prod"},  /* products with more than 2 factors are by default not expanded */
-      {"(<x>^0.5)^0.5*((<x>^0.5)^0.5+2) - 2*(<x>^0.5)^0.5 - <x>^0.5", "val"},
+      {"(<x>^0.5)^0.5*((<x>^0.5)^0.5+2) - 2*(<x>^0.5)^0.5 - <x>^0.5", "sum"}, /* conservatively retain canceled root domains */
       {"(25.0 * <x>^2)^0.5", "sum"},
       {"exp(<x>)*exp(<y>)", "exp"},
       {"exp(<x>)*exp(-<x>)", "val"},
