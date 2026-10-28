@@ -48,13 +48,21 @@ SCIP_RETCODE suppliedDualfarkas(
 #include "scip/lp.c"
 #undef SCIPlpiGetDualfarkas
 
+enum CertificateSequence
+{
+   CHECK_ONCE,
+   CHECK_TWICE,
+   FETCH_THEN_CHECK
+};
+
 /** Check the supplied ray for a one-row LP, independently of an LP solver's numerical behavior. */
 static
 void checkCertificate(
    SCIP_Real             lb,
    SCIP_Real             ub,
    SCIP_Real             coef,
-   SCIP_Bool             expectedvalid
+   SCIP_Bool             expectedvalid,
+   enum CertificateSequence sequence
    )
 {
    SCIP* scip;
@@ -96,8 +104,18 @@ void checkCertificate(
    col->lppos = 0;
    col->lpdepth = 0;
 
+   if( sequence == FETCH_THEN_CHECK )
+   {
+      SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, NULL) );
+   }
    SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, &valid) );
    cr_expect_eq(valid, expectedvalid, "coefficient %g and bounds [%g,%g] give the wrong certificate result", coef, lb, ub);
+
+   if( sequence == CHECK_TWICE )
+   {
+      SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, &valid) );
+      cr_expect_eq(valid, expectedvalid, "the cached certificate changed validity for bounds [%g,%g]", lb, ub);
+   }
 
    col->lppos = -1;
    col->lpdepth = -1;
@@ -110,10 +128,23 @@ void checkCertificate(
 Test(farkas, small_coefficients)
 {
    /* The first three LPs are feasible: their claimed ray cannot prove infeasibility. */
-   checkCertificate(0.0, 1e8, 1e-8, FALSE);
-   checkCertificate(-1e8, 0.0, -1e-8, FALSE);
-   checkCertificate(0.0, 1e20, 1e-8, FALSE);
+   checkCertificate(0.0, 1e8, 1e-8, FALSE, CHECK_ONCE);
+   checkCertificate(-1e8, 0.0, -1e-8, FALSE, CHECK_ONCE);
+   checkCertificate(0.0, 1e20, 1e-8, FALSE, CHECK_ONCE);
 
    /* This row really is infeasible: even the full bound contribution is only 0.01 < 0.5. */
-   checkCertificate(0.0, 1e6, 1e-8, TRUE);
+   checkCertificate(0.0, 1e6, 1e-8, TRUE, CHECK_ONCE);
+}
+
+Test(farkas, repeated_validation)
+{
+   /* Cached multipliers must not turn a rejected proof into an accepted proof. */
+   checkCertificate(0.0, 1e8, 1e-8, FALSE, CHECK_TWICE);
+   checkCertificate(0.0, 1e6, 1e-8, TRUE, CHECK_TWICE);
+}
+
+Test(farkas, validation_after_fetch)
+{
+   /* Fetching multipliers without a validity request must not suppress a later check. */
+   checkCertificate(0.0, 1e8, 1e-8, FALSE, FETCH_THEN_CHECK);
 }
