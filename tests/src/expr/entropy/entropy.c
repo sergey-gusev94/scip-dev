@@ -290,6 +290,52 @@ Test(entropy, hash, .description = "Tests the expression hash.")
    SCIP_CALL( SCIPreleaseExpr(scip, &expr1) );
 }
 
+Test(entropy, simplify_domain, .description = "Preserves undefined negative constants and the valid zero endpoint.")
+{
+   SCIP_Real arguments[] = {-1.0, 0.0};
+   int i;
+
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_EXPR* child;
+      SCIP_EXPR* expr;
+      SCIP_EXPR* simplified = NULL;
+      SCIP_Bool changed = FALSE;
+      SCIP_Bool infeasible;
+
+      SCIP_CALL( SCIPcreateExprValue(scip, &child, arguments[i], NULL, NULL) );
+      SCIP_CALL( SCIPcreateExprEntropy(scip, &expr, child, NULL, NULL) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, NULL, 0) );
+      cr_expect_eq(SCIPexprGetEvalValue(expr), i == 0 ? SCIP_INVALID : 0.0);
+      SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
+
+      if( i == 0 )
+      {
+         if( !infeasible )
+         {
+            /* An undefined entropy must not become a constant containing NaN. */
+            cr_assert_not_null(simplified);
+            cr_expect_not(SCIPisExprValue(scip, simplified));
+            SCIP_CALL( SCIPevalExpr(scip, simplified, NULL, 0) );
+            cr_expect_eq(SCIPexprGetEvalValue(simplified), SCIP_INVALID);
+         }
+      }
+      else
+      {
+         cr_assert_not(infeasible);
+         cr_assert(SCIPisExprValue(scip, simplified));
+         cr_expect_eq(SCIPgetValueExprValue(simplified), 0.0);
+      }
+
+      if( simplified != NULL )
+      {
+         SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+      }
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &child) );
+   }
+}
+
 Test(entropy, simplify, .description = "Tests the expression simplification.")
 {
    SCIP_EXPR* expr1;
@@ -316,6 +362,8 @@ Test(entropy, simplify, .description = "Tests the expression simplification.")
    /* test if product of x and log(x) is transformed to sum of entropy expression
     * expr1 is buffer for simplification and expr2 is used to store children
     */
+   /* The logarithm and entropy domains agree only when x is globally strictly positive. */
+   SCIP_CALL( SCIPchgVarLb(scip, x, 0.25) );
    changed = FALSE;
    SCIP_CALL( SCIPsimplifyExpr(scip, prodexpr, &expr1, &changed, &infeasible, NULL, NULL));
 
