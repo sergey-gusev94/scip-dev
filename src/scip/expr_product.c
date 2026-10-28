@@ -280,7 +280,7 @@ SCIP_RETCODE createExprProductFromExprlist(
    SCIP_EXPR** children;
 
    /* asserts SP8 */
-   assert(coef == 1.0);
+   assert(coef == 1.0 || coef == 0.0);
    nchildren = listLength(exprlist);
 
    SCIP_CALL( SCIPallocBufferArray(scip, &children, nchildren) );
@@ -806,10 +806,20 @@ SCIP_RETCODE simplifyMultiplyChildren(
       /* if the simplified coefficient is 0, we can return value 0 */
       if( *simplifiedcoef == 0.0 )
       {
+         SCIP_Bool unproven = FALSE;
+         int i;
+         for( i = 0; i < nexprs && !unproven; ++i )
+         {
+            SCIP_CALL( SCIPexprHasUnprovenDomain(scip, exprs[i], &unproven) );
+         }
          *changed = TRUE;
          SCIP_CALL( freeExprlist(scip, finalchildren) );
          SCIP_CALL( freeExprlist(scip, &unsimplifiedchildren) );
          assert(*finalchildren == NULL);
+         if( unproven )
+         {
+            SCIP_CALL( createExprlistFromExprs(scip, exprs, nexprs, finalchildren) );
+         }
          break;
       }
    }
@@ -899,6 +909,14 @@ SCIP_RETCODE enforceSP11(
    if( entropicchild != NULL )
    {
       SCIP_EXPR* entropy;
+
+      /* Entropy is defined at zero, while the logarithm in the original product is not. */
+      if( !SCIPisExprValue(scip, entropicchild)
+         && !(SCIPisExprVar(scip, entropicchild)
+            && SCIPvarGetLbGlobal(SCIPgetVarExprVar(entropicchild)) > SCIPfeastol(scip)) )
+         return SCIP_OKAY;
+      if( SCIPisExprValue(scip, entropicchild) && SCIPgetValueExprValue(entropicchild) <= 0.0 )
+         return SCIP_OKAY;
 
       simplifiedcoef *= -1.0;
 
@@ -1270,6 +1288,12 @@ SCIP_RETCODE buildSimplifiedProduct(
 
    *simplifiedexpr = NULL;
 
+   if( simplifiedcoef == 0.0 && finalchildren != NULL )
+   {
+      SCIP_CALL( createExprProductFromExprlist(scip, finalchildren, 0.0, simplifiedexpr, ownercreate, ownercreatedata) );
+      goto CLEANUP;
+   }
+
    SCIP_CALL( enforceSP11(scip, simplifiedcoef, *simplifiedfactors, simplifiedexpr, ownercreate, ownercreatedata) );
    if( *simplifiedexpr != NULL )
       goto CLEANUP;
@@ -1414,11 +1438,40 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyProduct)
    EXPRNODE* finalchildren;
    SCIP_Real simplifiedcoef;
    SCIP_Bool changed;
+   SCIP_Bool unproven;
+   SCIP_Bool zero;
+   int c;
 
    assert(expr != NULL);
    assert(simplifiedexpr != NULL);
 
    simplifiedcoef = SCIPgetCoefExprProduct(expr);
+   zero = simplifiedcoef == 0.0;
+   for( c = 0; c < SCIPexprGetNChildren(expr) && !zero; ++c )
+   {
+      SCIP_EXPR* child = SCIPexprGetChildren(expr)[c];
+      zero = (SCIPisExprValue(scip, child) && SCIPgetValueExprValue(child) == 0.0)
+         || (SCIPisExprProduct(scip, child) && SCIPgetCoefExprProduct(child) == 0.0);
+   }
+   if( zero )
+   {
+      SCIP_CALL( SCIPexprHasUnprovenDomain(scip, expr, &unproven) );
+      if( !unproven )
+      {
+         SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, 0.0, ownercreate, ownercreatedata) );
+      }
+      else if( simplifiedcoef == 0.0 )
+      {
+         *simplifiedexpr = expr;
+         SCIPcaptureExpr(*simplifiedexpr);
+      }
+      else
+      {
+         SCIP_CALL( SCIPcreateExprProduct(scip, simplifiedexpr, SCIPexprGetNChildren(expr),
+            SCIPexprGetChildren(expr), 0.0, ownercreate, ownercreatedata) );
+      }
+      return SCIP_OKAY;
+   }
 
 #ifdef SIMPLIFY_DEBUG
    debugSimplify("Simplifying expr:\n");
@@ -1941,6 +1994,20 @@ SCIP_DECL_EXPRESTIMATE(estimateProduct)
 
    nchildren = SCIPexprGetNChildren(expr);
 
+   if( exprdata->coefficient == 0.0 )
+   {
+      int c;
+      for( c = 0; c < nchildren; ++c )
+      {
+         coefs[c] = 0.0;
+         branchcand[c] = FALSE;
+      }
+      *constant = 0.0;
+      *success = TRUE;
+      *islocal = FALSE;
+      return SCIP_OKAY;
+   }
+
    /* debug output: prints expression we are trying to estimate, bounds of variables and point */
 #ifdef SCIP_DEBUG
    {
@@ -2031,6 +2098,16 @@ SCIP_DECL_EXPRINITESTIMATES(initestimatesProduct)
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
 
+   if( exprdata->coefficient == 0.0 )
+   {
+      int c;
+      for( c = 0; c < nchildren; ++c )
+         coefs[0][c] = 0.0;
+      constant[0] = 0.0;
+      *nreturned = 1;
+      return SCIP_OKAY;
+   }
+
    if( nchildren == 2 )
    {
       SCIP_INTERVAL bndx = bounds[0];
@@ -2088,6 +2165,17 @@ SCIP_DECL_EXPRREVERSEPROP(reversepropProduct)
 
    *infeasible = FALSE;
 
+   exprdata = SCIPexprGetData(expr);
+   assert(exprdata != NULL);
+
+   if( exprdata->coefficient == 0.0 )
+   {
+      *infeasible = bounds.inf > 0.0 || bounds.sup < 0.0;
+      for( i = 0; i < SCIPexprGetNChildren(expr) && !*infeasible; ++i )
+         *infeasible = SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, childrenbounds[i]);
+      return SCIP_OKAY;
+   }
+
    /* too expensive (runtime here is quadratic in number of children)
     * TODO implement something faster for larger numbers of factors, e.g., split product into smaller products
     */
@@ -2097,9 +2185,6 @@ SCIP_DECL_EXPRREVERSEPROP(reversepropProduct)
    /* not possible to learn bounds on children if expression bounds are unbounded in both directions */
    if( SCIPintervalIsEntire(SCIP_INTERVAL_INFINITY, bounds) )
       return SCIP_OKAY;
-
-   exprdata = SCIPexprGetData(expr);
-   assert(exprdata != NULL);
 
    /**! [SnippetExprReversepropProduct] */
    SCIPintervalSet(&zero, 0.0);
@@ -2192,6 +2277,13 @@ SCIP_DECL_EXPRMONOTONICITY(monotonicityProduct)
    assert(childidx < SCIPexprGetNChildren(expr));
 
    coef = SCIPgetCoefExprProduct(expr);
+
+   if( coef == 0.0 )
+   {
+      /* The value is constant, but moving a child can leave its domain. */
+      *result = SCIP_MONOTONE_UNKNOWN;
+      return SCIP_OKAY;
+   }
 
    /* count the number of negative children (except for childidx); if some children changes sign
     * -> monotonicity unknown

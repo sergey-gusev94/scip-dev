@@ -138,6 +138,10 @@ SCIP_RETCODE simplifyTerm(
    expr = children[idx];
    assert(expr != NULL);
 
+   /* A zero product retains the domains of its children; do not turn it into a zero coefficient. */
+   if( SCIPisExprProduct(scip, expr) && SCIPgetCoefExprProduct(expr) == 0.0 )
+      return SCIP_OKAY;
+
    /* enforces SS3 */
    if( SCIPisExprValue(scip, expr) )
    {
@@ -365,8 +369,10 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
    SCIP_EXPR** children;
    SCIP_EXPR* duplicate = NULL;
    SCIP_EXPR** newchildren = NULL;
+   SCIP_EXPR** domainzeros = NULL;
    SCIP_Real* newcoefs = NULL;
    int nnewchildren;
+   int ndomainzeros = 0;
    SCIP_Real newconstant;
    SCIP_Real* coefs;
    int i;
@@ -420,7 +426,33 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
    {
       if( coefs[0] == 0.0 )
       {
-         SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, SCIPgetConstantExprSum(duplicate), ownercreate, ownercreatedata) );
+         SCIP_Bool unproven;
+         SCIP_CALL( SCIPexprHasUnprovenDomain(scip, children[0], &unproven) );
+         if( unproven )
+         {
+            SCIP_EXPR* domainzero;
+            if( SCIPisExprProduct(scip, children[0]) && SCIPgetCoefExprProduct(children[0]) == 0.0 )
+            {
+               domainzero = children[0];
+               SCIPcaptureExpr(domainzero);
+            }
+            else
+            {
+               SCIP_CALL( SCIPcreateExprProduct(scip, &domainzero, 1, children, 0.0, ownercreate, ownercreatedata) );
+            }
+            if( SCIPgetConstantExprSum(duplicate) == 0.0 )
+               *simplifiedexpr = domainzero;
+            else
+            {
+               SCIP_CALL( SCIPcreateExprSum(scip, simplifiedexpr, 1, &domainzero, NULL,
+                  SCIPgetConstantExprSum(duplicate), ownercreate, ownercreatedata) );
+               SCIP_CALL( SCIPreleaseExpr(scip, &domainzero) );
+            }
+         }
+         else
+         {
+            SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, SCIPgetConstantExprSum(duplicate), ownercreate, ownercreatedata) );
+         }
          goto CLEANUP;
       }
 
@@ -445,6 +477,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
    /* create sorted variant of children and coefs */
    SCIP_CALL( SCIPallocBufferArray(scip, &newchildren, nchildren) );
    SCIP_CALL( SCIPallocBufferArray(scip, &newcoefs, nchildren) );
+   SCIP_CALL( SCIPallocBufferArray(scip, &domainzeros, nchildren) );
    for( i = 0; i < nchildren; ++i )
    {
       newchildren[i] = children[order[i]];
@@ -462,7 +495,24 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
       /* eliminate zero-coefficients */
       if( newcoefs[i] == 0.0 )
       {
+         SCIP_Bool unproven;
          changed = TRUE;
+         SCIP_CALL( SCIPexprHasUnprovenDomain(scip, newchildren[i], &unproven) );
+         if( unproven )
+         {
+            if( SCIPisExprProduct(scip, newchildren[i]) && SCIPgetCoefExprProduct(newchildren[i]) == 0.0 )
+            {
+               domainzeros[ndomainzeros] = newchildren[i];
+               SCIPcaptureExpr(domainzeros[ndomainzeros]);
+            }
+            else
+            {
+               SCIP_CALL( SCIPcreateExprProduct(scip, &domainzeros[ndomainzeros], 1, &newchildren[i],
+                  0.0, ownercreate, ownercreatedata) );
+            }
+            newchildren[nnewchildren] = domainzeros[ndomainzeros++];
+            newcoefs[nnewchildren++] = 1.0;
+         }
          continue;
       }
 
@@ -515,8 +565,19 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
    /* build sum expression from children */
    if( changed )
    {
-      SCIP_CALL( SCIPcreateExprSum(scip, simplifiedexpr, nnewchildren, newchildren, newcoefs, newconstant,
-            ownercreate, ownercreatedata) );
+      if( ndomainzeros > 0 )
+      {
+         SCIP_EXPR* sum;
+         SCIP_CALL( SCIPcreateExprSum(scip, &sum, nnewchildren, newchildren, newcoefs, newconstant,
+               ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPcallExprSimplify(scip, sum, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &sum) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPcreateExprSum(scip, simplifiedexpr, nnewchildren, newchildren, newcoefs, newconstant,
+               ownercreate, ownercreatedata) );
+      }
 
       goto CLEANUP;
    }
@@ -528,6 +589,11 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySum)
 
    /* free memory */
  CLEANUP:
+   for( i = 0; i < ndomainzeros; ++i )
+   {
+      SCIP_CALL( SCIPreleaseExpr(scip, &domainzeros[i]) );
+   }
+   SCIPfreeBufferArrayNull(scip, &domainzeros);
    SCIPfreeBufferArrayNull(scip, &newcoefs);
    SCIPfreeBufferArrayNull(scip, &newchildren);
    SCIPfreeBufferArrayNull(scip, &order);
