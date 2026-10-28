@@ -202,7 +202,7 @@ Test(power_domains, inexact_exponent_combinations)
    checkDomain("(<x>^1e-200)^1e-200", x, points, 3);
    checkDomain("(<x>^1e200)^1e200", x, points, 3);
    checkDomain("<x>^1e308 * <x>^1e308", x, points, 3);
-   checkDomain("signpower(<x>^9007199254740991,1e308)", x, points, 3);
+   checkDomain("signpower(<x>^9007199254740991,1e19)", x, points, 3);
    checkDomain("<x> * <x>^9007199254740991", x, points, 3);
 }
 
