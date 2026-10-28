@@ -54,6 +54,7 @@ struct LiveMutation
    SCIP_CONS* originalcons;
    SCIP_VAR* auxiliary;
    SCIP_IMPLINTTYPE impltype;
+   int nobjectivechanges;
 };
 
 struct EventMutation
@@ -77,6 +78,7 @@ struct Fixture
    SCIP_CONS* energy;
    struct LiveMutation mutation;
    struct EventMutation eventmutation;
+   SCIP_Bool ignoreenergy;
 };
 
 static SCIP_DECL_EVENTINIT(initMutatingEvent)
@@ -224,6 +226,13 @@ static SCIP_DECL_PRESOLEXEC(mutateLiveModel)
        * all expression owners; the original row still needs its own check. */
       SCIPmultiplyByConstantExprSum(expression, 0.0);
    }
+   else if( mutation->operation == 7 )
+   {
+      SCIP_VAR* var = NULL;
+      SCIP_CALL( SCIPgetTransformedVar(scip, mutation->originalvar, &var) );
+      SCIP_CALL( SCIPchgVarObj(scip, var, -1.0) );
+      ++mutation->nobjectivechanges;
+   }
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
@@ -271,8 +280,10 @@ static void addQuadratic(struct Fixture* fixture, const char* name, int nlin,
    SCIP_Real* quadratic, SCIP_Real lhs, SCIP_Real rhs, SCIP_Bool energy)
 {
    SCIP_CONS* cons = NULL;
-   SCIP_CALL( SCIPcreateConsBasicQuadraticNonlinear(fixture->scip, &cons, name,
-      nlin, linvars, linear, nquad, first, second, quadratic, lhs, rhs) );
+   SCIP_CALL( SCIPcreateConsQuadraticNonlinear(fixture->scip, &cons, name,
+      nlin, linvars, linear, nquad, first, second, quadratic, lhs, rhs,
+      TRUE, TRUE, !(energy && fixture->ignoreenergy), !(energy && fixture->ignoreenergy), TRUE,
+      FALSE, FALSE, FALSE, FALSE) );
    SCIP_CALL( SCIPaddCons(fixture->scip, cons) );
    if( energy ) fixture->energy = cons;
    else SCIP_CALL( SCIPreleaseCons(fixture->scip, &cons) );
@@ -721,13 +732,15 @@ Test(finiteenergycover, changed_live_objective_orientation)
       setup(&fixture, enabled);
       rectangle(&fixture, FALSE, FALSE);
       SCIP_CALL( SCIPchgVarObj(fixture.scip, fixture.vars[0], 1.0) );
-      SCIP_CALL( SCIPtransformProb(fixture.scip) );
-      SCIP_CALL( SCIPgetTransformedVar(fixture.scip, fixture.vars[0], &current) );
-      SCIP_CALL( SCIPchgVarObj(fixture.scip, current, -1.0) );
+      /* Operation 7 changes only the live objective in presolving, at
+       * priority 13000000 before finiteenergycover at 12000000. */
+      installMutation(&fixture, 7);
       /* The live objective chooses t=+1; the source objective chose t=-1.
        * Ordinary branching may use more than one root-processing node. */
       SCIP_CALL( SCIPsetLongintParam(fixture.scip, "limits/nodes", 100) );
       SCIP_CALL( SCIPsolve(fixture.scip) );
+      cr_assert_eq(fixture.mutation.nobjectivechanges, 1);
+      SCIP_CALL( SCIPgetTransformedVar(fixture.scip, fixture.vars[0], &current) );
       cr_assert_eq(SCIPgetStatus(fixture.scip), SCIP_STATUS_OPTIMAL);
       cr_assert_float_eq(SCIPgetPrimalbound(fixture.scip), -1.0, 1e-9);
       cr_assert_float_eq(SCIPgetSolVal(fixture.scip, SCIPgetBestSol(fixture.scip), current), 1.0, 1e-9);
@@ -759,7 +772,24 @@ Test(finiteenergycover, disabled_or_unchecked_live_row)
       SCIP_CALL( SCIPtransformProb(fixture.scip) );
       SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
       if( operation == 0 ) SCIP_CALL( SCIPdisableCons(fixture.scip, current) );
-      else SCIP_CALL( SCIPsetConsChecked(fixture.scip, current, FALSE) );
+      else
+      {
+         SCIP_CONS* replacement = NULL;
+         SCIP_EXPR* expression = SCIPgetExprNonlinear(current);
+         SCIPcaptureExpr(expression);
+         SCIP_CALL( SCIPcreateConsNonlinear(fixture.scip, &replacement, "unchecked-live-energy", expression,
+            SCIPgetLhsNonlinear(current), SCIPgetRhsNonlinear(current),
+            SCIPconsIsInitial(current), SCIPconsIsSeparated(current), SCIPconsIsEnforced(current), FALSE,
+            SCIPconsIsPropagated(current), SCIPconsIsLocal(current), SCIPconsIsModifiable(current),
+            SCIPconsIsDynamic(current), SCIPconsIsRemovable(current)) );
+         SCIP_CALL( SCIPreleaseExpr(fixture.scip, &expression) );
+         SCIP_CALL( SCIPdelCons(fixture.scip, current) );
+         SCIP_CALL( SCIPaddCons(fixture.scip, replacement) );
+         cr_assert(SCIPconsIsChecked(fixture.energy));
+         cr_assert_not(SCIPconsIsOriginal(replacement));
+         cr_assert_not(SCIPconsIsChecked(replacement));
+         SCIP_CALL( SCIPreleaseCons(fixture.scip, &replacement) );
+      }
       SCIP_CALL( SCIPpresolve(fixture.scip) );
       cr_assert_eq(featureFixings(&fixture), 0);
       teardown(&fixture);
@@ -775,9 +805,10 @@ Test(finiteenergycover, ignored_original_row_does_not_constrain_optimum)
       SCIP_CONS* current = NULL;
       int i;
       setup(&fixture, enabled);
+      fixture.ignoreenergy = TRUE;
       minimumFiber(&fixture);
-      SCIP_CALL( SCIPsetConsChecked(fixture.scip, fixture.energy, FALSE) );
-      SCIP_CALL( SCIPsetConsEnforced(fixture.scip, fixture.energy, FALSE) );
+      cr_assert_not(SCIPconsIsChecked(fixture.energy));
+      cr_assert_not(SCIPconsIsEnforced(fixture.energy));
       SCIP_CALL( SCIPtransformProb(fixture.scip) );
       SCIP_CALL( SCIPgetTransformedCons(fixture.scip, fixture.energy, &current) );
       cr_assert_not_null(current);
