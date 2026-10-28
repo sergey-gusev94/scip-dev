@@ -123,7 +123,25 @@ static SCIP_STATUS solveRowState(
       if( rowstate == 1 )
          SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
       else if( rowstate == 2 )
-         SCIP_CALL_ABORT( SCIPsetConsChecked(scip, transformed, FALSE) );
+      {
+         SCIP_CONS* replacement = NULL;
+         /* Keep the checked original row and replace only its current owner.
+          * Construct the unchecked flag before registration: changing it on an
+          * active constraint hits a separate core API assertion in Debug. */
+         cr_assert(SCIPconsIsChecked(cons));
+         SCIP_CALL_ABORT( SCIPcreateConsNonlinear(scip, &replacement, "unchecked-energy",
+            SCIPgetExprNonlinear(transformed), SCIPgetLhsNonlinear(transformed),
+            SCIPgetRhsNonlinear(transformed), SCIPconsIsInitial(transformed),
+            SCIPconsIsSeparated(transformed), SCIPconsIsEnforced(transformed), FALSE,
+            SCIPconsIsPropagated(transformed), SCIPconsIsLocal(transformed),
+            SCIPconsIsModifiable(transformed), SCIPconsIsDynamic(transformed),
+            SCIPconsIsRemovable(transformed)) );
+         cr_assert_not(SCIPconsIsOriginal(replacement));
+         cr_assert_not(SCIPconsIsChecked(replacement));
+         SCIP_CALL_ABORT( SCIPdelCons(scip, transformed) );
+         SCIP_CALL_ABORT( SCIPaddCons(scip, replacement) );
+         SCIP_CALL_ABORT( SCIPreleaseCons(scip, &replacement) );
+      }
       else if( rowstate == 4 )
       {
          SCIP_EXPR* liveexpr = SCIPgetExprNonlinear(transformed);
