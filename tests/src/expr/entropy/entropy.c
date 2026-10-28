@@ -362,6 +362,8 @@ Test(entropy, simplify, .description = "Tests the expression simplification.")
    /* test if product of x and log(x) is transformed to sum of entropy expression
     * expr1 is buffer for simplification and expr2 is used to store children
     */
+   /* The logarithm and entropy domains agree only when x is globally strictly positive. */
+   SCIP_CALL( SCIPchgVarLb(scip, x, 0.25) );
    changed = FALSE;
    SCIP_CALL( SCIPsimplifyExpr(scip, prodexpr, &expr1, &changed, &infeasible, NULL, NULL));
 
