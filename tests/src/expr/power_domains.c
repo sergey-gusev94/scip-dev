@@ -85,19 +85,26 @@ void checkDomain(
    SCIP_EXPR* repeated;
    SCIP_Bool changed;
    SCIP_Bool infeasible;
+   SCIP_Real* originalvals;
    int i;
 
    SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
+   /* Simplification can replace descendants in expr, so retain the original evaluations first. */
+   SCIP_CALL( SCIPallocBufferArray(scip, &originalvals, npoints) );
+   for( i = 0; i < npoints; ++i )
+   {
+      SCIP_CALL( SCIPsetSolVal(scip, sol, var, points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+      originalvals[i] = SCIPexprGetEvalValue(expr);
+   }
    SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
    cr_assert_not(infeasible);
    for( i = 0; i < npoints; ++i )
    {
-      SCIP_Real originalval;
+      SCIP_Real originalval = originalvals[i];
       SCIP_Real simplifiedval;
 
       SCIP_CALL( SCIPsetSolVal(scip, sol, var, points[i]) );
-      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
-      originalval = SCIPexprGetEvalValue(expr);
       SCIP_CALL( SCIPevalExpr(scip, simplified, sol, 0) );
       simplifiedval = SCIPexprGetEvalValue(simplified);
       cr_expect_eq(originalval == SCIP_INVALID, simplifiedval == SCIP_INVALID,
@@ -115,6 +122,7 @@ void checkDomain(
    SCIP_CALL( SCIPreleaseExpr(scip, &repeated) );
    SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIPfreeBufferArray(scip, &originalvals);
 }
 
 Test(power_domains, fractional_products)
