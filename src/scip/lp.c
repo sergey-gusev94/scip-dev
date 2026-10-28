@@ -13093,6 +13093,51 @@ SCIP_RETCODE SCIPlpSolveAndEval(
 
       case SCIP_LPSOLSTAT_OBJLIMIT:
          assert(!lpCutoffDisabled(set, prob, lp));
+         if( !set->exact_enable && set->lp_checkdualfeas && SCIPprobAllColsInLP(prob, set, lp) )
+         {
+            SCIP_Real savedobjval = lp->lpobjval;
+            SCIP_Real objval;
+            SCIP_RETCODE solretcode;
+
+            /* An objective-limit status is a dual-bound claim even if no columns need pricing.
+             * Check it against the finite LP objective, rather than the infinity used for cutoff.
+             */
+            SCIP_CALL( SCIPlpiGetObjval(lp->lpi, &objval) );
+            lp->lpobjval = objval;
+            solretcode = SCIPlpGetSol(lp, set, stat, NULL, &dualfeasible);
+            lp->lpobjval = savedobjval;
+            SCIP_CALL( solretcode );
+            dualfeasible = dualfeasible && SCIPsetIsGE(set, objval, lp->lpiobjlim);
+            lp->dualchecked = TRUE;
+
+            if( !dualfeasible )
+            {
+               SCIP_Bool simplex = (lp->lastlpalgo == SCIP_LPALGO_PRIMALSIMPLEX || lp->lastlpalgo == SCIP_LPALGO_DUALSIMPLEX);
+
+               if( fastmip > 0 && simplex )
+               {
+                  fastmip = 0;
+                  goto SOLVEAGAIN;
+               }
+               else if( !tightdualfeastol )
+               {
+                  tightdualfeastol = TRUE;
+                  goto SOLVEAGAIN;
+               }
+               else if( !fromscratch && !wasfromscratch && simplex )
+               {
+                  fromscratch = TRUE;
+                  goto SOLVEAGAIN;
+               }
+               else
+               {
+                  lpNumericalTroubleMessage(messagehdlr, set, stat, SCIP_VERBLEVEL_FULL, "unresolved, LP objective limit");
+                  lp->solved = FALSE;
+                  lp->lpsolstat = SCIP_LPSOLSTAT_NOTSOLVED;
+                  *lperror = TRUE;
+               }
+            }
+         }
          /* Some LP solvers, e.g. CPLEX With FASTMIP setting, do not apply the final pivot to reach the dual solution
           * exceeding the objective limit. In some cases like branch-and-price, however, we must make sure that a dual
           * feasible solution exists that exceeds the objective limit. Therefore, we have to continue solving it without
@@ -14753,7 +14798,7 @@ SCIP_RETCODE SCIPlpGetSol(
    }
 
    /* check if the values are already calculated */
-   if( lp->validsollp == stat->lpcount )
+   if( lp->validsollp == stat->lpcount && primalfeasible == NULL && dualfeasible == NULL )
       return SCIP_OKAY;
    lp->validsollp = stat->lpcount;
 
@@ -15435,7 +15480,7 @@ SCIP_RETCODE SCIPlpGetDualfarkas(
       *valid = TRUE;
 
    /* check if the values are already calculated */
-   if( lp->validfarkaslp == stat->lpcount )
+   if( lp->validfarkaslp == stat->lpcount && (valid == NULL || !set->lp_checkfarkas) )
       return SCIP_OKAY;
    lp->validfarkaslp = stat->lpcount;
 
@@ -15545,8 +15590,8 @@ SCIP_RETCODE SCIPlpGetDualfarkas(
          assert(farkascoefs != NULL);
          assert(SCIPcolGetLPPos(lpicols[c]) == c);
 
-         /* skip coefficients that are too close to zero */
-         if( SCIPsetIsDualfeasZero(set, farkascoefs[c]) )
+         /* A small coefficient can still contribute substantially when multiplied by a large bound. */
+         if( farkascoefs[c] == 0.0 ) /*lint !e777*/
             continue;
 
          /* calculate the maximal activity */
