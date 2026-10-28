@@ -169,6 +169,20 @@ Test(power_domains, nested_negative_odd_powers)
    checkDomain("(<x>^2)^(-1)", x, points, 5);
 }
 
+Test(power_domains, large_integer_parities)
+{
+   SCIP_Real points[] = {-1.0, 0.0, 1.0};
+   SCIP_Real negativepoint[] = {-1.0};
+
+   checkDomain("signpower(<x>,2) * <x>^2147483649", x, points, 3);
+   checkDomain("signpower(<x>,1.5) * signpower(<x>,2147483647.5)", x, points, 3);
+   checkDomain("abs(<x>)^2147483649", x, points, 3);
+   checkDomain("signpower(<m>,2147483650) * <m>^(-2147483649)", negative, negativepoint, 1);
+   checkDomain("signpower(<x>,2) * <x>^2147483650", x, points, 3);
+   checkDomain("signpower(<x>,2147483649)", x, points, 3);
+   checkDomain("signpower(<x>^3,2147483649)", x, points, 3);
+}
+
 Test(power_domains, globally_valid_merges)
 {
    SCIP_EXPR* expr;
