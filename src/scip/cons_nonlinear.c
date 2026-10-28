@@ -3653,8 +3653,8 @@ SCIP_RETCODE detectNlhdlrs(
       SCIPincrementCurBoundsTagNonlinear(conshdlr, FALSE);
    }
 
-   SCIPfreeExpriter(&it);
    SCIPfreeExpriter(&domainiter);
+   SCIPfreeExpriter(&it);
 
    return SCIP_OKAY;
 }
