@@ -681,12 +681,14 @@ Test(resourceband, zero_scaled_domain_operand_is_still_inspected)
 }
 
 /* A zero coefficient does not bound the native evaluation of its child. */
-static SCIP_EXPR* overflowingSumChain(void)
+static SCIP_EXPR* overflowingSumChain(SCIP_VAR* variable)
 {
    SCIP_EXPR* child;
    SCIP_Real coefficient = (SCIP_Real)RB_LIMIT;
    int i;
-   SCIP_CALL( SCIPcreateExprValue(scip, &child, 1, NULL, NULL) );
+   /* Keep a variable in the chain so simplification never has to create
+    * an infinity-valued literal before the witness guard runs. */
+   SCIP_CALL( SCIPcreateExprVar(scip, &child, variable, NULL, NULL) );
    for( i = 0; i < 30; ++i )
    {
       SCIP_EXPR* parent;
@@ -742,11 +744,15 @@ static void rawWitnessRefusal(void)
    rawWitnessFixes = -1;
    rawWitnessResult = SCIP_DIDNOTRUN;
    {
-      SCIP_EXPR* hidden = overflowingSumChain();
+      SCIP_EXPR* hidden = overflowingSumChain(bits[3]);
+      SCIP_SOL* point;
       SCIP_EXPR* wrapped;
       SCIP_EXPR* children[2] = {SCIPgetExprNonlinear(costrow), hidden};
       SCIP_Real coefficients[2] = {1, 0};
-      SCIP_CALL( SCIPevalExpr(scip, hidden, NULL, 0) );
+      SCIP_CALL( SCIPcreateOrigSol(scip, &point, NULL) );
+      SCIP_CALL( SCIPsetSolVal(scip, point, bits[3], 1.0) );
+      SCIP_CALL( SCIPevalExpr(scip, hidden, point, 0) );
+      SCIP_CALL( SCIPfreeSol(scip, &point) );
       cr_assert_eq(SCIPexprGetEvalValue(hidden), SCIP_INVALID);
       SCIP_CALL( SCIPcreateExprSum(scip, &wrapped, 2, children, coefficients, 0, NULL, NULL) );
       SCIP_CALL( SCIPchgExprNonlinear(scip, costrow, wrapped) );
@@ -793,7 +799,7 @@ Test(resourceband, transformed_witness_checks_all_raw_children)
    cr_assert_eq(value, 0);
    /* A detached expression avoids changing nonlinear owner's initialized
     * child bookkeeping. It exercises the transformed-variable witness map. */
-   hidden = overflowingSumChain();
+   hidden = overflowingSumChain(transformed[rbColumn(&model, bits[3])]);
    children[0] = SCIPgetExprNonlinear(row);
    children[1] = hidden;
    SCIP_CALL( SCIPcreateExprSum(scip, &wrapped, 2, children, coefficients, 0, NULL, NULL) );
