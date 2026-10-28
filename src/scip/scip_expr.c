@@ -1771,8 +1771,8 @@ SCIP_Bool getGlobalArgumentBounds(
    {
       SCIP_VAR* var = SCIPgetVarExprVar(expr);
       /* Keep domains valid also at points accepted within the variable-bound tolerance. */
-      *lb = SCIPvarGetLbGlobal(var) - SCIPfeastol(scip);
-      *ub = SCIPvarGetUbGlobal(var) + SCIPfeastol(scip);
+      *lb = SCIPnextafter(SCIPvarGetLbGlobal(var) - SCIPfeastol(scip), SCIP_REAL_MIN);
+      *ub = SCIPnextafter(SCIPvarGetUbGlobal(var) + SCIPfeastol(scip), SCIP_REAL_MAX);
       return TRUE;
    }
    return FALSE;

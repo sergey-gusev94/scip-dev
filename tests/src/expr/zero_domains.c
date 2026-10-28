@@ -199,3 +199,25 @@ Test(zero_domains, zero_product_callbacks)
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPreleaseExpr(scip, &child) );
 }
+
+Test(zero_domains, feasibility_margin_boundary)
+{
+   SCIP_EXPR* expr;
+   SCIP_Bool unproven;
+
+   SCIP_CALL( SCIPchgVarLb(scip, x, SCIPfeastol(scip)) );
+   /* Subtraction in the bound check rounds this violation to exactly feastol, which is accepted. */
+   cr_expect_not(SCIPisFeasLT(scip, -1e-23, SCIPvarGetLbGlobal(x)));
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "<x>^0.5", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPexprHasUnprovenDomain(scip, expr, &unproven) );
+   cr_expect(unproven);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "entropy(<x>)", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPexprHasUnprovenDomain(scip, expr, &unproven) );
+   cr_expect(unproven);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPparseExpr(scip, &expr, "0^0.5", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPexprHasUnprovenDomain(scip, expr, &unproven) );
+   cr_expect_not(unproven); /* the literal zero has no variable-bound tolerance */
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+}
