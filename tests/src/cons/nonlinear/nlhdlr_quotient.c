@@ -433,6 +433,118 @@ Test(nlhdlrquotient, inteval, .description = "tests interval evaluation of simpl
    cr_expect(SCIPisEQ(scip, result.sup, 5.0 / 6.0 - 2.0));
 }
 
+Test(nlhdlrquotient, infinite_endpoint_offsets)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   SCIPintervalSetBounds(&bnds, 0.0, SCIP_INTERVAL_INFINITY);
+   result = intEvalQuotient(scip, bnds, 0.0, 1.0, 1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -2.0 && result.sup >= -1.0);
+   cr_expect(result.sup < 0.0);
+
+   result = intEvalQuotient(scip, bnds, 1.0, 2.0, 1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -1.0 && result.sup >= 0.0);
+   cr_expect(result.inf < -0.5);
+
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, 0.0);
+   result = intEvalQuotient(scip, bnds, 0.0, 1.0, -1.0, 1.0, -2.0);
+   cr_expect(result.inf <= -2.0 && result.sup >= -1.0);
+   cr_expect(result.sup < 0.0);
+
+   result = intEvalQuotient(scip, bnds, -1.0, 2.0, -1.0, 1.0, 2.0);
+   cr_expect(result.inf <= 3.0 && result.sup >= 4.0);
+   cr_expect(result.inf > 2.0);
+}
+
+Test(nlhdlrquotient, proportional_quotient_domains)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   /* x/x is one on its domain, including when zero is an interval endpoint. */
+   SCIPintervalSetBounds(&bnds, 0.0, 1.0);
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 1.0, 0.0, 0.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   /* The only point in this box is excluded by the denominator. */
+   SCIPintervalSet(&bnds, 0.0);
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 1.0, 0.0, 0.0);
+   cr_expect(SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, result));
+
+   SCIPintervalSetBounds(&bnds, -1.0, 0.0);
+   result = intEvalQuotient(scip, bnds, 2.0, 0.0, -1.0, 0.0, 3.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   SCIPintervalSetBounds(&bnds, 0.0, 1.0);
+   result = intEvalQuotient(scip, bnds, 2.0, 4.0, 1.0, 2.0, -1.0);
+   cr_expect_eq(result.inf, 1.0);
+   cr_expect_eq(result.sup, 1.0);
+
+   /* A nonrepresentable constant is enclosed, rather than rounded to a point. */
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 3.0, 0.0, 0.0);
+   cr_expect(result.inf < result.sup);
+   cr_expect((long double)result.inf <= 1.0L / 3.0L && (long double)result.sup >= 1.0L / 3.0L);
+
+   /* Both cross products underflow in ordinary arithmetic, but this quotient is not constant. */
+   result = intEvalQuotient(scip, bnds, 1e-200, 1e-200, 1e-200, 2e-200, 0.0);
+   cr_expect(result.inf <= 0.5);
+   cr_expect((long double)result.sup >= 2.0L / 3.0L);
+
+   /* Cross products outside the interval arithmetic range cannot prove proportionality either. */
+   result = intEvalQuotient(scip, bnds, 1e200, 1e200, 1e200, 2e200, 0.0);
+   cr_expect(result.inf <= 0.5);
+   cr_expect((long double)result.sup >= 2.0L / 3.0L);
+
+   {
+      SCIP_Real t = ldexp(1.0, -27);
+      long double left = 1.0L / (1.0L + (long double)t);
+      long double right = (2.0L + (long double)t) / (2.0L + 3.0L * (long double)t);
+
+      /* Ordinary products both round to 1+2t, although the exact determinant is t^2. */
+      result = intEvalQuotient(scip, bnds, 1.0 + t, 1.0, 1.0 + 2.0 * t, 1.0 + t, 0.0);
+      cr_expect((long double)result.inf <= left && (long double)result.sup >= right);
+   }
+
+   result = intEvalQuotient(scip, bnds, 0.0, 6.0, 0.0, 3.0, 1.0);
+   cr_expect_eq(result.inf, 3.0);
+   cr_expect_eq(result.sup, 3.0);
+
+   result = intEvalQuotient(scip, bnds, 1.0, 1.0, 0.0, 0.0, 0.0);
+   cr_expect(SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, result));
+
+   SCIPintervalSetEmpty(&bnds);
+   result = intEvalQuotient(scip, bnds, 1.0, 0.0, 1.0, 0.0, 0.0);
+   cr_expect(SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, result));
+}
+
+Test(nlhdlrquotient, reverseprop_infinite_endpoints)
+{
+   SCIP_INTERVAL bnds;
+   SCIP_INTERVAL result;
+
+   /* (x+2)/(x+1) >= 2 permits every x in (-1,0]. */
+   SCIPintervalSetBounds(&bnds, 2.0, SCIP_INTERVAL_INFINITY);
+   result = reversepropQuotient(bnds, 1.0, 2.0, 1.0, 1.0, 0.0);
+   cr_expect(result.inf <= -1.0 && result.sup >= 0.0);
+
+   /* x/(x-1) <= -1 permits x in [0.5,1). */
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, -1.0);
+   result = reversepropQuotient(bnds, 1.0, 0.0, 1.0, -1.0, 0.0);
+   cr_expect(result.inf <= 0.5 && result.sup >= 1.0);
+
+   SCIPintervalSetBounds(&bnds, -SCIP_INTERVAL_INFINITY, 1.0);
+   result = reversepropQuotient(bnds, 1.0, 0.0, 1.0, -1.0, 2.0);
+   cr_expect(result.inf <= 0.5 && result.sup >= 1.0);
+
+   /* A constant denominator gives a linear inverse, rather than a finite pole. */
+   SCIPintervalSetBounds(&bnds, 2.0, SCIP_INTERVAL_INFINITY);
+   result = reversepropQuotient(bnds, 1.0, 2.0, 0.0, 1.0, 0.0);
+   cr_expect(result.inf <= 0.0 && result.sup >= SCIP_INTERVAL_INFINITY);
+}
+
 /* tests reverse propagation for univariate quotients */
 Test(nlhdlrquotient, reverseprop, .description = "tests reverse propagation simple univariate quotient expressions")
 {

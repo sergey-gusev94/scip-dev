@@ -362,6 +362,9 @@ SCIP_INTERVAL intEvalQuotient(
    SCIP_INTERVAL result;
    SCIP_INTERVAL denominterval;
    SCIP_INTERVAL numinterval;
+   SCIP_INTERVAL ad;
+   SCIP_INTERVAL bc;
+   SCIP_INTERVAL determinant;
    int i;
 
    assert(scip != NULL);
@@ -377,6 +380,12 @@ SCIP_INTERVAL intEvalQuotient(
    SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &denominterval, bnds, c);
    SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &denominterval, denominterval, d);
 
+   if( denominterval.inf == 0.0 && denominterval.sup == 0.0 )
+   {
+      SCIPintervalSetEmpty(&result);
+      return result;
+   }
+
    /* there is no useful interval if 0 is in the interior of the interval of the denominator */
    if( SCIPintervalGetInf(denominterval) < 0.0 && SCIPintervalGetSup(denominterval) > 0.0 )
    {
@@ -384,10 +393,21 @@ SCIP_INTERVAL intEvalQuotient(
       return result;
    }
 
-   /* a d = b c implies that f(x) = b / d + e, i.e., f is constant */
-   if( a*d - b*c == 0.0 )
+   /* Prove proportionality with directed rounding: rounded products can coincide or underflow even
+    * when the exact determinant is nonzero.  The constant ratio also exists when d is zero.
+    */
+   SCIPintervalSet(&ad, a);
+   SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &ad, ad, d);
+   SCIPintervalSet(&bc, b);
+   SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &bc, bc, c);
+   SCIPintervalSub(SCIP_INTERVAL_INFINITY, &determinant, ad, bc);
+   if( ad.inf > -SCIP_INTERVAL_INFINITY && ad.sup < SCIP_INTERVAL_INFINITY
+      && bc.inf > -SCIP_INTERVAL_INFINITY && bc.sup < SCIP_INTERVAL_INFINITY
+      && determinant.inf == 0.0 && determinant.sup == 0.0 )
    {
-      SCIPintervalSet(&result, b / d + e);
+      SCIPintervalSet(&result, c != 0.0 ? a : b);
+      SCIPintervalDivScalar(SCIP_INTERVAL_INFINITY, &result, result, c != 0.0 ? c : d);
+      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &result, result, e);
       return result;
    }
 
@@ -421,8 +441,8 @@ SCIP_INTERVAL intEvalQuotient(
 
          /* (a x' + b) / (c x' + d) + e */
          SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotinterval, numinterval, denominterval);
-         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &quotinterval, quotinterval, e);
       }
+      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &quotinterval, quotinterval, e);
 
       /* unify with the resulting interval */
       SCIPintervalUnify(&result, result, quotinterval);
@@ -469,18 +489,27 @@ SCIP_INTERVAL reversepropQuotient(
       SCIP_INTERVAL quotient;
       SCIP_Real val = (i == 0) ? bnds.inf : bnds.sup;
 
-      /* (d * x' - b) */
-      SCIPintervalSet(&numerator, d);
-      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, val);
-      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, -b);
+      if( c != 0.0 && (val <= -SCIP_INTERVAL_INFINITY || val >= SCIP_INTERVAL_INFINITY) )
+      {
+         /* The inverse approaches the excluded pole -d/c at an infinite target endpoint. */
+         SCIPintervalSet(&quotient, -d);
+         SCIPintervalDivScalar(SCIP_INTERVAL_INFINITY, &quotient, quotient, c);
+      }
+      else
+      {
+         /* (d * x' - b) */
+         SCIPintervalSet(&numerator, d);
+         SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, val);
+         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &numerator, numerator, -b);
 
-      /* (a - c * x') */
-      SCIPintervalSet(&denominator, -c);
-      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, val);
-      SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, a);
+         /* (a - c * x') */
+         SCIPintervalSet(&denominator, -c);
+         SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, val);
+         SCIPintervalAddScalar(SCIP_INTERVAL_INFINITY, &denominator, denominator, a);
 
-      /* (d * x' - b) / (a - c * x') */
-      SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotient, numerator, denominator);
+         /* (d * x' - b) / (a - c * x') */
+         SCIPintervalDiv(SCIP_INTERVAL_INFINITY, &quotient, numerator, denominator);
+      }
 
       /* unify with the resulting interval */
       SCIPintervalUnify(&result, result, quotient);
