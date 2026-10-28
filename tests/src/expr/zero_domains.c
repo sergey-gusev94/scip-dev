@@ -64,6 +64,8 @@ static void checkDomain(SCIP_EXPR* expr)
    SCIP_Bool infeasible;
    SCIP_Real points[] = {-1.0, 0.0, 1.0};
    SCIP_Real originalvals[3];
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* node;
    int i;
 
    /* Simplification may replace descendants in the input DAG, so record the original values first. */
@@ -75,6 +77,18 @@ static void checkDomain(SCIP_EXPR* expr)
    }
    SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
    cr_assert_not(infeasible);
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, simplified, SCIP_EXPRITER_DFS, FALSE) );
+   for( node = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); node = SCIPexpriterGetNext(it) )
+   {
+      int c;
+      if( !SCIPisExprProduct(scip, node) || SCIPgetCoefExprProduct(node) != 0.0 )
+         continue;
+      for( c = 0; c < SCIPexprGetNChildren(node); ++c )
+         cr_expect_not(SCIPisExprValue(scip, SCIPexprGetChildren(node)[c]),
+            "zero products must not request auxiliary variables for literal factors");
+   }
+   SCIPfreeExpriter(&it);
    for( i = 0; i < 3; ++i )
    {
       SCIP_Real originalval = originalvals[i];
@@ -157,6 +171,46 @@ Test(zero_domains, explicit_zero_coefficients)
    checkDomain(expr);
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPreleaseExpr(scip, &child) );
+}
+
+Test(zero_domains, literal_factors_in_zero_products)
+{
+   SCIP_EXPR* partial;
+   SCIP_EXPR* value;
+   SCIP_EXPR* expr;
+   SCIP_EXPR* children[3];
+
+   SCIP_CALL( SCIPparseExpr(scip, &partial, "<x>^(-1)", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprValue(scip, &value, 0.0, NULL, NULL) );
+   children[0] = value;
+   children[1] = partial;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 2, children, 1.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &value) );
+
+   SCIP_CALL( SCIPcreateExprValue(scip, &value, 2.0, NULL, NULL) );
+   children[0] = value;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 2, children, 0.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &value) );
+
+   /* Folding two literal coefficients can create zero while a partial factor must be retained. */
+   SCIP_CALL( SCIPcreateExprValue(scip, &value, 1e-200, NULL, NULL) );
+   children[0] = children[1] = value;
+   children[2] = partial;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 3, children, 1.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &value) );
+
+   SCIP_CALL( SCIPcreateExprValue(scip, &value, 2.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 1, &value, 0.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &value) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &partial) );
 }
 
 Test(zero_domains, invalid_constant_powers)

@@ -264,6 +264,39 @@ SCIP_RETCODE freeExprlist(
 
 /* helper functions for simplifying expressions */
 
+/** creates a domain-preserving zero product without total, literal-value factors */
+static
+SCIP_RETCODE createDomainZeroProduct(
+   SCIP*                 scip,
+   SCIP_EXPR**           expr,
+   int                   nchildren,
+   SCIP_EXPR**           children,
+   SCIP_DECL_EXPR_OWNERCREATE((*ownercreate)),
+   void*                 ownercreatedata
+   )
+{
+   SCIP_EXPR** domainchildren;
+   int ndomainchildren = 0;
+   int c;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &domainchildren, nchildren) );
+   for( c = 0; c < nchildren; ++c )
+      if( !SCIPisExprValue(scip, children[c]) )
+         domainchildren[ndomainchildren++] = children[c];
+
+   if( ndomainchildren == 0 )
+   {
+      SCIP_CALL( SCIPcreateExprValue(scip, expr, 0.0, ownercreate, ownercreatedata) );
+   }
+   else
+   {
+      SCIP_CALL( SCIPcreateExprProduct(scip, expr, ndomainchildren, domainchildren, 0.0, ownercreate, ownercreatedata) );
+   }
+   SCIPfreeBufferArray(scip, &domainchildren);
+
+   return SCIP_OKAY;
+}
+
 /** creates a product expression with the elements of exprlist as its children */
 static
 SCIP_RETCODE createExprProductFromExprlist(
@@ -293,7 +326,14 @@ SCIP_RETCODE createExprProductFromExprlist(
 
    assert(exprlist == NULL);
 
-   SCIP_CALL( SCIPcreateExprProduct(scip, expr, nchildren, children, coef, ownercreate, ownercreatedata) );
+   if( coef == 0.0 )
+   {
+      SCIP_CALL( createDomainZeroProduct(scip, expr, nchildren, children, ownercreate, ownercreatedata) );
+   }
+   else
+   {
+      SCIP_CALL( SCIPcreateExprProduct(scip, expr, nchildren, children, coef, ownercreate, ownercreatedata) );
+   }
 
    SCIPfreeBufferArray(scip, &children);
 
@@ -1461,6 +1501,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyProduct)
    SCIP_Bool changed;
    SCIP_Bool unproven;
    SCIP_Bool zero;
+   SCIP_Bool hasvalue = FALSE;
    int c;
 
    assert(expr != NULL);
@@ -1468,10 +1509,11 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyProduct)
 
    simplifiedcoef = SCIPgetCoefExprProduct(expr);
    zero = simplifiedcoef == 0.0;
-   for( c = 0; c < SCIPexprGetNChildren(expr) && !zero; ++c )
+   for( c = 0; c < SCIPexprGetNChildren(expr); ++c )
    {
       SCIP_EXPR* child = SCIPexprGetChildren(expr)[c];
-      zero = (SCIPisExprValue(scip, child) && SCIPgetValueExprValue(child) == 0.0)
+      hasvalue = hasvalue || SCIPisExprValue(scip, child);
+      zero = zero || (SCIPisExprValue(scip, child) && SCIPgetValueExprValue(child) == 0.0)
          || (SCIPisExprProduct(scip, child) && SCIPgetCoefExprProduct(child) == 0.0);
    }
    if( zero )
@@ -1481,15 +1523,15 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyProduct)
       {
          SCIP_CALL( SCIPcreateExprValue(scip, simplifiedexpr, 0.0, ownercreate, ownercreatedata) );
       }
-      else if( simplifiedcoef == 0.0 )
+      else if( simplifiedcoef == 0.0 && !hasvalue )
       {
          *simplifiedexpr = expr;
          SCIPcaptureExpr(*simplifiedexpr);
       }
       else
       {
-         SCIP_CALL( SCIPcreateExprProduct(scip, simplifiedexpr, SCIPexprGetNChildren(expr),
-            SCIPexprGetChildren(expr), 0.0, ownercreate, ownercreatedata) );
+         SCIP_CALL( createDomainZeroProduct(scip, simplifiedexpr, SCIPexprGetNChildren(expr),
+            SCIPexprGetChildren(expr), ownercreate, ownercreatedata) );
       }
       return SCIP_OKAY;
    }
