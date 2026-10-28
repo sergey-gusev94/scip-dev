@@ -491,7 +491,7 @@ SCIP_RETCODE SCIPaddSymgraphVarAggregation(
    }
 
    /* possibly add node for constant */
-   if( nvars == 0 || !SCIPisZero(scip, constant) )
+   if( nvars == 0 || constant != 0.0 ) /*lint !e777*/
    {
       SCIP_CALL( SCIPaddSymgraphValnode(scip, graph, constant, &nodeidx) );
       SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, rootidx, nodeidx, FALSE, 0.0) );
@@ -1342,6 +1342,8 @@ SCIP_Bool isFixedVar(
  *
  * Colors are detected by sorting different types of nodes (variables, operators, values, and constraint) and edges.
  * If two consecutive nodes of the same type differ (e.g., different variable type), they are assigned a new color.
+ * Numeric labels must agree exactly: a small coefficient difference can have a large effect on a variable with
+ * large bounds, so numerical closeness cannot justify a symmetry.
  */
 SCIP_RETCODE SCIPcomputeSymgraphColors(
    SCIP*                 scip,               /**< SCIP data structure */
@@ -1423,7 +1425,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
       {
          thisvar = graph->symvars[perm[i]];
 
-         if( graph->isfixedvar[i] || compareVars(scip, prevvar, thisvar) != 0 )
+         if( graph->isfixedvar[i] || compareVars(NULL, prevvar, thisvar) != 0 )
             ++color;
 
          graph->varcolors[perm[i]] = color;
@@ -1465,7 +1467,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
          }
 
          if( graph->isfixedvar[i % graph->nsymvars]
-            || compareVarsSignedPerm(scip, prevvar, thisvar, previsneg, thisisneg, graph->infinity) != 0 )
+            || compareVarsSignedPerm(NULL, prevvar, thisvar, previsneg, thisisneg, graph->infinity) != 0 )
             ++color;
 
          graph->varcolors[perm[i]] = color;
@@ -1510,7 +1512,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
       {
          thisval = graph->vals[perm[i]];
 
-         if( ! SCIPisEQ(scip, prevval, thisval) )
+         if( prevval != thisval ) /*lint !e777*/
             ++color;
 
          graph->valcolors[perm[i]] = color;
@@ -1527,7 +1529,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
 
       for( i = 1; i < graph->nconsnodes; ++i )
       {
-         if( compareConsnodes(scip, graph, perm[i-1], perm[i]) != 0 )
+         if( compareConsnodes(NULL, graph, perm[i-1], perm[i]) != 0 )
             ++color;
 
          graph->conscolors[perm[i]] = color;
@@ -1541,7 +1543,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
 
       /* check for uncolored or uniformly colored edges, which is easy due to sorting */
       if( SCIPisInfinity(scip, graph->edgevals[perm[0]]) ||
-         SCIPisEQ(scip, graph->edgevals[perm[0]], graph->edgevals[perm[graph->nedges - 1]]) )
+         graph->edgevals[perm[0]] == graph->edgevals[perm[graph->nedges - 1]] ) /*lint !e777*/
       {
          /* when all edges are uncolored or uniformly colored, we can ignore edge colors */
          graph->uniqueedgetype = TRUE;
@@ -1562,7 +1564,7 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
             if( SCIPisInfinity(scip, thisval) )
                break;
 
-            if( ! SCIPisEQ(scip, prevval, thisval) )
+            if( prevval != thisval ) /*lint !e777*/
                ++color;
 
             graph->edgecolors[perm[i]] = color;
