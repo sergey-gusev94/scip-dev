@@ -128,11 +128,16 @@ Test(zero_domains, expanded_cancellations)
 {
    const char* inputs[] = {"<x> * (1 + <x>^0.5 - <x>^0.5)",
       "(2 + <x>) * (1 + <x>^0.5 - <x>^0.5)",
-      "-2 * (1 + <x>^(-1) - <x>^(-1)) * <x>"};
+      "-2 * (1 + <x>^(-1) - <x>^(-1)) * <x>",
+      "exp(<x>) * cos(<x>) * (1 + <x>^0.5 - <x>^0.5)"};
    int i;
-   for( i = 0; i < 3; ++i )
+   for( i = 0; i < 4; ++i )
    {
       SCIP_EXPR* expr;
+      if( i == 3 )
+      {
+         SCIP_CALL( SCIPsetBoolParam(scip, "expr/prod/expandalways", TRUE) );
+      }
       SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
       checkDomain(expr);
       SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
