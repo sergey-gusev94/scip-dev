@@ -45,6 +45,33 @@ static SCIP_DECL_PRESOLEXEC(disableRowEnforcement)
    return SCIP_OKAY;
 }
 
+/* Change the current owner during presolving, after nonlinear event data is
+ * initialized. The checked original row remains available for the feature's
+ * original/current authority comparison. */
+static SCIP_DECL_PRESOLEXEC(replaceUncheckedRow)
+{
+   SCIP_CONS* cons = SCIPfindCons(scip, "energy");
+   SCIP_CONS* original = SCIPfindOrigCons(scip, "energy");
+   SCIP_CONS* replacement = NULL;
+   cr_assert_not_null(cons);
+   cr_assert_not_null(original);
+   cr_assert(SCIPconsIsChecked(original));
+   SCIP_CALL( SCIPcreateConsNonlinear(scip, &replacement, "unchecked-energy",
+      SCIPgetExprNonlinear(cons), SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons),
+      SCIPconsIsInitial(cons), SCIPconsIsSeparated(cons), SCIPconsIsEnforced(cons), FALSE,
+      SCIPconsIsPropagated(cons), SCIPconsIsLocal(cons), SCIPconsIsModifiable(cons),
+      SCIPconsIsDynamic(cons), SCIPconsIsRemovable(cons)) );
+   cr_assert_not(SCIPconsIsOriginal(replacement));
+   cr_assert_not(SCIPconsIsChecked(replacement));
+   SCIP_CALL( SCIPdelCons(scip, cons) );
+   SCIP_CALL( SCIPaddCons(scip, replacement) );
+   SCIP_CALL( SCIPreleaseCons(scip, &replacement) );
+   ++(*naddconss);
+   ++(*ndelconss);
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 /** No other presolver or nonlinear presolve may provide the tested result. */
 static SCIP_STATUS solveRowState(
    SCIP_Bool enabled,
@@ -108,6 +135,13 @@ static SCIP_STATUS solveRowState(
       SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &varexprs[t]) );
    }
    SCIP_CALL_ABORT( SCIPaddCons(scip, cons) );
+   if( rowstate == 2 )
+   {
+      SCIP_PRESOL* presol = NULL;
+      SCIP_CALL_ABORT( SCIPincludePresolBasic(scip, &presol, "replace-unchecked-owner",
+         "test an unchecked current owner", 11000000, 1, SCIP_PRESOLTIMING_FAST,
+         replaceUncheckedRow, NULL) );
+   }
    if( rowstate == 3 )
    {
       SCIP_PRESOL* presol = NULL;
@@ -122,26 +156,6 @@ static SCIP_STATUS solveRowState(
       SCIP_CALL_ABORT( SCIPgetTransformedCons(scip, cons, &transformed) );
       if( rowstate == 1 )
          SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
-      else if( rowstate == 2 )
-      {
-         SCIP_CONS* replacement = NULL;
-         /* Keep the checked original row and replace only its current owner.
-          * Construct the unchecked flag before registration: changing it on an
-          * active constraint hits a separate core API assertion in Debug. */
-         cr_assert(SCIPconsIsChecked(cons));
-         SCIP_CALL_ABORT( SCIPcreateConsNonlinear(scip, &replacement, "unchecked-energy",
-            SCIPgetExprNonlinear(transformed), SCIPgetLhsNonlinear(transformed),
-            SCIPgetRhsNonlinear(transformed), SCIPconsIsInitial(transformed),
-            SCIPconsIsSeparated(transformed), SCIPconsIsEnforced(transformed), FALSE,
-            SCIPconsIsPropagated(transformed), SCIPconsIsLocal(transformed),
-            SCIPconsIsModifiable(transformed), SCIPconsIsDynamic(transformed),
-            SCIPconsIsRemovable(transformed)) );
-         cr_assert_not(SCIPconsIsOriginal(replacement));
-         cr_assert_not(SCIPconsIsChecked(replacement));
-         SCIP_CALL_ABORT( SCIPdelCons(scip, transformed) );
-         SCIP_CALL_ABORT( SCIPaddCons(scip, replacement) );
-         SCIP_CALL_ABORT( SCIPreleaseCons(scip, &replacement) );
-      }
       else if( rowstate == 4 )
       {
          SCIP_EXPR* liveexpr = SCIPgetExprNonlinear(transformed);
