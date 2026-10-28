@@ -13096,13 +13096,18 @@ SCIP_RETCODE SCIPlpSolveAndEval(
          if( !set->exact_enable && set->lp_checkdualfeas && SCIPprobAllColsInLP(prob, set, lp) )
          {
             SCIP_Real savedobjval = lp->lpobjval;
+            SCIP_Real objval;
+            SCIP_RETCODE solretcode;
 
             /* An objective-limit status is a dual-bound claim even if no columns need pricing.
              * Check it against the finite LP objective, rather than the infinity used for cutoff.
              */
-            SCIP_CALL( SCIPlpiGetObjval(lp->lpi, &lp->lpobjval) );
-            SCIP_CALL( SCIPlpGetSol(lp, set, stat, NULL, &dualfeasible) );
+            SCIP_CALL( SCIPlpiGetObjval(lp->lpi, &objval) );
+            lp->lpobjval = objval;
+            solretcode = SCIPlpGetSol(lp, set, stat, NULL, &dualfeasible);
             lp->lpobjval = savedobjval;
+            SCIP_CALL( solretcode );
+            dualfeasible = dualfeasible && SCIPsetIsGE(set, objval, lp->lpiobjlim);
             lp->dualchecked = TRUE;
 
             if( !dualfeasible )
@@ -14793,7 +14798,7 @@ SCIP_RETCODE SCIPlpGetSol(
    }
 
    /* check if the values are already calculated */
-   if( lp->validsollp == stat->lpcount )
+   if( lp->validsollp == stat->lpcount && primalfeasible == NULL && dualfeasible == NULL )
       return SCIP_OKAY;
    lp->validsollp = stat->lpcount;
 
