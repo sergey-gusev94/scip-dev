@@ -386,15 +386,32 @@ Test(constrainedcounts, disabled_redundant_live_row_refuses_closed_source_proof)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
 
-Test(constrainedcounts, changed_live_objective_refuses_original_optimizer)
+static SCIP_Bool objectiveChangedInPresolve;
+
+static SCIP_DECL_PRESOLEXEC(changeLiveObjective)
 {
    SCIP_VAR* target;
-   createModel(1, 0, 0, 0, 0);
-   SCIP_CALL( SCIPtransformProb(scip) );
+   *result = SCIP_DIDNOTRUN;
+   if( objectiveChangedInPresolve ) return SCIP_OKAY;
+   cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_PRESOLVING);
    SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[0], &target) );
    SCIP_CALL( SCIPchgVarObj(scip, target, -100) );
+   objectiveChangedInPresolve = TRUE;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+Test(constrainedcounts, changed_live_objective_refuses_original_optimizer)
+{
+   SCIP_PRESOL* changer;
+   createModel(1, 0, 0, 0, 0);
+   objectiveChangedInPresolve = FALSE;
+   /* SCIPchgVarObj is legal during presolving, but not at TRANSFORMED. */
+   SCIP_CALL( SCIPincludePresolBasic(scip, &changer, "test-live-objective", "change only the live objective",
+      200000000, 1, SCIP_PRESOLTIMING_FAST, changeLiveObjective, NULL) );
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/constrainedcounts/enabled", TRUE) );
    SCIP_CALL( SCIPsolve(scip) );
+   cr_assert(objectiveChangedInPresolve);
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, CC_NAME)), 0);
 }
@@ -1209,14 +1226,33 @@ Test(constrainedcounts, r204_zero_scaled_overflow_is_not_a_raw_tree_attainer)
    SCIP_EXPR* tower;
    SCIP_EXPR* root;
    SCIP_EXPR* children[2];
+   SCIP_VAR* selected = NULL;
+   SCIP_SOL* point;
+   COUNTMODEL* witness;
    SCIP_Real coefficients[2] = {1, 0};
    SCIP_Real scale = (SCIP_Real)CC_LIMIT;
    int64_t optimum;
    int i;
    r204ZeroScaleProbeRan = FALSE;
    createModel(1, 0, 0, 0, 0);
+   witness = calloc(1, sizeof(*witness));
+   cr_assert_not_null(witness);
+   witness->scip = scip;
+   witness->vars = SCIPgetOrigVars(scip);
+   witness->ncols = SCIPgetNOrigVars(scip);
+   cr_assert(recognize(witness) && solveCounts(witness));
+   for( i = 0; i < witness->ncols; ++i )
+      if( i != witness->epi && witness->point[i] == 1 )
+      {
+         selected = witness->vars[i];
+         break;
+      }
+   cr_assert_not_null(selected);
+   free(witness);
    cost = SCIPgetOrigConss(scip)[SCIPgetNOrigConss(scip)-1];
-   SCIP_CALL( SCIPcreateExprValue(scip, &tower, 1, NULL, NULL) );
+   /* A variable equal to one at the selected witness keeps every constructor
+    * scalar finite and prevents constant-only folding before the probe. */
+   SCIP_CALL( SCIPcreateExprVar(scip, &tower, selected, NULL, NULL) );
    for( i = 0; i < 30; ++i )
    {
       SCIP_EXPR* next;
@@ -1224,8 +1260,14 @@ Test(constrainedcounts, r204_zero_scaled_overflow_is_not_a_raw_tree_attainer)
       SCIP_CALL( SCIPreleaseExpr(scip, &tower) );
       tower = next;
    }
-   SCIP_CALL( SCIPevalExpr(scip, tower, NULL, 0) );
+   SCIP_CALL( SCIPcreateOrigSol(scip, &point, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, point, selected, 1.0) );
+   SCIP_CALL( SCIPevalExpr(scip, tower, point, 0) );
    cr_assert_eq(SCIPexprGetEvalValue(tower), SCIP_INVALID);
+   SCIP_CALL( SCIPsetSolVal(scip, point, selected, 0.0) );
+   SCIP_CALL( SCIPevalExpr(scip, tower, point, 0) );
+   cr_assert_eq(SCIPexprGetEvalValue(tower), 0.0);
+   SCIP_CALL( SCIPfreeSol(scip, &point) );
    children[0] = SCIPgetExprNonlinear(cost);
    children[1] = tower;
    SCIP_CALL( SCIPcreateExprSum(scip, &root, 2, children, coefficients, 0, NULL, NULL) );
