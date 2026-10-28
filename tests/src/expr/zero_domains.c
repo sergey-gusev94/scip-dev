@@ -1,0 +1,134 @@
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+/*                                                                           */
+/*                  This file is part of the program and library             */
+/*         SCIP --- Solving Constraint Integer Programs                      */
+/*                                                                           */
+/*  Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)                      */
+/*                                                                           */
+/*  Licensed under the Apache License, Version 2.0 (the "License");          */
+/*  you may not use this file except in compliance with the License.         */
+/*  You may obtain a copy of the License at                                  */
+/*                                                                           */
+/*      http://www.apache.org/licenses/LICENSE-2.0                           */
+/*                                                                           */
+/*  Unless required by applicable law or agreed to in writing, software      */
+/*  distributed under the License is distributed on an "AS IS" BASIS,        */
+/*  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. */
+/*  See the License for the specific language governing permissions and      */
+/*  limitations under the License.                                           */
+/*                                                                           */
+/*  You should have received a copy of the Apache-2.0 license                */
+/*  along with SCIP; see the file LICENSE. If not visit scipopt.org.         */
+/*                                                                           */
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/**@file   zero_domains.c
+ * @brief  zero-valued expressions retain the domains of their descendants
+ */
+
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/expr_product.h"
+#include "scip/expr_sum.h"
+#include "include/scip_test.h"
+
+static SCIP* scip;
+static SCIP_VAR* x;
+static SCIP_SOL* sol;
+
+static void setup(void)
+{
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "zero_domains") );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &x, "x", -2.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, x) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+}
+
+static void teardown(void)
+{
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   SCIP_CALL( SCIPreleaseVar(scip, &x) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+TestSuite(zero_domains, .init = setup, .fini = teardown);
+
+static void checkDomain(SCIP_EXPR* expr)
+{
+   SCIP_EXPR* simplified;
+   SCIP_EXPR* repeated;
+   SCIP_Bool changed;
+   SCIP_Bool infeasible;
+   SCIP_Real points[] = {-1.0, 0.0, 1.0};
+   int i;
+
+   SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
+   cr_assert_not(infeasible);
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP_Real originalval;
+      SCIP_Real simplifiedval;
+      SCIP_CALL( SCIPsetSolVal(scip, sol, x, points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+      originalval = SCIPexprGetEvalValue(expr);
+      SCIP_CALL( SCIPevalExpr(scip, simplified, sol, 0) );
+      simplifiedval = SCIPexprGetEvalValue(simplified);
+      cr_expect_eq(originalval == SCIP_INVALID, simplifiedval == SCIP_INVALID,
+         "domain changed at x=%g: %g -> %g", points[i], originalval, simplifiedval);
+      if( originalval != SCIP_INVALID && simplifiedval != SCIP_INVALID )
+         cr_expect_float_eq(originalval, simplifiedval, 1e-12);
+   }
+   SCIP_CALL( SCIPsimplifyExpr(scip, simplified, &repeated, &changed, &infeasible, NULL, NULL) );
+   cr_expect_not(infeasible);
+   cr_expect_not(changed);
+   cr_expect_eq(SCIPcompareExpr(scip, simplified, repeated), 0);
+   SCIP_CALL( SCIPreleaseExpr(scip, &repeated) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+}
+
+Test(zero_domains, zero_powers_and_products)
+{
+   const char* inputs[] = {"(<x>^(-1))^0", "0 * <x>^(-1)", "0 * log(<x>)",
+      "0 * (<x>^0.5)", "<x> * log(<x>)", "(<x>^2)^0", "2 * (0 * log(<x>))"};
+   int i;
+   for( i = 0; i < 7; ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
+      checkDomain(expr);
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   }
+}
+
+Test(zero_domains, cancellations)
+{
+   const char* inputs[] = {"log(<x>)-log(<x>)", "1/<x>-1/<x>",
+      "1+log(<x>)-log(<x>)", "<x>+log(<x>)-log(<x>)",
+      "log(<x>)-log(<x>)+(<x>^0.5)-(<x>^0.5)"};
+   int i;
+   for( i = 0; i < 5; ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
+      checkDomain(expr);
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   }
+}
+
+Test(zero_domains, explicit_zero_coefficients)
+{
+   SCIP_EXPR* child;
+   SCIP_EXPR* expr;
+   SCIP_Real zero = 0.0;
+   SCIP_CALL( SCIPparseExpr(scip, &child, "<x>^(-1)", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 1, &child, 0.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPcreateExprSum(scip, &expr, 1, &child, &zero, 2.0, NULL, NULL) );
+   checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &child) );
+}

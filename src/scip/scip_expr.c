@@ -33,6 +33,7 @@
 
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 #include "scip/scip_expr.h"
 #include "scip/expr.h"
@@ -1749,6 +1750,84 @@ SCIP_RETCODE SCIPevalExprActivity(
 
    SCIP_CALL( SCIPexprEvalActivity(scip->set, scip->stat, scip->mem->probmem, expr) );
 
+   return SCIP_OKAY;
+}
+
+/** proves simple argument bounds without using an expression's own domain propagation */
+static
+SCIP_Bool getGlobalArgumentBounds(
+   SCIP*                 scip,
+   SCIP_EXPR*            expr,
+   SCIP_Real*            lb,
+   SCIP_Real*            ub
+   )
+{
+   if( SCIPisExprValue(scip, expr) )
+   {
+      *lb = *ub = SCIPgetValueExprValue(expr);
+      return TRUE;
+   }
+   if( SCIPisExprVar(scip, expr) )
+   {
+      SCIP_VAR* var = SCIPgetVarExprVar(expr);
+      /* Keep domains valid also at points accepted within the variable-bound tolerance. */
+      *lb = SCIPvarGetLbGlobal(var) - SCIPfeastol(scip);
+      *ub = SCIPvarGetUbGlobal(var) + SCIPfeastol(scip);
+      return TRUE;
+   }
+   return FALSE;
+}
+
+/** checks for domains that cannot be discarded with a numerically redundant expression */
+SCIP_RETCODE SCIPexprHasUnprovenDomain(
+   SCIP*                 scip,
+   SCIP_EXPR*            expr,
+   SCIP_Bool*            unproven
+   )
+{
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* current;
+
+   assert(scip != NULL);
+   assert(expr != NULL);
+   assert(unproven != NULL);
+
+   *unproven = FALSE;
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, expr, SCIP_EXPRITER_DFS, FALSE) );
+   for( current = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); current = SCIPexpriterGetNext(it) )
+   {
+      const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(current));
+      SCIP_Real lb;
+      SCIP_Real ub;
+      SCIP_Bool safe = FALSE;
+
+      if( strcmp(name, "var") == 0 || strcmp(name, "varidx") == 0 || strcmp(name, "val") == 0
+         || strcmp(name, "sum") == 0 || strcmp(name, "prod") == 0 || strcmp(name, "exp") == 0
+         || strcmp(name, "abs") == 0 || strcmp(name, "sin") == 0 || strcmp(name, "cos") == 0 )
+         safe = TRUE;
+      else if( strcmp(name, "signpower") == 0 )
+         safe = SCIPgetExponentExprPow(current) >= 1.0;
+      else if( strcmp(name, "pow") == 0 )
+      {
+         SCIP_Real exponent = SCIPgetExponentExprPow(current);
+         SCIP_Bool integral = floor(exponent) == exponent;
+         safe = SCIPisFinite(exponent) && integral && exponent >= 0.0;
+         if( !safe && SCIPisFinite(exponent)
+            && getGlobalArgumentBounds(scip, SCIPexprGetChildren(current)[0], &lb, &ub) )
+            safe = integral ? (lb > 0.0 || ub < 0.0) : (exponent >= 0.0 ? lb >= 0.0 : lb > 0.0);
+      }
+      else if( (strcmp(name, "log") == 0 || strcmp(name, "entropy") == 0)
+         && getGlobalArgumentBounds(scip, SCIPexprGetChildren(current)[0], &lb, &ub) )
+         safe = strcmp(name, "log") == 0 ? lb > 0.0 : lb >= 0.0;
+
+      if( !safe )
+      {
+         *unproven = TRUE;
+         break;
+      }
+   }
+   SCIPfreeExpriter(&it);
    return SCIP_OKAY;
 }
 
