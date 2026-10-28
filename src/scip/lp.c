@@ -13093,6 +13093,46 @@ SCIP_RETCODE SCIPlpSolveAndEval(
 
       case SCIP_LPSOLSTAT_OBJLIMIT:
          assert(!lpCutoffDisabled(set, prob, lp));
+         if( !set->exact_enable && set->lp_checkdualfeas && SCIPprobAllColsInLP(prob, set, lp) )
+         {
+            SCIP_Real savedobjval = lp->lpobjval;
+
+            /* An objective-limit status is a dual-bound claim even if no columns need pricing.
+             * Check it against the finite LP objective, rather than the infinity used for cutoff.
+             */
+            SCIP_CALL( SCIPlpiGetObjval(lp->lpi, &lp->lpobjval) );
+            SCIP_CALL( SCIPlpGetSol(lp, set, stat, NULL, &dualfeasible) );
+            lp->lpobjval = savedobjval;
+            lp->dualchecked = TRUE;
+
+            if( !dualfeasible )
+            {
+               SCIP_Bool simplex = (lp->lastlpalgo == SCIP_LPALGO_PRIMALSIMPLEX || lp->lastlpalgo == SCIP_LPALGO_DUALSIMPLEX);
+
+               if( fastmip > 0 && simplex )
+               {
+                  fastmip = 0;
+                  goto SOLVEAGAIN;
+               }
+               else if( !tightdualfeastol )
+               {
+                  tightdualfeastol = TRUE;
+                  goto SOLVEAGAIN;
+               }
+               else if( !fromscratch && !wasfromscratch && simplex )
+               {
+                  fromscratch = TRUE;
+                  goto SOLVEAGAIN;
+               }
+               else
+               {
+                  lpNumericalTroubleMessage(messagehdlr, set, stat, SCIP_VERBLEVEL_FULL, "unresolved, LP objective limit");
+                  lp->solved = FALSE;
+                  lp->lpsolstat = SCIP_LPSOLSTAT_NOTSOLVED;
+                  *lperror = TRUE;
+               }
+            }
+         }
          /* Some LP solvers, e.g. CPLEX With FASTMIP setting, do not apply the final pivot to reach the dual solution
           * exceeding the objective limit. In some cases like branch-and-price, however, we must make sure that a dual
           * feasible solution exists that exceeds the objective limit. Therefore, we have to continue solving it without
