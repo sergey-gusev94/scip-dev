@@ -2165,16 +2165,6 @@ SCIP_DECL_EXPRREVERSEPROP(reversepropProduct)
 
    *infeasible = FALSE;
 
-   /* too expensive (runtime here is quadratic in number of children)
-    * TODO implement something faster for larger numbers of factors, e.g., split product into smaller products
-    */
-   if( SCIPexprGetNChildren(expr) > 10 )
-      return SCIP_OKAY;
-
-   /* not possible to learn bounds on children if expression bounds are unbounded in both directions */
-   if( SCIPintervalIsEntire(SCIP_INTERVAL_INFINITY, bounds) )
-      return SCIP_OKAY;
-
    exprdata = SCIPexprGetData(expr);
    assert(exprdata != NULL);
 
@@ -2185,6 +2175,16 @@ SCIP_DECL_EXPRREVERSEPROP(reversepropProduct)
          *infeasible = SCIPintervalIsEmpty(SCIP_INTERVAL_INFINITY, childrenbounds[i]);
       return SCIP_OKAY;
    }
+
+   /* too expensive (runtime here is quadratic in number of children)
+    * TODO implement something faster for larger numbers of factors, e.g., split product into smaller products
+    */
+   if( SCIPexprGetNChildren(expr) > 10 )
+      return SCIP_OKAY;
+
+   /* not possible to learn bounds on children if expression bounds are unbounded in both directions */
+   if( SCIPintervalIsEntire(SCIP_INTERVAL_INFINITY, bounds) )
+      return SCIP_OKAY;
 
    /**! [SnippetExprReversepropProduct] */
    SCIPintervalSet(&zero, 0.0);
