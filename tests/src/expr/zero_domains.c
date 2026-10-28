@@ -63,17 +63,23 @@ static void checkDomain(SCIP_EXPR* expr)
    SCIP_Bool changed;
    SCIP_Bool infeasible;
    SCIP_Real points[] = {-1.0, 0.0, 1.0};
+   SCIP_Real originalvals[3];
    int i;
 
+   /* Simplification may replace descendants in the input DAG, so record the original values first. */
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP_CALL( SCIPsetSolVal(scip, sol, x, points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+      originalvals[i] = SCIPexprGetEvalValue(expr);
+   }
    SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
    cr_assert_not(infeasible);
    for( i = 0; i < 3; ++i )
    {
-      SCIP_Real originalval;
+      SCIP_Real originalval = originalvals[i];
       SCIP_Real simplifiedval;
       SCIP_CALL( SCIPsetSolVal(scip, sol, x, points[i]) );
-      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
-      originalval = SCIPexprGetEvalValue(expr);
       SCIP_CALL( SCIPevalExpr(scip, simplified, sol, 0) );
       simplifiedval = SCIPexprGetEvalValue(simplified);
       cr_expect_eq(originalval == SCIP_INVALID, simplifiedval == SCIP_INVALID,
@@ -129,6 +135,67 @@ Test(zero_domains, explicit_zero_coefficients)
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPcreateExprSum(scip, &expr, 1, &child, &zero, 2.0, NULL, NULL) );
    checkDomain(expr);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &child) );
+}
+
+Test(zero_domains, invalid_constant_powers)
+{
+   const char* inputs[] = {"(-1)^0.5", "(-1e-15)^0.5", "0 * ((-1)^0.5)", "(((-1)^0.5))^0"};
+   int i;
+   for( i = 0; i < 4; ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
+      checkDomain(expr);
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   }
+}
+
+Test(zero_domains, zero_product_callbacks)
+{
+   SCIP_EXPR* child;
+   SCIP_EXPR* children[11];
+   SCIP_EXPR* expr;
+   SCIP_INTERVAL bounds[11];
+   SCIP_INTERVAL outputbounds;
+   SCIP_Real coefs[11];
+   SCIP_Real refs[11];
+   SCIP_Real constant;
+   SCIP_Bool branchcand[11];
+   SCIP_Bool infeasible;
+   SCIP_Bool success;
+   SCIP_Bool islocal;
+   int i;
+
+   SCIP_CALL( SCIPparseExpr(scip, &child, "log(<x>)", NULL, NULL, NULL) );
+   for( i = 0; i < 11; ++i )
+   {
+      children[i] = child;
+      SCIPintervalSetBounds(&bounds[i], -2.0, 2.0);
+      refs[i] = 0.0;
+      branchcand[i] = TRUE;
+   }
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 11, children, 0.0, NULL, NULL) );
+   SCIP_CALL( SCIPcallExprEstimate(scip, expr, bounds, bounds, refs, TRUE, 1.0,
+      coefs, &constant, &islocal, &success, branchcand) );
+   cr_expect(success);
+   cr_expect_not(islocal);
+   cr_expect_eq(constant, 0.0);
+   for( i = 0; i < 11; ++i )
+   {
+      cr_expect_eq(coefs[i], 0.0);
+      cr_expect_not(branchcand[i]);
+   }
+   SCIPintervalSetBounds(&outputbounds, 1.0, 2.0);
+   SCIP_CALL( SCIPcallExprReverseprop(scip, expr, outputbounds, bounds, &infeasible) );
+   cr_expect(infeasible);
+   SCIPintervalSetBounds(&outputbounds, -1.0, 1.0);
+   SCIP_CALL( SCIPcallExprReverseprop(scip, expr, outputbounds, bounds, &infeasible) );
+   cr_expect_not(infeasible);
+   SCIPintervalSetEmpty(&bounds[10]);
+   SCIP_CALL( SCIPcallExprReverseprop(scip, expr, outputbounds, bounds, &infeasible) );
+   cr_expect(infeasible);
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPreleaseExpr(scip, &child) );
 }
