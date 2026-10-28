@@ -15435,7 +15435,7 @@ SCIP_RETCODE SCIPlpGetDualfarkas(
       *valid = TRUE;
 
    /* check if the values are already calculated */
-   if( lp->validfarkaslp == stat->lpcount )
+   if( lp->validfarkaslp == stat->lpcount && (valid == NULL || !set->lp_checkfarkas) )
       return SCIP_OKAY;
    lp->validfarkaslp = stat->lpcount;
 
