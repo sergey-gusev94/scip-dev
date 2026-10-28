@@ -36,6 +36,8 @@
 #include "scip/expr_trig.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
+#include "scip/expr_log.h"
+#include "scip/expr_product.h"
 
 #include "include/scip_test.h"
 
@@ -394,4 +396,78 @@ Test(readernl, writenegvar, .description = "check writing of nl file with negate
    remove("readernl_writenegvartest.nl");
    remove("readernl_writenegvartest.col");
    remove("readernl_writenegvartest.row");
+}
+
+/** A product's numerical coefficient and its child domains must survive NL export and import. */
+static void checkProductRoundtrip(int nchildren, SCIP_Real coefficient)
+{
+   SCIP_VAR* x;
+   SCIP_EXPR* var;
+   SCIP_EXPR* logexpr;
+   SCIP_EXPR* children[3];
+   SCIP_EXPR* product;
+   SCIP_CONS* cons;
+   SCIP_SOL* sol;
+   SCIP_Real originalvals[2];
+   SCIP_Real points[] = {0.0, 2.0};
+   int i;
+
+   SCIP_CALL( SCIPcreateProbBasic(scip, "product-coefficient-roundtrip") );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &x, "x", -1.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, x) );
+   SCIP_CALL( SCIPcreateExprVar(scip, &var, x, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprLog(scip, &logexpr, var, NULL, NULL) );
+   children[0] = logexpr;
+   children[1] = var;
+   children[2] = var;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &product, nchildren, children, coefficient, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "product", product, -10.0, 10.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_CALL( SCIPsetSolVal(scip, sol, x, points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, product, sol, 0) );
+      originalvals[i] = SCIPexprGetEvalValue(product);
+   }
+   cr_assert_eq(originalvals[0], SCIP_INVALID);
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   SCIP_CALL( SCIPwriteOrigProblem(scip, "readernl_productcoefficient.nl", "nl", FALSE) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &product) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &logexpr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &var) );
+   SCIP_CALL( SCIPreleaseVar(scip, &x) );
+
+   SCIP_CALL( SCIPreadProb(scip, "readernl_productcoefficient.nl", NULL) );
+   cr_assert_eq(SCIPgetNVars(scip), 1);
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   x = SCIPgetVars(scip)[0];
+   product = SCIPgetExprNonlinear(SCIPgetConss(scip)[0]);
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_Real value;
+      SCIP_CALL( SCIPsetSolVal(scip, sol, x, points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, product, sol, 0) );
+      value = SCIPexprGetEvalValue(product);
+      cr_expect_eq(originalvals[i] == SCIP_INVALID, value == SCIP_INVALID);
+      if( originalvals[i] != SCIP_INVALID && value != SCIP_INVALID )
+         cr_expect_float_eq(originalvals[i], value, 1e-12);
+   }
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   SCIP_CALL( SCIPfreeProb(scip) );
+   remove("readernl_productcoefficient.nl");
+   remove("readernl_productcoefficient.col");
+   remove("readernl_productcoefficient.row");
+}
+
+Test(readernl, productcoefficient_roundtrip)
+{
+   if( SCIPfindReader(scip, "nlreader") == NULL )
+      return;
+   checkProductRoundtrip(1, 0.0);
+   checkProductRoundtrip(2, 0.0);
+   checkProductRoundtrip(3, 0.0);
+   checkProductRoundtrip(2, 2.0);
 }
