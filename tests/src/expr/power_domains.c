@@ -86,6 +86,8 @@ void checkDomain(
    SCIP_Bool changed;
    SCIP_Bool infeasible;
    SCIP_Real* originalvals;
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* node;
    int i;
 
    SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
@@ -99,6 +101,14 @@ void checkDomain(
    }
    SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
    cr_assert_not(infeasible);
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, simplified, SCIP_EXPRITER_DFS, FALSE) );
+   for( node = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); node = SCIPexpriterGetNext(it) )
+   {
+      if( SCIPisExprPower(scip, node) || SCIPisExprSignpower(scip, node) )
+         cr_expect(SCIPisFinite(SCIPgetExponentExprPow(node)), "finite inputs created a nonfinite exponent: %s", input);
+   }
+   SCIPfreeExpriter(&it);
    for( i = 0; i < npoints; ++i )
    {
       SCIP_Real originalval = originalvals[i];
@@ -181,6 +191,19 @@ Test(power_domains, large_integer_parities)
    checkDomain("signpower(<x>,2) * <x>^2147483650", x, points, 3);
    checkDomain("signpower(<x>,2147483649)", x, points, 3);
    checkDomain("signpower(<x>^3,2147483649)", x, points, 3);
+}
+
+Test(power_domains, inexact_exponent_combinations)
+{
+   SCIP_Real points[] = {-1.0, 0.0, 1.0};
+
+   checkDomain("<x> * <x>^9007199254740992", x, points, 3);
+   checkDomain("(<x>^9007199254740991)^3", x, points, 3);
+   checkDomain("(<x>^1e-200)^1e-200", x, points, 3);
+   checkDomain("(<x>^1e200)^1e200", x, points, 3);
+   checkDomain("<x>^1e308 * <x>^1e308", x, points, 3);
+   checkDomain("signpower(<x>^9007199254740991,1e308)", x, points, 3);
+   checkDomain("<x> * <x>^9007199254740991", x, points, 3);
 }
 
 Test(power_domains, globally_valid_merges)

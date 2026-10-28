@@ -1701,9 +1701,15 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
       SCIP_Real newexponent;
       SCIP_Real baseexponent;
       SCIP_Bool preservespole;
+      SCIP_INTERVAL exponentbounds;
+      SCIP_Bool exactexponent;
 
       baseexponent = SCIPgetExponentExprPow(base);
-      newexponent = baseexponent * exponent;
+      SCIPintervalSet(&exponentbounds, baseexponent);
+      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &exponentbounds, exponentbounds, exponent);
+      newexponent = exponentbounds.inf;
+      exactexponent = exponentbounds.inf == exponentbounds.sup
+         && exponentbounds.inf > -SCIP_INTERVAL_INFINITY && exponentbounds.sup < SCIP_INTERVAL_INFINITY;
       preservespole = newexponent < 0.0 || (baseexponent >= 0.0 && exponent >= 0.0);
       if( !preservespole && SCIPisExprVar(scip, SCIPexprGetChildren(base)[0]) )
       {
@@ -1720,7 +1726,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
        * if base exponent was an even integer, then we did not require expr >= 0
        * (but may need to use |expr|^newexponent)
        */
-      if( preservespole && (!EPSISINT(newexponent, 0.0) ||
+      if( exactexponent && preservespole && (!EPSISINT(newexponent, 0.0) ||
           (EPSISINT(baseexponent, 0.0) && EPSISINT(exponent, 0.0)) ||
           (EPSISINT(baseexponent, 0.0) && fmod(baseexponent, 2.0) == 0.0)) )
       {
@@ -2593,11 +2599,11 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySignpower)
       SCIP_EXPR* aux;
       SCIP_Real baseexponent;
       SCIP_Real newexponent;
+      SCIP_INTERVAL exponentbounds;
 
       assert(fmod(exponent, 2.0) == 0.0 ); /* odd case should have been handled by SPOW6 */
 
       baseexponent = SCIPgetExponentExprPow(base);
-      newexponent = baseexponent * exponent;
       if( !EPSISINT(baseexponent, 0.0) || fmod(baseexponent, 2.0) == 0.0 )
       {
          /* A fractional or even power is nonnegative on its domain. Use the ordinary-power
@@ -2608,7 +2614,11 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySignpower)
          SCIP_CALL( SCIPreleaseExpr(scip, &aux) );
          return SCIP_OKAY;
       }
-      if( newexponent >= 1.0 )
+      SCIPintervalSet(&exponentbounds, baseexponent);
+      SCIPintervalMulScalar(SCIP_INTERVAL_INFINITY, &exponentbounds, exponentbounds, exponent);
+      newexponent = exponentbounds.inf;
+      if( exponentbounds.inf == exponentbounds.sup && newexponent >= 1.0
+         && exponentbounds.sup < SCIP_INTERVAL_INFINITY )
       {
          /* An odd integer inner power preserves the sign. Negative resulting signpowers are
           * unsupported, so keep those compositions instead of creating an invalid handler node.
