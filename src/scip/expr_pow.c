@@ -1450,7 +1450,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifyPow)
       SCIP_EXPR* simplifiedaux;
 
       /* enforces POW12 (abs(x)^n = x^n if n is even) */
-      if( SCIPisExprAbs(scip, base) && (int)exponent % 2 == 0 )
+      if( SCIPisExprAbs(scip, base) && fmod(exponent, 2.0) == 0.0 )
       {
          SCIP_EXPR* newpow;
 
@@ -2555,7 +2555,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySignpower)
    }
 
    /* enforces SPOW6 */
-   if( EPSISINT(exponent, 0.0) && ((int)exponent) % 2 == 1 )
+   if( EPSISINT(exponent, 0.0) && fmod(exponent, 2.0) != 0.0 )
    {
       SCIP_EXPR* aux;
 
@@ -2598,7 +2598,7 @@ SCIP_DECL_EXPRSIMPLIFY(simplifySignpower)
       SCIP_Real baseexponent;
       SCIP_Real newexponent;
 
-      assert(((int)exponent) % 2 == 0 ); /* odd case should have been handled by SPOW6 */
+      assert(fmod(exponent, 2.0) == 0.0 ); /* odd case should have been handled by SPOW6 */
 
       baseexponent = SCIPgetExponentExprPow(base);
       newexponent = baseexponent * exponent;
