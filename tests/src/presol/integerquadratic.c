@@ -238,13 +238,13 @@ Test(integerquadratic,weakened_transformed_row_declines)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),0,1e-6);
    cr_assert_eq(fixings(),0);
 }
-Test(integerquadratic,weakened_transformed_box_declines)
+Test(integerquadratic,tightened_transformed_box_excludes_winner)
 {
    SCIP_VAR* transformed;
-   oneCoordinate(1);
+   oneCoordinate(0);
    SCIP_CALL_ABORT( SCIPtransformProb(scip) );
    SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&transformed) );
-   SCIP_CALL_ABORT( SCIPchgVarLbGlobal(scip,transformed,0) );
+   SCIP_CALL_ABORT( SCIPchgVarLbGlobal(scip,transformed,1) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
@@ -290,6 +290,14 @@ static SCIP_DECL_CONSINIT(initHiddenRestriction)
    SCIP_CALL( SCIPaddVarLocks(scip,hiddenVariable,1,1) );
    return SCIP_OKAY;
 }
+/* Match the explicit locks installed during transformed-problem setup. */
+static SCIP_DECL_CONSEXIT(exitHiddenRestriction)
+{
+   (void)conshdlr; (void)conss; (void)nconss;
+   SCIP_CALL( SCIPaddVarLocks(scip,hiddenVariable,-1,-1) );
+   hiddenVariable=NULL;
+   return SCIP_OKAY;
+}
 static SCIP_DECL_CONSCHECK(checkHiddenRestriction)
 {
    (void)conshdlr; (void)conss; (void)nconss;
@@ -330,6 +338,7 @@ Test(integerquadratic,hidden_handler_without_constraint_objects_declines)
       1000000,1000000,1,FALSE,enforceHiddenRestrictionLp,enforceHiddenRestrictionPs,
       checkHiddenRestriction,lockHiddenRestriction,NULL) );
    SCIP_CALL_ABORT( SCIPsetConshdlrInit(scip,handler,initHiddenRestriction) );
+   SCIP_CALL_ABORT( SCIPsetConshdlrExit(scip,handler,exitHiddenRestriction) );
    SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
@@ -473,6 +482,7 @@ Test(integerquadratic,unknown_fixed_variable_declines)
  * tests do not include or call private producer implementation functions. */
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
+#include "scip/expr_var.h"
 #include <math.h>
 static SCIP_CONS* rawWitnessRow;
 static SCIP_EXPR* rawWitnessChain;
@@ -514,26 +524,26 @@ static SCIP_DECL_PRESOLEXEC(observeRawWitness)
    return SCIP_OKAY;
 }
 
-static void rawWitnessModel(int exponent,SCIP_Bool liveonly)
+static void rawWitnessModel(SCIP_Bool invalid,SCIP_Bool liveonly)
 {
    SCIP_EXPR* chain;
-   SCIP_EXPR* next;
    SCIP_EXPR* wrapped;
    SCIP_EXPR* children[2];
    SCIP_Real coefficients[2]={1.0,0.0};
-   SCIP_Real factor=ldexp(1.0,exponent);
+   SCIP_Real factor=invalid ? 5e307 : ldexp(1.0,299);
    SCIP_PRESOL* observer;
-   int i;
    variable("x",0,4,0,SCIP_VARTYPE_INTEGER);
    variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
    row("[nonlinear] <objective>: (<x>-2)^2 -<e> <= 0;");
    rawWitnessRow=SCIPfindCons(scip,"objective");
-   SCIP_CALL_ABORT( SCIPcreateExprValue(scip,&chain,1.0,NULL,NULL) );
-   for( i=0; i<30; ++i )
+   /* Every stored scalar stays finite. Only evaluating the affine child at
+    * the proposed x=2 overflows in the invalid case. */
+   SCIP_CALL_ABORT( SCIPcreateExprVar(scip,&chain,SCIPfindVar(scip,"x"),NULL,NULL) );
    {
-      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&next,1,&chain,&factor,0.0,NULL,NULL) );
+      SCIP_EXPR* affine;
+      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&affine,1,&chain,&factor,invalid ? 1e308 : 0.0,NULL,NULL) );
       SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
-      chain=next;
+      chain=affine;
    }
    rawWitnessChain=chain;
    rawWitnessLiveOnly=liveonly;
@@ -543,7 +553,7 @@ static void rawWitnessModel(int exponent,SCIP_Bool liveonly)
    SCIP_CALL_ABORT( SCIPchgExprNonlinear(scip,rawWitnessRow,wrapped) );
    SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&wrapped) );
    rawWitnessObserved=0;
-   rawWitnessInvalid=(exponent==40);
+   rawWitnessInvalid=invalid;
    SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&observer,"observerawwitness",
       "observe zero-scaled raw source before ordinary simplification",200000000,1,
       SCIP_PRESOLTIMING_FAST,observeRawWitness,NULL) );
@@ -556,19 +566,18 @@ static void rawWitnessModel(int exponent,SCIP_Bool liveonly)
       SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,rawWitnessRow,&transformed) );
       current=SCIPexprGetChildren(SCIPgetExprNonlinear(transformed))[1];
       cr_assert_neq(current,SCIPexprGetChildren(SCIPgetExprNonlinear(rawWitnessRow))[1]);
-      /* Change only a scalar constant, preserving the owned tree's shape. */
-      while( SCIPisExprSum(scip,SCIPexprGetChildren(current)[0]) )
-         current=SCIPexprGetChildren(current)[0];
-      SCIPsetConstantExprSum(current,1e300);
+      /* Change only finite scalar data, preserving the owned tree's shape. */
+      cr_assert(SCIPisExprSum(scip,current));
+      SCIPmultiplyByConstantExprSum(current,5e307/ldexp(1.0,299));
+      SCIPsetConstantExprSum(current,1e308);
    }
 }
 
 Test(integerquadratic,zero_scaled_raw_overflow_declines_before_fixing)
 {
-   /* The exact child is 2^1200 (within the rational cap), but its raw floating
-    * value and both owning row trees evaluate to SCIP_INVALID. This is not a
-    * counterexample to the exact real polynomial optimum x=2,e=0. */
-   rawWitnessModel(40,FALSE);
+   /* At x=2, 1e308 + 5e307*x overflows binary64. The zero outer coefficient
+    * erases it only in exact algebra; native original/live replay must refuse. */
+   rawWitnessModel(TRUE,FALSE);
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(rawWitnessObserved,1);
    cr_assert_eq(fixings(),0);
@@ -577,7 +586,7 @@ Test(integerquadratic,zero_scaled_raw_overflow_declines_before_fixing)
 Test(integerquadratic,live_only_zero_scaled_raw_overflow_declines)
 {
    /* Original replay alone passes: only the actual current AST overflows. */
-   rawWitnessModel(10,TRUE);
+   rawWitnessModel(FALSE,TRUE);
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(rawWitnessObserved,1);
    cr_assert_eq(fixings(),0);
@@ -585,8 +594,8 @@ Test(integerquadratic,live_only_zero_scaled_raw_overflow_declines)
 
 Test(integerquadratic,zero_scaled_finite_raw_control_activates)
 {
-   /* A 2^300 child remains finite and gives the same canonical polynomial. */
-   rawWitnessModel(10,FALSE);
+   /* At x=2, 2^299*x is below the replay range cap and has the same canonical polynomial. */
+   rawWitnessModel(FALSE,FALSE);
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(rawWitnessObserved,1);
    cr_assert_eq(fixings(),1);
