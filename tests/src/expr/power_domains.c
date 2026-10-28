@@ -29,6 +29,7 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include "scip/expr_pow.h"
+#include "scip/expr_product.h"
 #include "scip/expr_var.h"
 #include "scip/expr_value.h"
 #include "include/scip_test.h"
@@ -73,14 +74,14 @@ TestSuite(power_domains, .init = setup, .fini = teardown);
 
 /** Checks the original and simplified expressions at valid and invalid points, and checks idempotence. */
 static
-void checkDomain(
+void checkExprDomain(
+   SCIP_EXPR*            expr,
    const char*           input,
    SCIP_VAR*             var,
    const SCIP_Real*      points,
    int                   npoints
    )
 {
-   SCIP_EXPR* expr;
    SCIP_EXPR* simplified;
    SCIP_EXPR* repeated;
    SCIP_Bool changed;
@@ -90,7 +91,6 @@ void checkDomain(
    SCIP_EXPR* node;
    int i;
 
-   SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
    /* Simplification can replace descendants in expr, so retain the original evaluations first. */
    SCIP_CALL( SCIPallocBufferArray(scip, &originalvals, npoints) );
    for( i = 0; i < npoints; ++i )
@@ -131,8 +131,22 @@ void checkDomain(
    cr_expect_eq(SCIPcompareExpr(scip, simplified, repeated), 0);
    SCIP_CALL( SCIPreleaseExpr(scip, &repeated) );
    SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
-   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIPfreeBufferArray(scip, &originalvals);
+}
+
+static
+void checkDomain(
+   const char*           input,
+   SCIP_VAR*             var,
+   const SCIP_Real*      points,
+   int                   npoints
+   )
+{
+   SCIP_EXPR* expr;
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
+   checkExprDomain(expr, input, var, points, npoints);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
 }
 
 Test(power_domains, fractional_products)
@@ -196,14 +210,32 @@ Test(power_domains, large_integer_parities)
 Test(power_domains, inexact_exponent_combinations)
 {
    SCIP_Real points[] = {-1.0, 0.0, 1.0};
+   SCIP_EXPR* base;
+   SCIP_EXPR* inner;
+   SCIP_EXPR* expr;
+   SCIP_EXPR* children[2];
 
    checkDomain("<x> * <x>^9007199254740992", x, points, 3);
    checkDomain("(<x>^9007199254740991)^3", x, points, 3);
    checkDomain("(<x>^1e-200)^1e-200", x, points, 3);
-   checkDomain("(<x>^1e200)^1e200", x, points, 3);
-   checkDomain("<x>^1e308 * <x>^1e308", x, points, 3);
    checkDomain("signpower(<x>^9007199254740991,1e19)", x, points, 3);
    checkDomain("<x> * <x>^9007199254740991", x, points, 3);
+
+   /* Construct finite exponents above the textual parser's solver-infinity limit through the public API. */
+   SCIP_CALL( SCIPcreateExprVar(scip, &base, x, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprPow(scip, &inner, base, 1e200, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprPow(scip, &expr, inner, 1e200, NULL, NULL) );
+   checkExprDomain(expr, "nested finite exponent overflow", x, points, 3);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &inner) );
+
+   SCIP_CALL( SCIPcreateExprPow(scip, &inner, base, 1e308, NULL, NULL) );
+   children[0] = children[1] = inner;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 2, children, 1.0, NULL, NULL) );
+   checkExprDomain(expr, "identical factors with a finite exponent overflow", x, points, 3);
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &inner) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &base) );
 }
 
 Test(power_domains, globally_valid_merges)
