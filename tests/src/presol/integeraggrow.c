@@ -4,6 +4,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_presol.h"
+#include "scip/struct_presol.h"
 #include "include/scip_test.h"
 
 #if defined(SCIP_WITH_INTEGERAGGROW) || defined(SCIP_WITH_BOOST)
@@ -60,6 +61,107 @@ static SCIP_CONS* affine(void)
       if( strcmp(SCIPconsGetName(SCIPgetConss(scip)[i]), "integeraggrow_q") == 0 )
          return SCIPgetConss(scip)[i];
    return NULL;
+}
+
+static int continuousprobes;
+static SCIP_DECL_PRESOLEXEC(probeContinuousRefusal)
+{
+   SCIP_PRESOL* target = SCIPfindPresol(scip, "integeraggrow");
+   int before = *naddconss;
+   int i;
+
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_RESULT observed = SCIP_SUCCESS;
+      SCIP_CALL( target->presolexec(scip, target, nrounds, presoltiming,
+         nnewfixedvars, nnewaggrvars, nnewchgvartypes, nnewchgbds, nnewholes,
+         nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides,
+         nfixedvars, naggrvars, nchgvartypes, nchgbds, naddholes,
+         ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, &observed) );
+      cr_assert_eq(observed, i == 0 ? SCIP_DIDNOTFIND : SCIP_DIDNOTRUN);
+      cr_assert_eq(*naddconss, before);
+   }
+   ++continuousprobes;
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
+Test(integeraggrow, continuous_refusal_marks_run_and_resets_on_transform)
+{
+   int transform;
+   variable("x", -5, 5, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("y", -5, 5, 0, SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   /* Invoke the real callback from a presolver, before constraint-handler presolving.
+    * Disable its scheduled calls so the probe observes its first and second results. */
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/integeraggrow/maxrounds", 0) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, NULL, "continuousprobe", "probe continuous refusal",
+      210000000, 1, SCIP_PRESOLTIMING_FAST, probeContinuousRefusal, NULL) );
+   continuousprobes = 0;
+   for( transform = 0; transform < 2; ++transform )
+   {
+      SCIP_CALL( SCIPpresolve(scip) );
+      cr_assert_eq(continuousprobes, transform + 1);
+      cr_assert_eq(added(), 0);
+      cr_assert_null(affine());
+      cr_assert_not_null(SCIPfindCons(scip, "q"));
+      if( transform == 0 )
+         SCIP_CALL( SCIPfreeTransform(scip) );
+   }
+}
+
+static void impliedpair(SCIP_VARTYPE type)
+{
+   SCIP_Bool infeasible;
+   double lower = type == SCIP_VARTYPE_BINARY ? 0 : -5;
+   double upper = type == SCIP_VARTYPE_BINARY ? 1 : 5;
+   variable("x", lower, upper, 0, type);
+   variable("y", lower, upper, 0, type);
+   /* The all-zero assignment is feasible and optimal for these zero-objective
+    * test models, so both variables are jointly weakly implied integral. */
+   SCIP_CALL( SCIPchgVarImplType(scip, SCIPfindVar(scip, "x"), SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
+   SCIP_CALL( SCIPchgVarImplType(scip, SCIPfindVar(scip, "y"), SCIP_IMPLINTTYPE_WEAK, &infeasible) );
+   cr_assert_not(infeasible);
+   cr_assert_eq(SCIPgetNOrigBinVars(scip), 0);
+   cr_assert_eq(SCIPgetNOrigIntVars(scip), 0);
+   cr_assert_eq(SCIPgetNOrigBinImplVars(scip), type == SCIP_VARTYPE_BINARY ? 2 : 0);
+   cr_assert_eq(SCIPgetNOrigIntImplVars(scip), type == SCIP_VARTYPE_INTEGER ? 2 : 0);
+}
+
+static void transformedimpliedpair(SCIP_VARTYPE type)
+{
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert_eq(SCIPgetNBinVars(scip), 0);
+   cr_assert_eq(SCIPgetNIntVars(scip), 0);
+   cr_assert_eq(SCIPgetNBinImplVars(scip), type == SCIP_VARTYPE_BINARY ? 2 : 0);
+   cr_assert_eq(SCIPgetNIntImplVars(scip), type == SCIP_VARTYPE_INTEGER ? 2 : 0);
+}
+
+Test(integeraggrow, implied_binary_variables_still_add_affine_consequence)
+{
+   impliedpair(SCIP_VARTYPE_BINARY);
+   row("[nonlinear] <q>: (2*<x>+3*<y>)^2 <= 10;");
+   transformedimpliedpair(SCIP_VARTYPE_BINARY);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_not_null(affine());
+   cr_assert_eq(SCIPgetLhsLinear(scip, affine()), -3);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 3);
+   cr_assert_not_null(SCIPfindCons(scip, "q"));
+}
+
+Test(integeraggrow, implied_integer_variables_still_add_affine_consequence)
+{
+   impliedpair(SCIP_VARTYPE_INTEGER);
+   row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
+   transformedimpliedpair(SCIP_VARTYPE_INTEGER);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(added(), 1);
+   cr_assert_not_null(affine());
+   cr_assert_eq(SCIPgetLhsLinear(scip, affine()), -2);
+   cr_assert_eq(SCIPgetRhsLinear(scip, affine()), 2);
+   cr_assert_not_null(SCIPfindCons(scip, "q"));
 }
 
 Test(integeraggrow, signed_dyadic_primitive_interval_retains_source)

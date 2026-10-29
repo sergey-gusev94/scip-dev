@@ -317,6 +317,16 @@ static SCIP_DECL_PRESOLEXEC(execIntegeraggrow)
    if( data->ran || SCIPisExact(scip) || SCIPisStopped(scip) ) return SCIP_OKAY;
    data->ran = true;
    *result = SCIP_DIDNOTFIND;
+
+   /* The parser requires binary or integer variables, including implied-integral ones. Check both
+    * problem spaces because the original expression is validated before parsing the current row.
+    */
+   if( SCIPgetNBinVars(scip) == 0 && SCIPgetNIntVars(scip) == 0
+      && SCIPgetNBinImplVars(scip) == 0 && SCIPgetNIntImplVars(scip) == 0
+      && SCIPgetNOrigBinVars(scip) == 0 && SCIPgetNOrigIntVars(scip) == 0
+      && SCIPgetNOrigBinImplVars(scip) == 0 && SCIPgetNOrigIntImplVars(scip) == 0 )
+      return SCIP_OKAY;
+
    try
    {
       Budget budget(scip);
