@@ -205,6 +205,7 @@ set(scipsources
     scip/presol_sparsify.c
     scip/presol_dualsparsify.c
     scip/presol_stuffing.c
+    scip/presol_nuclear.c
     scip/presol_trivial.c
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
@@ -752,6 +753,7 @@ set(scipheaders
     scip/presol_sparsify.h
     scip/presol_dualsparsify.h
     scip/presol_stuffing.h
+    scip/presol_nuclear.h
     scip/presol_trivial.h
     scip/presol_tworowbnd.h
     scip/presolve.h
