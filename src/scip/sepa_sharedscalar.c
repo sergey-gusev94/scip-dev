@@ -418,10 +418,11 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
                FALSE, FALSE, TRUE);
          if( retcode != SCIP_OKAY )
             goto CLEANUP;
-         retcode = SCIPaddVarToRow(scip, trial, v, cv);
-         if( retcode != SCIP_OKAY )
-            goto CLEANUP;
-         retcode = SCIPaddVarToRow(scip, trial, t, ct);
+         /* Reserve both authenticated COLUMN entries in the native initial
+          * allocation, even with small native array-growth settings. There is
+          * no nonempty growth or variable conversion on this two-entry path.
+          */
+         retcode = SCIPaddVarsToRow(scip, trial, 2, (SCIP_VAR*[]){v, t}, (SCIP_Real[]){cv, ct});
          if( retcode != SCIP_OKAY )
             goto CLEANUP;
          valid = physicalRow(trial, v, t, cv, ct) && SCIProwGetLhs(trial) == -SCIPinfinity(scip)

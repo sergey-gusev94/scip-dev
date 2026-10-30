@@ -648,10 +648,30 @@ SCIP_RETCODE SCIProwEnsureSize(
       int newsize;
 
       newsize = SCIPsetCalcMemGrowSize(set, num);
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols_index, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->vals, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->linkpos, row->size, newsize) );
+      if( row->size == 0 )
+      {
+         /* On an initial allocation failure, keep the captured empty row valid
+          * for normal release. Partial arrays have newsize, not row->size==0.
+          */
+         if( BMSallocBlockMemoryArray(blkmem, &row->cols, newsize) == NULL
+            || BMSallocBlockMemoryArray(blkmem, &row->cols_index, newsize) == NULL
+            || BMSallocBlockMemoryArray(blkmem, &row->vals, newsize) == NULL
+            || BMSallocBlockMemoryArray(blkmem, &row->linkpos, newsize) == NULL )
+         {
+            BMSfreeBlockMemoryArrayNull(blkmem, &row->cols, newsize);
+            BMSfreeBlockMemoryArrayNull(blkmem, &row->cols_index, newsize);
+            BMSfreeBlockMemoryArrayNull(blkmem, &row->vals, newsize);
+            BMSfreeBlockMemoryArrayNull(blkmem, &row->linkpos, newsize);
+            return SCIP_NOMEMORY;
+         }
+      }
+      else
+      {
+         SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols, row->size, newsize) );
+         SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols_index, row->size, newsize) );
+         SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->vals, row->size, newsize) );
+         SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->linkpos, row->size, newsize) );
+      }
       row->size = newsize;
    }
    assert(num <= row->size);

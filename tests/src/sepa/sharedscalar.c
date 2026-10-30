@@ -4,7 +4,7 @@
 #include "scip/scip.h"
 /* Fault boundaries wrap real native APIs only in this standalone test unit. */
 static SCIP_RETCODE testCreate(SCIP*, SCIP_ROW**, SCIP_SEPA*, const char*, SCIP_Real, SCIP_Real, SCIP_Bool, SCIP_Bool, SCIP_Bool);
-static SCIP_RETCODE testVar(SCIP*, SCIP_ROW*, SCIP_VAR*, SCIP_Real);
+static SCIP_RETCODE testVars(SCIP*, SCIP_ROW*, int, SCIP_VAR**, SCIP_Real*);
 static SCIP_RETCODE testRelease(SCIP*, SCIP_ROW**);
 static SCIP_RETCODE testAdd(SCIP*, SCIP_ROW*, SCIP_Bool, SCIP_Bool*);
 static SCIP_Real testScore(SCIP*, SCIP_SOL*, SCIP_ROW*);
@@ -12,7 +12,7 @@ static SCIP_Bool testNew(SCIP*, SCIP_ROW*);
 static SCIP_Bool testStopped(SCIP*);
 static SCIP_Bool testApplicable(SCIP*, SCIP_ROW*);
 #define SCIPcreateEmptyRowSepa testCreate
-#define SCIPaddVarToRow testVar
+#define SCIPaddVarsToRow testVars
 #define SCIPreleaseRow testRelease
 #define SCIPaddRow testAdd
 #define SCIPgetCutEfficacy testScore
@@ -21,7 +21,7 @@ static SCIP_Bool testApplicable(SCIP*, SCIP_ROW*);
 #define SCIPisCutApplicable testApplicable
 #include "scip/sepa_sharedscalar.c"
 #undef SCIPcreateEmptyRowSepa
-#undef SCIPaddVarToRow
+#undef SCIPaddVarsToRow
 #undef SCIPreleaseRow
 #undef SCIPaddRow
 #undef SCIPgetCutEfficacy
@@ -310,7 +310,6 @@ int sharedscalarAllocationFault;
 static int probing;
 static int fault;
 static int creations;
-static int varcalls;
 static int releases;
 static int live;
 static int peak;
@@ -350,11 +349,31 @@ static SCIP_RETCODE testCreate(SCIP* s, SCIP_ROW** r, SCIP_SEPA* sep, const char
    if(!probing && rc==SCIP_OKAY){++ordinaryCreates;printf("TRIAL create=%d work=%d lp=%lld\n",ordinaryCreates,SCIPsepaGetData(sep)->work,SCIPgetNLPs(s));}
    return rc;
 }
-static SCIP_RETCODE testVar(SCIP* s, SCIP_ROW* r, SCIP_VAR* v, SCIP_Real c)
+static SCIP_RETCODE testVars(SCIP* s, SCIP_ROW* r, int n, SCIP_VAR** vars, SCIP_Real* vals)
 {
-   if(probing && ++varcalls==(fault==2?3:(fault==3?4:-1)))return SCIP_ERROR;
-   return SCIPaddVarToRow(s,r,v,c);
+   SCIP_RETCODE rc;
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   SCIP_Longint membefore=SCIPgetMemUsed(s);
+   if(probing && creations==2 && fault>=26 && fault<=29)sharedscalarAllocationFault=fault-23;
+#endif
+   if(probing && creations==2 && fault==2)return SCIP_ERROR;
+   if(probing && creations==2 && fault==3)
+   {
+      rc=SCIPaddVarsToRow(s,r,1,vars,vals);
+      return rc==SCIP_OKAY ? SCIP_ERROR : rc;
+   }
+   rc=SCIPaddVarsToRow(s,r,n,vars,vals);
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   if(sharedscalarAllocationFault)
+   {
+      CHECK(rc==SCIP_NOMEMORY && SCIProwGetNNonz(r)==0 && SCIPgetMemUsed(s)==membefore);
+      printf("NATIVE-GROWTH fault=%d memory_before=%lld memory_after=%lld entries=%d\n",sharedscalarAllocationFault,membefore,SCIPgetMemUsed(s),SCIProwGetNNonz(r));
+      sharedscalarAllocationFault=0;
+   }
+#endif
+   return rc;
 }
+
 static SCIP_RETCODE testRelease(SCIP* s, SCIP_ROW** r)
 {
    SCIP_RETCODE rc;
@@ -432,7 +451,7 @@ static SCIP_RESULT probe(SCIP* s, SCIP_SEPA* sep, GRAPH* graphs, int n, int rows
    SCIP_SEPADATA saved=*d;
    SCIP_RESULT result;
    d->graphs=graphs;d->ngraphs=n;d->rows=rows;d->points=points;d->work=work;d->added=FALSE;
-   probing=1;probeData=d;fault=f;creations=varcalls=releases=live=peak=scores=adds=0;
+   probing=1;probeData=d;fault=f;creations=releases=live=peak=scores=adds=0;
    CHECK(sepaExeclpSharedscalar(s,sep,&result,FALSE,0)==expectedrc);
    CHECK(creations==expectedattempts && adds==expectedadd && live==0 && peak<=2);
    CHECK(d->rows==rows+expectedattempts && d->points==points+(result!=SCIP_DIDNOTRUN));
@@ -508,11 +527,12 @@ static SCIP_DECL_SEPAEXECLP(contractExec)
 #ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
    probe(scip,sep,pair,2,0,0,MAXWORK,24,2,0,SCIP_NOMEMORY);
    probe(scip,sep,pair,2,0,0,MAXWORK,25,2,0,SCIP_NOMEMORY);
+   for(i=26;i<=29;++i)probe(scip,sep,pair,2,0,0,MAXWORK,i,2,0,SCIP_NOMEMORY);
 #endif
    {
       SCIP_SEPADATA saved=*d;int previous;
       d->graphs=pair;d->ngraphs=1;d->rows=d->points=0;d->added=FALSE;d->work=MAXWORK;
-      probing=1;probeData=d;fault=15;creations=varcalls=releases=live=peak=scores=adds=0;
+      probing=1;probeData=d;fault=15;creations=releases=live=peak=scores=adds=0;
       for(i=0;i<64;++i)
       {
          previous=d->work;CALL(sepaExeclpSharedscalar(scip,sep,&r,FALSE,0));
@@ -539,6 +559,13 @@ static SCIP_DECL_SEPAEXECLP(contractExec)
          }
       CHECK(found);many[0]=pair[1];many[1]=pair[1];many[2]=alias;
       probe(scip,sep,many,3,0,0,MAXWORK,17,2,0,SCIP_OKAY);
+   }
+   {
+      int init;SCIP_Real fac;
+      CALL(SCIPgetIntParam(scip,"memory/arraygrowinit",&init));CALL(SCIPgetRealParam(scip,"memory/arraygrowfac",&fac));
+      CALL(SCIPsetIntParam(scip,"memory/arraygrowinit",0));CALL(SCIPsetRealParam(scip,"memory/arraygrowfac",1));
+      probe(scip,sep,pair,2,0,0,MAXWORK,0,2,1,SCIP_OKAY);CHECK(selectedscore==high);
+      CALL(SCIPsetIntParam(scip,"memory/arraygrowinit",init));CALL(SCIPsetRealParam(scip,"memory/arraygrowfac",fac));
    }
    puts("PASS cumulative 64 callback/materialization and real last-callback publication");
    puts("PASS native tournament/64 cap/last callback/partial errors/global refusal and two-owner cleanup");
