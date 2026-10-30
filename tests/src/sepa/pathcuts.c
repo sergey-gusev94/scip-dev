@@ -34,7 +34,8 @@ static void setupLP(void)
    SCIP_Bool infeasible;
    SCIP_ROW* row;
    setup();
-
+   /* Keep these artificial independent columns for arithmetic-only fixtures. */
+   SCIP_CALL( SCIPsetIntParam(scip,"presolving/maxrounds",0) );
    SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    cr_assert(!infeasible);
