@@ -57,6 +57,12 @@ int main(int argc,char** argv){
   }
   match(s,0);CALL(SCIPfree(&s));
  }
+ /* A harmless, supported original row can exhaust total copy work and must refuse. */
+ {SCIP_EXPR *leaf=NULL,*prod[15],*sum=NULL,*children[1000];double coefficients[15];SCIP_CONS* cons=NULL;int k;
+  s=load(argv[1]);CALL(SCIPcreateExprVar(s,&leaf,SCIPgetOrigVars(s)[0],NULL,NULL));for(i=0;i<1000;i++)children[i]=leaf;
+  for(k=0;k<15;k++){CALL(SCIPcreateExprProduct(s,&prod[k],1000,children,0.0,NULL,NULL));coefficients[k]=1.0;}
+  CALL(SCIPcreateExprSum(s,&sum,15,prod,coefficients,0.0,NULL,NULL));CALL(SCIPcreateConsBasicNonlinear(s,&cons,"copy-heavy-zero",sum,0,0));CALL(SCIPaddCons(s,cons));CALL(SCIPreleaseCons(s,&cons));CALL(SCIPreleaseExpr(s,&sum));for(k=0;k<15;k++)CALL(SCIPreleaseExpr(s,&prod[k]));CALL(SCIPreleaseExpr(s,&leaf));match(s,0);CALL(SCIPfree(&s));
+ }
  /* Original authority is checked independently of row names. */
  for(i=0;i<4;i++){
   s=load(argv[1]);SCIP_CONS* row=SCIPgetOrigConss(s)[0];if(i==0)CALL(SCIPsetConsChecked(s,row,FALSE));if(i==1)CALL(SCIPsetConsEnforced(s,row,FALSE));if(i==2)CALL(SCIPsetConsModifiable(s,row,TRUE));if(i==3)CALL(SCIPsetConsLocal(s,row,TRUE));match(s,0);CALL(SCIPfree(&s));
