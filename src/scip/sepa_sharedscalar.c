@@ -7,6 +7,7 @@
  */
 #include "scip/sepa_sharedscalar.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/cons_linear.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_var.h"
@@ -19,6 +20,7 @@
 #define MAXTRIPLES 256
 #define MAXPOINTS 64
 #define MAXALIASES 32
+#define MAXUNITROWS 1024
 #define MAXROWS 64
 #define MAXWORK 1000000
 
@@ -29,6 +31,13 @@ typedef struct
    SCIP_VAR* y;
    int power;
 } GRAPHEDGE;
+
+typedef struct
+{
+   SCIP_CONS* cons;
+   SCIP_VAR* first;
+   SCIP_VAR* second;
+} UNITROW;
 
 typedef struct
 {
@@ -43,6 +52,8 @@ struct SCIP_SepaData
    SCIP_Bool enabled;
    GRAPH* graphs;
    int ngraphs;
+   UNITROW* units;
+   int nunits;
    int points;
    int rows;
    int work;
@@ -81,7 +92,8 @@ static SCIP_Bool graphEdge(SCIP* scip, SCIP_CONS* cons, GRAPHEDGE* edge)
       edge->x = SCIPgetVarExprVar(SCIPexprGetChildren(power)[0]);
       edge->y = SCIPgetVarExprVar(carrier);
       edge->power = (int)SCIPgetExponentExprPow(power);
-      return SCIPvarIsOriginal(edge->x) && SCIPvarIsOriginal(edge->y) && edge->x != edge->y;
+      return SCIPvarGetStatus(edge->x) == SCIP_VARSTATUS_ORIGINAL
+         && SCIPvarGetStatus(edge->y) == SCIP_VARSTATUS_ORIGINAL && edge->x != edge->y;
    }
    return FALSE;
 }
@@ -93,24 +105,78 @@ static SCIP_Bool finiteEndpoint(SCIP* scip, SCIP_Real x)
       && (x == 0.0 || REALABS(x) >= 1e-6);
 }
 
-/** Traverse only exact unit, zero-constant aggregation links. No floating accumulation. */
+/** Native aggregation history can round a nonunit product to 1. Never use it as proof. */
 static SCIP_VAR* unitColumn(SCIP_VAR* original)
 {
    SCIP_VAR* var;
-   int i;
-   if( !SCIPvarIsOriginal(original) || SCIPvarIsDeleted(original) )
+   if( SCIPvarGetStatus(original) != SCIP_VARSTATUS_ORIGINAL || SCIPvarIsDeleted(original) )
       return NULL;
    var = SCIPvarGetTransVar(original);
-   for( i = 0; var != NULL && i < MAXALIASES; ++i )
+   return var != NULL && !SCIPvarIsDeleted(var) && SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN
+      && SCIPvarIsInLP(var) ? var : NULL;
+}
+
+/** Literal original u-v=0 is an exact source proof, independent of presolve arithmetic. */
+static SCIP_Bool unitRow(SCIP* scip, SCIP_CONS* cons, UNITROW* unit)
+{
+   SCIP_VAR** vars;
+   SCIP_Real* vals;
+   if( !SCIPconsIsOriginal(cons) || SCIPconsIsDeleted(cons) || SCIPconsIsLocal(cons)
+      || SCIPconsIsModifiable(cons) || !SCIPconsIsEnforced(cons) || !SCIPconsIsChecked(cons)
+      || SCIPconsGetHdlr(cons) != SCIPfindConshdlr(scip, "linear") )
+      return FALSE;
+   if( SCIPgetNVarsLinear(scip, cons) != 2 || SCIPgetLhsLinear(scip, cons) != 0.0
+      || SCIPgetRhsLinear(scip, cons) != 0.0 )
+      return FALSE;
+   vars = SCIPgetVarsLinear(scip, cons);
+   vals = SCIPgetValsLinear(scip, cons);
+   if( (vals[0] != 1.0 && vals[0] != -1.0) || vals[1] != -vals[0] || vars[0] == vars[1]
+      || SCIPvarGetStatus(vars[0]) != SCIP_VARSTATUS_ORIGINAL
+      || SCIPvarGetStatus(vars[1]) != SCIP_VARSTATUS_ORIGINAL
+      || SCIPvarIsDeleted(vars[0]) || SCIPvarIsDeleted(vars[1]) )
+      return FALSE;
+   unit->cons = cons;
+   unit->first = vars[0];
+   unit->second = vars[1];
+   return TRUE;
+}
+
+/** Bounded original equality proof walk; every used source row is reauthenticated. */
+static SCIP_VAR* graphColumn(SCIP* scip, SCIP_SEPADATA* data, SCIP_VAR* original)
+{
+   SCIP_VAR* queue[MAXALIASES];
+   int nqueue = 1;
+   int pos;
+   queue[0] = original;
+   for( pos = 0; pos < nqueue; ++pos )
    {
-      if( SCIPvarIsDeleted(var) )
-         return NULL;
-      if( SCIPvarGetStatus(var) == SCIP_VARSTATUS_COLUMN )
-         return SCIPvarIsInLP(var) ? var : NULL;
-      if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_AGGREGATED || SCIPvarGetAggrScalar(var) != 1.0
-         || SCIPvarGetAggrConstant(var) != 0.0 )
-         return NULL;
-      var = SCIPvarGetAggrVar(var);
+      SCIP_VAR* column = unitColumn(queue[pos]);
+      int i;
+      if( column != NULL )
+         return column;
+      for( i = 0; i < data->nunits; ++i )
+      {
+         UNITROW unit;
+         SCIP_VAR* next;
+         int j;
+         data->work -= 8;
+         if( data->work <= 0 || SCIPgetSolvingTime(scip) >= data->deadline || SCIPisStopped(scip) )
+            return NULL;
+         if( !unitRow(scip, data->units[i].cons, &unit)
+            || unit.first != data->units[i].first || unit.second != data->units[i].second )
+            continue;
+         next = unit.first == queue[pos] ? unit.second : (unit.second == queue[pos] ? unit.first : NULL);
+         if( next == NULL )
+            continue;
+         for( j = 0; j < nqueue && queue[j] != next; ++j )
+            ;
+         if( j == nqueue )
+         {
+            if( nqueue == MAXALIASES )
+               return NULL;
+            queue[nqueue++] = next;
+         }
+      }
    }
    return NULL;
 }
@@ -128,6 +194,14 @@ static SCIP_RETCODE clearGraphs(SCIP* scip, SCIP_SEPADATA* data)
       SCIP_CALL( SCIPreleaseVar(scip, &g->cube.y) );
    }
    SCIPfreeBlockMemoryArrayNull(scip, &data->graphs, MAXTRIPLES);
+   for( i = 0; i < data->nunits; ++i )
+   {
+      SCIP_CALL( SCIPreleaseCons(scip, &data->units[i].cons) );
+      SCIP_CALL( SCIPreleaseVar(scip, &data->units[i].first) );
+      SCIP_CALL( SCIPreleaseVar(scip, &data->units[i].second) );
+   }
+   SCIPfreeBlockMemoryArrayNull(scip, &data->units, MAXUNITROWS);
+   data->nunits = 0;
    data->ngraphs = 0;
    data->points = 0;
    data->rows = 0;
@@ -137,15 +211,11 @@ static SCIP_RETCODE clearGraphs(SCIP* scip, SCIP_SEPADATA* data)
 }
 
 /** Once per transformed problem; bound even the initial scan, before traversing source. */
-static SCIP_DECL_SEPAINIT(sepaInitSharedscalar)
+static SCIP_RETCODE collectGraphs(SCIP* scip, SCIP_SEPADATA* data, GRAPHEDGE* edges)
 {
-   SCIP_SEPADATA* data = SCIPsepaGetData(sepa);
-   GRAPHEDGE edges[MAXEDGES];
    int nedges = 0;
    int i;
    int j;
-   if( !data->enabled )
-      return SCIP_OKAY;
    data->work = MAXWORK;
    SCIP_CALL( SCIPgetRealParam(scip, "limits/time", &data->deadline) );
    if( SCIPgetNOrigConss(scip) > MAXCONSS || SCIPgetNOrigVars(scip) > MAXVARS )
@@ -153,18 +223,32 @@ static SCIP_DECL_SEPAINIT(sepaInitSharedscalar)
    for( i = 0; i < SCIPgetNOrigConss(scip); ++i )
    {
       GRAPHEDGE edge;
-      data->work -= 8; /* fixed shallow grammar inspection */
+      UNITROW unit;
+      data->work -= 16; /* fixed shallow grammar inspection */
       if( SCIPgetSolvingTime(scip) >= data->deadline || SCIPisStopped(scip) )
-         return SCIP_OKAY;
+         return clearGraphs(scip, data);
       if( graphEdge(scip, SCIPgetOrigConss(scip)[i], &edge) )
       {
          if( nedges == MAXEDGES )
-            return SCIP_OKAY;
+            return clearGraphs(scip, data);
          edges[nedges++] = edge;
+      }
+      if( unitRow(scip, SCIPgetOrigConss(scip)[i], &unit) )
+      {
+         if( data->nunits == MAXUNITROWS )
+            return clearGraphs(scip, data);
+         if( data->units == NULL )
+         {
+            SCIP_CALL( SCIPallocBlockMemoryArray(scip, &data->units, MAXUNITROWS) );
+         }
+         SCIP_CALL( SCIPcaptureCons(scip, unit.cons) );
+         SCIP_CALL( SCIPcaptureVar(scip, unit.first) );
+         SCIP_CALL( SCIPcaptureVar(scip, unit.second) );
+         data->units[data->nunits++] = unit;
       }
    }
    if( nedges == 0 )
-      return SCIP_OKAY;
+      return clearGraphs(scip, data);
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &data->graphs, MAXTRIPLES) );
    for( i = 0; i < nedges; ++i )
    {
@@ -201,8 +285,22 @@ static SCIP_DECL_SEPAINIT(sepaInitSharedscalar)
    return SCIP_OKAY;
 }
 
+/** The bounded temporary source buffer exists only after the enabled check. */
+static SCIP_DECL_SEPAINIT(sepaInitSharedscalar)
+{
+   SCIP_SEPADATA* data = SCIPsepaGetData(sepa);
+   GRAPHEDGE* edges;
+   SCIP_RETCODE retcode;
+   if( !data->enabled )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPallocBufferArray(scip, &edges, MAXEDGES) );
+   retcode = collectGraphs(scip, data, edges);
+   SCIPfreeBufferArray(scip, &edges);
+   return retcode;
+}
+
 /** Recheck original source and ownership immediately before physical row creation. */
-static SCIP_Bool currentGraph(SCIP* scip, GRAPH* g, SCIP_VAR** v, SCIP_VAR** t)
+static SCIP_Bool currentGraph(SCIP* scip, SCIP_SEPADATA* data, GRAPH* g, SCIP_VAR** v, SCIP_VAR** t)
 {
    GRAPHEDGE square;
    GRAPHEDGE cube;
@@ -212,9 +310,9 @@ static SCIP_Bool currentGraph(SCIP* scip, GRAPH* g, SCIP_VAR** v, SCIP_VAR** t)
       || cube.x != square.x || cube.y != g->cube.y || cube.power != 3
       || SCIPvarGetLbOriginal(square.x) != g->lb || SCIPvarGetUbOriginal(square.x) != g->ub )
       return FALSE;
-   x = unitColumn(square.x);
-   *v = unitColumn(square.y);
-   *t = unitColumn(cube.y);
+   x = graphColumn(scip, data, square.x);
+   *v = graphColumn(scip, data, square.y);
+   *t = graphColumn(scip, data, cube.y);
    return x != NULL && *v != NULL && *t != NULL && x != *v && x != *t && *v != *t;
 }
 
@@ -271,10 +369,10 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
       SCIP_VAR* t;
       int side;
       GRAPH* g = &data->graphs[i];
-      data->work -= 128; /* three bounded alias chains plus shallow source readback */
+      data->work -= 128; /* shallow source readback; exact unit proof scans charged separately */
       if( data->work <= 0 )
          return SCIP_OKAY;
-      if( !currentGraph(scip, g, &v, &t) )
+      if( !currentGraph(scip, data, g, &v, &t) )
          continue;
       for( side = 0; side < 2; ++side )
       {

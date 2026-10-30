@@ -26,7 +26,7 @@ static SCIP_CONS* makeEdge(SCIP* scip, SCIP_VAR* x, SCIP_VAR* y, double p, doubl
 static void sourceTests(void)
 {
    SCIP* scip; SCIP_VAR* x; SCIP_VAR* v; SCIP_VAR* t; SCIP_CONS* cons; GRAPHEDGE edge;
-   SCIP_SEPA* sepa; SCIP_SEPADATA* data; int i; int sign; int swap;
+   SCIP_SEPA* sepa; SCIP_SEPADATA* data; SCIP_VAR* negated; UNITROW unit; int i; int sign; int swap;
    CALL(SCIPcreate(&scip)); CALL(SCIPincludeDefaultPlugins(scip));CALL(SCIPcreateProbBasic(scip,"contracts"));
    CALL(SCIPcreateVarBasic(scip,&x,"x",-2,3,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(scip,x));
    CALL(SCIPcreateVarBasic(scip,&v,"v",-10,10,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(scip,v));
@@ -46,6 +46,23 @@ static void sourceTests(void)
       if(i==6)CALL(SCIPsetConsChecked(scip,cons,FALSE));
       if(i==7)CALL(SCIPsetConsEnforced(scip,cons,FALSE));
       CHECK(!graphEdge(scip,cons,&edge));CALL(SCIPreleaseCons(scip,&cons));
+   }
+   CALL(SCIPgetNegatedVar(scip,x,&negated));
+   CHECK(SCIPvarIsOriginal(negated)); /* broad predicate includes a negated original */
+   CHECK(SCIPvarGetStatus(negated)==SCIP_VARSTATUS_NEGATED);
+   CHECK(unitColumn(negated)==NULL);
+   cons=makeEdge(scip,negated,v,2,1,-1,0,0,0,0);CHECK(!graphEdge(scip,cons,&edge));CALL(SCIPreleaseCons(scip,&cons));
+   cons=makeEdge(scip,x,negated,3,1,-1,0,0,0,0);CHECK(!graphEdge(scip,cons,&edge));CALL(SCIPreleaseCons(scip,&cons));
+   for(i=0;i<8;++i)
+   {
+      SCIP_VAR* vars[2]={x,v};SCIP_Real vals[2]={i==0?-1.0:1.0,i==0?1.0:-1.0};
+      if(i==1)vals[0]=nextafter(1.0,2.0);
+      if(i==2)vals[1]=-0.5;
+      CALL(SCIPcreateConsBasicLinear(scip,&cons,"unit",2,vars,vals,i==3?-1.0:0.0,i==4?1.0:0.0));
+      if(i==5)CALL(SCIPsetConsLocal(scip,cons,TRUE));
+      if(i==6)CALL(SCIPsetConsChecked(scip,cons,FALSE));
+      if(i==7)CALL(SCIPsetConsEnforced(scip,cons,FALSE));
+      CHECK(unitRow(scip,cons,&unit)==(i==0));CALL(SCIPreleaseCons(scip,&cons));
    }
    CHECK(finiteEndpoint(scip,-2)&&finiteEndpoint(scip,0)&&finiteEndpoint(scip,0.8));
    CHECK(!finiteEndpoint(scip,SCIPinfinity(scip))&&!finiteEndpoint(scip,-SCIPinfinity(scip)));
@@ -93,7 +110,10 @@ static void aliasBoundaryTests(SCIP_VAR* active)
    orig.varstatus=SCIP_VARSTATUS_ORIGINAL;orig.data.original.transvar=&link;
    link.varstatus=SCIP_VARSTATUS_AGGREGATED;link.data.aggregate.var=active;
    link.data.aggregate.scalar=1;link.data.aggregate.constant=0;
-   CHECK(unitColumn(&orig)==active);
+   CHECK(unitColumn(&orig)==NULL); /* even stored 1/0 has no original proof here */
+   orig.data.original.transvar=active;CHECK(unitColumn(&orig)==active);orig.data.original.transvar=&link;
+   link.data.aggregate.scalar=3.0*(1.0/3.0);CHECK(link.data.aggregate.scalar==1.0);
+   CHECK(unitColumn(&orig)==NULL); /* rounded compression is never original authority */
    link.data.aggregate.scalar=nextafter(1.0,2.0);CHECK(unitColumn(&orig)==NULL);
    link.data.aggregate.scalar=1;link.data.aggregate.constant=0x1p-1074;CHECK(unitColumn(&orig)==NULL);
    link.data.aggregate.constant=0;link.varstatus=SCIP_VARSTATUS_MULTAGGR;CHECK(unitColumn(&orig)==NULL);
@@ -127,14 +147,15 @@ static SCIP_DECL_EVENTEXEC(readback)
    SCIP_ROW* row=SCIPeventGetRow(event);
    SCIP_SEPA* owner=SCIProwGetOriginSepa(row);
    SCIP_SEPADATA* data;
+   SCIP_SEPADATA audit;
    SCIP_VAR* v;SCIP_VAR* t;int i;int matched=0;
    if(owner==NULL||strcmp(SCIPsepaGetName(owner),"sharedscalar"))return SCIP_OKAY;
-   data=SCIPsepaGetData(owner);
+   data=SCIPsepaGetData(owner);audit=*data;audit.work=MAXWORK;
    CHECK(SCIProwGetLhs(row)==-SCIPinfinity(scip));
    for(i=0;i<data->ngraphs;++i)
    {
       GRAPH* g=&data->graphs[i];
-      if(!currentGraph(scip,g,&v,&t))continue;
+      if(!currentGraph(scip,&audit,g,&v,&t))continue;
       if(physicalRow(row,v,t,g->lb,-1)||physicalRow(row,v,t,-g->ub,1))matched=1;
    }
    CHECK(matched);
@@ -147,9 +168,9 @@ static SCIP_DECL_EVENTEXEC(readback)
       for(i=0;i<data->ngraphs;++i)
       {
          GRAPH bad=data->graphs[i];SCIP_ROW* probe;SCIP_VAR* pv;SCIP_VAR* pt;
-         if(!currentGraph(scip,&data->graphs[i],&pv,&pt))continue;
-         bad.lb=nextafter(bad.lb,-INFINITY);CHECK(!currentGraph(scip,&bad,&v,&t));
-         bad=data->graphs[i];bad.square.y=bad.cube.y;CHECK(!currentGraph(scip,&bad,&v,&t));
+         if(!currentGraph(scip,&audit,&data->graphs[i],&pv,&pt))continue;
+         bad.lb=nextafter(bad.lb,-INFINITY);CHECK(!currentGraph(scip,&audit,&bad,&v,&t));
+         bad=data->graphs[i];bad.square.y=bad.cube.y;CHECK(!currentGraph(scip,&audit,&bad,&v,&t));
          if(data->graphs[i].ub==0)continue;
          CALL(SCIPcreateEmptyRowSepa(scip,&probe,owner,"unpublished-controls",-SCIPinfinity(scip),0,FALSE,FALSE,TRUE));
          CALL(SCIPaddVarToRow(scip,probe,pv,-data->graphs[i].ub));CALL(SCIPaddVarToRow(scip,probe,pt,1));
@@ -167,7 +188,7 @@ static SCIP_DECL_EVENTEXEC(readback)
    if(SCIPeventGetType(event)==SCIP_EVENTTYPE_ROWADDEDLP)
    {
       ++applied;
-      CHECK(inLP(scip,data,SCIPcolGetVar(SCIProwGetCols(row)[0]),SCIPcolGetVar(SCIProwGetCols(row)[1]),SCIProwGetVals(row)[0],SCIProwGetVals(row)[1]));
+      CHECK(inLP(scip,&audit,SCIPcolGetVar(SCIProwGetCols(row)[0]),SCIPcolGetVar(SCIProwGetCols(row)[1]),SCIProwGetVals(row)[0],SCIProwGetVals(row)[1]));
    }
    printf("READBACK event=%s lhs=%a rhs=%a constant=%a local=%d n=%d efficacy=%a",
       SCIPeventGetType(event)==SCIP_EVENTTYPE_ROWADDEDLP?"LP":"SEPA",SCIProwGetLhs(row),SCIProwGetRhs(row),SCIProwGetConstant(row),SCIProwIsLocal(row),SCIProwGetNNonz(row),SCIPgetCutEfficacy(scip,NULL,row));
@@ -189,7 +210,7 @@ static SCIP_DECL_EVENTEXIT(eventExit)
 int main(int argc,char** argv)
 {
    SCIP* scip;SCIP_EVENTHDLR* eventhdlr;SCIP_SEPADATA* data;SCIP_SEPA* sepa;SCIP* copy;
-   int i;int renamed=0;SCIP_Bool valid;
+   int i;int renamed=0;SCIP_Bool valid;SCIP_SEPADATA audit;
    if(argc==1){sourceTests();return 0;}
    CHECK(argc==2);
    CALL(SCIPcreate(&scip));CALL(SCIPincludeDefaultPlugins(scip));
@@ -201,11 +222,11 @@ int main(int argc,char** argv)
    CALL(SCIPreadProb(scip,argv[1],NULL));CALL(SCIPsolve(scip));
    sepa=SCIPfindSepa(scip,"sharedscalar");data=SCIPsepaGetData(sepa);
    CHECK(accepted==1&&applied==1&&data->added&&data->ngraphs==78);
-   CHECK(SCIPsepaGetNCutsApplied(sepa)==1&&SCIPsepaGetNCutsAdded(sepa)==1);
+   CHECK(SCIPsepaGetNCutsApplied(sepa)==1&&SCIPsepaGetNCutsAdded(sepa)==1);audit=*data;audit.work=MAXWORK;
    for(i=0;i<data->ngraphs;++i)
    {
       SCIP_VAR* v;SCIP_VAR* t;GRAPH* g=&data->graphs[i];
-      if(currentGraph(scip,g,&v,&t))
+      if(currentGraph(scip,&audit,g,&v,&t))
       {
          const char* name=SCIPvarGetName(g->square.y);
          if(strcmp(SCIPvarGetName(v)+2,name))++renamed;
