@@ -31,7 +31,7 @@
  * (a-b+g-d)^2+e^2+2eg+2(a-e)d. Substitute four box literals.
  * No compact-moment, triple-law or PSD premise is used here.
  *
- * Only active direct variable children are admitted. Positive expression locks
+ * Only active direct variable children are admitted; export requires existing LP columns. Positive expression locks
  * license upward square auxiliaries; both locks license product equalities.
  * Global bounds normalize the actual transformed children, not variable names
  * or an assumed original-variable correspondence. Aggregated maps are refused.
@@ -122,8 +122,8 @@ static SCIP_Bool certify(
    if( !finiteInterval(constant) ) return FALSE;
    for( i=0; i<11; ++i )
    {
-      /* No mixed physical recession direction or unverified affine map. */
-      if( cut->vars[i]==NULL || !SCIPvarIsActive(cut->vars[i]) ) return FALSE;
+      /* No mixed recession direction, affine substitution or new LP column. */
+      if( cut->vars[i]==NULL || SCIPvarGetStatus(cut->vars[i])!=SCIP_VARSTATUS_COLUMN ) return FALSE;
       for( j=0; j<i; ++j ) if( cut->vars[i]==cut->vars[j] ) return FALSE;
       if( !finiteInterval(co[i]) || !finiteInterval(bounds[i]) ) return FALSE;
       magn=MAX(magn,MAX(REALABS(co[i].inf),REALABS(co[i].sup)));
@@ -157,10 +157,17 @@ static SCIP_RETCODE collect(
    SCIP_CONSHDLR* ch=SCIPfindConshdlr(scip,"nonlinear");
    SCIP_EXPRITER* it=NULL;
    int c,visits=0;
+   SCIP_RETCODE ret;
    *nv=0; *ne=0; *success=FALSE;
    if( ch==NULL || !SCIPintervalHasRoundingControl() ) return SCIP_OKAY;
    SCIP_CALL( SCIPcreateExpriter(scip,&it) );
-   SCIP_CALL( SCIPexpriterInit(it,NULL,SCIP_EXPRITER_DFS,FALSE) );
+   ret=SCIPexpriterInit(it,NULL,SCIP_EXPRITER_DFS,FALSE);
+   if( ret!=SCIP_OKAY )
+   {
+      SCIPfreeExpriter(&it);
+      /* The shared iterator-slot cap is a supported discovery refusal. */
+      return ret==SCIP_MAXDEPTHLEVEL ? SCIP_OKAY : ret;
+   }
    for( c=0; c<SCIPconshdlrGetNConss(ch); ++c )
    {
       SCIP_CONS* cons=SCIPconshdlrGetConss(ch)[c];

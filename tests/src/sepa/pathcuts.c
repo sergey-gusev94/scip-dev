@@ -29,6 +29,31 @@ static void setup(void)
    { v[i].var=vars[i]; v[i].square=vars[i+4]; v[i].lb=0.0; v[i].ub=1.0; }
    for( i=0; i<3; ++i ) products[i]=vars[i+8];
 }
+static void setupLP(void)
+{
+   SCIP_Bool infeasible;
+   SCIP_ROW* row;
+   setup();
+
+   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
+   cr_assert(!infeasible);
+   SCIP_CALL( SCIPcreateEmptyRowUnspec(scip,&row,"existing_columns",-SCIPinfinity(scip),SCIPinfinity(scip),FALSE,FALSE,TRUE) );
+   {
+      int i;
+      for( i=0; i<11; ++i )
+      {
+         SCIP_VAR* transformed;
+         SCIP_CALL( SCIPgetTransformedVar(scip,vars[i],&transformed) );
+         SCIP_CALL( SCIPaddVarToRow(scip,row,transformed,1.0) );
+         cr_assert_eq(SCIPvarGetStatus(transformed),SCIP_VARSTATUS_COLUMN);
+         if( i<4 ) v[i].var=transformed;
+         else if( i<8 ) v[i-4].square=transformed;
+         else products[i-8]=transformed;
+      }
+   }
+   SCIP_CALL( SCIPreleaseRow(scip,&row) );
+}
 static void teardown(void)
 {
    int i;
@@ -37,7 +62,7 @@ static void teardown(void)
    cr_assert_eq(BMSgetMemoryUsed(),0);
 }
 
-Test(pathcuts,strong_gap_and_recession,.init=setup,.fini=teardown)
+Test(pathcuts,strong_gap_and_recession,.init=setupLP,.fini=teardown)
 {
    const int s[5]={3,3,1,3,3};
    /* The released full-PSD/all-exact-triple witness before strict mixing. */
@@ -58,7 +83,7 @@ Test(pathcuts,strong_gap_and_recession,.init=setup,.fini=teardown)
    cr_assert_lt(margin,-0.004); /* Strict violation survives physical export. */
 }
 
-Test(pathcuts,reflections_and_nonunit_bounds,.init=setup,.fini=teardown)
+Test(pathcuts,reflections_and_nonunit_bounds,.init=setupLP,.fini=teardown)
 {
    const int scales[2][5]={{3,3,1,3,3},{7,8,2,2,0}};
    int k,mask,atom,i;
@@ -89,7 +114,7 @@ Test(pathcuts,reflections_and_nonunit_bounds,.init=setup,.fini=teardown)
    }
 }
 
-Test(pathcuts,refuse_ambiguous_and_degenerate_export,.init=setup,.fini=teardown)
+Test(pathcuts,refuse_ambiguous_and_degenerate_export,.init=setupLP,.fini=teardown)
 {
    const int s[5]={7,8,2,2,0};
    CUT cut;
@@ -163,4 +188,22 @@ Test(pathcuts,refuse_one_sided_and_nested_sources,.init=setup,.fini=teardown)
    cr_assert(success);
    cr_assert_eq(nv,1); /* Positive direct square only, no hypograph/nested carrier. */
    cr_assert_eq(ne,0); /* A one-sided product is not graph equality. */
+}
+
+Test(pathcuts,iterator_cap_is_clean_refusal,.init=setup,.fini=teardown)
+{
+   SCIP_EXPRITER* iters[SCIP_EXPRITER_MAXNACTIVE];
+   VERTEX vertices[MAXVERTICES];
+   EDGE edges[MAXEDGES];
+   SCIP_Bool success;
+   int nv,ne,i;
+   for( i=0; i<SCIP_EXPRITER_MAXNACTIVE-1; ++i )
+   {
+      SCIP_CALL( SCIPcreateExpriter(scip,&iters[i]) );
+      SCIP_CALL( SCIPexpriterInit(iters[i],NULL,SCIP_EXPRITER_DFS,FALSE) );
+   }
+   SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
+   cr_assert(!success);
+   cr_assert_eq(nv,0); cr_assert_eq(ne,0);
+   for( i=SCIP_EXPRITER_MAXNACTIVE-2; i>=0; --i ) SCIPfreeExpriter(&iters[i]);
 }
