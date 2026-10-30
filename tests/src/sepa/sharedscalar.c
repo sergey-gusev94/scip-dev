@@ -1,7 +1,33 @@
 /* Licensed under the Apache License, Version 2.0. */
 /* Standalone native contract regression; also built by the normal test CMake scan. */
 #include "scip/scipdefplugins.h"
+#include "scip/scip.h"
+/* Fault boundaries wrap real native APIs only in this standalone test unit. */
+static SCIP_RETCODE testCreate(SCIP*, SCIP_ROW**, SCIP_SEPA*, const char*, SCIP_Real, SCIP_Real, SCIP_Bool, SCIP_Bool, SCIP_Bool);
+static SCIP_RETCODE testVar(SCIP*, SCIP_ROW*, SCIP_VAR*, SCIP_Real);
+static SCIP_RETCODE testRelease(SCIP*, SCIP_ROW**);
+static SCIP_RETCODE testAdd(SCIP*, SCIP_ROW*, SCIP_Bool, SCIP_Bool*);
+static SCIP_Real testScore(SCIP*, SCIP_SOL*, SCIP_ROW*);
+static SCIP_Bool testNew(SCIP*, SCIP_ROW*);
+static SCIP_Bool testStopped(SCIP*);
+static SCIP_Bool testApplicable(SCIP*, SCIP_ROW*);
+#define SCIPcreateEmptyRowSepa testCreate
+#define SCIPaddVarToRow testVar
+#define SCIPreleaseRow testRelease
+#define SCIPaddRow testAdd
+#define SCIPgetCutEfficacy testScore
+#define SCIPisCutNew testNew
+#define SCIPisStopped testStopped
+#define SCIPisCutApplicable testApplicable
 #include "scip/sepa_sharedscalar.c"
+#undef SCIPcreateEmptyRowSepa
+#undef SCIPaddVarToRow
+#undef SCIPreleaseRow
+#undef SCIPaddRow
+#undef SCIPgetCutEfficacy
+#undef SCIPisCutNew
+#undef SCIPisStopped
+#undef SCIPisCutApplicable
 #include <stdlib.h>
 #include "scip/struct_var.h"
 #define CHECK(x) do { if( !(x) ) { fprintf(stderr,"CHECK failed at %d: %s\n",__LINE__,#x); exit(1); } } while(0)
@@ -138,13 +164,31 @@ static void rowBoundaryTests(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* v, SCIP_VAR*
    CHECK(!physicalRow(row,v,v,-0.8,1));CALL(SCIPreleaseRow(scip,&row));
 }
 
+static SCIP_Longint storedlp = -1;
+static int reoptimized;
+static int contractsDone;
+static int ordinaryCreates;
+static int ordinaryReleases;
 static int applied;
 static int accepted;
 static int weak;
 static int nonviolated;
 static SCIP_DECL_EVENTEXEC(readback)
 {
-   SCIP_ROW* row=SCIPeventGetRow(event);
+   SCIP_ROW* row;
+   if(SCIPeventGetType(event)==SCIP_EVENTTYPE_LPSOLVED)
+   {
+      if(applied && !reoptimized && SCIPgetLPSolstat(scip)==SCIP_LPSOLSTAT_OPTIMAL && SCIPgetNLPs(scip)>storedlp)
+      {
+         int k;int present=0;
+         for(k=0;k<SCIPgetNLPRows(scip);++k)
+            if(SCIProwGetOriginSepa(SCIPgetLPRows(scip)[k])==SCIPfindSepa(scip,"sharedscalar"))++present;
+         CHECK(present==1);reoptimized=1;
+         printf("REOPT lp=%lld prior=%lld iterations=%lld objective=%a rows=%d\n",SCIPgetNLPs(scip),storedlp,SCIPgetNLPIterations(scip),SCIPgetLPObjval(scip),present);
+      }
+      return SCIP_OKAY;
+   }
+   row=SCIPeventGetRow(event);
    SCIP_SEPA* owner=SCIProwGetOriginSepa(row);
    SCIP_SEPADATA* data;
    SCIP_SEPADATA audit;
@@ -187,7 +231,7 @@ static SCIP_DECL_EVENTEXEC(readback)
    if(SCIPeventGetType(event)==SCIP_EVENTTYPE_ROWADDEDSEPA)++accepted;
    if(SCIPeventGetType(event)==SCIP_EVENTTYPE_ROWADDEDLP)
    {
-      ++applied;
+      ++applied;storedlp=SCIPgetNLPs(scip);
       CHECK(inLP(scip,&audit,SCIPcolGetVar(SCIProwGetCols(row)[0]),SCIPcolGetVar(SCIProwGetCols(row)[1]),SCIProwGetVals(row)[0],SCIProwGetVals(row)[1]));
    }
    printf("READBACK event=%s lhs=%a rhs=%a constant=%a local=%d n=%d efficacy=%a",
@@ -198,30 +242,35 @@ static SCIP_DECL_EVENTEXEC(readback)
 }
 static SCIP_DECL_EVENTINIT(eventInit)
 {
-   SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA|SCIP_EVENTTYPE_ROWADDEDLP,eventhdlr,NULL,NULL));
+   SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA|SCIP_EVENTTYPE_ROWADDEDLP|SCIP_EVENTTYPE_LPSOLVED,eventhdlr,NULL,NULL));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXIT(eventExit)
 {
-   SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA|SCIP_EVENTTYPE_ROWADDEDLP,eventhdlr,NULL,-1));
+   SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA|SCIP_EVENTTYPE_ROWADDEDLP|SCIP_EVENTTYPE_LPSOLVED,eventhdlr,NULL,-1));
    return SCIP_OKAY;
 }
+
+static void installContracts(SCIP* scip);
 
 int main(int argc,char** argv)
 {
    SCIP* scip;SCIP_EVENTHDLR* eventhdlr;SCIP_SEPADATA* data;SCIP_SEPA* sepa;SCIP* copy;
    int i;int renamed=0;SCIP_Bool valid;SCIP_SEPADATA audit;
    if(argc==1){sourceTests();return 0;}
-   CHECK(argc==2);
+   CHECK(argc==2 || argc==3);
    CALL(SCIPcreate(&scip));CALL(SCIPincludeDefaultPlugins(scip));
    CALL(SCIPincludeEventhdlrBasic(scip,&eventhdlr,"jc04-readback","native row contract",readback,NULL));
    CALL(SCIPsetEventhdlrInit(scip,eventhdlr,eventInit));CALL(SCIPsetEventhdlrExit(scip,eventhdlr,eventExit));
+   if(argc==2)installContracts(scip);else contractsDone=1;
    CALL(SCIPsetBoolParam(scip,"separating/sharedscalar/enabled",TRUE));
    CALL(SCIPsetIntParam(scip,"lp/threads",1));CALL(SCIPsetIntParam(scip,"parallel/maxnthreads",1));
    CALL(SCIPsetLongintParam(scip,"limits/nodes",1));CALL(SCIPsetRealParam(scip,"limits/time",1e20));
+   { char norm;SCIP_Bool enabled;CALL(SCIPgetCharParam(scip,"separating/efficacynorm",&norm));CALL(SCIPgetBoolParam(scip,"separating/sharedscalar/enabled",&enabled));printf("CONFIG norm=%c enabled=%d time=1e20 nodes=1 lpthreads=1 parallelthreads=1\n",norm,enabled); }
    CALL(SCIPreadProb(scip,argv[1],NULL));CALL(SCIPsolve(scip));
    sepa=SCIPfindSepa(scip,"sharedscalar");data=SCIPsepaGetData(sepa);
-   CHECK(accepted==1&&applied==1&&data->added&&data->ngraphs==78);
+   CHECK(accepted==1&&applied==1&&reoptimized&&contractsDone&&data->added&&data->ngraphs==78);
+   CHECK(ordinaryCreates==data->rows&&ordinaryReleases==ordinaryCreates);
    CHECK(SCIPsepaGetNCutsApplied(sepa)==1&&SCIPsepaGetNCutsAdded(sepa)==1);audit=*data;audit.work=MAXWORK;
    for(i=0;i<data->ngraphs;++i)
    {
@@ -229,6 +278,7 @@ int main(int argc,char** argv)
       if(currentGraph(scip,&audit,g,&v,&t))
       {
          const char* name=SCIPvarGetName(g->square.y);
+         printf("SOURCE graph=%d x=%s square=%s cube=%s v=%s t=%s lb=%a ub=%a\n",i,SCIPvarGetName(g->square.x),name,SCIPvarGetName(g->cube.y),SCIPvarGetName(v),SCIPvarGetName(t),g->lb,g->ub);
          if(strcmp(SCIPvarGetName(v)+2,name))++renamed;
       }
    }
@@ -241,6 +291,238 @@ int main(int argc,char** argv)
    CHECK(SCIPfindSepa(copy,"sharedscalar")==NULL);CALL(SCIPfree(&copy));
    printf("ACTIVATION accepted=%d applied=%d source_triples=%d renamed=%d points=%d nonviolated=%d weak=%d rows=%d workleft=%d\n",accepted,applied,data->ngraphs,renamed,data->points,nonviolated,weak,data->rows,data->work);
    CALL(SCIPfreeTransform(scip));CHECK(data->graphs==NULL&&data->ngraphs==0&&!data->added);
+#ifdef SELECTION_METERS
+   printf("METERS C=%lld P=%lld G=%lld U=%lld L=%lld T=%lld F=%lld cpu=%g\n",meterC,meterP,meterG,meterU,meterL,meterT,meterF,meterCPU);
+#endif
+   CALL(SCIPprintStatistics(scip,NULL));
    CALL(SCIPfree(&scip));CHECK(BMSgetMemoryUsed()==0);puts("PASS ordinary-route activation/readback and copy/reset lifetime");
    return 0;
+}
+
+/* Run destructive boundary probes against a callback-local copy of the acquired
+ * source cache at a genuine optimal root LP. Only the add boundary is intercepted
+ * in these probes. The ordinary run afterwards uses every real API, including add.
+ */
+static int probing;
+static int fault;
+static int creations;
+static int varcalls;
+static int releases;
+static int live;
+static int peak;
+static int scores;
+static int adds;
+static int firstindex;
+static SCIP_ROW* latesttrial;
+static int selectedindex;
+static SCIP_Real selectedscore;
+static SCIP_VAR* selectedv;
+static SCIP_VAR* selectedt;
+static SCIP_Real selectedcv;
+static SCIP_Real selectedct;
+static SCIP_SEPADATA* probeData;
+static SCIP_RETCODE testCreate(SCIP* s, SCIP_ROW** r, SCIP_SEPA* sep, const char* n,
+   SCIP_Real l, SCIP_Real u, SCIP_Bool local, SCIP_Bool mod, SCIP_Bool rem)
+{
+   SCIP_RETCODE rc;
+   if(probing && fault==1 && ++creations==2)return SCIP_NOMEMORY;
+   if(probing && fault!=1)++creations;
+   rc=SCIPcreateEmptyRowSepa(s,r,sep,n,l,u,local,mod,rem);
+   if(probing && rc==SCIP_OKAY){latesttrial=*r;++live;if(live>peak)peak=live;if(creations==1)firstindex=SCIProwGetIndex(*r);}
+   if(!probing && rc==SCIP_OKAY){++ordinaryCreates;printf("TRIAL create=%d work=%d lp=%lld\n",ordinaryCreates,SCIPsepaGetData(sep)->work,SCIPgetNLPs(s));}
+   return rc;
+}
+static SCIP_RETCODE testVar(SCIP* s, SCIP_ROW* r, SCIP_VAR* v, SCIP_Real c)
+{
+   if(probing && ++varcalls==(fault==2?3:(fault==3?4:-1)))return SCIP_ERROR;
+   return SCIPaddVarToRow(s,r,v,c);
+}
+static SCIP_RETCODE testRelease(SCIP* s, SCIP_ROW** r)
+{
+   SCIP_RETCODE rc;
+   if(probing && fault==21 && releases==0){++releases;return SCIP_ERROR;}
+   rc=SCIPreleaseRow(s,r);
+   if(probing && fault==19 && releases==0)CALL(SCIPchgRowRhs(s,latesttrial,0.125));
+   if(probing && fault==17 && releases==0)probeData->work=129;
+   if(probing){++releases;if(rc==SCIP_OKAY)--live;if(fault==4 && releases==1)return SCIP_ERROR;}
+   if(!probing && rc==SCIP_OKAY)++ordinaryReleases;
+   return rc;
+}
+static SCIP_Real testScore(SCIP* s, SCIP_SOL* sol, SCIP_ROW* r)
+{
+   SCIP_Real value=SCIPgetCutEfficacy(s,sol,r);
+   if(probing)
+   {
+      ++scores;
+      CHECK(adds==0); /* no acceptance during traversal or final scoring */
+      if(fault==5 && scores==2)probeData->work=0;
+      if(fault==6 && scores==2)probeData->deadline=0;
+      if(fault==7 && scores==2)return NAN;
+      if(fault==8 && scores==2)return 0;
+      if(fault==9 && scores==2)probeData->graphs[1].lb=nextafter(probeData->graphs[1].lb,-INFINITY);
+      if(fault==10 && scores==3)probeData->work=0; /* final publication */
+      if(fault==20 && scores==2)probeData->graphs[1].square.y=probeData->graphs[1].cube.y;
+   }
+   if(!probing)
+   {
+      int k;SCIP_SEPADATA* d=SCIPsepaGetData(SCIPfindSepa(s,"sharedscalar"));
+      printf("SCORE row=%d value=%a applicable=%d threshold=%d new=%d work=%d lp=%lld",SCIProwGetIndex(r),value,SCIPisCutApplicable(s,r),SCIPisCutEfficacious(s,NULL,r),SCIPisCutNew(s,r),d->work,SCIPgetNLPs(s));
+      for(k=0;k<SCIProwGetNNonz(r);++k)printf(" %s:%a",SCIPvarGetName(SCIPcolGetVar(SCIProwGetCols(r)[k])),SCIProwGetVals(r)[k]);
+      puts("");
+   }
+   return value;
+}
+static SCIP_Bool testNew(SCIP* s, SCIP_ROW* r)
+{
+   if(probing && ((fault==12 && scores==2)||fault==15))return FALSE;
+   if(probing && fault==18 && scores==2)
+   {
+      SCIP_Bool fresh;
+      CALL(SCIPaddPoolCut(s,r));fresh=SCIPisCutNew(s,r);CHECK(!fresh);CALL(SCIPdelPoolCut(s,r));
+      return fresh;
+   }
+   return SCIPisCutNew(s,r);
+}
+static SCIP_Bool testStopped(SCIP* s)
+{
+   return (probing && fault==11 && scores>=2) || SCIPisStopped(s);
+}
+static SCIP_Bool testApplicable(SCIP* s, SCIP_ROW* r)
+{
+   return !(probing && fault==16 && SCIProwGetIndex(r)!=firstindex) && SCIPisCutApplicable(s,r);
+}
+static SCIP_RETCODE testAdd(SCIP* s, SCIP_ROW* r, SCIP_Bool force, SCIP_Bool* infeasible)
+{
+   if(probing)
+   {
+      CHECK(live==1 && adds==0);++adds;
+      if(fault==13)return SCIP_ERROR;
+      *infeasible=fault==14;
+      selectedindex=SCIProwGetIndex(r);
+      selectedscore=SCIPgetCutEfficacy(s,NULL,r);
+      selectedv=SCIPcolGetVar(SCIProwGetCols(r)[0]);selectedt=SCIPcolGetVar(SCIProwGetCols(r)[1]);
+      selectedcv=SCIProwGetVals(r)[0];selectedct=SCIProwGetVals(r)[1];
+      return SCIP_OKAY;
+   }
+   return SCIPaddRow(s,r,force,infeasible);
+}
+
+static SCIP_RESULT probe(SCIP* s, SCIP_SEPA* sep, GRAPH* graphs, int n, int rows, int points,
+   int work, int f, int expectedattempts, int expectedadd, SCIP_RETCODE expectedrc)
+{
+   SCIP_SEPADATA* d=SCIPsepaGetData(sep);
+   SCIP_SEPADATA saved=*d;
+   SCIP_RESULT result;
+   d->graphs=graphs;d->ngraphs=n;d->rows=rows;d->points=points;d->work=work;d->added=FALSE;
+   probing=1;probeData=d;fault=f;creations=varcalls=releases=live=peak=scores=adds=0;
+   CHECK(sepaExeclpSharedscalar(s,sep,&result,FALSE,0)==expectedrc);
+   CHECK(creations==expectedattempts && adds==expectedadd && live==0 && peak<=2);
+   CHECK(d->rows==rows+expectedattempts && d->points==points+(result!=SCIP_DIDNOTRUN));
+   if(expectedrc==SCIP_OKAY && expectedadd)CHECK(d->added && result==(f==14?SCIP_CUTOFF:SCIP_SEPARATED));
+   printf("CONTRACT fault=%d attempts=%d releases=%d peak=%d scores=%d add=%d result=%d work=%d\n",
+      f,creations,releases,peak,scores,adds,result,d->work);
+   probing=0;*d=saved;
+   return result;
+}
+
+static SCIP_DECL_SEPAEXECLP(contractExec)
+{
+   SCIP_SEPA* sep=SCIPfindSepa(scip,"sharedscalar");
+   SCIP_SEPADATA* d=SCIPsepaGetData(sep);
+   GRAPH pair[2];GRAPH many[65];GRAPH bad;
+   SCIP_Real low=SCIPinfinity(scip),high=-1;
+   SCIP_VAR* hv=NULL;SCIP_VAR* ht=NULL;
+   SCIP_Real hcv=0,hct=0;
+   int i;int j;SCIP_RESULT r;
+   *result=SCIP_DIDNOTFIND;
+   if(contractsDone || d->ngraphs==0 || !selectionCurrent(scip,d,SCIPgetNLPs(scip)))return SCIP_OKAY;
+   /* Independent enumeration uses native rows/norms on this actual LP. It changes
+    * only the audit copy of work and never renews the production envelope. */
+   for(i=0;i<d->ngraphs;++i)
+   {
+      SCIP_SEPADATA audit=*d;SCIP_VAR* v;SCIP_VAR* t;
+      audit.work=MAXWORK;
+      if(!currentGraph(scip,&audit,&d->graphs[i],&v,&t) || d->graphs[i].ub==0)continue;
+      {
+         SCIP_ROW* row;SCIP_Real e;
+         CALL(SCIPcreateEmptyRowSepa(scip,&row,sep,"audit",-SCIPinfinity(scip),0,FALSE,FALSE,TRUE));
+         CALL(SCIPaddVarToRow(scip,row,v,-d->graphs[i].ub));CALL(SCIPaddVarToRow(scip,row,t,1));
+         e=SCIPgetCutEfficacy(scip,NULL,row);
+         if(SCIPisCutEfficacious(scip,NULL,row)&&SCIPisCutNew(scip,row)&&!inLP(scip,&audit,v,t,-d->graphs[i].ub,1))
+         {
+            if(e<low){low=e;pair[0]=d->graphs[i];}
+            if(e>high){high=e;pair[1]=d->graphs[i];hv=v;ht=t;hcv=-d->graphs[i].ub;hct=1;}
+         }
+         CALL(SCIPreleaseRow(scip,&row));
+      }
+   }
+   if(!(high>low && low>0))return SCIP_OKAY;
+   CHECK(pair[0].lb==0 && pair[1].lb==0);
+   contractsDone=1;
+   printf("CONTRACT native later-better low=%a high=%a\n",low,high);
+   probe(scip,sep,pair,2,0,0,MAXWORK,0,2,1,SCIP_OKAY);
+   CHECK(selectedscore==high);
+   CHECK((selectedv==hv && selectedcv==hcv && selectedt==ht && selectedct==hct)
+      ||(selectedv==ht && selectedcv==hct && selectedt==hv && selectedct==hcv));
+   /* Equal real native scores from identical sources preserve the first source.
+    * Strict tie is also observed below via release order (no extra replacement).
+    */
+   many[0]=pair[1];many[1]=pair[1];
+   probe(scip,sep,many,2,0,0,MAXWORK,0,2,1,SCIP_OKAY);CHECK(selectedscore==high && selectedindex==firstindex);
+   for(i=0;i<65;++i)many[i]=pair[1];
+   probe(scip,sep,many,65,0,0,MAXWORK,0,64,1,SCIP_OKAY);
+   probe(scip,sep,pair,2,63,63,MAXWORK,0,1,1,SCIP_OKAY);CHECK(selectedscore==low);
+   probe(scip,sep,pair,2,64,0,MAXWORK,0,0,0,SCIP_OKAY);
+   probe(scip,sep,pair,2,0,64,MAXWORK,0,0,0,SCIP_OKAY);
+   probe(scip,sep,pair,2,0,0,1,0,0,0,SCIP_OKAY);
+   bad=pair[0];bad.lb=nextafter(bad.lb,-INFINITY);
+   probe(scip,sep,&bad,1,0,0,MAXWORK,0,0,0,SCIP_OKAY);
+   for(j=1;j<=21;++j)
+   {
+      GRAPH saved=pair[1];
+      if(j==17)continue;
+      r=probe(scip,sep,pair,2,0,0,MAXWORK,j,j==1?2:2,
+         (j==7||j==8||j==12||j==13||j==14||j==16||j==18)?1:0,
+         (j==1?SCIP_NOMEMORY:((j>=2&&j<=4)||j==13||j==21?SCIP_ERROR:SCIP_OKAY)));
+      (void)r;pair[1]=saved;
+   }
+   {
+      SCIP_SEPADATA saved=*d;int previous;
+      d->graphs=pair;d->ngraphs=1;d->rows=d->points=0;d->added=FALSE;d->work=MAXWORK;
+      probing=1;probeData=d;fault=15;creations=varcalls=releases=live=peak=scores=adds=0;
+      for(i=0;i<64;++i)
+      {
+         previous=d->work;CALL(sepaExeclpSharedscalar(scip,sep,&r,FALSE,0));
+         CHECK(r==SCIP_DIDNOTFIND && d->points==i+1 && d->rows==i+1 && d->work<previous);
+      }
+      CALL(sepaExeclpSharedscalar(scip,sep,&r,FALSE,0));CHECK(r==SCIP_DIDNOTRUN && creations==64 && adds==0 && live==0);
+      /* 63 genuine no-match calls spend points but no rows. The 64th publishes. */
+      d->graphs=&bad;d->rows=d->points=0;d->work=MAXWORK;fault=0;creations=scores=adds=0;
+      for(i=0;i<63;++i){CALL(sepaExeclpSharedscalar(scip,sep,&r,FALSE,0));CHECK(r==SCIP_DIDNOTFIND && d->rows==0);}
+      d->graphs=pair;CALL(sepaExeclpSharedscalar(scip,sep,&r,FALSE,0));CHECK(r==SCIP_SEPARATED && d->points==64 && d->added && live==0);
+      probing=0;*d=saved;
+   }
+   {
+      GRAPH alias;SCIP_Bool found=FALSE;
+      for(i=0;i<d->ngraphs;++i)
+         if(unitColumn(d->graphs[i].square.y)==NULL)
+         {
+            SCIP_SEPADATA audit=*d;SCIP_VAR* v;SCIP_VAR* t;
+            if(currentGraph(scip,&audit,&d->graphs[i],&v,&t))
+            {
+               alias=d->graphs[i];audit=*d;audit.work=8;
+               CHECK(graphColumn(scip,&audit,alias.square.y)==NULL && audit.work<=0);found=TRUE;break;
+            }
+         }
+      CHECK(found);many[0]=pair[1];many[1]=pair[1];many[2]=alias;
+      probe(scip,sep,many,3,0,0,MAXWORK,17,2,0,SCIP_OKAY);
+   }
+   puts("PASS cumulative 64 callback/materialization and real last-callback publication");
+   puts("PASS native tournament/64 cap/last callback/partial errors/global refusal and two-owner cleanup");
+   return SCIP_OKAY;
+}
+static void installContracts(SCIP* s)
+{
+   SCIP_SEPA* sep;
+   CALL(SCIPincludeSepaBasic(s,&sep,"selection-contracts","native bounded selection tests",-999999,0,1,FALSE,TRUE,contractExec,NULL,NULL));
 }

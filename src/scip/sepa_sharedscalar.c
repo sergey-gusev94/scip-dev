@@ -349,60 +349,159 @@ static SCIP_Bool inLP(SCIP* scip, SCIP_SEPADATA* data, SCIP_VAR* v, SCIP_VAR* t,
    return FALSE;
 }
 
+/** Common hard-abort guards, deliberately excluding entry-only row/point caps.
+ * Before addRow all operations only inspect source/LP or own unpublished rows;
+ * none solve/change the LP or dispatch user events. Pin the LP solve counter too.
+ */
+static SCIP_Bool selectionCurrent(SCIP* scip, SCIP_SEPADATA* data, SCIP_Longint nlps)
+{
+   return data->enabled && !data->added && data->work > 0 && SCIPgetDepth(scip) == 0
+      && SCIPgetLPSolstat(scip) == SCIP_LPSOLSTAT_OPTIMAL && SCIPgetNCuts(scip) == 0
+      && SCIPgetNLPs(scip) == nlps && SCIPgetNLPRows(scip) <= MAXCONSS
+      && SCIPgetSolvingTime(scip) < data->deadline && !SCIPisStopped(scip);
+}
+
 static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
 {
    SCIP_SEPADATA* data = SCIPsepaGetData(sepa);
+   SCIP_ROW* trial = NULL;
+   SCIP_ROW* best = NULL;
+   SCIP_Real bestscore = 0.0;
+   int bestgraph = -1;
+   int bestside = -1;
+   SCIP_Longint nlps;
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   SCIP_RETCODE releasecode;
    int i;
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled )
       return SCIP_OKAY;
-   if( data->added || data->ngraphs == 0 || data->points >= MAXPOINTS || data->rows >= MAXROWS || data->work <= 0 || SCIPgetDepth(scip) != 0
-      || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL || SCIPgetNCuts(scip) != 0
-      || SCIPgetSolvingTime(scip) >= data->deadline || SCIPisStopped(scip) )
+   nlps = SCIPgetNLPs(scip);
+   if( data->ngraphs == 0 || data->points >= MAXPOINTS || data->rows >= MAXROWS
+      || !selectionCurrent(scip, data, nlps) )
       return SCIP_OKAY;
    ++data->points;
    *result = SCIP_DIDNOTFIND;
-   /* Deterministic source order, lower then upper. First native-efficacious new row wins. */
-   for( i = 0; i < data->ngraphs; ++i )
+   /* Source order, lower then upper; strict improvement preserves stable ties.
+    * 32 credits per trial prepay comparison, owner moves and its eventual release.
+    * Native internals are bounded separately by dimensions, not instruction counts.
+    */
+   for( i = 0; i < data->ngraphs && data->rows < MAXROWS; ++i )
    {
       SCIP_VAR* v;
       SCIP_VAR* t;
       int side;
+      SCIP_Bool valid;
       GRAPH* g = &data->graphs[i];
-      data->work -= 128; /* shallow source readback; exact unit proof scans charged separately */
-      if( data->work <= 0 )
-         return SCIP_OKAY;
-      if( !currentGraph(scip, data, g, &v, &t) )
+      data->work -= 128;
+      if( !selectionCurrent(scip, data, nlps) )
+         goto CLEANUP;
+      valid = currentGraph(scip, data, g, &v, &t);
+      if( !selectionCurrent(scip, data, nlps) )
+         goto CLEANUP;
+      if( !valid )
          continue;
-      for( side = 0; side < 2; ++side )
+      for( side = 0; side < 2 && data->rows < MAXROWS; ++side )
       {
-         SCIP_ROW* row = NULL;
          SCIP_Real cv = side == 0 ? g->lb : -g->ub;
          SCIP_Real ct = side == 0 ? -1.0 : 1.0;
-         SCIP_Bool infeasible = FALSE;
-         if( cv == 0.0 || SCIPgetSolvingTime(scip) >= data->deadline || SCIPisStopped(scip) )
+         SCIP_Real score = 0.0;
+         if( !selectionCurrent(scip, data, nlps) )
+            goto CLEANUP;
+         if( cv == 0.0 )
             continue;
-         if( data->rows++ >= MAXROWS )
-            return SCIP_OKAY;
-         SCIP_CALL( SCIPcreateEmptyRowSepa(scip, &row, sepa, "sharedscalar", -SCIPinfinity(scip), 0.0,
-               FALSE, FALSE, TRUE) );
-         SCIP_CALL( SCIPaddVarToRow(scip, row, v, cv) );
-         SCIP_CALL( SCIPaddVarToRow(scip, row, t, ct) );
-         if( physicalRow(row, v, t, cv, ct) && SCIProwGetLhs(row) == -SCIPinfinity(scip)
-            && SCIPisCutApplicable(scip, row) && isfinite(SCIPgetCutEfficacy(scip, NULL, row))
-            && SCIPisCutEfficacious(scip, NULL, row) && SCIPisCutNew(scip, row) && !inLP(scip, data, v, t, cv, ct)
-            && SCIPgetSolvingTime(scip) < data->deadline && !SCIPisStopped(scip) )
+         data->work -= 32;
+         if( !selectionCurrent(scip, data, nlps) )
+            goto CLEANUP;
+         ++data->rows; /* cumulative physical creation attempts; never refunded */
+         retcode = SCIPcreateEmptyRowSepa(scip, &trial, sepa, "sharedscalar", -SCIPinfinity(scip), 0.0,
+               FALSE, FALSE, TRUE);
+         if( retcode != SCIP_OKAY )
+            goto CLEANUP;
+         retcode = SCIPaddVarToRow(scip, trial, v, cv);
+         if( retcode != SCIP_OKAY )
+            goto CLEANUP;
+         retcode = SCIPaddVarToRow(scip, trial, t, ct);
+         if( retcode != SCIP_OKAY )
+            goto CLEANUP;
+         valid = physicalRow(trial, v, t, cv, ct) && SCIProwGetLhs(trial) == -SCIPinfinity(scip)
+            && SCIPisCutApplicable(scip, trial);
+         if( valid )
          {
-            SCIP_CALL( SCIPaddRow(scip, row, FALSE, &infeasible) );
-            data->added = TRUE;
-            *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
+            score = SCIPgetCutEfficacy(scip, NULL, trial);
+            valid = isfinite(score) && SCIPisCutEfficacious(scip, NULL, trial)
+               && SCIPisCutNew(scip, trial) && !inLP(scip, data, v, t, cv, ct);
          }
-         SCIP_CALL( SCIPreleaseRow(scip, &row) );
-         if( data->added )
-            return SCIP_OKAY;
+         /* FALSE from a proof/duplicate helper can also signal exhaustion. */
+         if( !selectionCurrent(scip, data, nlps) )
+            goto CLEANUP;
+         if( valid && (best == NULL || score > bestscore) )
+         {
+            if( best != NULL )
+            {
+               retcode = SCIPreleaseRow(scip, &best);
+               if( retcode != SCIP_OKAY )
+                  goto CLEANUP;
+            }
+            best = trial;
+            trial = NULL;
+            bestgraph = i;
+            bestside = side;
+            bestscore = score;
+         }
+         if( trial != NULL )
+         {
+            retcode = SCIPreleaseRow(scip, &trial);
+            if( retcode != SCIP_OKAY )
+               goto CLEANUP;
+         }
       }
    }
-   return SCIP_OKAY;
+   if( best != NULL )
+   {
+      SCIP_VAR* v;
+      SCIP_VAR* t;
+      GRAPH* g = &data->graphs[bestgraph];
+      SCIP_Real cv = bestside == 0 ? g->lb : -g->ub;
+      SCIP_Real ct = bestside == 0 ? -1.0 : 1.0;
+      SCIP_Real score;
+      SCIP_Bool infeasible = FALSE;
+      /* 32 final constant credits, plus the actual shallow/proof/LP rescans.
+       * No new creation, point, budget or release debit at normal cap completion.
+       */
+      data->work -= 32 + 128;
+      if( !selectionCurrent(scip, data, nlps) || !currentGraph(scip, data, g, &v, &t)
+         || !selectionCurrent(scip, data, nlps)
+         || !physicalRow(best, v, t, cv, ct) || SCIProwGetLhs(best) != -SCIPinfinity(scip)
+         || !SCIPisCutApplicable(scip, best) )
+         goto CLEANUP;
+      score = SCIPgetCutEfficacy(scip, NULL, best);
+      if( !isfinite(score) || !SCIPisCutEfficacious(scip, NULL, best) || !SCIPisCutNew(scip, best)
+         || inLP(scip, data, v, t, cv, ct) || !selectionCurrent(scip, data, nlps) )
+         goto CLEANUP;
+      retcode = SCIPaddRow(scip, best, FALSE, &infeasible);
+      if( retcode != SCIP_OKAY )
+         goto CLEANUP;
+      data->added = TRUE;
+      *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
+   }
+CLEANUP:
+   /* Cleanup is prepaid and mandatory even on exhausted work/time. Attempt both
+    * releases and preserve the first API error, including successful-add cleanup.
+    */
+   if( trial != NULL )
+   {
+      releasecode = SCIPreleaseRow(scip, &trial);
+      if( retcode == SCIP_OKAY )
+         retcode = releasecode;
+   }
+   if( best != NULL )
+   {
+      releasecode = SCIPreleaseRow(scip, &best);
+      if( retcode == SCIP_OKAY )
+         retcode = releasecode;
+   }
+   return retcode;
 }
 
 static SCIP_DECL_SEPAEXIT(sepaExitSharedscalar)
