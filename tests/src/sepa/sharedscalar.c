@@ -290,11 +290,11 @@ int main(int argc,char** argv)
    CALL(SCIPcreate(&copy));CALL(SCIPcopy(scip,copy,NULL,NULL,"copy",TRUE,FALSE,FALSE,FALSE,&valid));
    CHECK(SCIPfindSepa(copy,"sharedscalar")==NULL);CALL(SCIPfree(&copy));
    printf("ACTIVATION accepted=%d applied=%d source_triples=%d renamed=%d points=%d nonviolated=%d weak=%d rows=%d workleft=%d\n",accepted,applied,data->ngraphs,renamed,data->points,nonviolated,weak,data->rows,data->work);
-   CALL(SCIPfreeTransform(scip));CHECK(data->graphs==NULL&&data->ngraphs==0&&!data->added);
 #ifdef SELECTION_METERS
    printf("METERS C=%lld P=%lld G=%lld U=%lld L=%lld T=%lld F=%lld cpu=%g\n",meterC,meterP,meterG,meterU,meterL,meterT,meterF,meterCPU);
 #endif
    CALL(SCIPprintStatistics(scip,NULL));
+   CALL(SCIPfreeTransform(scip));CHECK(data->graphs==NULL&&data->ngraphs==0&&!data->added);
    CALL(SCIPfree(&scip));CHECK(BMSgetMemoryUsed()==0);puts("PASS ordinary-route activation/readback and copy/reset lifetime");
    return 0;
 }
@@ -303,6 +303,10 @@ int main(int argc,char** argv)
  * source cache at a genuine optimal root LP. Only the add boundary is intercepted
  * in these probes. The ordinary run afterwards uses every real API, including add.
  */
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+/* Defined only by the separately instrumented native lp.c test object. */
+int sharedscalarAllocationFault;
+#endif
 static int probing;
 static int fault;
 static int creations;
@@ -325,9 +329,23 @@ static SCIP_RETCODE testCreate(SCIP* s, SCIP_ROW** r, SCIP_SEPA* sep, const char
    SCIP_Real l, SCIP_Real u, SCIP_Bool local, SCIP_Bool mod, SCIP_Bool rem)
 {
    SCIP_RETCODE rc;
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   SCIP_Longint membefore=SCIPgetMemUsed(s);
+#endif
    if(probing && fault==1 && ++creations==2)return SCIP_NOMEMORY;
    if(probing && fault!=1)++creations;
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   if(probing && creations==2 && (fault==24 || fault==25))sharedscalarAllocationFault=fault-23;
+#endif
    rc=SCIPcreateEmptyRowSepa(s,r,sep,n,l,u,local,mod,rem);
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   if(sharedscalarAllocationFault)
+   {
+      CHECK(rc==SCIP_NOMEMORY && *r==NULL && SCIPgetMemUsed(s)==membefore);
+      printf("NATIVE-ALLOCATION fault=%d memory_before=%lld memory_after=%lld row_null=%d\n",sharedscalarAllocationFault,membefore,SCIPgetMemUsed(s),*r==NULL);
+      sharedscalarAllocationFault=0;
+   }
+#endif
    if(probing && rc==SCIP_OKAY){latesttrial=*r;++live;if(live>peak)peak=live;if(creations==1)firstindex=SCIProwGetIndex(*r);}
    if(!probing && rc==SCIP_OKAY){++ordinaryCreates;printf("TRIAL create=%d work=%d lp=%lld\n",ordinaryCreates,SCIPsepaGetData(sep)->work,SCIPgetNLPs(s));}
    return rc;
@@ -344,7 +362,7 @@ static SCIP_RETCODE testRelease(SCIP* s, SCIP_ROW** r)
    rc=SCIPreleaseRow(s,r);
    if(probing && fault==19 && releases==0)CALL(SCIPchgRowRhs(s,latesttrial,0.125));
    if(probing && fault==17 && releases==0)probeData->work=129;
-   if(probing){++releases;if(rc==SCIP_OKAY)--live;if(fault==4 && releases==1)return SCIP_ERROR;}
+   if(probing){++releases;if(rc==SCIP_OKAY)--live;if((fault==4 && releases==1)||(fault==22 && adds==1))return SCIP_ERROR;}
    if(!probing && rc==SCIP_OKAY)++ordinaryReleases;
    return rc;
 }
@@ -375,7 +393,7 @@ static SCIP_Real testScore(SCIP* s, SCIP_SOL* sol, SCIP_ROW* r)
 static SCIP_Bool testNew(SCIP* s, SCIP_ROW* r)
 {
    if(probing && ((fault==12 && scores==2)||fault==15))return FALSE;
-   if(probing && fault==18 && scores==2)
+   if(probing && ((fault==18 && scores==2)||(fault==23 && scores==3)))
    {
       SCIP_Bool fresh;
       CALL(SCIPaddPoolCut(s,r));fresh=SCIPisCutNew(s,r);CHECK(!fresh);CALL(SCIPdelPoolCut(s,r));
@@ -418,7 +436,8 @@ static SCIP_RESULT probe(SCIP* s, SCIP_SEPA* sep, GRAPH* graphs, int n, int rows
    CHECK(sepaExeclpSharedscalar(s,sep,&result,FALSE,0)==expectedrc);
    CHECK(creations==expectedattempts && adds==expectedadd && live==0 && peak<=2);
    CHECK(d->rows==rows+expectedattempts && d->points==points+(result!=SCIP_DIDNOTRUN));
-   if(expectedrc==SCIP_OKAY && expectedadd)CHECK(d->added && result==(f==14?SCIP_CUTOFF:SCIP_SEPARATED));
+   if(expectedadd && f!=13)CHECK(d->added && result==(f==14?SCIP_CUTOFF:SCIP_SEPARATED));
+   if(f==13)CHECK(!d->added && result==SCIP_DIDNOTFIND);
    printf("CONTRACT fault=%d attempts=%d releases=%d peak=%d scores=%d add=%d result=%d work=%d\n",
       f,creations,releases,peak,scores,adds,result,d->work);
    probing=0;*d=saved;
@@ -477,15 +496,19 @@ static SCIP_DECL_SEPAEXECLP(contractExec)
    probe(scip,sep,pair,2,0,0,1,0,0,0,SCIP_OKAY);
    bad=pair[0];bad.lb=nextafter(bad.lb,-INFINITY);
    probe(scip,sep,&bad,1,0,0,MAXWORK,0,0,0,SCIP_OKAY);
-   for(j=1;j<=21;++j)
+   for(j=1;j<=23;++j)
    {
       GRAPH saved=pair[1];
       if(j==17)continue;
       r=probe(scip,sep,pair,2,0,0,MAXWORK,j,j==1?2:2,
-         (j==7||j==8||j==12||j==13||j==14||j==16||j==18)?1:0,
-         (j==1?SCIP_NOMEMORY:((j>=2&&j<=4)||j==13||j==21?SCIP_ERROR:SCIP_OKAY)));
+         (j==7||j==8||j==12||j==13||j==14||j==16||j==18||j==22)?1:0,
+         (j==1?SCIP_NOMEMORY:((j>=2&&j<=4)||j==13||j==21||j==22?SCIP_ERROR:SCIP_OKAY)));
       (void)r;pair[1]=saved;
    }
+#ifdef SHARED_SCALAR_NATIVE_ALLOCATION_TEST
+   probe(scip,sep,pair,2,0,0,MAXWORK,24,2,0,SCIP_NOMEMORY);
+   probe(scip,sep,pair,2,0,0,MAXWORK,25,2,0,SCIP_NOMEMORY);
+#endif
    {
       SCIP_SEPADATA saved=*d;int previous;
       d->graphs=pair;d->ngraphs=1;d->rows=d->points=0;d->added=FALSE;d->work=MAXWORK;

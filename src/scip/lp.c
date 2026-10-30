@@ -5379,7 +5379,18 @@ SCIP_RETCODE SCIProwCreate(
       (*row)->linkpos = NULL;
    }
 
-   SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*row)->name, name, strlen(name)+1) );
+   if( BMSduplicateBlockMemoryArray(blkmem, &(*row)->name, name, strlen(name)+1) == NULL )
+   {
+      /* Empty-row callers must receive NULL on failure: no captured, initialized
+       * row exists yet, so SCIProwRelease cannot reclaim this partial object.
+       * Nonempty-row allocation failure handling is outside this contract.
+       */
+      if( len == 0 )
+      {
+         BMSfreeBlockMemory(blkmem, row);
+      }
+      return SCIP_NOMEMORY;
+   }
    (*row)->constant = 0.0;
    (*row)->lhs = lhs;
    (*row)->rhs = rhs;
@@ -5447,7 +5458,22 @@ SCIP_RETCODE SCIProwCreate(
    SCIProwCapture(*row);
 
    /* create event filter */
-   SCIP_CALL( SCIPeventfilterCreate(&(*row)->eventfilter, blkmem) );
+   {
+      SCIP_RETCODE retcode = SCIPeventfilterCreate(&(*row)->eventfilter, blkmem);
+      if( retcode != SCIP_OKAY )
+      {
+         /* For len==0 there are no linked/captured columns or origin constraint
+          * captures yet. Free the two allocations directly; normal rowFree
+          * requires a nonnull event filter. Preserve the original API error.
+          */
+         if( len == 0 )
+         {
+            BMSfreeBlockMemoryArray(blkmem, &(*row)->name, strlen(name)+1);
+            BMSfreeBlockMemory(blkmem, row);
+         }
+         return retcode;
+      }
+   }
 
    /* capture origin constraint if available */
    if( origintype == SCIP_ROWORIGINTYPE_CONS )
