@@ -645,13 +645,42 @@ SCIP_RETCODE SCIProwEnsureSize(
 
    if( num > row->size )
    {
+      SCIP_COL** cols = NULL;
+      int* cols_index = NULL;
+      SCIP_Real* vals = NULL;
+      int* linkpos = NULL;
       int newsize;
 
       newsize = SCIPsetCalcMemGrowSize(set, num);
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->cols_index, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->vals, row->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &row->linkpos, row->size, newsize) );
+      /* Block reallocation can destroy the old allocation on failure. Prepare
+       * all four arrays before changing any part of the live row.
+       */
+      if( BMSallocBlockMemoryArray(blkmem, &cols, newsize) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &cols_index, newsize) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &vals, newsize) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &linkpos, newsize) == NULL )
+      {
+         BMSfreeBlockMemoryArrayNull(blkmem, &cols, newsize);
+         BMSfreeBlockMemoryArrayNull(blkmem, &cols_index, newsize);
+         BMSfreeBlockMemoryArrayNull(blkmem, &vals, newsize);
+         BMSfreeBlockMemoryArrayNull(blkmem, &linkpos, newsize);
+         return SCIP_NOMEMORY;
+      }
+      if( row->len > 0 )
+      {
+         BMScopyMemoryArray(cols, row->cols, row->len);
+         BMScopyMemoryArray(cols_index, row->cols_index, row->len);
+         BMScopyMemoryArray(vals, row->vals, row->len);
+         BMScopyMemoryArray(linkpos, row->linkpos, row->len);
+      }
+      BMSfreeBlockMemoryArrayNull(blkmem, &row->cols, row->size);
+      BMSfreeBlockMemoryArrayNull(blkmem, &row->cols_index, row->size);
+      BMSfreeBlockMemoryArrayNull(blkmem, &row->vals, row->size);
+      BMSfreeBlockMemoryArrayNull(blkmem, &row->linkpos, row->size);
+      row->cols = cols;
+      row->cols_index = cols_index;
+      row->vals = vals;
+      row->linkpos = linkpos;
       row->size = newsize;
    }
    assert(num <= row->size);
@@ -5328,6 +5357,8 @@ SCIP_RETCODE SCIProwCreate(
    SCIP_Bool             removable           /**< should the row be removed from the LP due to aging or cleanup? */
    )
 {
+   SCIP_RETCODE retcode = SCIP_NOMEMORY;
+
    assert(row != NULL);
    assert(blkmem != NULL);
    assert(stat != NULL);
@@ -5341,16 +5372,25 @@ SCIP_RETCODE SCIProwCreate(
 
    SCIP_ALLOC( BMSallocBlockMemory(blkmem, row) );
 
+   (*row)->cols = NULL;
+   (*row)->vals = NULL;
+   (*row)->cols_index = NULL;
+   (*row)->linkpos = NULL;
+   (*row)->name = NULL;
    (*row)->integral = TRUE;
    if( len > 0 )
    {
       SCIP_VAR* var;
       int i;
 
-      SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*row)->cols, cols, len) );
-      SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*row)->vals, vals, len) );
-      SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &(*row)->cols_index, len) );
-      SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &(*row)->linkpos, len) );
+      if( BMSduplicateBlockMemoryArray(blkmem, &(*row)->cols, cols, len) == NULL )
+         goto TERMINATE;
+      if( BMSduplicateBlockMemoryArray(blkmem, &(*row)->vals, vals, len) == NULL )
+         goto TERMINATE;
+      if( BMSallocBlockMemoryArray(blkmem, &(*row)->cols_index, len) == NULL )
+         goto TERMINATE;
+      if( BMSallocBlockMemoryArray(blkmem, &(*row)->linkpos, len) == NULL )
+         goto TERMINATE;
 
       for( i = 0; i < len; ++i )
       {
@@ -5371,15 +5411,8 @@ SCIP_RETCODE SCIProwCreate(
          }
       }
    }
-   else
-   {
-      (*row)->cols = NULL;
-      (*row)->cols_index = NULL;
-      (*row)->vals = NULL;
-      (*row)->linkpos = NULL;
-   }
-
-   SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*row)->name, name, strlen(name)+1) );
+   if( BMSduplicateBlockMemoryArray(blkmem, &(*row)->name, name, strlen(name)+1) == NULL )
+      goto TERMINATE;
    (*row)->constant = 0.0;
    (*row)->lhs = lhs;
    (*row)->rhs = rhs;
@@ -5447,7 +5480,9 @@ SCIP_RETCODE SCIProwCreate(
    SCIProwCapture(*row);
 
    /* create event filter */
-   SCIP_CALL( SCIPeventfilterCreate(&(*row)->eventfilter, blkmem) );
+   retcode = SCIPeventfilterCreate(&(*row)->eventfilter, blkmem);
+   if( retcode != SCIP_OKAY )
+      goto TERMINATE;
 
    /* capture origin constraint if available */
    if( origintype == SCIP_ROWORIGINTYPE_CONS )
@@ -5458,6 +5493,18 @@ SCIP_RETCODE SCIProwCreate(
    }
 
    return SCIP_OKAY;
+
+TERMINATE:
+   /* No column links or origin constraint captures exist yet. Normal rowFree
+    * requires an event filter, so reclaim only the allocations made here.
+    */
+   BMSfreeBlockMemoryArrayNull(blkmem, &(*row)->name, strlen(name)+1);
+   BMSfreeBlockMemoryArrayNull(blkmem, &(*row)->cols, len);
+   BMSfreeBlockMemoryArrayNull(blkmem, &(*row)->vals, len);
+   BMSfreeBlockMemoryArrayNull(blkmem, &(*row)->cols_index, len);
+   BMSfreeBlockMemoryArrayNull(blkmem, &(*row)->linkpos, len);
+   BMSfreeBlockMemory(blkmem, row);
+   return retcode;
 } /*lint !e715*/
 
 /** frees an LP row */
