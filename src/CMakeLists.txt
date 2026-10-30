@@ -260,6 +260,7 @@ set(scipsources
     scip/sepa_lagromory.c
     scip/sepa_mcf.c
     scip/sepa_minor.c
+    scip/sepa_pathcuts.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
     scip/sepa_rapidlearning.c
@@ -927,6 +928,7 @@ set(scipheaders
     scip/sepa_lagromory.h
     scip/sepa_mcf.h
     scip/sepa_minor.h
+    scip/sepa_pathcuts.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
     scip/sepa_rapidlearning.h
