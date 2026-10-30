@@ -12,7 +12,7 @@ and dyadic arithmetic leaves. Its source base is SCIP
 `ab5d7f0d7f94588f9112b5a2800e53da1a855bcf`.
 
 The complete original objective must minimize minus one terminal eigenvalue,
-with zero offset. Source identifiers come from original variable pointers.
+with zero offset and unit objective scale. Source identifiers come from original variable pointers.
 Names, row positions, expected dimensions, fixture identifiers and saved role
 maps never admit a problem. Original linear and nonlinear expressions are
 expanded into sorted degree-at-most-two polynomials with exact dyadic

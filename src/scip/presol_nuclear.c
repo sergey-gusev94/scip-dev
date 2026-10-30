@@ -137,7 +137,7 @@ static int acquire(Context* c){
  c->nv=SCIPgetNOrigVars(c->scip);c->nr=SCIPgetNOrigConss(c->scip);c->target=-1;
  NEED(c,SCIPgetNActivePricers(c->scip)==0,"active pricing");
  NEED(c,c->nv>0&&c->nv<=NV&&c->nr>0&&c->nr<=NR,"dimensions");
- NEED(c,SCIPgetObjsense(c->scip)==SCIP_OBJSENSE_MINIMIZE&&SCIPgetOrigObjoffset(c->scip)==0.0,"objective");
+ NEED(c,SCIPgetObjsense(c->scip)==SCIP_OBJSENSE_MINIMIZE&&SCIPgetOrigObjoffset(c->scip)==0.0&&SCIPgetOrigObjscale(c->scip)==1.0,"objective");
  for(i=0;i<c->nv;i++){
   NEED(c,tick(c,1)&&SCIPvarIsOriginal(vs[i]),"variable authority");c->vars[i]=vs[i];
   NEED(c,isfinite(SCIPvarGetLbOriginal(vs[i]))&&isfinite(SCIPvarGetUbOriginal(vs[i]))&&SCIPvarGetLbOriginal(vs[i])<=SCIPvarGetUbOriginal(vs[i]),"variable domains");
