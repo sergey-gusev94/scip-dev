@@ -47,7 +47,7 @@ static int tick(Context* c,unsigned n){
  if(SCIPgetSolvingTime(c->scip)>=c->timelimit||SCIPisStopped(c->scip)){c->ok=0;c->reason="deadline";return 0;}
  return 1;
 }
-#define NEED(c,x,msg) do { if(!(x)){(c)->ok=0;(c)->reason=(msg);return 0;} } while(0)
+#define NEED(c,x,msg) do { if(!(x)){if((c)->ok){(c)->ok=0;(c)->reason=(msg);}return 0;} } while(0)
 static int bits(U a){return a>>64 ? 128-__builtin_clzll((unsigned long long)(a>>64)) : a ? 64-__builtin_clzll((unsigned long long)a) : 0;}
 static D norm(Context* c,U m,int e,int s){
  D z=zero();if(!tick(c,128))return z;
