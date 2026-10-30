@@ -248,6 +248,7 @@
 #include "scip/sepa_lagromory.h"
 #include "scip/sepa_mcf.h"
 #include "scip/sepa_minor.h"
+#include "scip/sepa_sharedscalar.h"
 #include "scip/sepa_mixing.h"
 #include "scip/sepa_oddcycle.h"
 #include "scip/sepa_rapidlearning.h"
