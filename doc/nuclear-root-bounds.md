@@ -25,7 +25,7 @@ Active pricers refuse. Every extra row stays in SCIP.
 One index holds exact canonical row signatures; another holds linear-variable
 incidences. Discovery finds burn chains, their fluxes and peaking rows,
 all-time eigenvalue and normalization rows, invariant nonnegative G and
-positive V, direct integral unit selectors, reload and node equalities,
+positive V, direct explicit binary/integer unit selectors, reload and node equalities,
 V-weighted type groups, and complete predecessor averages. Distinct fresh
 types remain distinct. Ambiguous ownership, shared roles, incomplete chains,
 nonconstant coefficients, unsupported forms and predecessor cycles refuse.
@@ -94,7 +94,8 @@ There are no phase allocations or renewed budgets. A work
 unit charges an indexed/term/candidate/probe step; dyadic normalization reserves
 128 units for its bounded shifts. Context initialization is charged in
 64-byte units, with a further 262144-unit fixed allowance for dimension-bounded
-scalar operations, fixed array initialization and copies. Dynamic inner loops
+scalar operations, fixed scalar initialization. Full polynomial copies and dynamic row/type/average-array
+initializations are charged before their memory operations in 64-byte units. Dynamic inner loops
 charge their iterations. The absolute caps remain authoritative even on
 nonmatches. Every tick checks the active SCIP solving clock against the
 inherited time limit and checks SCIP's ordinary stop conditions. Source work

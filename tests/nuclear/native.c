@@ -42,7 +42,20 @@ int main(int argc,char** argv){
    SCIP_VAR* out=NULL;double cap=0;SCIP_CONS* row;int linear;
    s=load(argv[1]);row=SCIPgetOrigConss(s)[i];linear=!strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(row)),"linear");CALL(SCIPdelCons(s,row));CALL(SCIPnuclearRecognize(s,&out,&cap));if(out)++accepted;else ++refused[linear];CALL(SCIPfree(&s));
   }
-  printf("DELETE rows=%d refused_linear=%d refused_nonlinear=%d accepted_extras=%d\n",n,refused[1],refused[0],accepted);CHECK(refused[0]>0&&refused[1]>0);
+  printf("DELETE rows=%d refused_linear=%d refused_nonlinear=%d accepted_extras=%d\n",n,refused[1],refused[0],accepted);CHECK(n==317&&refused[0]==267&&refused[1]==26&&accepted==24);
+ }
+ /* Literal selector authority must not come from implied-integrality metadata. */
+ for(i=0;i<3;i++){
+  SCIP_Bool infeasible;int k;
+  s=load(argv[1]);
+  for(k=0;k<SCIPgetNOrigVars(s);k++){
+   SCIP_VAR* y=SCIPgetOrigVars(s)[k];
+   if(SCIPvarGetType(y)==SCIP_VARTYPE_BINARY||SCIPvarGetType(y)==SCIP_VARTYPE_INTEGER){
+    CALL(SCIPchgVarType(s,y,SCIP_VARTYPE_CONTINUOUS,&infeasible));CHECK(!infeasible);
+    CALL(SCIPchgVarImplType(s,y,(SCIP_IMPLINTTYPE)i,&infeasible));CHECK(!infeasible);
+   }
+  }
+  match(s,0);CALL(SCIPfree(&s));
  }
  /* Original authority is checked independently of row names. */
  for(i=0;i<4;i++){
@@ -73,6 +86,18 @@ int main(int argc,char** argv){
   c->ok=1;c->work=0;(void)dec(c,INFINITY);CHECK(!c->ok);
   c->ok=1;c->work=0;(void)dec(c,SCIPinfinity(s));CHECK(!c->ok);
   c->ok=1;c->work=TOTALWORK;CHECK(!tick(c,1));
+  CHECK(!dec(c,1.0).m&&!strcmp(c->reason,"work"));
+  /* Full Poly copies in zero products must consume the shared budget. */
+  {SCIP_EXPR* leaf=NULL;SCIP_EXPR* children[1024];SCIP_EXPR* prod=NULL;SCIP_VAR* actual=SCIPgetOrigVars(s)[0];
+   c->ok=1;c->work=TOTALWORK-20000;c->visits=0;c->vars[0]=actual;c->ptr[slot(actual)]=1;
+   CALL(SCIPcreateExprVar(s,&leaf,actual,NULL,NULL));for(i=0;i<1024;i++)children[i]=leaf;
+   CALL(SCIPcreateExprProduct(s,&prod,1024,children,0.0,NULL,NULL));CHECK(!expand(c,prod,&p,0));CHECK(!strcmp(c->reason,"work"));CALL(SCIPreleaseExpr(s,&prod));CALL(SCIPreleaseExpr(s,&leaf));
+  }
+  /* Probe loops share that same budget, even under deliberate table corruption. */
+  c->ok=1;c->work=TOTALWORK-32;for(i=0;i<HT;i++)c->ptr[i]=1;c->vars[0]=SCIPgetOrigVars(s)[0];CHECK(vid(c,SCIPgetOrigVars(s)[1])<0);CHECK(!strcmp(c->reason,"work"));
+  c->ok=1;c->work=TOTALWORK-32;for(i=0;i<HT;i++)c->sig[i]=1;
+  {Row query;memset(&query,0,sizeof(query));query.p.n=1;query.p.t[0]=(Term){0,-1,one()};CHECK(find(c,&query)<0);CHECK(!strcmp(c->reason,"work"));}
+
   c->ok=1;c->work=0;p.n=0;for(i=0;i<NP;i++)CHECK(put(c,&p,i,-1,one()));CHECK(!put(c,&p,NP,-1,one()));
   c->ok=1;c->work=0;CALL(SCIPcreateExprValue(s,&e,1,NULL,NULL));CHECK(!expand(c,e,&p,65));CALL(SCIPreleaseExpr(s,&e));
   c->ok=1;c->work=0;CALL(SCIPcreateExprValue(s,&e,1,NULL,NULL));c->visits=VISITS;CHECK(!expand(c,e,&p,0));CALL(SCIPreleaseExpr(s,&e));

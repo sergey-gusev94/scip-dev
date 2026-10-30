@@ -58,7 +58,8 @@ static D norm(Context* c,U m,int e,int s){
 }
 static D dec(Context* c,double x){
  uint64_t u,f;unsigned e;
- if(!tick(c,1)||(!isfinite(x)||fabs(x)>=SCIPinfinity(c->scip))){c->ok=0;c->reason="nonfinite";return zero();}
+ if(!tick(c,1))return zero();
+ if(!isfinite(x)||fabs(x)>=SCIPinfinity(c->scip)){c->ok=0;c->reason="nonfinite";return zero();}
  memcpy(&u,&x,8);e=(unsigned)(u>>52)&2047;f=u&UINT64_C(0xfffffffffffff);
  if(e)f|=UINT64_C(0x10000000000000);
  return norm(c,f,e?(int)e-1075:-1074,u>>63?-1:1);
@@ -117,7 +118,7 @@ static int expand(Context* c,SCIP_EXPR* e,Poly* p,int depth){
  }
  if(!strcmp(h,"prod")){
   NEED(c,put(c,p,-1,-1,dec(c,SCIPgetCoefExprProduct(e))),"product coefficient");
-  for(i=0;i<n;i++){NEED(c,tick(c,1)&&expand(c,ch[i],&a,depth+1)&&pmul(c,&b,p,&a),"product");*p=b;}return c->ok;
+  for(i=0;i<n;i++){NEED(c,tick(c,1)&&expand(c,ch[i],&a,depth+1)&&pmul(c,&b,p,&a),"product");NEED(c,tick(c,(unsigned)((sizeof(Poly)+63)/64)),"polynomial copy");*p=b;}return c->ok;
  }
  if(!strcmp(h,"pow")){
   NEED(c,n==1&&SCIPgetExponentExprPow(e)==2.0,"power");NEED(c,expand(c,ch[0],&a,depth+1),"square");return pmul(c,p,&a,&a);
@@ -165,7 +166,7 @@ static int acquire(Context* c){
   for(j=0;j<r->p.n;j++)if(r->p.t[j].b<0){k=r->p.t[j].a;NEED(c,tick(c,1)&&c->ni<NR*NP,"incidence");c->ir[c->ni]=i;c->next[c->ni]=c->inc[k];c->inc[k]=c->ni++;}
  }return c->ok;
 }
-static int binary(Context* c,int v){return v>=0&&v<c->nv&&tick(c,1)&&SCIPvarIsIntegral(c->vars[v])&&SCIPvarGetLbOriginal(c->vars[v])==0.0&&SCIPvarGetUbOriginal(c->vars[v])==1.0;}
+static int binary(Context* c,int v){return v>=0&&v<c->nv&&tick(c,1)&&(SCIPvarGetType(c->vars[v])==SCIP_VARTYPE_BINARY||SCIPvarGetType(c->vars[v])==SCIP_VARTYPE_INTEGER)&&SCIPvarGetLbOriginal(c->vars[v])==0.0&&SCIPvarGetUbOriginal(c->vars[v])==1.0;}
 static int physical(Context* c,int v){double lb=SCIPvarGetLbOriginal(c->vars[v]);return tick(c,1)&&isfinite(lb)&&lb>=0.0&&!SCIPisInfinity(c->scip,lb);}
 static int power(Context* c,Term t){int a=t.a,b=t.b;if(!tick(c,1)||b<0)return -1;if(c->phnode[a]>=0&&c->node[b]==c->phnode[a]&&c->time[b]==c->phtime[a])return b;if(c->phnode[b]>=0&&c->node[a]==c->phnode[b]&&c->time[a]==c->phtime[b])return a;return -1;}
 static int uniqueLinear(Context* c,int v){int e,found=-1;for(e=c->inc[v];e>=0;e=c->next[e]){Row* r=&c->rows[c->ir[e]];int j;NEED(c,tick(c,1),"work");if(!sides(c,r,0))continue;for(j=0;j<r->p.n;j++){Term t=r->p.t[j];NEED(c,tick(c,1),"work");if(t.a==v&&t.b<0&&isint(c,t.c,1)){NEED(c,found<0,"ambiguous defining row");found=c->ir[e];}}}return found;}
@@ -206,7 +207,7 @@ static int discover(Context* c){
  for(t=0;t<c->nt;t++)c->ls[t]=-1;
  /* Normalization and eigen witnesses, then compare time copies exactly. */
  for(r=0;r<c->nr;r++){
-  Row* row=&c->rows[r];int other=-1,np=0,tm=-1,which=-1;Row expected;memset(&expected,0,sizeof(expected));
+  Row* row=&c->rows[r];int other=-1,np=0,tm=-1,which=-1;
   NEED(c,tick(c,1),"work");if(row->p.n==0)continue;
   for(j=0;j<row->p.n;j++){Term z=row->p.t[j];NEED(c,tick(c,1),"work");if(z.b<0){other=-2;break;}k=power(c,z);if(k<0){if(other!=-1){other=-2;break;}other=j;}else{++np;tm=c->time[k];}}
   if(other==-2)continue;
@@ -222,16 +223,16 @@ static int discover(Context* c){
  for(t=0;t<c->nt;t++){
   NEED(c,tick(c,1)&&norms[t]==1&&c->ls[t]>=0&&c->node[c->ls[t]]<0&&c->phnode[c->ls[t]]<0&&physical(c,c->ls[t]),"lambda/normalization complete");
   for(j=0;j<t;j++)NEED(c,tick(c,1)&&c->ls[j]!=c->ls[t],"lambda alias");
-  {Row row;memset(&row,0,sizeof(row));row.lo=row.hi=one();for(i=0;i<c->nh;i++)NEED(c,tick(c,1)&&put(c,&row.p,c->ks[i*c->nt+t],c->ps[i*c->nt+t],c->V[i]),"normalization reconstruction");NEED(c,find(c,&row)>=0,"normalization invariant");}
+  {Row row;NEED(c,tick(c,(unsigned)((sizeof(row)+63)/64)),"row storage");memset(&row,0,sizeof(row));row.lo=row.hi=one();for(i=0;i<c->nh;i++)NEED(c,tick(c,1)&&put(c,&row.p,c->ks[i*c->nt+t],c->ps[i*c->nt+t],c->V[i]),"normalization reconstruction");NEED(c,find(c,&row)>=0,"normalization invariant");}
   for(i=0;i<c->nh;i++){
-   Row row;memset(&row,0,sizeof(row));NEED(c,eigs[i*c->nt+t]==1&&put(c,&row.p,c->ls[t],c->ps[i*c->nt+t],neg(one())),"eigen complete");
+   Row row;NEED(c,tick(c,(unsigned)((sizeof(row)+63)/64)),"row storage");memset(&row,0,sizeof(row));NEED(c,eigs[i*c->nt+t]==1&&put(c,&row.p,c->ls[t],c->ps[i*c->nt+t],neg(one())),"eigen complete");
    for(j=0;j<c->ne;j++){NEED(c,tick(c,1),"work");if(c->gi[j]==i)NEED(c,put(c,&row.p,c->ks[c->gj[j]*c->nt+t],c->ps[c->gj[j]*c->nt+t],c->G[j]),"eigen reconstruction");}NEED(c,find(c,&row)>=0,"matrix invariant");
   }
  }
  NEED(c,c->target==c->ls[c->nt-1],"terminal objective");
  /* Direct-selector reloads and complete node equalities. */
  for(i=0;i<c->nh;i++){
-  Row* row;Row node;int count=0;memset(&node,0,sizeof(node));node.lo=node.hi=one();k=c->ks[i*c->nt];r=uniqueLinear(c,k);NEED(c,r>=0,"reload missing");row=&c->rows[r];
+  Row* row;Row node;int count=0;NEED(c,tick(c,(unsigned)((sizeof(node)+63)/64)),"row storage");memset(&node,0,sizeof(node));node.lo=node.hi=one();k=c->ks[i*c->nt];r=uniqueLinear(c,k);NEED(c,r>=0,"reload missing");row=&c->rows[r];
   for(j=0;j<row->p.n;j++){
    Term z=row->p.t[j];int y,ka;NEED(c,tick(c,1),"work");if(z.a==k&&z.b<0)continue;
    if(z.b<0){y=z.a;ka=-1;NEED(c,binary(c,y)&&z.c.s<0,"fresh selector");if(!c->K.m)c->K=neg(z.c);NEED(c,eq(c,c->K,neg(z.c)),"common K");}
@@ -243,8 +244,9 @@ static int discover(Context* c){
  NEED(c,c->K.s>0,"fresh K missing");
  /* Type rows partition selectors, including distinct fresh groups. */
  for(r=0;r<c->nr;r++){
-  Row* row=&c->rows[r];int ka=-2,candidate=1;unsigned seen[NV]={0};
+  Row* row=&c->rows[r];int ka=-2,candidate=1;unsigned seen[NV];
   NEED(c,tick(c,1),"work");if(row->p.n!=c->nh||!sides(c,row,1))continue;
+  NEED(c,tick(c,(unsigned)((sizeof(seen)+63)/64)),"type storage");memset(seen,0,sizeof(seen));
   for(j=0;j<row->p.n;j++){Term z=row->p.t[j];NEED(c,tick(c,1),"work");if(z.b>=0||c->selector[z.a]<0)break;}
   if(j!=row->p.n)continue;
   for(j=0;j<row->p.n;j++){Term z=row->p.t[j];i=c->selector[z.a];NEED(c,tick(c,1),"work");if(seen[i]++||(ka!=-2&&ka!=c->role[z.a]))candidate=0;ka=c->role[z.a];}
@@ -255,7 +257,8 @@ static int discover(Context* c){
  NEED(c,c->ng>0,"types missing");
  for(k=0;k<c->nv;k++)if(c->selector[k]>=0)NEED(c,tick(c,1)&&c->group[k]>=0,"selector type missing");
  for(a=0;a<c->ng;a++)if(c->typerole[a]>=0){
-  Row* row;unsigned seen[NV]={0};int predecessor=-1,ka=c->typerole[a];
+  Row* row;unsigned seen[NV];int predecessor=-1,ka=c->typerole[a];
+  NEED(c,tick(c,(unsigned)((sizeof(seen)+63)/64)),"average storage");memset(seen,0,sizeof(seen));
   for(b=0;b<a;b++)NEED(c,tick(c,1)&&c->typerole[b]!=ka,"shared kappa type");
   NEED(c,!binary(c,ka)&&c->selector[ka]<0,"kappa selector alias");r=uniqueLinear(c,ka);NEED(c,r>=0,"average missing");row=&c->rows[r];NEED(c,row->p.n==c->nh+1,"average cardinality");
   for(j=0;j<row->p.n;j++){
