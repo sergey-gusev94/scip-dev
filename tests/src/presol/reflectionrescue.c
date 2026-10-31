@@ -118,7 +118,15 @@ static SCIP_DECL_PRESOLEXEC(changeSource)
       cr_assert_eq(SCIPgetNOrigConss(scip), 1);
       cr_assert_eq(SCIPconshdlrGetNConss(SCIPconsGetHdlr(current)), 2);
    }
-   else if( guardvariant == 6 ) SCIP_CALL(SCIPchgRhsNonlinear(scip, current, 1));
+   else if( guardvariant == 6 )
+   {
+      SCIP_CONS* replacement = NULL;
+      SCIP_CALL(SCIPcreateConsBasicNonlinear(scip, &replacement, "changed-side",
+         SCIPgetExprNonlinear(current), -SCIPinfinity(scip), 1));
+      SCIP_CALL(SCIPdelCons(scip, current));
+      SCIP_CALL(SCIPaddCons(scip, replacement));
+      SCIP_CALL(SCIPreleaseCons(scip, &replacement));
+   }
    else if( guardvariant == 7 )
    {
       SCIP_CALL(SCIPgetTransformedVar(scip, original[25], &vars[1]));
