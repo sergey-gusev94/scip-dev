@@ -25,6 +25,7 @@ static SCIP_Bool testIsStopped(SCIP* solver)
 #undef SCIPaddVarToRow
 #undef SCIPisStopped
 #include "include/scip_test.h"
+#include "scip/struct_stat.h"
 
 static SCIP* scip;
 static SCIP_VAR* vars[11];
@@ -50,6 +51,16 @@ static void setup(void)
    { v[i].var=vars[i]; v[i].square=vars[i+4]; v[i].lb=0.0; v[i].ub=1.0; }
    for( i=0; i<3; ++i ) products[i]=vars[i+8];
 }
+/* TESTscipSetStage deliberately interrupts in BEFORENODE. These paused
+ * arithmetic/source fixtures need a live callback; clear only that synthetic
+ * stop. Explicit interruption tests below still use the real public API. */
+static void setSolvingStage(void)
+{
+   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   scip->stat->userinterrupt=FALSE;
+   scip->stat->status=SCIP_STATUS_UNKNOWN;
+   cr_assert(!SCIPisStopped(scip));
+}
 static void setupLP(void)
 {
    SCIP_Bool infeasible;
@@ -57,7 +68,7 @@ static void setupLP(void)
    setup();
    /* Keep these artificial independent columns for arithmetic-only fixtures. */
    SCIP_CALL( SCIPsetIntParam(scip,"presolving/maxrounds",0) );
-   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   setSolvingStage();
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    cr_assert(!infeasible);
    SCIP_CALL( SCIPcreateEmptyRowUnspec(scip,&row,"existing_columns",-SCIPinfinity(scip),SCIPinfinity(scip),FALSE,FALSE,TRUE) );
@@ -178,7 +189,7 @@ Test(pathcuts,strict_native_carriers,.init=setup,.fini=teardown)
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip,cons) );
    SCIP_CALL( SCIPreleaseCons(scip,&cons) );
-   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   setSolvingStage();
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    cr_assert(!infeasible);
    SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
@@ -203,7 +214,7 @@ Test(pathcuts,refuse_one_sided_and_nested_sources,.init=setup,.fini=teardown)
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip,cons) );
    SCIP_CALL( SCIPreleaseCons(scip,&cons) );
-   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   setSolvingStage();
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    cr_assert(!infeasible);
    SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
@@ -328,7 +339,7 @@ Test(pathcuts,stop_during_source_scan_releases_iterator,.init=setup,.fini=teardo
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip,cons) );
    SCIP_CALL( SCIPreleaseCons(scip,&cons) );
-   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   setSolvingStage();
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    stopafter=4; /* Interrupt inside the expression walk, after iterator creation. */
    SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
@@ -413,7 +424,7 @@ Test(pathcuts,vertex_cap_refuses_whole_graph,.init=setup,.fini=teardown)
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip,cons) );
    SCIP_CALL( SCIPreleaseCons(scip,&cons) );
-   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   setSolvingStage();
    SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
    SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
    cr_assert(!success);
