@@ -99,7 +99,35 @@ if( CRITERION_FOUND )
         #
         # link the executable against both criterion and the SCIP library target
         #
-        target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
+        # Included native owners need private SCIP symbols and an allocator in the
+        # executable. A shared libscip hides those symbols and bypasses --wrap.
+        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity))$")
+            if(SHARED AND NOT TARGET scip_allocation_test_core)
+                get_target_property(allocation_sources libscip SOURCES)
+                get_target_property(allocation_source_dir libscip SOURCE_DIR)
+                set(allocation_absolute_sources)
+                foreach(allocation_source IN LISTS allocation_sources)
+                    get_filename_component(allocation_source "${allocation_source}" ABSOLUTE BASE_DIR "${allocation_source_dir}")
+                    list(APPEND allocation_absolute_sources "${allocation_source}")
+                endforeach()
+                add_library(scip_allocation_test_core STATIC EXCLUDE_FROM_ALL ${allocation_absolute_sources})
+                foreach(allocation_property INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS LINK_LIBRARIES)
+                    get_target_property(allocation_values libscip ${allocation_property})
+                    if(allocation_values)
+                        set_property(TARGET scip_allocation_test_core PROPERTY ${allocation_property} "${allocation_values}")
+                    endif()
+                endforeach()
+                target_compile_definitions(scip_allocation_test_core PUBLIC SCIP_STATIC_DEFINE)
+                add_dependencies(scip_allocation_test_core scip_update_githash)
+            endif()
+            if(SHARED)
+                target_link_libraries(${testName} ${CRITERION_LIBRARIES} scip_allocation_test_core m)
+            else()
+                target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
+            endif()
+        else()
+            target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
+        endif()
 
         # These tests intercept real libc realloc refusals at the ELF linker boundary.
         if(testName STREQUAL "unittest-lp-lpallocation" OR testName STREQUAL "unittest-memory-callercapacity")
@@ -107,9 +135,7 @@ if( CRITERION_FOUND )
                 set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
                 continue()
             endif()
-            # Intercept the allocator even when libscip is shared (the default).
-            target_sources(${testName} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/blockmemshell/memory.c)
-            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--export-dynamic -Wl,--wrap=realloc")
+            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=realloc")
         endif()
 
 
