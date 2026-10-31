@@ -5,6 +5,13 @@
 #include "scip/scipdefplugins.h"
 #include "scip/scip_general.h"
 static int stopafter=-1;
+static int failadd=-1;
+static SCIP_RETCODE testAddVarToRow(SCIP* solver, SCIP_ROW* row, SCIP_VAR* var, SCIP_Real value)
+{
+   if( failadd==0 ) return SCIP_NOMEMORY;
+   if( failadd>0 ) --failadd;
+   return SCIPaddVarToRow(solver,row,var,value);
+}
 static SCIP_Bool testIsStopped(SCIP* solver)
 {
    if( stopafter==0 ) (void)SCIPinterruptSolve(solver);
@@ -13,6 +20,7 @@ static SCIP_Bool testIsStopped(SCIP* solver)
 }
 #undef SCIPisStopped
 #define SCIPisStopped(solver) testIsStopped(solver)
+#define SCIPaddVarToRow(solver,row,var,value) testAddVarToRow(solver,row,var,value)
 #include "scip/sepa_pathcuts.c"
 #undef SCIPisStopped
 #include "include/scip_test.h"
@@ -25,7 +33,7 @@ static SCIP_VAR* products[3];
 static void setup(void)
 {
    int i;
-   stopafter=-1;
+   stopafter=-1; failadd=-1;
    SCIP_CALL( SCIPcreate(&scip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    if( SCIPfindSepa(scip,"pathcuts")==NULL ) SCIP_CALL( SCIPincludeSepaPathcuts(scip) );
@@ -363,4 +371,51 @@ Test(pathcuts,nonroot_refuses_discovery,.init=setupLP,.fini=teardown)
    cr_assert_eq(result,SCIP_DIDNOTRUN);
    cr_assert_eq(SCIPsepaGetData(sepa)->points,0);
    SCIP_CALL( SCIPendProbing(scip) );
+}
+
+Test(pathcuts,row_build_error_releases_captured_variables,.init=setupLP,.fini=teardown)
+{
+   const int s[5]={3,3,1,3,3};
+   CUT cut;
+   SCIP_RESULT result=SCIP_DIDNOTFIND;
+   int uses[11],i;
+   cr_assert(certify(v,products,s,0,&cut));
+   for( i=0; i<11; ++i ) uses[i]=SCIPvarGetNUses(cut.vars[i]);
+   failadd=4; /* Fail after several native variable captures and row links. */
+   cr_assert_eq(publish(scip,SCIPfindSepa(scip,"pathcuts"),&cut,&result),SCIP_NOMEMORY);
+   cr_assert_eq(result,SCIP_DIDNOTFIND);
+   cr_assert_eq(SCIPgetNCuts(scip),0);
+   for( i=0; i<11; ++i ) cr_assert_eq(SCIPvarGetNUses(cut.vars[i]),uses[i]);
+}
+
+Test(pathcuts,vertex_cap_refuses_whole_graph,.init=setup,.fini=teardown)
+{
+   char input[8192]="[nonlinear] <many>: ";
+   SCIP_CONS* cons;
+   SCIP_Bool success,infeasible;
+   VERTEX vertices[MAXVERTICES];
+   EDGE edges[MAXEDGES];
+   int nv,ne,i;
+   for( i=0; i<MAXVERTICES+1; ++i )
+   {
+      SCIP_VAR* var;
+      char name[32],term[48];
+      SCIPsnprintf(name,sizeof(name),"cap%d",i);
+      SCIP_CALL( SCIPcreateVarBasic(scip,&var,name,-2.0,2.0,0.0,SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip,var) );
+      SCIP_CALL( SCIPreleaseVar(scip,&var) );
+      SCIPsnprintf(term,sizeof(term),"%s<%s>^2",i?" + ":"",name);
+      strcat(input,term);
+   }
+   strcat(input," <= 100");
+   SCIP_CALL( SCIPparseCons(scip,&cons,input,TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&success) );
+   cr_assert(success);
+   SCIP_CALL( SCIPaddCons(scip,cons) );
+   SCIP_CALL( SCIPreleaseCons(scip,&cons) );
+   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
+   SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
+   cr_assert(!success);
+   cr_assert_eq(nv,MAXVERTICES);
+   cr_assert_eq(ne,0);
 }
