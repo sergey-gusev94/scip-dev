@@ -283,3 +283,125 @@ Test(matchingcert_build,optional_arithmetic_availability)
     * FALSE through SCIP's PARAMETERWRONGVAL callback convention. */
    SCIP_CALL( SCIPfree(&owner) );cr_assert_eq(BMSgetMemoryUsed(),0);
 }
+
+/* Fault injection uses the actual stock checker's callback slot. This tests
+ * native API error ownership, not support for arbitrary semantic plugins. */
+#include "scip/struct_scip.h"
+#include "scip/struct_primal.h"
+#include "scip/struct_presol.h"
+#include "scip/struct_cons.h"
+static SCIP_DECL_CONSCHECK((*stockCheck));
+static int checkerCalls;
+static int failCheck;
+static SCIP_DECL_CONSCHECK(failingCheck)
+{
+   ++checkerCalls;
+   if( checkerCalls == failCheck ) return SCIP_ERROR;
+   return stockCheck(scip, conshdlr, conss, nconss, sol, checkintegrality, checklprows,
+      printreason, completely, result);
+}
+static SCIP_RETCODE invoke(SCIP_RESULT* result, int* boundchanges)
+{
+   SCIP_PRESOL* p=SCIPfindPresol(scip,"matchingcert");
+   int fixed=0,aggr=0,types=0,holes=0,del=0,add=0,upgrade=0,coefs=0,sides=0;
+   *boundchanges=0;
+   return p->presolexec(scip,p,0,SCIP_PRESOLTIMING_FAST,0,0,0,0,0,0,0,0,0,0,
+      &fixed,&aggr,&types,boundchanges,&holes,&del,&add,&upgrade,&coefs,&sides,result);
+}
+static void checkerError(int which)
+{
+   SCIP_RESULT result;int boundchanges;model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CONSHDLR* h=SCIPfindConshdlr(scip,"nonlinear");
+   stockCheck=h->conscheck;checkerCalls=0;failCheck=which;h->conscheck=failingCheck;
+   int before=scip->primal->nexistingsols;
+   SCIP_RETCODE rc=invoke(&result,&boundchanges);
+   h->conscheck=stockCheck;
+   cr_assert_eq(rc,SCIP_ERROR);cr_assert_eq(checkerCalls,which);
+   cr_assert_eq(scip->primal->nexistingsols,before,"temporary certificate solution leaked");
+   cr_assert_eq(boundchanges,0);cr_assert_null(SCIPgetBestSol(scip));
+}
+Test(matchingcert,transformed_checker_error_frees_temporary) { checkerError(1); }
+Test(matchingcert,original_checker_error_frees_temporary) { checkerError(2); }
+Test(matchingcert,already_stopped_skips_attempt)
+{
+   SCIP_RESULT result;int boundchanges;model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPtransformProb(scip) );SCIP_CALL( SCIPinterruptSolve(scip) );
+   SCIP_CALL( invoke(&result,&boundchanges) );
+   cr_assert_eq(result,SCIP_DIDNOTRUN);cr_assert_eq(boundchanges,0);
+}
+Test(matchingcert,positive_depth_skips_attempt)
+{
+   SCIP_RESULT result;int boundchanges;model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPtransformProb(scip) );SCIPsetSubscipDepth(scip,1);
+   SCIP_CALL( invoke(&result,&boundchanges) );cr_assert_eq(result,SCIP_DIDNOTRUN);
+   cr_assert_eq(boundchanges,0);SCIPsetSubscipDepth(scip,0);
+}
+Test(matchingcert,strong_dual_permission_required)
+{
+   model(4,7,0,0,0,0);SCIP_CALL( SCIPsetBoolParam(scip,"misc/allowstrongdualreds",FALSE) );
+   SCIP_CALL( SCIPpresolve(scip) );cr_assert_eq(changes(),0);cr_assert_null(SCIPgetBestSol(scip));
+}
+Test(matchingcert,offset_and_complete_original_witness)
+{
+   SCIP_Bool feasible;model(4,7,0,1,1,0);
+   SCIP_CALL( SCIPaddOrigObjoffset(scip,13) );accepted(15);
+   SCIP_CALL( SCIPcheckSolOrig(scip,SCIPgetBestSol(scip),&feasible,TRUE,TRUE) );cr_assert(feasible);
+   cr_assert_eq(SCIPgetNOrigConss(scip),2);cr_assert_eq(SCIPgetNOrigVars(scip),17);
+}
+Test(matchingcert,live_carrier_objective_reversal_refuses)
+{
+   SCIP_VAR* t;model(4,7,0,0,0,0);SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   SCIP_CALL( SCIPchgVarObj(scip,t,-1) );refused();
+}
+Test(matchingcert,live_domain_excludes_attainer)
+{
+   SCIP_VAR* t;model(4,7,0,0,0,0);SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   SCIP_CALL( SCIPchgVarLb(scip,t,-1) );refused();
+}
+Test(matchingcert,copy_registers_independent_plugin_and_depth_guard)
+{
+   SCIP* source=scip;SCIP* copy;SCIP_Bool valid,enabled;model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPcreate(&copy) );
+   SCIP_CALL( SCIPcopy(source,copy,NULL,NULL,"matching-copy",TRUE,FALSE,TRUE,TRUE,&valid) );
+   cr_assert(valid);cr_assert_not_null(SCIPfindPresol(copy,"matchingcert"));
+   SCIP_CALL( SCIPgetBoolParam(copy,"presolving/matchingcert/enabled",&enabled) );cr_assert(enabled);
+   cr_assert_gt(SCIPgetSubscipDepth(copy),0);scip=copy;
+   SCIP_CALL( SCIPpresolve(scip) );cr_assert_eq(changes(),0);
+   SCIP_CALL( SCIPfree(&copy) );scip=source;
+   SCIP_CALL( SCIPgetBoolParam(scip,"presolving/matchingcert/enabled",&enabled) );cr_assert(enabled);
+   accepted(-2);
+}
+static int publicationEvents;
+static SCIP_DECL_EVENTEXEC(checkPublication)
+{
+   SCIP_VAR* t;SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   cr_assert_geq(SCIPvarGetLbGlobal(t),-2);++publicationEvents;return SCIP_OKAY;
+}
+Test(matchingcert,bound_precedes_solution_event)
+{
+   SCIP_EVENTHDLR* eventhdlr;model(4,7,0,0,0,0);publicationEvents=0;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&eventhdlr,"publication-order","check certificate publication",checkPublication,NULL) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,NULL) );
+   accepted(-2);cr_assert_gt(publicationEvents,0);
+   SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,-1) );
+}
+
+static SCIP_DECL_EVENTEXEC(failStorage) { return SCIP_ERROR; }
+Test(matchingcert,storage_event_error_keeps_pool_owned_solution)
+{
+   SCIP_RESULT result;int boundchanges;SCIP_EVENTHDLR* eventhdlr;model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&eventhdlr,"storage-error","inject native storage error",failStorage,NULL) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,NULL) );
+   cr_assert_eq(invoke(&result,&boundchanges),SCIP_ERROR);
+   SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,-1) );
+   /* SCIP already inserted its copy before issuing the event. The feature's
+    * temporary must be gone, and the pool must retain its own valid point. */
+   cr_assert_eq(SCIPgetNSols(scip),1);
+   cr_assert_eq(scip->primal->nexistingsols,SCIPgetNSols(scip));
+   SCIP_Bool feasible;SCIP_CALL( SCIPcheckSolOrig(scip,SCIPgetBestSol(scip),&feasible,TRUE,TRUE) );cr_assert(feasible);
+}

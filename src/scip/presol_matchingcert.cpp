@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <new>
 #include <set>
 #include <string>
 #include <tuple>
@@ -692,12 +693,24 @@ SCIP_DECL_PRESOLCOPY(copyMatchingcert)
 {
    SCIP_CALL( SCIPincludePresolMatchingcert(scip) ); return SCIP_OKAY;
 }
+/* Native checkers and publication APIs can return errors. Keep the temporary
+ * solution owned across every return and exception. The nonconsuming addSol
+ * API avoids ambiguous ownership if a storage event returns an error. */
+struct Solution
+{
+   SCIP* scip;
+   SCIP_SOL* sol = nullptr;
+   explicit Solution(SCIP* owner) : scip(owner) {}
+   ~Solution() { if( sol ) SCIP_CALL_ABORT( SCIPfreeSol(scip, &sol) ); }
+   Solution(const Solution&) = delete;
+   Solution& operator=(const Solution&) = delete;
+};
 SCIP_DECL_PRESOLEXEC(execMatchingcert)
 {
    *result = SCIP_DIDNOTRUN; SCIP_Bool enabled;
    SCIP_CALL( SCIPgetBoolParam(scip, "presolving/matchingcert/enabled", &enabled) );
    if( !enabled ) return SCIP_OKAY;
-   if( nrounds != 0 || SCIPgetSubscipDepth(scip) || SCIPisExact(scip) || SCIPisReoptEnabled(scip) || !SCIPallowStrongDualReds(scip) ) return SCIP_OKAY;
+   if( SCIPisStopped(scip) || nrounds != 0 || SCIPgetSubscipDepth(scip) || SCIPisExact(scip) || SCIPisReoptEnabled(scip) || !SCIPallowStrongDualReds(scip) ) return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
    try
    {
@@ -706,26 +719,26 @@ SCIP_DECL_PRESOLEXEC(execMatchingcert)
       std::vector<SCIP_VAR*> variables; live(scip, m, point, w, variables);
       double carrier = (m.direction * m.bound).convert_to<double>();
       if( !std::isfinite(carrier) || Q(carrier) != m.direction * m.bound || SCIPisStopped(scip) ) throw Decline();
-      SCIP_SOL* sol = nullptr; SCIP_Bool feasible, stored;
+      Solution solution(scip); SCIP_SOL*& sol = solution.sol; SCIP_Bool feasible, stored;
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
       for( int i = 0; i < m.n; ++i )
          SCIP_CALL( SCIPsetSolVal(scip, sol, variables[i], bool(point & (Mask(1) << i)) ^ m.complement[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, variables[m.n], carrier) );
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
-      if( !feasible || SCIPisStopped(scip) ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); return SCIP_OKAY; }
-      try { rebind(scip, m, point, w, variables); }
-      catch( const Decline& ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); throw; }
+      if( !feasible || SCIPisStopped(scip) ) return SCIP_OKAY;
+      rebind(scip, m, point, w, variables);
       SCIP_Bool infeasible, tightened;
       if( m.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, variables[m.n], carrier, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, variables[m.n], carrier, TRUE, &infeasible, &tightened) );
-      if( infeasible ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); *result = SCIP_CUTOFF; return SCIP_OKAY; }
-      SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+      if( infeasible ) { *result = SCIP_CUTOFF; return SCIP_OKAY; }
+      SCIP_CALL( SCIPaddSol(scip, sol, &stored) );
       if( tightened ) { ++*nchgbds; *result = SCIP_SUCCESS; }
       SCIPinfoMessage(scip, nullptr, "matchingcert: exact %s bound attained, order %d, cap %d, %d work, bound %s\n",
          m.determinant ? "determinant" : "weighted-permutation", m.r, m.cap, w.operations, m.bound.str().c_str());
    }
    catch( const Decline& ) {}
+   catch( const std::bad_alloc& ) { return SCIP_NOMEMORY; }
    return SCIP_OKAY;
 }
 }
