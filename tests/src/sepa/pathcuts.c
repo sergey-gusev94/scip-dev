@@ -22,6 +22,7 @@ static SCIP_Bool testIsStopped(SCIP* solver)
 #define SCIPisStopped(solver) testIsStopped(solver)
 #define SCIPaddVarToRow(solver,row,var,value) testAddVarToRow(solver,row,var,value)
 #include "scip/sepa_pathcuts.c"
+#undef SCIPaddVarToRow
 #undef SCIPisStopped
 #include "include/scip_test.h"
 
