@@ -190,6 +190,7 @@
 #include "scip/presol_inttobinary.h"
 #include "scip/presol_milp.h"
 #include "scip/presol_redvub.h"
+#include "scip/presol_integerquadratic.h"
 #include "scip/presol_qpkktref.h"
 #include "scip/presol_trivial.h"
 #include "scip/presol_tworowbnd.h"
