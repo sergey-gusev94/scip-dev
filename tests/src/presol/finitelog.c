@@ -254,7 +254,7 @@ static int runCurrent(void)
    p = SCIPfindPresol(scip, "finitelog");
    SCIP_CALL( p->presolexec(scip,p,0,SCIP_PRESOLTIMING_FAST,
       0,0,0,0,0,0,0,0,0,0,&changes,&changes,&changes,&changes,&changes,
-      &added,&changes,&changes,&changes,&changes,&result) );
+      &changes,&added,&changes,&changes,&changes,&result) );
    cr_assert_eq(changes,0);
    cr_assert(added ? result == SCIP_SUCCESS : (result == SCIP_DIDNOTFIND || result == SCIP_DIDNOTRUN));
    return added;

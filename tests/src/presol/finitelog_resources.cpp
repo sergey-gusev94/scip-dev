@@ -133,7 +133,7 @@ int main()
       int added = 0;
       SCIP_RETCODE code = execFinitelog(s,SCIPfindPresol(s,"finitelog"),0,SCIP_PRESOLTIMING_FAST,
          0,0,0,0,0,0,0,0,0,0,&changes,&changes,&changes,&changes,&changes,
-         &added,&changes,&changes,&changes,&changes,&result);
+         &changes,&added,&changes,&changes,&changes,&result);
       CHECK(code == (mode == 3 ? SCIP_NOMEMORY : SCIP_OKAY));
       CHECK(added == (mode == 2 ? 5 : 0));
       CHECK(SCIPgetNConss(s) == (mode == 2 ? 6 : 1));
