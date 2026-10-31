@@ -443,3 +443,80 @@ Test(potts_registration, duplicate_registration_cleanup)
    SCIP_CALL( SCIPfree(&scip) );
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+
+/** Independently enumerate the original five-column model, including the
+ * objective sense, carrier sign, row side and objective offset. */
+Test(potts_registration, carrier_sense_offset_maps)
+{
+   int sense;
+   int objective;
+   int coefficient;
+   for( sense = -1; sense <= 1; sense += 2 )
+   for( objective = -1; objective <= 1; objective += 2 )
+   for( coefficient = -1; coefficient <= 1; coefficient += 2 )
+   {
+      SCIP* scip = NULL;
+      SCIP_VAR* vars[5];
+      SCIP_CONS* cons = NULL;
+      SCIP_SOL* sol;
+      SCIP_Bool success;
+      SCIP_Bool feasible;
+      char row[256];
+      int i;
+      int a;
+      int b;
+      SCIP_Real expected = sense == 1 ? 1e6 : -1e6;
+      const char* names[] = { "x0", "x1", "x2", "x3", "z" };
+      SCIP_CALL( SCIPcreate(&scip) );
+      SCIP_CALL( SCIPincludeDefaultPluginsWithoutPapilo(scip) );
+      SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+      SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", TRUE) );
+      SCIP_CALL( SCIPcreateProbBasic(scip, "offset-and-carrier") );
+      SCIP_CALL( SCIPsetObjsense(scip, sense == 1 ? SCIP_OBJSENSE_MINIMIZE : SCIP_OBJSENSE_MAXIMIZE) );
+      SCIP_CALL( SCIPaddOrigObjoffset(scip, 11.0) );
+      for( i = 0; i < 5; ++i )
+      {
+         SCIP_CALL( SCIPcreateVarBasic(scip, &vars[i], names[i], i < 4 ? 0.0 : -100.0,
+            i < 4 ? 1.0 : 100.0, i < 4 ? 0.0 : objective,
+            i < 4 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) );
+         SCIP_CALL( SCIPaddVar(scip, vars[i]) );
+      }
+      for( i = 0; i < 2; ++i )
+      {
+         (void) SCIPsnprintf(row, sizeof(row), "[linear] <g%d>: <x%d> + <x%d> == 1;", i, 2*i, 2*i+1);
+         SCIP_CALL( SCIPparseCons(scip, &cons, row, TRUE, TRUE, TRUE, TRUE, TRUE,
+            FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+         cr_assert(success);
+         SCIP_CALL( SCIPaddCons(scip, cons) );
+         SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+      }
+      (void) SCIPsnprintf(row, sizeof(row),
+         "[nonlinear] <objective>: 1 + <x0> + <x0>*<x2> + <x1>*<x3> + (%d)*<z> == 7;", coefficient);
+      SCIP_CALL( SCIPparseCons(scip, &cons, row, TRUE, TRUE, TRUE, TRUE, TRUE,
+         FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+      cr_assert(success);
+      SCIP_CALL( SCIPaddCons(scip, cons) );
+      SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+      for( a = 0; a < 2; ++a ) for( b = 0; b < 2; ++b )
+      {
+         SCIP_Real value = 11 + objective*coefficient*(7-(1+(a==0)+(a==b)));
+         if( sense*value < sense*expected ) expected = value;
+      }
+      SCIP_CALL( SCIPsolve(scip) );
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+      cr_assert_eq(SCIPgetPrimalbound(scip), expected);
+      cr_assert_eq(SCIPgetDualbound(scip), expected);
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 1);
+      cr_assert_eq(SCIPgetDepth(scip), -1, "presolve closes the model before a search node exists");
+      sol = SCIPgetBestSol(scip);
+      cr_assert_not_null(sol);
+      cr_assert_eq(SCIPgetSolVal(scip, sol, vars[0])+SCIPgetSolVal(scip, sol, vars[1]), 1.0);
+      cr_assert_eq(SCIPgetSolVal(scip, sol, vars[2])+SCIPgetSolVal(scip, sol, vars[3]), 1.0);
+      cr_assert_eq(11+objective*SCIPgetSolVal(scip, sol, vars[4]), expected);
+      SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+      cr_assert(feasible);
+      for( i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
+      SCIP_CALL( SCIPfree(&scip) );
+      cr_assert_eq(BMSgetMemoryUsed(), 0);
+   }
+}
