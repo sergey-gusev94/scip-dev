@@ -682,20 +682,33 @@ static void cancelledDomain(int style)
    SCIP_Bool changed;
    SCIP_Bool infeasible;
    SCIP_CONS* row;
-   const char* source = style == 0 ? "log(<x0>-1)-log(<x0>-1)" : "log(<x0>-1)^0";
+   int j;
+   char source[128];
    model(quadratic, 1.0, 3.0);
    row = SCIPgetOrigConss(scip)[0];
-   SCIP_CALL( SCIPparseExpr(scip, &partial, source, NULL, NULL, NULL) );
-   SCIP_CALL( SCIPsimplifyExpr(scip, partial, &simplified, &changed, &infeasible, NULL, NULL) );
-   cr_assert_not(infeasible);
-   children[0] = SCIPgetExprNonlinear(row);
-   children[1] = simplified;
-   SCIP_CALL( SCIPcreateExprSum(scip, &combined, 2, children, NULL, 0.0, NULL, NULL) );
-   SCIP_CALL( SCIPchgExprNonlinear(scip, row, combined) );
-   cr_assert(!recognize(scip, &plan) || !uniqueWinner(scip, &plan, &winner));
-   SCIP_CALL( SCIPreleaseExpr(scip, &combined) );
-   SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
-   SCIP_CALL( SCIPreleaseExpr(scip, &partial) );
+   for( j = 0; j < 3; ++j )
+   {
+      SCIP_SOL* point;
+      (void)SCIPsnprintf(source, sizeof(source), style == 0
+         ? "log(<x%d>-1)-log(<x%d>-1)" : "log(<x%d>-1)^0", j, j);
+      SCIP_CALL( SCIPparseExpr(scip, &partial, source, NULL, NULL, NULL) );
+      SCIP_CALL( SCIPsimplifyExpr(scip, partial, &simplified, &changed, &infeasible, NULL, NULL) );
+      cr_assert_not(infeasible);
+      SCIP_CALL( SCIPcreateSol(scip, &point, NULL) );
+      SCIP_CALL( SCIPsetSolVal(scip, point, SCIPgetOrigVars(scip)[j], 1.0) );
+      SCIP_CALL( SCIPevalExpr(scip, simplified, point, 0) );
+      cr_assert_eq(SCIPexprGetEvalValue(simplified), SCIP_INVALID);
+      SCIP_CALL( SCIPfreeSol(scip, &point) );
+      children[0] = SCIPgetExprNonlinear(row);
+      children[1] = simplified;
+      SCIP_CALL( SCIPcreateExprSum(scip, &combined, 2, children, NULL, 0.0, NULL, NULL) );
+      SCIP_CALL( SCIPchgExprNonlinear(scip, row, combined) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &combined) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &partial) );
+   }
+   cr_assert(recognize(scip, &plan));
+   cr_assert_not(uniqueWinner(scip, &plan, &winner));
 }
 
 Test(diagonal, cancelled_log_keeps_undefined_source_domain) { cancelledDomain(0); }
