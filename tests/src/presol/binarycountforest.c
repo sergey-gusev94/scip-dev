@@ -531,39 +531,56 @@ Test(binarycountforest,changed_live_objective_declines_even_when_point_is_feasib
    cr_assert_eq(fixings(),0);
 }
 
-Test(binarycountforest,weakened_live_carrier_row_declines)
+Test(binarycountforest,weakened_live_source_row_declines)
 {
    SCIP_CONS* cons;
    model(); isolateAdmission();
+   row("[linear] <retained>: <x> + <y> <= 2;");
    SCIP_CALL_ABORT( SCIPtransformProb(scip) );
-   SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,SCIPfindCons(scip,"objective"),&cons) );
-   SCIP_CALL_ABORT( SCIPchgRhsNonlinear(scip,cons,1) );
+   SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,SCIPfindCons(scip,"retained"),&cons) );
+   SCIP_CALL_ABORT( SCIPchgRhsLinear(scip,cons,3) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
 
-Test(binarycountforest,live_bound_excludes_attainer_without_partial_fixing)
+static SCIP_DECL_PRESOLEXEC(excludeTestAttainer)
 {
    SCIP_VAR* y;
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&y) );
+   SCIP_CALL( SCIPchgVarUb(scip,y,0) );
+   ++*nchgbds;
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+Test(binarycountforest,live_bound_excludes_attainer_without_partial_fixing)
+{
+   SCIP_PRESOL* injector;
    model(); isolateAdmission();
-   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
-   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&y) );
-   SCIP_CALL_ABORT( SCIPchgVarUb(scip,y,0) );
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&injector,"excludeattainer","exclude cube winner",20000000,1,
+      SCIP_PRESOLTIMING_FAST,excludeTestAttainer,NULL) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
 
-Test(binarycountforest,mapped_fixed_coordinate_keeps_original_authority)
+static SCIP_DECL_PRESOLEXEC(fixTestMappedCoordinate)
 {
    SCIP_VAR* z;
    SCIP_Bool infeasible,fixed;
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"z"),&z) );
+   SCIP_CALL( SCIPfixVar(scip,z,0,&infeasible,&fixed) );
+   cr_assert(!infeasible && fixed);
+   *nfixedvars+=fixed;
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+Test(binarycountforest,mapped_fixed_coordinate_keeps_original_authority)
+{
+   SCIP_PRESOL* injector;
    model();
    variable("z",0,1,0,SCIP_VARTYPE_BINARY);
    isolateAdmission();
-   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
-   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"z"),&z) );
-   SCIP_CALL_ABORT( SCIPfixVar(scip,z,0,&infeasible,&fixed) );
-   cr_assert(!infeasible && fixed);
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&injector,"fixmapped","fix a mapped coordinate",20000000,1,
+      SCIP_PRESOLTIMING_FAST,fixTestMappedCoordinate,NULL) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),2);
 }
