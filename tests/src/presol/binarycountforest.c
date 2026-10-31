@@ -587,7 +587,7 @@ Test(binarycountforest,overdepth_original_operand_declines_after_live_simplifica
    model(); isolateAdmission();
    cons=SCIPfindCons(scip,"objective");
    chain=SCIPgetExprNonlinear(cons);
-   SCIP_CALL_ABORT( SCIPcaptureExpr(chain) );
+   SCIPcaptureExpr(chain);
    for( i=0; i<65; ++i )
    {
       SCIP_EXPR* next;
