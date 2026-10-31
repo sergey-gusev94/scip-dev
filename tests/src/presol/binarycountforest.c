@@ -487,6 +487,121 @@ Test(binarycountforest,added_transformed_row_declines)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-0.75,1e-6);
    cr_assert_eq(fixings(),0);
 }
+
+/** Isolate admission from ordinary presolvers that may remove the test row. */
+static void isolateAdmission(void)
+{
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/maxrounds",1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip,"presolving/binarycountforest/maxrounds",1) );
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/binarycountforest/enabled",TRUE) );
+}
+
+Test(binarycountforest,copied_original_has_independent_carrier_and_parameters)
+{
+   SCIP* copy;
+   SCIP_Bool valid,enabled;
+   model();
+   SCIP_CALL_ABORT( SCIPaddOrigObjoffset(scip,7) );
+   SCIP_CALL_ABORT( SCIPcreate(&copy) );
+   SCIP_CALL_ABORT( SCIPcopyOrig(scip,copy,NULL,NULL,"copy",FALSE,FALSE,FALSE,&valid) );
+   cr_assert(valid);
+   SCIP_CALL_ABORT( SCIPgetBoolParam(copy,"presolving/binarycountforest/enabled",&enabled) );
+   cr_assert(enabled);
+   cr_assert_neq(SCIPfindVar(copy,"e"),SCIPfindVar(scip,"e"));
+   SCIP_CALL_ABORT( SCIPsolve(copy) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(copy,"binarycountforest")),2);
+   cr_assert_float_eq(SCIPgetPrimalbound(copy),5.5,1e-8);
+   SCIP_CALL_ABORT( SCIPfree(&copy) );
+   cr_assert_eq(SCIPgetStage(scip),SCIP_STAGE_PROBLEM);
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(fixings(),2);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),5.5,1e-8);
+}
+
+Test(binarycountforest,changed_live_objective_declines_even_when_point_is_feasible)
+{
+   SCIP_VAR* x;
+   model(); isolateAdmission();
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&x) );
+   SCIP_CALL_ABORT( SCIPchgVarObj(scip,x,10) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
+Test(binarycountforest,weakened_live_carrier_row_declines)
+{
+   SCIP_CONS* cons;
+   model(); isolateAdmission();
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedCons(scip,SCIPfindCons(scip,"objective"),&cons) );
+   SCIP_CALL_ABORT( SCIPchgRhsNonlinear(scip,cons,1) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
+Test(binarycountforest,live_bound_excludes_attainer_without_partial_fixing)
+{
+   SCIP_VAR* y;
+   model(); isolateAdmission();
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"y"),&y) );
+   SCIP_CALL_ABORT( SCIPchgVarUb(scip,y,0) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
+Test(binarycountforest,mapped_fixed_coordinate_keeps_original_authority)
+{
+   SCIP_VAR* x;
+   SCIP_Bool infeasible,fixed;
+   model(); isolateAdmission();
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&x) );
+   SCIP_CALL_ABORT( SCIPfixVar(scip,x,1,&infeasible,&fixed) );
+   cr_assert(!infeasible && fixed);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),1);
+}
+
+Test(binarycountforest,stopped_attempt_does_not_poison_later_solve)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPsetRealParam(scip,"limits/time",0) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_TIMELIMIT);
+   SCIP_CALL_ABORT( SCIPfreeTransform(scip) );
+   SCIP_CALL_ABORT( SCIPsetRealParam(scip,"limits/time",20) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(fixings(),2);
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+}
+
+Test(binarycountforest,overdepth_original_operand_declines_after_live_simplification)
+{
+   SCIP_EXPR* chain;
+   SCIP_CONS* cons;
+   int i;
+   model(); isolateAdmission();
+   cons=SCIPfindCons(scip,"objective");
+   chain=SCIPgetExprNonlinear(cons);
+   SCIP_CALL_ABORT( SCIPcaptureExpr(chain) );
+   for( i=0; i<65; ++i )
+   {
+      SCIP_EXPR* next;
+      SCIP_Real coefficient=1;
+      SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&next,1,&chain,&coefficient,0,NULL,NULL) );
+      SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
+      chain=next;
+   }
+   SCIP_CALL_ABORT( SCIPchgExprNonlinear(scip,cons,chain) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&chain) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+
 #else
 Test(binarycountforest,unavailable_feature_rejected)
 {
