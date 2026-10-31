@@ -225,7 +225,7 @@ static void updateMemlistEntry(MEMLIST* entry, void* ptr, size_t size, const cha
       memused -= entry->size;
       entry->ptr = ptr;
       entry->size = size;
-      entry->line = line;
+      /* Retain the original allocation location with the reused tracking record. */
       memused += size;
       checkMemlist();
    }
