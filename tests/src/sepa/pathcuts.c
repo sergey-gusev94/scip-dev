@@ -208,3 +208,88 @@ Test(pathcuts,iterator_cap_is_clean_refusal,.init=setup,.fini=teardown)
    cr_assert_eq(nv,0); cr_assert_eq(ne,0);
    for( i=SCIP_EXPRITER_MAXNACTIVE-2; i>=0; --i ) SCIPfreeExpriter(&iters[i]);
 }
+
+Test(pathcuts,duplicate_registration_keeps_owner,.init=setup,.fini=teardown)
+{
+   SCIP_SEPA* owner=SCIPfindSepa(scip,"pathcuts");
+   SCIP_SEPADATA* data=SCIPsepaGetData(owner);
+   SCIP_Longint used=BMSgetMemoryUsed();
+   cr_assert_eq(SCIPincludeSepaPathcuts(scip),SCIP_INVALIDDATA);
+   cr_assert_eq(SCIPfindSepa(scip,"pathcuts"),owner);
+   cr_assert_eq(SCIPsepaGetData(owner),data);
+   cr_assert_eq(BMSgetMemoryUsed(),used);
+}
+
+Test(pathcuts,copy_has_fresh_state_and_copied_switch,.init=setup,.fini=teardown)
+{
+   SCIP* target;
+   SCIP_SEPADATA* source=SCIPsepaGetData(SCIPfindSepa(scip,"pathcuts"));
+   SCIP_SEPADATA* copy;
+   SCIP_Bool valid;
+   SCIP_CALL( SCIPsetBoolParam(scip,"separating/pathcuts/enabled",TRUE) );
+   source->done=TRUE; source->points=MAXPOINTS;
+   SCIP_CALL( SCIPcreate(&target) );
+   SCIP_CALL( SCIPcopy(scip,target,NULL,NULL,"copy",TRUE,FALSE,FALSE,FALSE,&valid) );
+   cr_assert(valid);
+   cr_assert_not_null(SCIPfindSepa(target,"pathcuts"));
+   copy=SCIPsepaGetData(SCIPfindSepa(target,"pathcuts"));
+   cr_assert_neq(copy,source);
+   cr_assert(copy->enabled);
+   cr_assert(!copy->done);
+   cr_assert_eq(copy->points,0);
+   SCIP_CALL( SCIPsetBoolParam(target,"separating/pathcuts/enabled",FALSE) );
+   cr_assert(source->enabled);
+   SCIP_CALL( SCIPfree(&target) );
+}
+
+Test(pathcuts,stop_refuses_discovery_and_publication,.init=setupLP,.fini=teardown)
+{
+   SCIP_SEPA* sepa=SCIPfindSepa(scip,"pathcuts");
+   SCIP_SEPADATA* data=SCIPsepaGetData(sepa);
+   SCIP_RESULT result=SCIP_DIDNOTFIND;
+   SCIP_Bool success;
+   VERTEX vertices[MAXVERTICES];
+   EDGE edges[MAXEDGES];
+   CUT cut;
+   int nv,ne;
+   SCIP_CALL( SCIPsetBoolParam(scip,"separating/pathcuts/enabled",TRUE) );
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   cr_assert(SCIPisStopped(scip));
+   SCIP_CALL( sepaExeclpPathcuts(scip,sepa,&result,FALSE,-1) );
+   cr_assert_eq(result,SCIP_DIDNOTRUN);
+   cr_assert_eq(data->points,0);
+   SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
+   cr_assert(!success);
+   cr_assert_eq(nv,0); cr_assert_eq(ne,0);
+   /* An uninitialized proposal must never be inspected after stop. */
+   SCIP_CALL( publish(scip,sepa,&cut,&result) );
+   cr_assert_eq(result,SCIP_DIDNOTRUN);
+   cr_assert_eq(SCIPgetNCuts(scip),0);
+}
+
+Test(pathcuts,reset_for_next_enabled_solve,.init=setup,.fini=teardown)
+{
+   SCIP_SEPA* sepa=SCIPfindSepa(scip,"pathcuts");
+   SCIP_SEPADATA* data=SCIPsepaGetData(sepa);
+   SCIP_CALL( SCIPsetBoolParam(scip,"separating/pathcuts/enabled",TRUE) );
+   data->done=TRUE; data->points=MAXPOINTS;
+   SCIP_CALL( sepaInitsolPathcuts(scip,sepa) );
+   cr_assert(!data->done);
+   cr_assert_eq(data->points,0);
+}
+
+Test(pathcuts,nonviolated_row_is_released,.init=setupLP,.fini=teardown)
+{
+   const int s[5]={3,3,1,3,3};
+   CUT cut;
+   SCIP_RESULT result=SCIP_DIDNOTFIND;
+   int uses[11],i;
+   cr_assert(certify(v,products,s,0,&cut));
+   /* Reject by directed live violation without adding any cut. */
+   cut.lhs=-1e10;
+   for( i=0; i<11; ++i ) uses[i]=SCIPvarGetNUses(cut.vars[i]);
+   SCIP_CALL( publish(scip,SCIPfindSepa(scip,"pathcuts"),&cut,&result) );
+   cr_assert_eq(result,SCIP_DIDNOTFIND);
+   cr_assert_eq(SCIPgetNCuts(scip),0);
+   for( i=0; i<11; ++i ) cr_assert_eq(SCIPvarGetNUses(cut.vars[i]),uses[i]);
+}

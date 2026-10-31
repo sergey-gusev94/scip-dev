@@ -159,7 +159,7 @@ static SCIP_RETCODE collect(
    int c,visits=0;
    SCIP_RETCODE ret;
    *nv=0; *ne=0; *success=FALSE;
-   if( ch==NULL || !SCIPintervalHasRoundingControl() ) return SCIP_OKAY;
+   if( ch==NULL || SCIPisStopped(scip) || !SCIPintervalHasRoundingControl() ) return SCIP_OKAY;
    SCIP_CALL( SCIPcreateExpriter(scip,&it) );
    ret=SCIPexpriterInit(it,NULL,SCIP_EXPRITER_DFS,FALSE);
    if( ret!=SCIP_OKAY )
@@ -172,7 +172,7 @@ static SCIP_RETCODE collect(
    {
       SCIP_CONS* cons=SCIPconshdlrGetConss(ch)[c];
       SCIP_EXPR* e;
-      if( c>=5000 ) goto TERMINATE;
+      if( c>=5000 || SCIPisStopped(scip) ) goto TERMINATE;
       if( !SCIPconsIsActive(cons) || SCIPconsIsLocal(cons) ) continue;
       for( e=SCIPexpriterRestartDFS(it,SCIPgetExprNonlinear(cons)); !SCIPexpriterIsEnd(it); e=SCIPexpriterGetNext(it) )
       {
@@ -181,7 +181,7 @@ static SCIP_RETCODE collect(
          SCIP_VAR *a,*b,*q;
          SCIP_Real lb,ub;
          int k;
-         if( ++visits>MAXVISITS ) goto TERMINATE;
+         if( ++visits>MAXVISITS || SCIPisStopped(scip) ) goto TERMINATE;
          square=SCIPisExprPower(scip,e) && SCIPgetExponentExprPow(e)==2.0;
          if( !square && !(SCIPisExprProduct(scip,e) && SCIPexprGetNChildren(e)==2 && SCIPgetCoefExprProduct(e)==1.0) ) continue;
          kids=SCIPexprGetChildren(e);
@@ -251,6 +251,7 @@ static SCIP_RETCODE publish(SCIP* scip, SCIP_SEPA* sepa, CUT* cut, SCIP_RESULT* 
    SCIP_Bool infeasible=FALSE;
    SCIP_RETCODE ret;
    int i,n=0;
+   if( SCIPisStopped(scip) ) return SCIP_OKAY;
    /* Every variable remains active: SCIP must not substitute an affine map. */
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&row,sepa,"pathcuts_fan",cut->lhs,SCIPinfinity(scip),FALSE,FALSE,TRUE) );
    for( i=0; i<11; ++i )
@@ -274,7 +275,7 @@ static SCIP_RETCODE publish(SCIP* scip, SCIP_SEPA* sepa, CUT* cut, SCIP_RESULT* 
          if( j==11 || cut->coef[j]!=val ) same=FALSE;
          activity=plus(activity,times(point(val),point(SCIPgetSolVal(scip,NULL,var))));
       }
-      if( same && finiteInterval(activity) && minus(point(cut->lhs),activity).inf>1e-5 && SCIPisCutEfficacious(scip,NULL,row) )
+      if( !SCIPisStopped(scip) && same && finiteInterval(activity) && minus(point(cut->lhs),activity).inf>1e-5 && SCIPisCutEfficacious(scip,NULL,row) )
       {
          ret=SCIPaddRow(scip,row,FALSE,&infeasible);
          if( ret!=SCIP_OKAY ) { SCIP_CALL( SCIPreleaseRow(scip,&row) ); return ret; }
@@ -301,7 +302,7 @@ static SCIP_RETCODE separateRoot(SCIP* scip, SCIP_SEPA* sepa, SCIP_RESULT* resul
    int nv,ne,i,j,a,b,c,d,mask,k,bestmask=0,bestk=0,paths=0;
    CUT cut;
    *result=SCIP_DIDNOTRUN;
-   if( data->done || SCIPgetDepth(scip)!=0 || SCIPgetNCuts(scip)!=0 || SCIPgetLPSolstat(scip)!=SCIP_LPSOLSTAT_OPTIMAL ) return SCIP_OKAY;
+   if( SCIPisStopped(scip) || data->done || SCIPgetDepth(scip)!=0 || SCIPgetNCuts(scip)!=0 || SCIPgetLPSolstat(scip)!=SCIP_LPSOLSTAT_OPTIMAL ) return SCIP_OKAY;
    if( data->points>=MAXPOINTS ) { data->done=TRUE; return SCIP_OKAY; }
    ++data->points;
    *result=SCIP_DIDNOTFIND;
@@ -314,10 +315,14 @@ static SCIP_RETCODE separateRoot(SCIP* scip, SCIP_SEPA* sepa, SCIP_RESULT* resul
       for( j=0; j<nv && vertices[j].var!=edges[k].b; ++j ) {}
       if( i<nv && j<nv ) adj[i][j]=adj[j][i]=edges[k].var;
    }
-   for( b=0; b<nv; ++b ) for( c=0; c<nv; ++c ) if( adj[b][c]!=NULL )
+   for( b=0; b<nv; ++b )
+   {
+      if( SCIPisStopped(scip) ) return SCIP_OKAY;
+      for( c=0; c<nv; ++c ) if( adj[b][c]!=NULL )
       for( a=0; a<nv; ++a ) if( a!=c && adj[a][b]!=NULL )
          for( d=0; d<nv; ++d ) if( d!=a && d!=b && adj[c][d]!=NULL )
          {
+            if( SCIPisStopped(scip) ) return SCIP_OKAY;
             /* Keep both directions: the asymmetric second scale vector needs them. */
             if( paths++>=MAXPATHS ) goto PRICED;
             v[0]=vertices[a]; v[1]=vertices[b]; v[2]=vertices[c]; v[3]=vertices[d];
@@ -332,8 +337,9 @@ static SCIP_RETCODE separateRoot(SCIP* scip, SCIP_SEPA* sepa, SCIP_RESULT* resul
                }
             }
          }
+   }
 PRICED:
-   if( bestproducts[0]!=NULL && certify(bestv,bestproducts,scales[bestk],bestmask,&cut) )
+   if( !SCIPisStopped(scip) && bestproducts[0]!=NULL && certify(bestv,bestproducts,scales[bestk],bestmask,&cut) )
    {
       SCIP_CALL( publish(scip,sepa,&cut,result) );
       if( *result==SCIP_SEPARATED || *result==SCIP_CUTOFF )
@@ -366,18 +372,27 @@ static SCIP_DECL_SEPAINITSOL(sepaInitsolPathcuts)
 static SCIP_DECL_SEPAFREE(sepaFreePathcuts)
 {
    SCIP_SEPADATA* data=SCIPsepaGetData(sepa);
-   SCIPfreeBlockMemory(scip,&data);
+   if( data!=NULL ) SCIPfreeBlockMemory(scip,&data);
    SCIPsepaSetData(sepa,NULL);
+   return SCIP_OKAY;
+}
+static SCIP_DECL_SEPACOPY(sepaCopyPathcuts)
+{
+   SCIP_CALL( SCIPincludeSepaPathcuts(scip) );
    return SCIP_OKAY;
 }
 SCIP_RETCODE SCIPincludeSepaPathcuts(SCIP* scip)
 {
    SCIP_SEPA* sepa=NULL;
    SCIP_SEPADATA* data=NULL;
+   /* Register the owner and its NULL-safe destructor before allocating data.
+    * A duplicate inclusion or failing basic registration cannot leak our data. */
+   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"pathcuts","bounded certified root fan path cuts",-1000000,0,1.0,FALSE,TRUE,sepaExeclpPathcuts,NULL,NULL) );
+   SCIP_CALL( SCIPsetSepaFree(scip,sepa,sepaFreePathcuts) );
    SCIP_CALL( SCIPallocBlockMemory(scip,&data) );
    data->enabled=FALSE; data->done=FALSE; data->points=0;
-   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"pathcuts","bounded certified root fan path cuts",-1000000,0,1.0,FALSE,TRUE,sepaExeclpPathcuts,NULL,data) );
-   SCIP_CALL( SCIPsetSepaFree(scip,sepa,sepaFreePathcuts) );
+   SCIPsepaSetData(sepa,data);
+   SCIP_CALL( SCIPsetSepaCopy(scip,sepa,sepaCopyPathcuts) );
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,sepaInitsolPathcuts) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/pathcuts/enabled","enable bounded certified root fan path cuts",
       &data->enabled,FALSE,FALSE,NULL,NULL) );
