@@ -12,6 +12,11 @@
 #include "scip/expr_pow.h"
 #include "scip/expr_var.h"
 #include <math.h>
+#include <float.h>
+#include <fenv.h>
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 #include <string.h>
 
 #define MAXCONSS 20000
@@ -21,7 +26,8 @@
 #define MAXPOINTS 64
 #define MAXALIASES 32
 #define MAXUNITROWS 1024
-#define MAXROWS 64
+#define MAXOPPORTUNITIES 64
+#define SCREENWORK 16
 #define MAXWORK 1000000
 
 typedef struct
@@ -55,7 +61,7 @@ struct SCIP_SepaData
    UNITROW* units;
    int nunits;
    int points;
-   int rows;
+   int opportunities;
    int work;
    SCIP_Bool added;
    SCIP_Real deadline;                     /* inherited solve limit; never renewed */
@@ -204,7 +210,7 @@ static SCIP_RETCODE clearGraphs(SCIP* scip, SCIP_SEPADATA* data)
    data->nunits = 0;
    data->ngraphs = 0;
    data->points = 0;
-   data->rows = 0;
+   data->opportunities = 0;
    data->work = 0;
    data->added = FALSE;
    return SCIP_OKAY;
@@ -349,7 +355,7 @@ static SCIP_Bool inLP(SCIP* scip, SCIP_SEPADATA* data, SCIP_VAR* v, SCIP_VAR* t,
    return FALSE;
 }
 
-/** Common hard-abort guards, deliberately excluding entry-only row/point caps.
+/** Common hard-abort guards, deliberately excluding entry-only opportunity/point caps.
  * Before addRow all operations only inspect source/LP or own unpublished rows;
  * none solve/change the LP or dispatch user events. Pin the LP solve counter too.
  */
@@ -359,6 +365,61 @@ static SCIP_Bool selectionCurrent(SCIP* scip, SCIP_SEPADATA* data, SCIP_Longint 
       && SCIPgetLPSolstat(scip) == SCIP_LPSOLSTAT_OPTIMAL && SCIPgetNCuts(scip) == 0
       && SCIPgetNLPs(scip) == nlps && SCIPgetNLPRows(scip) <= MAXCONSS
       && SCIPgetSolvingTime(scip) < data->deadline && !SCIPisStopped(scip);
+}
+
+/** Explicit build attestation covers BOTH this unit and native LP activity/norm:
+ * binary64, no unsafe reassociation/finite-only math, no excess precision.
+ * Unknown builds use native construction. Never alter the floating environment.
+ * On the qualified x86 SSE build, inspect rounding plus DAZ/FTZ on every screen.
+ */
+static SCIP_Bool screenEnvironment(void)
+{
+#if defined(SCIP_SHAREDSCALAR_IEEE) && SCIP_SHAREDSCALAR_IEEE == 1 \
+   && defined(__x86_64__) && defined(__SSE2__) && !defined(__FAST_MATH__) \
+   && (!defined(__FINITE_MATH_ONLY__) || __FINITE_MATH_ONLY__ == 0) \
+   && FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && FLT_EVAL_METHOD == 0
+   return fegetround() == FE_TONEAREST && (_mm_getcsr() & 0xffc0u) == 0x1f80u;
+#else
+   return FALSE;
+#endif
+}
+
+/** Outward bound for an intact cv*v + ct*t <= 0 row, ct = +/-1.
+ * Unit norm contribution ensures the native Euclidean denominator >= 1.
+ * Refusal is only a proof of inability to pass the strict root threshold or
+ * improve a fully native-qualified best. All unsupported cases fall through.
+ */
+static SCIP_Bool screenCandidate(SCIP* scip, SCIP_VAR* v, SCIP_VAR* t,
+   SCIP_Real cv, SCIP_Real ct, SCIP_Bool hasbest, SCIP_Real bestscore)
+{
+   SCIP_Real product;
+   SCIP_Real outward;
+   SCIP_Real activity;
+   SCIP_Real upper;
+   SCIP_Real threshold;
+   SCIP_Real vp;
+   SCIP_Real tp;
+   char norm;
+   if( !screenEnvironment() )
+      return FALSE;
+   SCIP_CALL_ABORT( SCIPgetCharParam(scip, "separating/efficacynorm", &norm) );
+   if( norm != 'e' )
+      return FALSE;
+   SCIP_CALL_ABORT( SCIPgetRealParam(scip, "separating/minefficacyroot", &threshold) );
+   if( !isfinite(threshold) || threshold < 0.0 )
+      return FALSE;
+   vp = SCIPvarGetLPSol(v);
+   tp = SCIPvarGetLPSol(t);
+   if( !isfinite(vp) || !isfinite(tp) )
+      return FALSE;
+   product = cv * vp;
+   outward = nextafter(product, INFINITY);
+   activity = outward + ct * tp;
+   upper = nextafter(activity, INFINITY);
+   if( !isfinite(product) || !isfinite(outward) || !isfinite(activity) || !isfinite(upper) )
+      return FALSE;
+   upper = MAX(0.0, upper);
+   return upper <= threshold || (hasbest && upper <= bestscore);
 }
 
 static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
@@ -377,7 +438,7 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
    if( !data->enabled )
       return SCIP_OKAY;
    nlps = SCIPgetNLPs(scip);
-   if( data->ngraphs == 0 || data->points >= MAXPOINTS || data->rows >= MAXROWS
+   if( data->ngraphs == 0 || data->points >= MAXPOINTS || data->opportunities >= MAXOPPORTUNITIES
       || !selectionCurrent(scip, data, nlps) )
       return SCIP_OKAY;
    ++data->points;
@@ -386,7 +447,7 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
     * 32 credits per trial prepay comparison, owner moves and its eventual release.
     * Native internals are bounded separately by dimensions, not instruction counts.
     */
-   for( i = 0; i < data->ngraphs && data->rows < MAXROWS; ++i )
+   for( i = 0; i < data->ngraphs && data->opportunities < MAXOPPORTUNITIES; ++i )
    {
       SCIP_VAR* v;
       SCIP_VAR* t;
@@ -401,7 +462,7 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
          goto CLEANUP;
       if( !valid )
          continue;
-      for( side = 0; side < 2 && data->rows < MAXROWS; ++side )
+      for( side = 0; side < 2 && data->opportunities < MAXOPPORTUNITIES; ++side )
       {
          SCIP_Real cv = side == 0 ? g->lb : -g->ub;
          SCIP_Real ct = side == 0 ? -1.0 : 1.0;
@@ -410,10 +471,18 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
             goto CLEANUP;
          if( cv == 0.0 )
             continue;
+         ++data->opportunities; /* persistent authenticated nonzero opportunities; no refunds */
+         data->work -= SCREENWORK; /* actual screen, including fallback, additional to native work */
+         if( !selectionCurrent(scip, data, nlps) )
+            goto CLEANUP;
+         valid = screenCandidate(scip, v, t, cv, ct, best != NULL, bestscore);
+         if( !selectionCurrent(scip, data, nlps) )
+            goto CLEANUP;
+         if( valid )
+            continue;
          data->work -= 32;
          if( !selectionCurrent(scip, data, nlps) )
             goto CLEANUP;
-         ++data->rows; /* cumulative physical creation attempts; never refunded */
          retcode = SCIPcreateEmptyRowSepa(scip, &trial, sepa, "sharedscalar", -SCIPinfinity(scip), 0.0,
                FALSE, FALSE, TRUE);
          if( retcode != SCIP_OKAY )
@@ -468,7 +537,7 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
       SCIP_Real score;
       SCIP_Bool infeasible = FALSE;
       /* 32 final constant credits, plus the actual shallow/proof/LP rescans.
-       * No new creation, point, budget or release debit at normal cap completion.
+       * No new opportunity, creation, point, budget or release debit at normal cap completion.
        */
       data->work -= 32 + 128;
       if( !selectionCurrent(scip, data, nlps) || !currentGraph(scip, data, g, &v, &t)
