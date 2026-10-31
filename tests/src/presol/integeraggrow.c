@@ -422,6 +422,24 @@ Test(integeraggrow, copied_problem_has_fresh_state_and_needs_no_dual_permission)
    SCIP_CALL( SCIPfree(&copy) );
 }
 
+static int retainedmapchecks;
+static SCIP_DECL_PRESOLEXEC(probeRetainedMaps)
+{
+   int i;
+   cr_assert_eq(SCIPgetNOrigConss(scip), 3);
+   cr_assert_eq(added(), 1);
+   for( i = 0; i < SCIPgetNOrigConss(scip); ++i )
+   {
+      SCIP_CONS* live;
+      SCIP_CALL( SCIPgetTransformedCons(scip, SCIPgetOrigConss(scip)[i], &live) );
+      cr_assert_not_null(live);
+      cr_assert_not(SCIPconsIsDeleted(live));
+   }
+   ++retainedmapchecks;
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
 Test(integeraggrow, original_and_live_maps_keep_objective_offset_domains_and_rows)
 {
    SCIP_VAR* originals[3];
@@ -433,6 +451,10 @@ Test(integeraggrow, original_and_live_maps_keep_objective_offset_domains_and_row
    integers();
    variable("z", -10, 100, 2, SCIP_VARTYPE_CONTINUOUS);
    SCIP_CALL( SCIPaddOrigObjoffset(scip, 7.5) );
+   retainedmapchecks = 0;
+   /* Observe producer retention before ordinary handlers may remove redundant rows. */
+   SCIP_CALL( SCIPincludePresolBasic(scip, NULL, "retainedmaps", "check producer row retention",
+      190000000, 1, SCIP_PRESOLTIMING_FAST, probeRetainedMaps, NULL) );
    row("[nonlinear] <q>: (2*<x>-3*<y>)^2 <= 4;");
    row("[nonlinear] <other>: <x>^2-<z> <= 0;");
    row("[linear] <coupling>: <x>+<y> >= 2;");
@@ -448,6 +470,7 @@ Test(integeraggrow, original_and_live_maps_keep_objective_offset_domains_and_row
    cr_assert_eq(added(), 1);
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 9.5, 1e-7);
+   cr_assert_eq(retainedmapchecks, 1);
    cr_assert_eq(SCIPgetNOrigVars(scip), 3);
    cr_assert_eq(SCIPgetNOrigConss(scip), 3);
    cr_assert_eq(SCIPgetOrigObjoffset(scip), 7.5);
@@ -462,7 +485,6 @@ Test(integeraggrow, original_and_live_maps_keep_objective_offset_domains_and_row
       cr_assert_eq(originalrows[i], SCIPgetOrigConss(scip)[i]);
       SCIP_CALL( SCIPgetTransformedCons(scip, originalrows[i], &live) );
       cr_assert_not_null(live);
-      cr_assert_not(SCIPconsIsDeleted(live));
       cr_assert_float_eq(SCIPgetSolVal(scip, sol, originals[i]),
          SCIPgetSolVal(scip, sol, transformed[i]), 1e-9);
       cr_assert_eq(SCIPvarGetObj(originals[i]), i == 2 ? 2 : 0);
