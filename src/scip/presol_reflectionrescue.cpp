@@ -308,7 +308,7 @@ Source capture(SCIP* scip, const std::function<bool()>& stop)
 }
 
 /** Own a pending point across SCIP error returns and C++ allocation refusals.
- * SCIPtrySolFree clears the same pointer on successful submission. */
+ * Non-owning submission lets SCIP store a copy without transferring this owner. */
 struct SolutionGuard
 {
    SCIP* scip;
@@ -365,7 +365,7 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       if( !feasible || stop() ) return SCIP_OKAY;
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
       SCIP_Bool stored = FALSE;
-      SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      SCIP_CALL( SCIPtrySol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point submission");
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if( source.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );
