@@ -726,12 +726,19 @@ SCIP_RETCODE SCIPincludePresolDiagonal(SCIP* scip)
 {
    SCIP_PRESOL* presol;
    SCIP_PRESOLDATA* data;
+   SCIP_RETCODE retcode;
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
    data->enabled = FALSE;
-   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, PRESOL_NAME,
+   retcode = SCIPincludePresolBasic(scip, &presol, PRESOL_NAME,
       "unique diagonal attainment for exchangeable finite integer objectives", 10000000, 1,
-      SCIP_PRESOLTIMING_FAST, presolExecDiagonal, data) );
+      SCIP_PRESOLTIMING_FAST, presolExecDiagonal, data);
+   if( retcode != SCIP_OKAY )
+   {
+      /* The presolver does not own its data until inclusion succeeds. */
+      SCIPfreeBlockMemory(scip, &data);
+      return retcode;
+   }
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyDiagonal) );
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeDiagonal) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/diagonal/enabled",
