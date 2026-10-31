@@ -493,7 +493,10 @@ SCIP_RETCODE SCIPeventqueueFree(
    SCIP_EVENTQUEUE**     eventqueue          /**< pointer to the event queue */
    );
 
-/** processes event or adds event to the event queue */
+/** processes event or adds event to the event queue
+ *  Delayed append consumes the input also on queue-storage allocation failure.
+ *  Errors from immediate processing or exact-event merging retain their existing ownership contract.
+ */
 SCIP_RETCODE SCIPeventqueueAdd(
    SCIP_EVENTQUEUE*      eventqueue,         /**< event queue */
    BMS_BLKMEM*           blkmem,             /**< block memory buffer */

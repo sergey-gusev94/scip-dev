@@ -101,6 +101,16 @@ if( CRITERION_FOUND )
         #
         target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
 
+        # These tests intercept real libc realloc refusals at the ELF linker boundary.
+        if(testName STREQUAL "unittest-lp-lpallocation" OR testName STREQUAL "unittest-memory-callercapacity")
+            if(NOT UNIX OR APPLE)
+                set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+                continue()
+            endif()
+            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=realloc")
+        endif()
+
+
         if(SANITIZE)
             add_sanitizers(${testName})
         endif(SANITIZE)

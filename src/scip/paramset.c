@@ -1463,27 +1463,39 @@ void SCIPparamsetFree(
    BMSfreeMemory(paramset);
 }
 
-/** adds parameter to the parameter set */
+/** adds a fully constructed parameter; consumes it also on reservation/insertion failure */
 static
 SCIP_RETCODE paramsetAdd(
    SCIP_PARAMSET*        paramset,           /**< parameter set */
-   SCIP_PARAM*           param               /**< parameter to add */
+   SCIP_PARAM*           param,              /**< parameter to add */
+   BMS_BLKMEM*           blkmem              /**< block memory owning the parameter */
    )
 {
+   SCIP_RETCODE retcode;
+
    assert(paramset != NULL);
    assert(param != NULL);
-
-   /* insert the parameter name to the hash table */
-   SCIP_CALL( SCIPhashtableSafeInsert(paramset->hashtable, (void*)param) );
 
    /* ensure, that there is enough space in the params array */
    if( paramset->nparams >= paramset->paramssize )
    {
-      paramset->paramssize *= 2;
-      paramset->paramssize = MAX(paramset->paramssize, paramset->nparams+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&paramset->params, paramset->paramssize) );
+      int newsize = MAX(2 * paramset->paramssize, paramset->nparams+1);
+      if( BMSreallocMemoryArray(&paramset->params, newsize) == NULL )
+      {
+         paramFree(&param, blkmem);
+         return SCIP_NOMEMORY;
+      }
+      paramset->paramssize = newsize;
    }
    assert(paramset->nparams < paramset->paramssize);
+
+   /* insert the parameter name to the hash table */
+   retcode = SCIPhashtableSafeInsert(paramset->hashtable, (void*)param);
+   if( retcode != SCIP_OKAY )
+   {
+      paramFree(&param, blkmem);
+      return retcode;
+   }
 
    /* insert parameter in the params array */
    paramset->params[paramset->nparams] = param;
@@ -1514,7 +1526,7 @@ SCIP_RETCODE SCIPparamsetAddBool(
    SCIP_CALL( paramCreateBool(&param, messagehdlr, blkmem, name, desc, valueptr, isadvanced, defaultvalue, paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }
@@ -1544,7 +1556,7 @@ SCIP_RETCODE SCIPparamsetAddInt(
          paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }
@@ -1574,7 +1586,7 @@ SCIP_RETCODE SCIPparamsetAddLongint(
          paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }
@@ -1604,7 +1616,7 @@ SCIP_RETCODE SCIPparamsetAddReal(
          paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }
@@ -1633,7 +1645,7 @@ SCIP_RETCODE SCIPparamsetAddChar(
          paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }
@@ -1660,7 +1672,7 @@ SCIP_RETCODE SCIPparamsetAddString(
    SCIP_CALL( paramCreateString(&param, messagehdlr, blkmem, name, desc, valueptr, isadvanced, defaultvalue, paramchgd, paramdata) );
 
    /* add parameter to the parameter set */
-   SCIP_CALL( paramsetAdd(paramset, param) );
+   SCIP_CALL( paramsetAdd(paramset, param, blkmem) );
 
    return SCIP_OKAY;
 }

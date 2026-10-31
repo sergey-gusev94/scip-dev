@@ -205,6 +205,32 @@ void addMemlistEntry(
    checkMemlist();
 }
 
+/** Find the tracking record before realloc can invalidate its old pointer. */
+static MEMLIST* findMemlistEntry(const void* ptr)
+{
+   MEMLIST* entry = memlist;
+   while( entry != NULL && entry->ptr != ptr )
+      entry = entry->next;
+   assert(ptr == NULL || entry != NULL);
+   return entry;
+}
+
+/** Update an existing record without allocating bookkeeping on a refusal path. */
+static void updateMemlistEntry(MEMLIST* entry, void* ptr, size_t size, const char* filename, int line)
+{
+   if( entry == NULL )
+      addMemlistEntry(ptr, size, filename, line);
+   else
+   {
+      memused -= entry->size;
+      entry->ptr = ptr;
+      entry->size = size;
+      entry->line = line;
+      memused += size;
+      checkMemlist();
+   }
+}
+
 /** removes entry from the list of allocated memory */
 static
 void removeMemlistEntry(
@@ -305,6 +331,8 @@ long long BMSgetMemoryUsed_call(
 
 #else
 
+#define findMemlistEntry(ptr) NULL
+#define updateMemlistEntry(entry, ptr, size, filename, line) addMemlistEntry(ptr, size, filename, line)
 #define addMemlistEntry(ptr, size, filename, line) do { (void) (ptr); (void) (size); (void) (filename); (void) (line); } while(0)
 #define removeMemlistEntry(ptr, filename, line) do { (void) (ptr); (void) (filename); (void) (line); } while(0)
 
@@ -467,17 +495,16 @@ void* BMSreallocMemory_call(
 {
    void* newptr;
 
-   if( ptr != NULL )
-      removeMemlistEntry(ptr, filename, line);
+#if !defined(NDEBUG) && defined(ENABLE_MEMLIST_CHECKS)
+   MEMLIST* entry = findMemlistEntry(ptr);
+#endif
 
-#ifndef NDEBUG
    if ( size > MAXMEMSIZE )
    {
       printErrorHeader(filename, line);
       printError("Tried to allocate standard memory of size exceeding %lu.\n", MAXMEMSIZE);
       return NULL;
    }
-#endif
 
    size = MAX(size, 1);
    newptr = realloc(ptr, size);
@@ -488,7 +515,7 @@ void* BMSreallocMemory_call(
       printError("Insufficient memory for reallocation of %llu bytes.\n", (unsigned long long)size);
    }
    else
-      addMemlistEntry(newptr, size, filename, line);
+      updateMemlistEntry(entry, newptr, size, filename, line);
 
    return newptr;
 }
@@ -505,17 +532,16 @@ void* BMSreallocMemoryArray_call(
    void* newptr;
    size_t size;
 
-   if( ptr != NULL )
-      removeMemlistEntry(ptr, filename, line);
+#if !defined(NDEBUG) && defined(ENABLE_MEMLIST_CHECKS)
+   MEMLIST* entry = findMemlistEntry(ptr);
+#endif
 
-#ifndef NDEBUG
-   if ( num > (MAXMEMSIZE / typesize) )
+   if ( typesize == 0 || num > (MAXMEMSIZE / typesize) )
    {
       printErrorHeader(filename, line);
       printError("Tried to allocate standard memory of size exceeding %lu.\n", MAXMEMSIZE);
       return NULL;
    }
-#endif
 
    size = num * typesize;
    size = MAX(size, 1);
@@ -527,7 +553,7 @@ void* BMSreallocMemoryArray_call(
       printError("Insufficient memory for reallocation of %llu bytes.\n", (unsigned long long)size);
    }
    else
-      addMemlistEntry(newptr, size, filename, line);
+      updateMemlistEntry(entry, newptr, size, filename, line);
 
    return newptr;
 }
@@ -2722,22 +2748,19 @@ void* BMSallocBufferMemory_work(
 
       /* create additional buffers */
       newsize = calcMemoryGrowSize((size_t)buffer->arraygrowinit, buffer->arraygrowfac, buffer->firstfree + 1);
-      BMSreallocMemoryArray(&buffer->data, newsize);
-      if ( buffer->data == NULL )
+      if ( BMSreallocMemoryArray(&buffer->data, newsize) == NULL )
       {
          printErrorHeader(filename, line);
          printError("Insufficient memory for reallocating buffer data storage.\n");
          return NULL;
       }
-      BMSreallocMemoryArray(&buffer->size, newsize);
-      if ( buffer->size == NULL )
+      if ( BMSreallocMemoryArray(&buffer->size, newsize) == NULL )
       {
          printErrorHeader(filename, line);
          printError("Insufficient memory for reallocating buffer size storage.\n");
          return NULL;
       }
-      BMSreallocMemoryArray(&buffer->used, newsize);
-      if ( buffer->used == NULL )
+      if ( BMSreallocMemoryArray(&buffer->used, newsize) == NULL )
       {
          printErrorHeader(filename, line);
          printError("Insufficient memory for reallocating buffer used storage.\n");
@@ -2764,7 +2787,12 @@ void* BMSallocBufferMemory_work(
 
       /* enlarge buffer */
       newsize = calcMemoryGrowSize((size_t)buffer->arraygrowinit, buffer->arraygrowfac, size);
-      BMSreallocMemorySize(&buffer->data[bufnum], newsize);
+      if( BMSreallocMemorySize(&buffer->data[bufnum], newsize) == NULL )
+      {
+         printErrorHeader(filename, line);
+         printError("Insufficient memory for reallocating buffer storage.\n");
+         return NULL;
+      }
 
       /* clear new memory */
       if( buffer->clean )
@@ -2779,12 +2807,6 @@ void* BMSallocBufferMemory_work(
       buffer->totalmem += newsize - buffer->size[bufnum];
       buffer->size[bufnum] = newsize;
 
-      if ( buffer->data[bufnum] == NULL )
-      {
-         printErrorHeader(filename, line);
-         printError("Insufficient memory for reallocating buffer storage.\n");
-         return NULL;
-      }
    }
    assert( buffer->size[bufnum] >= size );
 
@@ -2924,16 +2946,15 @@ void* BMSreallocBufferMemory_work(
 
       /* enlarge buffer */
       newsize = calcMemoryGrowSize((size_t)buffer->arraygrowinit, buffer->arraygrowfac, size);
-      BMSreallocMemorySize(&buffer->data[bufnum], newsize);
-      assert( newsize > buffer->size[bufnum] );
-      buffer->totalmem += newsize - buffer->size[bufnum];
-      buffer->size[bufnum] = newsize;
-      if ( buffer->data[bufnum] == NULL )
+      if( BMSreallocMemorySize(&buffer->data[bufnum], newsize) == NULL )
       {
          printErrorHeader(filename, line);
          printError("Insufficient memory for reallocating buffer storage.\n");
          return NULL;
       }
+      assert( newsize > buffer->size[bufnum] );
+      buffer->totalmem += newsize - buffer->size[bufnum];
+      buffer->size[bufnum] = newsize;
       newptr = buffer->data[bufnum];
    }
    assert( buffer->size[bufnum] >= size );
@@ -2945,7 +2966,8 @@ void* BMSreallocBufferMemory_work(
 
 #else
    newptr = ptr;
-   BMSreallocMemorySize(&newptr, size);
+   if( BMSreallocMemorySize(&newptr, size) == NULL )
+      return NULL;
 #endif
 
    return newptr;

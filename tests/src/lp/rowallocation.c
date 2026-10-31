@@ -241,7 +241,7 @@ static void runTest(void)
    CALL(SCIPsolve(scip));
    CHECK(tested && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL);
    CALL(SCIPfree(&scip));
-   CHECK(BMSgetMemoryUsed() == 0);
+   CHECK(BMSgetMemoryUsed_call() == 0);
    puts("PASS ordinary LP continuation and complete zero-memory teardown");
 }
 #ifdef ROWALLOCATION_STANDALONE

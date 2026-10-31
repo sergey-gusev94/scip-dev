@@ -363,12 +363,30 @@ SCIP_RETCODE colEnsureSize(
 
    if( num > col->size )
    {
+      SCIP_ROW** rows = NULL;
+      SCIP_Real* vals = NULL;
+      int* linkpos = NULL;
       int newsize;
 
       newsize = SCIPsetCalcMemGrowSize(set, num);
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &col->rows, col->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &col->vals, col->size, newsize) );
-      SCIP_ALLOC( BMSreallocBlockMemoryArray(blkmem, &col->linkpos, col->size, newsize) );
+      if( BMSallocBlockMemoryArray(blkmem, &rows, newsize) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &vals, newsize) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &linkpos, newsize) == NULL )
+      {
+         BMSfreeBlockMemoryArrayNull(blkmem, &linkpos, newsize);
+         BMSfreeBlockMemoryArrayNull(blkmem, &vals, newsize);
+         BMSfreeBlockMemoryArrayNull(blkmem, &rows, newsize);
+         return SCIP_NOMEMORY;
+      }
+      BMScopyMemoryArray(rows, col->rows, col->len);
+      BMScopyMemoryArray(vals, col->vals, col->len);
+      BMScopyMemoryArray(linkpos, col->linkpos, col->len);
+      BMSfreeBlockMemoryArrayNull(blkmem, &col->rows, col->size);
+      BMSfreeBlockMemoryArrayNull(blkmem, &col->vals, col->size);
+      BMSfreeBlockMemoryArrayNull(blkmem, &col->linkpos, col->size);
+      col->rows = rows;
+      col->vals = vals;
+      col->linkpos = linkpos;
       col->size = newsize;
    }
    assert(num <= col->size);
@@ -1864,6 +1882,7 @@ SCIP_RETCODE colAddCoef(
    int                   linkpos             /**< position of column in the row's col array, or -1 */
    )
 {
+   SCIP_RETCODE retcode = SCIP_OKAY;
    int pos;
 
    assert(blkmem != NULL);
@@ -1874,7 +1893,16 @@ SCIP_RETCODE colAddCoef(
    assert(!SCIPsetIsZero(set, val));
    /*assert(colSearchCoef(col, row) == -1);*/ /* this assert would lead to slight differences in the solution process */
 
+   if( linkpos == -1 && col->lppos >= 0 && row->nlocks > 0 )
+   {
+      SCIPerrorMessage("cannot add a coefficient to the locked unmodifiable row <%s>\n", row->name);
+      return SCIP_INVALIDDATA;
+   }
    SCIP_CALL( colEnsureSize(col, blkmem, set, col->len+1) );
+   if( linkpos == -1 && col->lppos >= 0 )
+   {
+      SCIP_CALL( SCIProwEnsureSize(row, blkmem, set, row->len+1) );
+   }
    assert(col->rows != NULL);
    assert(col->vals != NULL);
    assert(col->linkpos != NULL);
@@ -1916,7 +1944,7 @@ SCIP_RETCODE colAddCoef(
          /* this call might swap the current row with the first non-LP/not linked row, s.t. insertion position
           * has to be updated
           */
-         SCIP_CALL( rowAddCoef(row, blkmem, set, eventqueue, lp, col, val, pos) );
+         retcode = rowAddCoef(row, blkmem, set, eventqueue, lp, col, val, pos);
          if( row->lppos >= 0 )
             pos = col->nlprows-1;
          linkpos = col->linkpos[pos];
@@ -1970,7 +1998,7 @@ SCIP_RETCODE colAddCoef(
    SCIPsetDebugMsg(set, "added coefficient %g * <%s> at position %d (%d/%d) to column <%s> (nunlinked=%d)\n",
       val, row->name, pos, col->nlprows, col->len, SCIPvarGetName(col->var), col->nunlinked);
 
-   return SCIP_OKAY;
+   return retcode;
 }
 
 /** deletes coefficient at given position from column */
@@ -2229,6 +2257,10 @@ SCIP_RETCODE rowAddCoef(
    }
 
    SCIP_CALL( SCIProwEnsureSize(row, blkmem, set, row->len+1) );
+   if( linkpos == -1 && row->lppos >= 0 )
+   {
+      SCIP_CALL( colEnsureSize(col, blkmem, set, col->len+1) );
+   }
    assert(row->cols != NULL);
    assert(row->vals != NULL);
 
@@ -3523,11 +3555,21 @@ SCIP_RETCODE SCIPcolCreate(
 
    SCIP_ALLOC( BMSallocBlockMemory(blkmem, col) );
 
+   (*col)->rows = NULL;
+   (*col)->vals = NULL;
+   (*col)->linkpos = NULL;
    if( len > 0 )
    {
-      SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*col)->rows, rows, len) );
-      SCIP_ALLOC( BMSduplicateBlockMemoryArray(blkmem, &(*col)->vals, vals, len) );
-      SCIP_ALLOC( BMSallocBlockMemoryArray(blkmem, &(*col)->linkpos, len) );
+      if( BMSduplicateBlockMemoryArray(blkmem, &(*col)->rows, rows, len) == NULL
+         || BMSduplicateBlockMemoryArray(blkmem, &(*col)->vals, vals, len) == NULL
+         || BMSallocBlockMemoryArray(blkmem, &(*col)->linkpos, len) == NULL )
+      {
+         BMSfreeBlockMemoryArrayNull(blkmem, &(*col)->linkpos, len);
+         BMSfreeBlockMemoryArrayNull(blkmem, &(*col)->vals, len);
+         BMSfreeBlockMemoryArrayNull(blkmem, &(*col)->rows, len);
+         BMSfreeBlockMemory(blkmem, col);
+         return SCIP_NOMEMORY;
+      }
 
       for( i = 0; i < len; ++i )
       {
@@ -3535,12 +3577,6 @@ SCIP_RETCODE SCIPcolCreate(
          assert(!SCIPsetIsZero(set, vals[i]));
          (*col)->linkpos[i] = -1;
       }
-   }
-   else
-   {
-      (*col)->rows = NULL;
-      (*col)->vals = NULL;
-      (*col)->linkpos = NULL;
    }
 
    (*col)->var = var;
@@ -9314,10 +9350,16 @@ SCIP_RETCODE allocDiveChgSideArrays(
    assert(lp->divechgsidessize == 0);
    assert(initsize > 0);
 
+   if( BMSallocMemoryArray(&lp->divechgsides, initsize) == NULL
+      || BMSallocMemoryArray(&lp->divechgsidetypes, initsize) == NULL
+      || BMSallocMemoryArray(&lp->divechgrows, initsize) == NULL )
+   {
+      BMSfreeMemoryArrayNull(&lp->divechgrows);
+      BMSfreeMemoryArrayNull(&lp->divechgsidetypes);
+      BMSfreeMemoryArrayNull(&lp->divechgsides);
+      return SCIP_NOMEMORY;
+   }
    lp->divechgsidessize = initsize;
-   SCIP_ALLOC( BMSallocMemoryArray(&lp->divechgsides, lp->divechgsidessize) );
-   SCIP_ALLOC( BMSallocMemoryArray(&lp->divechgsidetypes, lp->divechgsidessize) );
-   SCIP_ALLOC( BMSallocMemoryArray(&lp->divechgrows, lp->divechgsidessize) );
 
    return SCIP_OKAY;
 }
@@ -9340,10 +9382,13 @@ SCIP_RETCODE reallocDiveChgSideArrays(
    if( minsize <= lp->divechgsidessize )
       return SCIP_OKAY;
 
-   lp->divechgsidessize = MAX(minsize, (int)(lp->divechgsidessize * growfact));
-   SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgsides, lp->divechgsidessize) );
-   SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgsidetypes, lp->divechgsidessize) );
-   SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgrows, lp->divechgsidessize) );
+   {
+      int newsize = MAX(minsize, (int)(lp->divechgsidessize * growfact));
+      SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgsides, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgsidetypes, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&lp->divechgrows, newsize) );
+      lp->divechgsidessize = newsize;
+   }
 
    return SCIP_OKAY;
 }

@@ -4612,17 +4612,18 @@ SCIP_RETCODE SCIPvarColumn(
    SCIP_LP*              lp                  /**< current LP data */
    )
 {
+   SCIP_COL* col;
+
    assert(var != NULL);
    assert(SCIPvarGetStatus(var) == SCIP_VARSTATUS_LOOSE);
    assert(var->scip == set->scip);
 
    SCIPsetDebugMsg(set, "creating column for variable <%s>\n", var->name);
 
-   /* switch variable status */
+   /* Publish the column only after construction succeeds, preserving loose data on refusal. */
+   SCIP_CALL( SCIPcolCreate(&col, blkmem, set, stat, var, 0, NULL, NULL, var->removable) );
+   var->data.col = col;
    var->varstatus = SCIP_VARSTATUS_COLUMN; /*lint !e641*/
-
-   /* create column of variable */
-   SCIP_CALL( SCIPcolCreate(&var->data.col, blkmem, set, stat, var, 0, NULL, NULL, var->removable) );
 
    if( var->probindex != -1 )
    {

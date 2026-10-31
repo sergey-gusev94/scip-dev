@@ -91,15 +91,18 @@ SCIP_RETCODE nodepqResize(
    int                   minsize             /**< minimal number of storable nodes */
    )
 {
+   int newsize;
+
    assert(nodepq != NULL);
 
    if( minsize <= nodepq->size )
       return SCIP_OKAY;
 
-   nodepq->size = SCIPsetCalcTreeGrowSize(set, minsize);
-   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->slots, nodepq->size) );
-   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->bfsposs, nodepq->size) );
-   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->bfsqueue, nodepq->size) );
+   newsize = SCIPsetCalcTreeGrowSize(set, minsize);
+   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->slots, newsize) );
+   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->bfsposs, newsize) );
+   SCIP_ALLOC( BMSreallocMemoryArray(&nodepq->bfsqueue, newsize) );
+   nodepq->size = newsize;
 
    return SCIP_OKAY;
 }

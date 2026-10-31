@@ -3933,8 +3933,9 @@ SCIP_RETCODE SCIPsetIncludeReader(
 
    if( set->nreaders >= set->readerssize )
    {
-      set->readerssize = SCIPsetCalcMemGrowSize(set, set->nreaders+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->readers, set->readerssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nreaders+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->readers, newsize) );
+      set->readerssize = newsize;
    }
    assert(set->nreaders < set->readerssize);
 
@@ -3975,8 +3976,9 @@ SCIP_RETCODE SCIPsetIncludePricer(
 
    if( set->npricers >= set->pricerssize )
    {
-      set->pricerssize = SCIPsetCalcMemGrowSize(set, set->npricers+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->pricers, set->pricerssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->npricers+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->pricers, newsize) );
+      set->pricerssize = newsize;
    }
    assert(set->npricers < set->pricerssize);
 
@@ -4048,8 +4050,9 @@ SCIP_RETCODE SCIPsetIncludeBenders(
 
    if( set->nbenders >= set->benderssize )
    {
-      set->benderssize = SCIPsetCalcMemGrowSize(set, set->nbenders+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->benders, set->benderssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nbenders+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->benders, newsize) );
+      set->benderssize = newsize;
    }
    assert(set->nbenders < set->benderssize);
 
@@ -4126,11 +4129,12 @@ SCIP_RETCODE SCIPsetIncludeConshdlr(
    /* allocate memory */
    if( set->nconshdlrs >= set->conshdlrssize )
    {
-      set->conshdlrssize = SCIPsetCalcMemGrowSize(set, set->nconshdlrs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs, set->conshdlrssize) );
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_sepa, set->conshdlrssize) );
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_enfo, set->conshdlrssize) );
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_include, set->conshdlrssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nconshdlrs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_sepa, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_enfo, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->conshdlrs_include, newsize) );
+      set->conshdlrssize = newsize;
    }
    assert(set->nconshdlrs < set->conshdlrssize);
 
@@ -4281,8 +4285,9 @@ SCIP_RETCODE SCIPsetIncludeConflicthdlr(
 
    if( set->nconflicthdlrs >= set->conflicthdlrssize )
    {
-      set->conflicthdlrssize = SCIPsetCalcMemGrowSize(set, set->nconflicthdlrs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->conflicthdlrs, set->conflicthdlrssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nconflicthdlrs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->conflicthdlrs, newsize) );
+      set->conflicthdlrssize = newsize;
    }
    assert(set->nconflicthdlrs < set->conflicthdlrssize);
 
@@ -4354,8 +4359,9 @@ SCIP_RETCODE SCIPsetIncludePresol(
 
    if( set->npresols >= set->presolssize )
    {
-      set->presolssize = SCIPsetCalcMemGrowSize(set, set->npresols+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->presols, set->presolssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->npresols+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->presols, newsize) );
+      set->presolssize = newsize;
    }
    assert(set->npresols < set->presolssize);
 
@@ -4428,8 +4434,9 @@ SCIP_RETCODE SCIPsetIncludeRelax(
 
    if( set->nrelaxs >= set->relaxssize )
    {
-      set->relaxssize = SCIPsetCalcMemGrowSize(set, set->nrelaxs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->relaxs, set->relaxssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nrelaxs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->relaxs, newsize) );
+      set->relaxssize = newsize;
    }
    assert(set->nrelaxs < set->relaxssize);
 
@@ -4502,8 +4509,9 @@ SCIP_RETCODE SCIPsetIncludeSepa(
 
    if( set->nsepas >= set->sepassize )
    {
-      set->sepassize = SCIPsetCalcMemGrowSize(set, set->nsepas+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->sepas, set->sepassize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nsepas+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->sepas, newsize) );
+      set->sepassize = newsize;
    }
    assert(set->nsepas < set->sepassize);
 
@@ -4576,8 +4584,9 @@ SCIP_RETCODE SCIPsetIncludeCutsel(
 
    if( set->ncutsels >= set->cutselssize )
    {
-      set->cutselssize = SCIPsetCalcMemGrowSize(set, set->ncutsels + 1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->cutsels, set->cutselssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->ncutsels + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->cutsels, newsize) );
+      set->cutselssize = newsize;
    }
    assert(set->ncutsels < set->cutselssize);
 
@@ -4634,9 +4643,10 @@ SCIP_RETCODE SCIPsetIncludeProp(
 
    if( set->nprops >= set->propssize )
    {
-      set->propssize = SCIPsetCalcMemGrowSize(set, set->nprops+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->props, set->propssize) );
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->props_presol, set->propssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nprops+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->props, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->props_presol, newsize) );
+      set->propssize = newsize;
    }
    assert(set->nprops < set->propssize);
 
@@ -4768,8 +4778,9 @@ SCIP_RETCODE SCIPsetIncludeConcsolverType(
 
    if( set->nconcsolvertypes >= set->concsolvertypessize )
    {
-      set->concsolvertypessize = SCIPsetCalcMemGrowSize(set, set->nconcsolvertypes + 1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->concsolvertypes, set->concsolvertypessize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nconcsolvertypes + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->concsolvertypes, newsize) );
+      set->concsolvertypessize = newsize;
    }
    assert(set->nconcsolvertypes < set->concsolvertypessize);
 
@@ -4810,8 +4821,9 @@ SCIP_RETCODE SCIPsetIncludeConcsolver(
 
    if( set->nconcsolvers >= set->concsolverssize )
    {
-      set->concsolverssize = SCIPsetCalcMemGrowSize(set, set->nconcsolvers + 1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->concsolvers, set->concsolverssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nconcsolvers + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->concsolvers, newsize) );
+      set->concsolverssize = newsize;
    }
    assert(set->nconcsolvers < set->concsolverssize);
 
@@ -4857,8 +4869,9 @@ SCIP_RETCODE SCIPsetIncludeHeur(
 
    if( set->nheurs >= set->heurssize )
    {
-      set->heurssize = SCIPsetCalcMemGrowSize(set, set->nheurs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->heurs, set->heurssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nheurs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->heurs, newsize) );
+      set->heurssize = newsize;
    }
    assert(set->nheurs < set->heurssize);
 
@@ -4931,8 +4944,9 @@ SCIP_RETCODE SCIPsetIncludeCompr(
 
    if( set->ncomprs >= set->comprssize )
    {
-      set->comprssize = SCIPsetCalcMemGrowSize(set, set->ncomprs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->comprs, set->comprssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->ncomprs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->comprs, newsize) );
+      set->comprssize = newsize;
    }
    assert(set->ncomprs < set->comprssize);
 
@@ -5005,8 +5019,9 @@ SCIP_RETCODE SCIPsetIncludeEventhdlr(
 
    if( set->neventhdlrs >= set->eventhdlrssize )
    {
-      set->eventhdlrssize = SCIPsetCalcMemGrowSize(set, set->neventhdlrs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->eventhdlrs, set->eventhdlrssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->neventhdlrs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->eventhdlrs, newsize) );
+      set->eventhdlrssize = newsize;
    }
    assert(set->neventhdlrs < set->eventhdlrssize);
 
@@ -5051,8 +5066,9 @@ SCIP_RETCODE SCIPsetIncludeNodesel(
 
    if( set->nnodesels >= set->nodeselssize )
    {
-      set->nodeselssize = SCIPsetCalcMemGrowSize(set, set->nnodesels+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->nodesels, set->nodeselssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nnodesels+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->nodesels, newsize) );
+      set->nodeselssize = newsize;
    }
    assert(set->nnodesels < set->nodeselssize);
 
@@ -5137,8 +5153,9 @@ SCIP_RETCODE SCIPsetIncludeBranchrule(
 
    if( set->nbranchrules >= set->branchrulessize )
    {
-      set->branchrulessize = SCIPsetCalcMemGrowSize(set, set->nbranchrules+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->branchrules, set->branchrulessize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nbranchrules+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->branchrules, newsize) );
+      set->branchrulessize = newsize;
    }
    assert(set->nbranchrules < set->branchrulessize);
 
@@ -5210,8 +5227,9 @@ SCIP_RETCODE SCIPsetIncludeIISfinder(
 
    if( set->niisfinders >= set->iisfinderssize )
    {
-      set->iisfinderssize = SCIPsetCalcMemGrowSize(set, set->niisfinders + 1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->iisfinders, set->iisfinderssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->niisfinders + 1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->iisfinders, newsize) );
+      set->iisfinderssize = newsize;
    }
    assert(set->niisfinders < set->iisfinderssize);
 
@@ -5271,8 +5289,9 @@ SCIP_RETCODE SCIPsetIncludeDisp(
 
    if( set->ndisps >= set->dispssize )
    {
-      set->dispssize = SCIPsetCalcMemGrowSize(set, set->ndisps+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->disps, set->dispssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->ndisps+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->disps, newsize) );
+      set->dispssize = newsize;
    }
    assert(set->ndisps < set->dispssize);
 
@@ -5320,8 +5339,9 @@ SCIP_RETCODE SCIPsetIncludeTable(
 
    if( set->ntables >= set->tablessize )
    {
-      set->tablessize = SCIPsetCalcMemGrowSize(set, set->ntables+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->tables, set->tablessize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->ntables+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->tables, newsize) );
+      set->tablessize = newsize;
    }
    assert(set->ntables < set->tablessize);
 
@@ -5364,8 +5384,9 @@ SCIP_RETCODE SCIPsetIncludeDialog(
 
    if( set->ndialogs >= set->dialogssize )
    {
-      set->dialogssize = SCIPsetCalcMemGrowSize(set, set->ndialogs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->dialogs, set->dialogssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->ndialogs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->dialogs, newsize) );
+      set->dialogssize = newsize;
    }
    assert(set->ndialogs < set->dialogssize);
 
@@ -5408,8 +5429,9 @@ SCIP_RETCODE SCIPsetIncludeExprhdlr(
 
    if( set->nexprhdlrs >= set->exprhdlrssize )
    {
-      set->exprhdlrssize = SCIPsetCalcMemGrowSize(set, set->nexprhdlrs+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->exprhdlrs, set->exprhdlrssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nexprhdlrs+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->exprhdlrs, newsize) );
+      set->exprhdlrssize = newsize;
    }
    assert(set->nexprhdlrs < set->exprhdlrssize);
 
@@ -5474,8 +5496,9 @@ SCIP_RETCODE SCIPsetIncludeNlpi(
 
    if( set->nnlpis >= set->nlpissize )
    {
-      set->nlpissize = SCIPsetCalcMemGrowSize(set, set->nnlpis+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->nlpis, set->nlpissize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nnlpis+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->nlpis, newsize) );
+      set->nlpissize = newsize;
    }
    assert(set->nnlpis < set->nlpissize);
 
@@ -5546,9 +5569,10 @@ SCIP_RETCODE SCIPsetIncludeExternalCode(
 
    if( set->nextcodes >= set->extcodessize )
    {
-      set->extcodessize = SCIPsetCalcMemGrowSize(set, set->nextcodes+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->extcodenames, set->extcodessize) );
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->extcodedescs, set->extcodessize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, set->nextcodes+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->extcodenames, newsize) );
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->extcodedescs, newsize) );
+      set->extcodessize = newsize;
    }
    assert(set->nextcodes < set->extcodessize);
 

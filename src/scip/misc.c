@@ -978,14 +978,18 @@ SCIP_RETCODE queueResize(
    int                   minsize             /**< minimal number of storable elements */
    )
 {
+   int newsize;
+
    assert(queue != NULL);
    assert(minsize > 0);
 
    if( minsize <= queue->size )
       return SCIP_OKAY;
 
-   queue->size = MAX(minsize, (int)(queue->size * queue->sizefac));
-   SCIP_ALLOC( BMSreallocMemoryArray(&queue->slots, queue->size) );
+   newsize = MAX(minsize, (int)(queue->size * queue->sizefac));
+   SCIP_ALLOC( BMSreallocMemoryArray(&queue->slots, newsize) );
+
+   queue->size = newsize;
 
    return SCIP_OKAY;
 }
@@ -1282,13 +1286,17 @@ SCIP_RETCODE pqueueResize(
    int                   minsize             /**< minimal number of storable elements */
    )
 {
+   int newsize;
+
    assert(pqueue != NULL);
 
    if( minsize <= pqueue->size )
       return SCIP_OKAY;
 
-   pqueue->size = MAX(minsize, (int)(pqueue->size * pqueue->sizefac));
-   SCIP_ALLOC( BMSreallocMemoryArray(&pqueue->slots, pqueue->size) );
+   newsize = MAX(minsize, (int)(pqueue->size * pqueue->sizefac));
+   SCIP_ALLOC( BMSreallocMemoryArray(&pqueue->slots, newsize) );
+
+   pqueue->size = newsize;
 
    return SCIP_OKAY;
 }
@@ -6975,16 +6983,20 @@ SCIP_RETCODE ensureProfileSize(
    int                   neededsize          /**< needed size */
    )
 {
+   int newsize;
+
    assert(profile->arraysize > 0);
 
    /* check whether the arrays are big enough */
    if( neededsize <= profile->arraysize )
       return SCIP_OKAY;
 
-   profile->arraysize *= 2;
+   newsize = 2 * profile->arraysize;
 
-   SCIP_ALLOC( BMSreallocMemoryArray(&profile->timepoints, profile->arraysize) );
-   SCIP_ALLOC( BMSreallocMemoryArray(&profile->loads, profile->arraysize) );
+   SCIP_ALLOC( BMSreallocMemoryArray(&profile->timepoints, newsize) );
+   SCIP_ALLOC( BMSreallocMemoryArray(&profile->loads, newsize) );
+
+   profile->arraysize = newsize;
 
    return SCIP_OKAY;
 }

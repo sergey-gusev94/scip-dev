@@ -7083,8 +7083,9 @@ SCIP_RETCODE SCIPbendersIncludeBenderscut(
 
    if( benders->nbenderscuts >= benders->benderscutssize )
    {
-      benders->benderscutssize = SCIPsetCalcMemGrowSize(set, benders->nbenderscuts+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&benders->benderscuts, benders->benderscutssize) );
+      int newsize = SCIPsetCalcMemGrowSize(set, benders->nbenderscuts+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&benders->benderscuts, newsize) );
+      benders->benderscutssize = newsize;
    }
    assert(benders->nbenderscuts < benders->benderscutssize);
 
