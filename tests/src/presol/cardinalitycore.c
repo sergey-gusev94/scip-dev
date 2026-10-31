@@ -117,12 +117,28 @@ static void solveCase(int n, int k, SCIP_Bool enabled, SCIP_OBJSENSE sense, doub
       cr_assert_eq(SCIPgetConstantExprSum(SCIPgetExprNonlinear(epigraph)), 5 * scale);
       optimum += 5.0;
    }
+   if( variant == 7 )
+   {
+      SCIP* copy = NULL;
+      SCIP_Bool valid = FALSE, copyenabled = FALSE;
+      SCIP_CALL( SCIPcreate(&copy) );
+      SCIP_CALL( SCIPcopy(scip, copy, NULL, NULL, "copy-", TRUE, TRUE, FALSE, FALSE, &valid) );
+      cr_assert(valid);
+      SCIP_CALL( SCIPgetBoolParam(copy, "presolving/cardinalitycore/enabled", &copyenabled) );
+      cr_assert(copyenabled);
+      SCIP_CALL( SCIPsolve(copy) );
+      cr_expect_eq(SCIPgetStatus(copy), SCIP_STATUS_OPTIMAL);
+      cr_expect_float_eq(SCIPgetPrimalbound(copy), optimum + 7.0, 1e-7);
+      cr_expect_float_eq(SCIPgetDualbound(copy), optimum + 7.0, 1e-7);
+      cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(copy, "cardinalitycore")), 0);
+      SCIP_CALL( SCIPfree(&copy) );
+   }
    if( variant == 1 ) optimum += 0.25;
    SCIP_CALL( SCIPsolve(scip) );
    cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_expect_float_eq(SCIPgetPrimalbound(scip), optimum + 7.0, 1e-7);
    cr_expect_float_eq(SCIPgetDualbound(scip), optimum + 7.0, 1e-7);
-   if( enabled && variant == 0 ) cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "cardinalitycore")), 0);
+   if( enabled && (variant == 0 || variant == 7) ) cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "cardinalitycore")), 0);
    else cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "cardinalitycore")), 0);
    SCIP_CALL( SCIPreleaseCons(scip, &epigraph) );
    SCIP_CALL( SCIPreleaseCons(scip, &cardinality) );
@@ -289,4 +305,9 @@ Test(cardinalitycore, changed_row_authority_hidden_restrictions_and_stop_are_ref
       SCIP_CALL( SCIPfree(&scip) );
       cr_expect_eq(BMSgetMemoryUsed(), 0);
    }
+}
+
+Test(cardinalitycore, copied_model_preserves_parameter_source_maps_and_offset)
+{
+   solveCase(8, 3, TRUE, SCIP_OBJSENSE_MAXIMIZE, 0.5, 7);
 }

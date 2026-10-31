@@ -237,6 +237,18 @@ bool staticRow(SCIP_CONS* cons)
 
 bool stopped(void* data) { return SCIPisStopped(static_cast<SCIP*>(data)); }
 
+/** Keeps witness ownership on every return, including errors from native callbacks. */
+struct OwnedSolution
+{
+   SCIP* scip;
+   SCIP_SOL* sol = nullptr;
+   explicit OwnedSolution(SCIP* scip_) : scip(scip_) {}
+   ~OwnedSolution()
+   {
+      if( sol != nullptr ) SCIP_CALL_ABORT( SCIPfreeSol(scip, &sol) );
+   }
+};
+
 struct Data { SCIP_Bool enabled; };
 static SCIP_DECL_PRESOLCOPY(copyPresol)
 {
@@ -246,7 +258,7 @@ static SCIP_DECL_PRESOLCOPY(copyPresol)
 static SCIP_DECL_PRESOLFREE(freePresol)
 {
    auto* data = reinterpret_cast<Data*>(SCIPpresolGetData(presol));
-   SCIPfreeBlockMemory(scip, &data);
+   if( data != nullptr ) SCIPfreeBlockMemory(scip, &data);
    return SCIP_OKAY;
 }
 
@@ -367,7 +379,8 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          || value < SCIPvarGetLbGlobal(livecarrier) || value > SCIPvarGetUbGlobal(livecarrier) )
          throw Refusal("source attainer outside carrier box");
       stop.check();
-      SCIP_SOL* sol = nullptr;
+      OwnedSolution witness(scip);
+      SCIP_SOL*& sol = witness.sol;
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
       for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip, sol, live[i], optimum.point[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, livecarrier, value) );
@@ -397,14 +410,16 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
 SCIP_RETCODE SCIPincludePresolCardinalitycore(SCIP* scip)
 {
    Data* data = nullptr;
-   SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
-   data->enabled = FALSE;
    SCIP_PRESOL* presol = nullptr;
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "cardinalitycore",
       "exact bounded residual-cover cardinality optimization", 100000000, 1, SCIP_PRESOLTIMING_FAST,
-      executePresol, reinterpret_cast<SCIP_PRESOLDATA*>(data)) );
-   SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyPresol) );
+      executePresol, nullptr) );
+   /* Install cleanup before allocating data; failed/duplicate inclusion owns none. */
    SCIP_CALL( SCIPsetPresolFree(scip, presol, freePresol) );
+   SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   data->enabled = FALSE;
+   SCIPpresolSetData(presol, reinterpret_cast<SCIP_PRESOLDATA*>(data));
+   SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyPresol) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/cardinalitycore/enabled",
       "enable exact bounded residual-cover cardinality optimization", &data->enabled, FALSE, FALSE, nullptr, nullptr) );
    return SCIP_OKAY;
