@@ -644,20 +644,42 @@ Test(integerquadratic,infeasible_source_has_no_fixing_certificate)
    cr_assert_null(SCIPgetBestSol(scip));
 }
 
+static int testInterruptCalls;
+static SCIP_DECL_PRESOLEXEC(interruptTestSolve)
+{
+   (void)presol; (void)nrounds; (void)presoltiming;
+   (void)nnewfixedvars; (void)nnewaggrvars; (void)nnewchgvartypes; (void)nnewchgbds;
+   (void)nnewholes; (void)nnewdelconss; (void)nnewaddconss; (void)nnewupgdconss;
+   (void)nnewchgcoefs; (void)nnewchgsides;
+   (void)nfixedvars; (void)naggrvars; (void)nchgvartypes; (void)nchgbds; (void)naddholes;
+   (void)ndelconss; (void)naddconss; (void)nupgdconss; (void)nchgcoefs; (void)nchgsides;
+   *result=SCIP_DIDNOTFIND;
+   if( testInterruptCalls++ == 0 )
+   {
+      SCIP_CALL( SCIPinterruptSolve(scip) );
+   }
+   return SCIP_OKAY;
+}
+
 /* An interrupted attempt leaves the original model usable after its transform
  * is discarded. This exercises public dispatch and teardown, not a private
  * producer hook or a timing-dependent interrupt in rational arithmetic. */
 Test(integerquadratic,interrupted_model_can_be_retransformed)
 {
+   SCIP_PRESOL* interrupter;
    model();
-   SCIP_CALL_ABORT( SCIPinterruptSolve(scip) );
+   testInterruptCalls=0;
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&interrupter,"testinterrupt","interrupt first presolve",20000000,1,
+      SCIP_PRESOLTIMING_FAST,interruptTestSolve,NULL) );
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(testInterruptCalls,1);
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_USERINTERRUPT);
    cr_assert_eq(fixings(),0);
    SCIP_CALL_ABORT( SCIPfreeTransform(scip) );
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
    cr_assert_eq(fixings(),2);
+   cr_assert_eq(testInterruptCalls,2);
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-4.6,1e-6);
 }
 
