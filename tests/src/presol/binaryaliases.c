@@ -601,3 +601,86 @@ Test(binaryaliases, implied_integral_carrier_declines)
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-7);
 }
+
+Test(binaryaliases, default_registration_is_disabled)
+{
+   SCIP* fresh;
+   SCIP_Bool enabled = TRUE;
+   SCIP_CALL( SCIPcreate(&fresh) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(fresh) );
+   cr_assert_not_null(SCIPfindPresol(fresh, "binaryaliases"));
+   SCIP_CALL( SCIPgetBoolParam(fresh, "presolving/binaryaliases/enabled", &enabled) );
+   cr_assert_not(enabled);
+   SCIP_CALL( SCIPfree(&fresh) );
+}
+
+Test(binaryaliases, copied_original_preserves_enabled_reductions)
+{
+   SCIP* copy;
+   SCIP_Bool valid;
+   SCIP_Bool enabled = FALSE;
+   addcons("[nonlinear] <obj>: -21*<x0> -21*<x1> -2*<x2> +40*<x0>*<x1> +2*<x0>*<x2> +2*<x1>*<x2> - <w> <= 0;");
+   SCIP_CALL( SCIPcreate(&copy) );
+   SCIP_CALL( SCIPcopyOrig(scip, copy, NULL, NULL, "-copy", FALSE, FALSE, FALSE, &valid) );
+   cr_assert(valid);
+   SCIP_CALL( SCIPgetBoolParam(copy, "presolving/binaryaliases/enabled", &enabled) );
+   cr_assert(enabled);
+   cr_assert_gt(SCIPgetSubscipDepth(copy), 0);
+   SCIP_CALL( SCIPsolve(copy) );
+   cr_assert_eq(SCIPgetStatus(copy), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPpresolGetNAggrVars(SCIPfindPresol(copy, "binaryaliases")), 1);
+   cr_assert_float_eq(SCIPgetPrimalbound(copy), -21.0, 1e-8);
+   SCIP_CALL( SCIPfree(&copy) );
+   cr_assert_eq(reductions(), 0);
+}
+
+Test(binaryaliases, objective_requires_strong_dual_permission)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE) );
+   addcons("[nonlinear] <obj>: 6*<x0> + <x1> + <x2> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(reductions(), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-8);
+}
+
+Test(binaryaliases, endpoint_without_dual_permission_reconstructs_original_solution)
+{
+   SCIP_Bool feasible;
+   SCIP_SOL* best;
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE) );
+   SCIP_CALL( SCIPchgVarObj(scip, vars[2], -2.0) );
+   addcons("[linear] <link>: <x0> - <x1> -2<x2> == -1;");
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPpresolGetNAggrVars(SCIPfindPresol(scip, "binaryaliases")), 2);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   best = SCIPgetBestSol(scip);
+   cr_assert_not_null(best);
+   SCIP_CALL( SCIPcheckSolOrig(scip, best, &feasible, TRUE, TRUE) );
+   cr_assert(feasible);
+   cr_assert_float_eq(SCIPgetSolVal(scip, best, vars[0]), 1.0, 1e-8);
+   cr_assert_float_eq(SCIPgetSolVal(scip, best, vars[1]), 0.0, 1e-8);
+   cr_assert_float_eq(SCIPgetSolVal(scip, best, vars[2]), 1.0, 1e-8);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -2.0, 1e-8);
+   cr_assert_float_eq(SCIPgetDualbound(scip), -2.0, 1e-8);
+}
+
+Test(binaryaliases, aggregation_permission_blocks_endpoint_publication)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/donotaggr", TRUE) );
+   addcons("[linear] <link>: <x0> + <x1> -2<x2> == 0;");
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+
+Test(binaryaliases, stopped_presolve_publishes_nothing)
+{
+   SCIP_CALL( SCIPsetRealParam(scip, "limits/time", 0.0) );
+   addcons("[linear] <link>: <x0> + <x1> -2<x2> == 0;");
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(SCIPisStopped(scip));
+   cr_assert_eq(reductions(), 0);
+}
