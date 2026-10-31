@@ -315,8 +315,13 @@ static void checkerError(int which)
    SCIP_CONSHDLR* h=SCIPfindConshdlr(scip,"nonlinear");
    stockCheck=h->conscheck;checkerCalls=0;failCheck=which;h->conscheck=failingCheck;
    int before=scip->primal->nexistingsols+scip->origprimal->nexistingsols;
+   int beforeDelay=h->delayupdatecount;int beforeUpdates=h->nupdateconss;
    SCIP_RETCODE rc=invoke(&result,&boundchanges);
    h->conscheck=stockCheck;
+   /* The shared core leaves its handler update delay open on an external
+    * callback error. No callback mutation occurred here. Restore that injected
+    * test context for teardown; production does not repair shared core state. */
+   cr_assert_eq(h->nupdateconss,beforeUpdates);h->delayupdatecount=beforeDelay;
    cr_assert_eq(rc,SCIP_ERROR);cr_assert_eq(checkerCalls,which);
    cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before,"temporary certificate solution leaked");
    cr_assert_eq(boundchanges,0);cr_assert_null(SCIPgetBestSol(scip));
