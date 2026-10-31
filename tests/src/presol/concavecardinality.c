@@ -7,7 +7,41 @@
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
+/* Inject failures only into this translation unit's feature calls. The real
+ * native presolver and all ordinary SCIP calls remain untouched. */
+static int failureBoundary;
+static int liveWitnesses;
+static SCIP_RETCODE createdWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
+{
+   SCIP_RETCODE code = SCIPcreateSol(scip,sol,heur);
+   if( code == SCIP_OKAY ) ++liveWitnesses;
+   return code;
+}
+static SCIP_RETCODE freedWitness(SCIP* scip, SCIP_SOL** sol)
+{
+   SCIP_RETCODE code = SCIPfreeSol(scip,sol);
+   if( code == SCIP_OKAY ) --liveWitnesses;
+   return code;
+}
+static SCIP_RETCODE mappedCons(SCIP* scip, SCIP_CONS* cons, SCIP_CONS** mapped)
+{
+   if( failureBoundary == 1 ) return SCIP_NOMEMORY;
+   return SCIPgetTransformedCons(scip,cons,mapped);
+}
+static SCIP_RETCODE evaluatedExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_SOL* sol, SCIP_Longint tag)
+{
+   if( failureBoundary == 2 ) return SCIP_NOMEMORY;
+   return SCIPevalExpr(scip,expr,sol,tag);
+}
+#define SCIPcreateSol createdWitness
+#define SCIPfreeSol freedWitness
+#define SCIPgetTransformedCons mappedCons
+#define SCIPevalExpr evaluatedExpr
 #include "scip/presol_concavecardinality.c"
+#undef SCIPcreateSol
+#undef SCIPfreeSol
+#undef SCIPevalExpr
+#undef SCIPgetTransformedCons
 #include "include/scip_test.h"
 
 static SCIP* testscip;
@@ -16,6 +50,8 @@ static SCIP_VARTYPE coordinate_type;
 static void setup(void)
 {
    coordinate_type = SCIP_VARTYPE_BINARY;
+   failureBoundary = 0;
+   liveWitnesses = 0;
    SCIP_CALL( SCIPcreate(&testscip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(testscip) );
    if( SCIPfindPresol(testscip,"concavecardinality") == NULL )
@@ -353,6 +389,12 @@ static SCIP_DECL_PRESOLEXEC(mutateEarlier)
       SCIP_CALL( SCIPchgLhsLinear(scip,row,0.0) );
    }
    else if( mutation == 2 ) SCIP_CALL( SCIPchgVarObj(scip,x,100.0) );
+   else if( mutation == 6 )
+   {
+      SCIP_CONS* row;
+      SCIP_CALL( SCIPgetTransformedCons(scip,SCIPgetOrigConss(scip)[1],&row) );
+      SCIP_CALL( SCIPaddLinearVarNonlinear(scip,row,x,100.0) );
+   }
    else if( mutation == 3 )
    {
       SCIP_VAR* pair[2];
@@ -403,6 +445,7 @@ Test(concavecardinality, refuses_changed_live_objective) { solveWithMutation(2);
 Test(concavecardinality, refuses_hidden_clique) { solveWithMutation(3); }
 Test(concavecardinality, refuses_hidden_variable_bound) { solveWithMutation(4); }
 Test(concavecardinality, refuses_inactive_coordinate) { solveWithMutation(5); }
+Test(concavecardinality, refuses_changed_live_polynomial) { solveWithMutation(6); }
 
 static SCIP_DECL_PRICERREDCOST(noPricing)
 {
@@ -660,4 +703,143 @@ Test(concavecardinality, shared_dag_under_zero_is_bounded_and_declined)
    cr_assert_leq(plan->work,CC_MAXWORK+1);
    SCIPfreeBufferArray(testscip,&plan);
    SCIP_CALL( SCIPreleaseExpr(testscip,&previous) );
+}
+
+
+/* An earlier native callback invokes the included feature at a legal stage,
+ * observes the injected error, and stops before ordinary presolve can mask it. */
+static SCIP_DECL_PRESOLEXEC(checkFailedFeature)
+{
+   size_t before = BMSgetNUsedBufferMemory(SCIPbuffer(scip));
+   SCIP_RESULT featureResult;
+   int fixedbefore = *nfixedvars;
+   SCIP_RETCODE code = presolExecConcavecardinality(scip,SCIPfindPresol(scip,PRESOL_NAME),
+      nrounds,presoltiming,nnewfixedvars,nnewaggrvars,nnewchgvartypes,nnewchgbds,nnewholes,
+      nnewdelconss,nnewaddconss,nnewupgdconss,nnewchgcoefs,nnewchgsides,
+      nfixedvars,naggrvars,nchgvartypes,nchgbds,naddholes,ndelconss,naddconss,
+      nupgdconss,nchgcoefs,nchgsides,&featureResult);
+   cr_assert_eq(code,SCIP_NOMEMORY);
+   cr_assert_eq(liveWitnesses,0);
+   cr_assert_eq(BMSgetNUsedBufferMemory(SCIPbuffer(scip)),before);
+   cr_assert_eq(*nfixedvars,fixedbefore);
+   changed = TRUE;
+   failureBoundary = 0;
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
+static void solveWithFailedFeature(int boundary)
+{
+   const int64_t a[] = {-3,8,2,11,0};
+   const int64_t t[] = {-2,0,3,1,-1};
+   SCIP_PRESOL* earlier;
+   createModel(5,a,t,2.0,2.0,1,TRUE);
+   changed = FALSE;
+   failureBoundary = boundary;
+   SCIP_CALL( SCIPincludePresolBasic(testscip,&earlier,"failure-probe","native API error",110000000,1,
+      SCIP_PRESOLTIMING_FAST,checkFailedFeature,NULL) );
+   SCIP_CALL( SCIPsetBoolParam(testscip,"presolving/concavecardinality/enabled",TRUE) );
+   SCIP_CALL( SCIPpresolve(testscip) );
+   cr_assert(changed);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(testscip,PRESOL_NAME)),0);
+}
+
+Test(concavecardinality, mapped_row_error_releases_both_plans) { solveWithFailedFeature(1); }
+Test(concavecardinality, expression_error_releases_witness_and_plan) { solveWithFailedFeature(2); }
+
+Test(concavecardinality, duplicate_registration_has_no_unowned_data)
+{
+   SCIP_Longint before = SCIPgetMemUsed(testscip);
+   cr_assert_eq(SCIPincludePresolConcavecardinality(testscip),SCIP_INVALIDDATA);
+   cr_assert_eq(SCIPgetMemUsed(testscip),before);
+}
+
+Test(concavecardinality, original_copy_keeps_option_and_rechecks_its_own_model)
+{
+   const int64_t a[] = {-3,8,2,11,0};
+   const int64_t t[] = {-2,0,3,1,-1};
+   SCIP* copy;
+   SCIP_Bool valid;
+   SCIP_Bool enabled;
+   createModel(5,a,t,2.0,2.0,1,TRUE);
+   SCIP_CALL( SCIPaddOrigObjoffset(testscip,13.0) );
+   SCIP_CALL( SCIPsetBoolParam(testscip,"presolving/concavecardinality/enabled",TRUE) );
+   SCIP_CALL( SCIPcreate(&copy) );
+   SCIP_CALL( SCIPcopyOrig(testscip,copy,NULL,NULL,"copy",FALSE,FALSE,FALSE,&valid) );
+   cr_assert(valid);
+   SCIP_CALL( SCIPgetBoolParam(copy,"presolving/concavecardinality/enabled",&enabled) );
+   cr_assert(enabled);
+   SCIP_CALL( SCIPsolve(copy) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(copy,PRESOL_NAME)),5);
+   cr_assert_eq(SCIPgetStatus(copy),SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(copy),8.0,1e-6);
+   SCIP_CALL( SCIPfree(&copy) );
+   cr_assert_eq(SCIPgetStage(testscip),SCIP_STAGE_PROBLEM);
+}
+
+Test(concavecardinality, depth_limit_refuses_even_zero_scaled_source)
+{
+   const int64_t a[] = {1,2,3};
+   const int64_t t[] = {1,2,3};
+   SCIP_EXPR* previous;
+   CC_PLAN* plan;
+   SCIP_Bool valid;
+   int i;
+   createModel(3,a,t,1.0,2.0,1,TRUE);
+   SCIP_CALL( SCIPcreateExprVar(testscip,&previous,SCIPgetOrigVars(testscip)[0],NULL,NULL) );
+   for( i = 0; i < 65; ++i )
+   {
+      SCIP_EXPR* next;
+      SCIP_CALL( SCIPcreateExprPow(testscip,&next,previous,1.0,NULL,NULL) );
+      SCIP_CALL( SCIPreleaseExpr(testscip,&previous) );
+      previous = next;
+   }
+   SCIP_CALL( SCIPappendExprSumExpr(testscip,SCIPgetExprNonlinear(SCIPgetOrigConss(testscip)[1]),previous,0.0) );
+   plan = planOfModel(&valid);
+   cr_assert_not(valid);
+   SCIPfreeBufferArray(testscip,&plan);
+   SCIP_CALL( SCIPreleaseExpr(testscip,&previous) );
+}
+
+Test(concavecardinality, stop_and_clock_budget_cannot_authorize_a_partial_search)
+{
+   const int64_t a[] = {1,2,3};
+   const int64_t t[] = {1,2,3};
+   CC_PLAN* plan;
+   SCIP_Bool valid;
+   createModel(3,a,t,1.0,2.0,1,TRUE);
+   plan = planOfModel(&valid);
+   cr_assert(valid);
+   plan->work = 63;
+   plan->started = SCIPgetSolvingTime(testscip) - 1.0;
+   cr_assert_not(optimize(plan));
+   plan->started = SCIPgetSolvingTime(testscip);
+   plan->work = 63;
+   SCIP_CALL( SCIPtransformProb(testscip) );
+   SCIP_CALL( SCIPinterruptSolve(testscip) );
+   cr_assert_not(optimize(plan));
+   SCIPfreeBufferArray(testscip,&plan);
+}
+
+Test(concavecardinality, zero_power_keeps_unsupported_operand_domain)
+{
+   const int64_t a[] = {1,2,3};
+   const int64_t t[] = {1,2,3};
+   SCIP_EXPR* variable;
+   SCIP_EXPR* logarithm;
+   SCIP_EXPR* zeroPower;
+   CC_PLAN* plan;
+   SCIP_Bool valid;
+   createModel(3,a,t,1.0,2.0,1,TRUE);
+   SCIP_CALL( SCIPcreateExprVar(testscip,&variable,SCIPgetOrigVars(testscip)[0],NULL,NULL) );
+   SCIP_CALL( SCIPcreateExprLog(testscip,&logarithm,variable,NULL,NULL) );
+   SCIP_CALL( SCIPcreateExprPow(testscip,&zeroPower,logarithm,0.0,NULL,NULL) );
+   SCIP_CALL( SCIPappendExprSumExpr(testscip,SCIPgetExprNonlinear(SCIPgetOrigConss(testscip)[1]),zeroPower,1.0) );
+   plan = planOfModel(&valid);
+   cr_assert_not(valid);
+   SCIPfreeBufferArray(testscip,&plan);
+   SCIP_CALL( SCIPreleaseExpr(testscip,&zeroPower) );
+   SCIP_CALL( SCIPreleaseExpr(testscip,&logarithm) );
+   SCIP_CALL( SCIPreleaseExpr(testscip,&variable) );
 }

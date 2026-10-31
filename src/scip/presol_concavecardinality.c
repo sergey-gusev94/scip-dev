@@ -765,6 +765,7 @@ static SCIP_RETCODE liveMatches(CC_PLAN* plan, SCIP_VAR** mapped, SCIP_Bool* val
 {
    SCIP* scip = plan->scip;
    CC_PLAN* live;
+   SCIP_RETCODE retcode = SCIP_OKAY;
    int i;
    SCIP_CALL( SCIPallocClearBufferArray(scip, &live, 1) );
    live->scip = scip;
@@ -777,7 +778,7 @@ static SCIP_RETCODE liveMatches(CC_PLAN* plan, SCIP_VAR** mapped, SCIP_Bool* val
    for( i = 0; i <= plan->n; ++i )
    {
       SCIP_VAR* var;
-      SCIP_CALL( SCIPgetTransformedVar(scip, plan->vars[i], &var) );
+      SCIP_CALL_TERMINATE( retcode, SCIPgetTransformedVar(scip, plan->vars[i], &var), CLEANUP );
       mapped[i] = live->vars[i] = var;
       if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_LOOSE
          || SCIPvarGetLbGlobal(var) != SCIPvarGetLbOriginal(plan->vars[i])
@@ -797,7 +798,7 @@ static SCIP_RETCODE liveMatches(CC_PLAN* plan, SCIP_VAR** mapped, SCIP_Bool* val
       SCIP_CONS* source = SCIPgetOrigConss(scip)[i];
       SCIP_CONS* current;
       const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(source));
-      SCIP_CALL( SCIPgetTransformedCons(scip, source, &current) );
+      SCIP_CALL_TERMINATE( retcode, SCIPgetTransformedCons(scip, source, &current), CLEANUP );
       if( current == NULL || SCIPconsIsDeleted(current) || !SCIPconsIsActive(current)
          || !SCIPconsIsEnabled(current) || !SCIPconsIsChecked(current) || !SCIPconsIsEnforced(current)
          || SCIPconsIsLocal(current) || SCIPconsIsModifiable(current)
@@ -814,18 +815,18 @@ static SCIP_RETCODE liveMatches(CC_PLAN* plan, SCIP_VAR** mapped, SCIP_Bool* val
       {
          if( SCIPgetLhsNonlinear(current) != SCIPgetLhsNonlinear(source)
             || SCIPgetRhsNonlinear(current) != SCIPgetRhsNonlinear(source) ) goto REFUSE;
-         SCIP_CALL( polynomial(live,SCIPgetExprNonlinear(current),&live->polynomial,valid) );
+         SCIP_CALL_TERMINATE( retcode, polynomial(live,SCIPgetExprNonlinear(current),&live->polynomial,valid), CLEANUP );
          if( !*valid || memcmp(&live->polynomial,&plan->rowpolynomial,sizeof(CC_POLY)) != 0 ) goto REFUSE;
          plan->liveexpr = SCIPgetExprNonlinear(current);
       }
    }
    plan->work = live->work;
-   SCIPfreeBufferArray(scip, &live);
-   return SCIP_OKAY;
+   goto CLEANUP;
 REFUSE:
    *valid = FALSE;
+CLEANUP:
    SCIPfreeBufferArray(scip, &live);
-   return SCIP_OKAY;
+   return retcode;
 }
 #endif
 
@@ -856,6 +857,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecConcavecardinality)
       SCIP_Bool valid = TRUE;
       SCIP_Bool reopt;
       SCIP_Real value;
+      SCIP_RETCODE retcode = SCIP_OKAY;
       int i;
       SCIP_CALL( SCIPgetBoolParam(scip,"reoptimization/enable",&reopt) );
       if( nrounds != 0 || reopt || !SCIPallowStrongDualReds(scip) || !knownOwners(scip)
@@ -869,19 +871,19 @@ static SCIP_DECL_PRESOLEXEC(presolExecConcavecardinality)
       SCIP_CALL( SCIPallocClearBufferArray(scip,&plan,1) );
       plan->scip = scip;
       plan->started = SCIPgetSolvingTime(scip);
-      SCIP_CALL( recognize(plan,&valid) );
+      SCIP_CALL_TERMINATE( retcode, recognize(plan,&valid), CLEANUP );
       if( !valid ) goto CLEANUP;
-      SCIP_CALL( liveMatches(plan,mapped,&valid) );
+      SCIP_CALL_TERMINATE( retcode, liveMatches(plan,mapped,&valid), CLEANUP );
       if( !valid || !optimize(plan) || SCIPisStopped(scip) ) goto CLEANUP;
-      SCIP_CALL( SCIPcreateSol(scip,&solution,NULL) );
-      for( i = 0; i < plan->n; ++i ) SCIP_CALL( SCIPsetSolVal(scip,solution,mapped[i],plan->point[i]) );
-      SCIP_CALL( SCIPsetSolVal(scip,solution,mapped[plan->n],0.0) );
-      SCIP_CALL( SCIPevalExpr(scip,plan->liveexpr,solution,0) );
+      SCIP_CALL_TERMINATE( retcode, SCIPcreateSol(scip,&solution,NULL), CLEANUP );
+      for( i = 0; i < plan->n; ++i ) SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip,solution,mapped[i],plan->point[i]), CLEANUP );
+      SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip,solution,mapped[plan->n],0.0), CLEANUP );
+      SCIP_CALL_TERMINATE( retcode, SCIPevalExpr(scip,plan->liveexpr,solution,0), CLEANUP );
       value = SCIPexprGetEvalValue(plan->liveexpr);
       if( !isfinite(value) || SCIPisInfinity(scip,fabs(value)) ) goto CLEANUP;
-      SCIP_CALL( SCIPsetSolVal(scip,solution,mapped[plan->n],value) );
-      SCIP_CALL( SCIPcheckSolOrig(scip,solution,&valid,FALSE,TRUE) );
-      if( valid ) SCIP_CALL( SCIPcheckSol(scip,solution,FALSE,TRUE,TRUE,TRUE,TRUE,&valid) );
+      SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip,solution,mapped[plan->n],value), CLEANUP );
+      SCIP_CALL_TERMINATE( retcode, SCIPcheckSolOrig(scip,solution,&valid,FALSE,TRUE), CLEANUP );
+      if( valid ) SCIP_CALL_TERMINATE( retcode, SCIPcheckSol(scip,solution,FALSE,TRUE,TRUE,TRUE,TRUE,&valid), CLEANUP );
       if( !valid || SCIPisStopped(scip) ) goto CLEANUP;
       SCIPverbMessage(scip,SCIP_VERBLEVEL_NORMAL,NULL,
          "concavecardinality: certified an optimizing binary point (%d coordinates, counts %d..%d, %s)\n",
@@ -890,14 +892,19 @@ static SCIP_DECL_PRESOLEXEC(presolExecConcavecardinality)
       {
          SCIP_Bool infeasible;
          SCIP_Bool fixed;
-         SCIP_CALL( SCIPfixVar(scip,mapped[i],plan->point[i],&infeasible,&fixed) );
+         SCIP_CALL_TERMINATE( retcode, SCIPfixVar(scip,mapped[i],plan->point[i],&infeasible,&fixed), CLEANUP );
          if( infeasible ) { *result = SCIP_CUTOFF; goto CLEANUP; }
          if( fixed ) ++(*nfixedvars);
       }
       *result = SCIP_SUCCESS;
 CLEANUP:
-      if( solution != NULL ) SCIP_CALL( SCIPfreeSol(scip,&solution) );
+      if( solution != NULL )
+      {
+         SCIP_RETCODE freecode = SCIPfreeSol(scip,&solution);
+         if( retcode == SCIP_OKAY ) retcode = freecode;
+      }
       SCIPfreeBufferArray(scip,&plan);
+      return retcode;
    }
 #endif
    return SCIP_OKAY;
@@ -907,12 +914,15 @@ SCIP_RETCODE SCIPincludePresolConcavecardinality(SCIP* scip)
 {
    SCIP_PRESOLDATA* data;
    SCIP_PRESOL* presol;
+   /* Reject duplicate registration before allocating data without an owner. */
+   if( SCIPfindPresol(scip,PRESOL_NAME) != NULL )
+      return SCIP_INVALIDDATA;
    SCIP_CALL( SCIPallocBlockMemory(scip,&data) );
-   SCIP_CALL( SCIPincludePresolBasic(scip,&presol,PRESOL_NAME,
+   SCIP_CALL_FINALLY( SCIPincludePresolBasic(scip,&presol,PRESOL_NAME,
       "exact concave rank-one binary cardinality sweep",100000000,1,SCIP_PRESOLTIMING_FAST,
-      presolExecConcavecardinality,data) );
-   SCIP_CALL( SCIPsetPresolCopy(scip,presol,presolCopyConcavecardinality) );
+      presolExecConcavecardinality,data), SCIPfreeBlockMemory(scip,&data) );
    SCIP_CALL( SCIPsetPresolFree(scip,presol,presolFreeConcavecardinality) );
+   SCIP_CALL( SCIPsetPresolCopy(scip,presol,presolCopyConcavecardinality) );
    SCIP_CALL( SCIPaddBoolParam(scip,"presolving/concavecardinality/enabled",
       "enable exact concave rank-one binary cardinality minimization",&data->enabled,FALSE,FALSE,NULL,NULL) );
    return SCIP_OKAY;

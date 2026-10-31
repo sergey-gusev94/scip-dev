@@ -191,3 +191,21 @@ Switch: `presolving/concavecardinality/enabled=TRUE`; default false.
 Branch: `feat/concave-cardinality`. Local qualification commands and outcomes
 are recorded in the campaign evidence packet and PR description. Local runs do
 not support timing claims, and no PR may be merged in this campaign.
+
+
+## Corrected b4 replay and error lifetime
+
+The private corrected-source replay uses baseline
+`b4a481d944097755c652877421d4d40ba043f3fa`. It retains the same mathematical,
+source/live, permission and publication contracts. The live audit and execution
+callback unwind their buffer plans and temporary witness on SCIP API errors,
+preserving the first error. Duplicate inclusion is rejected before allocating
+plugin data; failed basic inclusion releases that data. The registered
+presolver receives its destructor before the remaining optional setup.
+
+New local regressions inject a mapped-row error and an expression-evaluation
+error, check buffer and witness cleanup, and check duplicate registration.
+Additional cases cover copied original models and offsets, live-polynomial
+changes, source depth and zero-power domain refusals, and interrupted/expired
+search. These checks establish no official-library speed benefit. The old
+published head, cohort and measured OFF recommendation remain unchanged.
