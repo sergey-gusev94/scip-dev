@@ -397,9 +397,9 @@ static void lateMutationContracts(SCIP* scip)
       SCIP_RETCODE retcode;
       CALL(SCIPvarColumn(var,mem,scip->set,scip->stat,scip->transprob,scip->lp)); col = var->data.col;
       CALL(SCIPcreateEmptyRowUnspec(scip,&row,"late-mutation",-1.0,1.0,FALSE,TRUE,TRUE));
-      CALL(SCIPcatchRowEvent(scip,row,SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,NULL));
       CALL(colAddCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row,1.25,-1));
       CALL(colLink(col,mem,scip->set,scip->eventqueue,scip->lp));
+      CALL(SCIPcatchRowEvent(scip,row,SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,NULL));
       CHECK(row->len == 1 && col->len == 1 && row->nunlinked == 0 && col->nunlinked == 0);
       CALL(SCIPeventqueueCreate(&queue)); CALL(SCIPeventqueueDelay(queue));
       do { CALL(SCIPeventCreateSync(&event,mem)); CALL(SCIPeventqueueAdd(queue,mem,scip->set,NULL,NULL,NULL,scip->eventfilter,&event)); }
@@ -432,6 +432,40 @@ static void lateMutationContracts(SCIP* scip)
       CALL(SCIPeventqueueFree(&queue));
       CALL(SCIPdropRowEvent(scip,row,SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,-1));
       CALL(SCIPreleaseVar(scip,&var)); CALL(SCIPreleaseRow(scip,&row));
+   }
+   /* A refused unlink of an actual LP row must also repair the surviving LP prefix. */
+   {
+      SCIP_VAR* var = newVar(scip);
+      SCIP_COL* col;
+      SCIP_ROW* rows[2];
+      SCIP_EVENTQUEUE* queue;
+      SCIP_EVENT* event;
+      int oldnrows = scip->lp->nrows;
+      int i;
+      CALL(SCIPvarColumn(var,mem,scip->set,scip->stat,scip->transprob,scip->lp)); col = var->data.col;
+      for( i = 0; i < 2; ++i )
+      {
+         CALL(SCIPcreateEmptyRowUnspec(scip,&rows[i],"unlink-prefix",-2.0,2.0,FALSE,TRUE,TRUE));
+         CALL(SCIPlpAddRow(scip->lp,mem,scip->set,scip->eventqueue,scip->eventfilter,rows[i],0));
+         CALL(colAddCoef(col,mem,scip->set,scip->eventqueue,scip->lp,rows[i],1.25,-1));
+      }
+      CALL(colLink(col,mem,scip->set,scip->eventqueue,scip->lp));
+      for( i = 0; i < 2; ++i ) CALL(SCIPcatchRowEvent(scip,rows[i],SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,NULL));
+      CHECK(col->nlprows == 2 && col->nunlinked == 0);
+      CALL(SCIPeventqueueCreate(&queue)); CALL(SCIPeventqueueDelay(queue));
+      do { CALL(SCIPeventCreateSync(&event,mem)); CALL(SCIPeventqueueAdd(queue,mem,scip->set,NULL,NULL,NULL,scip->eventfilter,&event)); }
+      while( queue->nevents < queue->eventssize );
+      reallocfail = 1; realloccalls = 0;
+      CHECK(colUnlink(col,mem,scip->set,queue,scip->lp) == SCIP_NOMEMORY); reallocfail = 0;
+      CHECK(rows[0]->len == 0 && rows[1]->len == 1 && col->nlprows == 1 && col->nunlinked == 1);
+      CHECK(col->rows[0] == rows[1] && col->linkpos[0] == 0 && rows[1]->linkpos[0] == 0 && col->linkpos[1] == -1);
+      CALL(colUnlink(col,mem,scip->set,queue,scip->lp));
+      CHECK(col->nlprows == 0 && col->nunlinked == col->len && rows[1]->len == 0);
+      CALL(SCIPeventqueueProcess(queue,mem,scip->set,scip->primal,scip->lp,scip->branchcand,scip->eventfilter)); CALL(SCIPeventqueueFree(&queue));
+      for( i = 0; i < 2; ++i ) CALL(SCIPdropRowEvent(scip,rows[i],SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,-1));
+      CALL(SCIPlpShrinkRows(scip->lp,mem,scip->set,scip->eventqueue,scip->eventfilter,oldnrows));
+      CALL(SCIPreleaseVar(scip,&var));
+      for( i = 0; i < 2; ++i ) CALL(SCIPreleaseRow(scip,&rows[i]));
    }
    /* All paired existing-coefficient APIs preserve both owners on locked-row refusal. */
    {
