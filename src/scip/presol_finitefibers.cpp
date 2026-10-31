@@ -772,11 +772,17 @@ Answer quadraticFiber(const Model& model, Budget& budget)
    }
    if( core.empty() ) throw Refusal();
    int fiber = -1;
+   double fiberwidth = 0;
    for( int i : core )
    {
       bool quadratic = true;
       for( const auto& term : model.objective ) if( term.first[i] < 0 || term.first[i] > 2 ) quadratic = false;
-      if( quadratic ) { fiber = i; break; }
+      /* Eliminating the widest eligible coordinate minimizes the number of
+       * outer assignments. Keep source order on ties. Domain endpoints are
+       * bounded by capture, so these integer widths are exactly represented. */
+      double width = std::floor(model.boxes[i].hi.convert_to<double>())
+         - std::ceil(model.boxes[i].lo.convert_to<double>()) + 1;
+      if( quadratic && width > fiberwidth ) { fiber = i; fiberwidth = width; }
    }
    if( fiber < 0 ) throw Refusal();
    core.erase(std::find(core.begin(), core.end(), fiber));
