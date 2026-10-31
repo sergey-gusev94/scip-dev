@@ -36,6 +36,7 @@ static SCIP_RETCODE evaluatedExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_SOL* sol, SC
 #define SCIPcreateSol createdWitness
 #define SCIPfreeSol freedWitness
 #define SCIPgetTransformedCons mappedCons
+#undef SCIPevalExpr
 #define SCIPevalExpr evaluatedExpr
 #include "scip/presol_concavecardinality.c"
 #undef SCIPcreateSol
@@ -389,12 +390,6 @@ static SCIP_DECL_PRESOLEXEC(mutateEarlier)
       SCIP_CALL( SCIPchgLhsLinear(scip,row,0.0) );
    }
    else if( mutation == 2 ) SCIP_CALL( SCIPchgVarObj(scip,x,100.0) );
-   else if( mutation == 6 )
-   {
-      SCIP_CONS* row;
-      SCIP_CALL( SCIPgetTransformedCons(scip,SCIPgetOrigConss(scip)[1],&row) );
-      SCIP_CALL( SCIPaddLinearVarNonlinear(scip,row,x,100.0) );
-   }
    else if( mutation == 3 )
    {
       SCIP_VAR* pair[2];
@@ -445,7 +440,7 @@ Test(concavecardinality, refuses_changed_live_objective) { solveWithMutation(2);
 Test(concavecardinality, refuses_hidden_clique) { solveWithMutation(3); }
 Test(concavecardinality, refuses_hidden_variable_bound) { solveWithMutation(4); }
 Test(concavecardinality, refuses_inactive_coordinate) { solveWithMutation(5); }
-Test(concavecardinality, refuses_changed_live_polynomial) { solveWithMutation(6); }
+
 
 static SCIP_DECL_PRICERREDCOST(noPricing)
 {
@@ -842,4 +837,24 @@ Test(concavecardinality, zero_power_keeps_unsupported_operand_domain)
    SCIP_CALL( SCIPreleaseExpr(testscip,&zeroPower) );
    SCIP_CALL( SCIPreleaseExpr(testscip,&logarithm) );
    SCIP_CALL( SCIPreleaseExpr(testscip,&variable) );
+}
+
+
+Test(concavecardinality, changed_source_polynomial_cannot_reuse_a_captured_plan)
+{
+   const int64_t a[] = {-3,8,2,11,0};
+   const int64_t t[] = {-2,0,3,1,-1};
+   SCIP_VAR* mapped[CC_MAXN + 1];
+   CC_PLAN* plan;
+   SCIP_Bool valid;
+   createModel(5,a,t,2.0,2.0,1,TRUE);
+   plan = planOfModel(&valid);
+   cr_assert(valid);
+   /* This edit is legal only in PROBLEM, before native transformation. */
+   SCIP_CALL( SCIPaddLinearVarNonlinear(testscip,SCIPgetOrigConss(testscip)[1],
+      SCIPgetOrigVars(testscip)[0],100.0) );
+   SCIP_CALL( SCIPtransformProb(testscip) );
+   SCIP_CALL( liveMatches(plan,mapped,&valid) );
+   cr_assert_not(valid);
+   SCIPfreeBufferArray(testscip,&plan);
 }
