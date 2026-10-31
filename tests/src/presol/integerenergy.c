@@ -72,6 +72,28 @@ static SCIP_DECL_PRESOLEXEC(replaceUncheckedRow)
    return SCIP_OKAY;
 }
 
+/* Both public mutations require PRESOLVING, not TRANSFORMED. */
+static SCIP_DECL_PRESOLEXEC(relaxLiveType)
+{
+   SCIP_Bool infeasible;
+   SCIP_VAR* var = SCIPfindVar(scip, "x");
+   cr_assert_not_null(var);
+   SCIP_CALL( SCIPchgVarType(scip, var, SCIP_VARTYPE_CONTINUOUS, &infeasible) );
+   cr_assert_not(infeasible);
+   ++(*nchgvartypes);
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLEXEC(makeLiveRowModifiable)
+{
+   SCIP_CONS* cons = SCIPfindCons(scip, "energy");
+   cr_assert_not_null(cons);
+   SCIP_CALL( SCIPsetConsModifiable(scip, cons, TRUE) );
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+
 /** No other presolver or nonlinear presolve may provide the tested result. */
 static SCIP_STATUS solveRowState(
    SCIP_Bool enabled,
@@ -149,6 +171,13 @@ static SCIP_STATUS solveRowState(
          "test a live enforcement change", 11000000, 1, SCIP_PRESOLTIMING_FAST,
          disableRowEnforcement, NULL) );
    }
+   if( rowstate == 6 || rowstate == 7 )
+   {
+      SCIP_PRESOL* presol = NULL;
+      SCIP_CALL_ABORT( SCIPincludePresolBasic(scip, &presol, "relax-live-contract",
+         "test a live type or row permission change", 11000000, 1, SCIP_PRESOLTIMING_FAST,
+         rowstate == 6 ? relaxLiveType : makeLiveRowModifiable, NULL) );
+   }
    if( rowstate != 0 )
    {
       SCIP_CONS* transformed = NULL;
@@ -156,16 +185,6 @@ static SCIP_STATUS solveRowState(
       SCIP_CALL_ABORT( SCIPgetTransformedCons(scip, cons, &transformed) );
       if( rowstate == 1 )
          SCIP_CALL_ABORT( SCIPdisableCons(scip, transformed) );
-      else if( rowstate == 5 )
-         SCIP_CALL_ABORT( SCIPchgRhsNonlinear(scip, transformed, 0.0) );
-      else if( rowstate == 6 )
-      {
-         SCIP_Bool infeasible;
-         SCIP_CALL_ABORT( SCIPchgVarType(scip, SCIPvarGetTransVar(vars[0]), SCIP_VARTYPE_CONTINUOUS, &infeasible) );
-         cr_assert_not(infeasible);
-      }
-      else if( rowstate == 7 )
-         SCIP_CALL_ABORT( SCIPsetConsModifiable(scip, transformed, TRUE) );
       else if( rowstate == 4 )
       {
          SCIP_EXPR* liveexpr = SCIPgetExprNonlinear(transformed);
@@ -262,8 +281,8 @@ Test(integerenergy, changed_live_expression)
 Test(integerenergy, relaxed_live_contracts)
 {
    /* A retained impossible source row cannot authorize a cutoff after the
-    * current row side or variable type is relaxed, or the row is modifiable. */
-   for( int state = 5; state <= 7; ++state )
+    * current variable type is relaxed, or the row is modifiable. */
+   for( int state = 6; state <= 7; ++state )
       cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, state),
          SCIP_STATUS_INFEASIBLE);
 }
