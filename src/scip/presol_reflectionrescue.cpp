@@ -392,9 +392,14 @@ SCIP_RETCODE SCIPincludePresolReflectionrescue(SCIP* scip)
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
    data->enabled = FALSE;
    SCIP_PRESOL* presol = nullptr;
-   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "reflectionrescue",
+   SCIP_RETCODE retcode = SCIPincludePresolBasic(scip, &presol, "reflectionrescue",
       "exact bounded reflection section and wider Boolean window optimization", 100000000, 1, SCIP_PRESOLTIMING_FAST,
-      executePresol, reinterpret_cast<SCIP_PRESOLDATA*>(data)) );
+      executePresol, reinterpret_cast<SCIP_PRESOLDATA*>(data));
+   if( retcode != SCIP_OKAY )
+   {
+      SCIPfreeBlockMemory(scip, &data);
+      return retcode;
+   }
    SCIP_CALL( SCIPsetPresolFree(scip, presol, freePresol) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyPresol) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/reflectionrescue/enabled",

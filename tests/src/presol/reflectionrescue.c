@@ -328,3 +328,11 @@ Test(reflectionrescue, reduction_permission_and_original_copy)
       free_model(&source);
    }
 }
+
+Test(reflectionrescue, duplicate_inclusion_releases_unowned_data)
+{
+   SCIP* scip = NULL;
+   create_model(&scip);
+   cr_assert_eq(SCIPincludePresolReflectionrescue(scip), SCIP_INVALIDDATA);
+   free_model(&scip);
+}
