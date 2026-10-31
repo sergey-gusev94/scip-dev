@@ -546,6 +546,22 @@ static void numericTests(SCIP* s, SCIP_SEPA* sep, SCIP_VAR* v, SCIP_VAR* t)
      CHECK(!screenEnvironment());CHECK(!screenCandidate(s,v,t,1,-1,FALSE,0));
      CHECK(fesetround(rounding)==0);
    }
+   { SCIP_ROW* candidate;SCIP_ROW* best;double a,b;SCIP_SEPADATA audit=*SCIPsepaGetData(sep);
+     vc->primsol=1;tc->primsol=0.1;audit.work=MAXWORK;
+     CALL(SCIPsetRealParam(s,"separating/minefficacyroot",0));
+     CALL(SCIPcreateEmptyRowSepa(s,&candidate,sep,"best-bound-candidate",-SCIPinfinity(s),0,FALSE,FALSE,TRUE));
+     CALL(SCIPaddVarsToRow(s,candidate,2,(SCIP_VAR*[]){v,t},(SCIP_Real[]){1e-6,1}));
+     CALL(SCIPcreateEmptyRowSepa(s,&best,sep,"best-bound-qualified",-SCIPinfinity(s),0,FALSE,FALSE,TRUE));
+     CALL(SCIPaddVarsToRow(s,best,2,(SCIP_VAR*[]){v,t},(SCIP_Real[]){1,1}));
+     CHECK(physicalRow(candidate,v,t,1e-6,1) && physicalRow(best,v,t,1,1));
+     CHECK(SCIPisCutApplicable(s,best) && SCIPisCutEfficacious(s,NULL,best) && SCIPisCutNew(s,best) && !inLP(s,&audit,v,t,1,1));
+     a=SCIPgetCutEfficacy(s,NULL,candidate);b=SCIPgetCutEfficacy(s,NULL,best);
+     CHECK(a>0 && b>a && SCIPisCutEfficacious(s,NULL,candidate));
+     CHECK(!screenCandidate(s,v,t,1e-6,1,FALSE,0));
+     CHECK(screenCandidate(s,v,t,1e-6,1,TRUE,b)==screenEnvironment());
+     CALL(SCIPreleaseRow(s,&candidate));CALL(SCIPreleaseRow(s,&best));
+     CALL(SCIPsetRealParam(s,"separating/minefficacyroot",threshold));
+   }
    vc->primsol=vs;tc->primsol=ts;
    printf("PASS production numeric signed/cancellation/subnormal/extreme/native threshold checks=%d rejects=%d and fallback\n",checks,rejects);
 }
