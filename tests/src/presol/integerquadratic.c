@@ -602,6 +602,50 @@ Test(integerquadratic,zero_scaled_finite_raw_control_activates)
    cr_assert_eq(rawWitnessObserved,1);
    cr_assert_eq(fixings(),1);
 }
+/* A source winner is not authoritative after the live objective changes. */
+Test(integerquadratic,changed_live_objective_declines)
+{
+   SCIP_VAR* transformed;
+   oneCoordinate(0);
+   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&transformed) );
+   SCIP_CALL_ABORT( SCIPchgVarObj(scip,transformed,-4.0) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),0);
+   cr_assert_float_eq(SCIPgetSolVal(scip,SCIPgetBestSol(scip),SCIPfindVar(scip,"x")),2.0,0.0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),-5.6,1e-6);
+}
+
+/* No feasible seed supplies no optimality or infeasibility certificate. The
+ * ordinary solver must retain ownership of the eventual infeasible result. */
+Test(integerquadratic,infeasible_source_has_no_fixing_certificate)
+{
+   oneCoordinate(0);
+   row("[nonlinear] <impossible>: <x>^2 <= -1;");
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_INFEASIBLE);
+   cr_assert_eq(fixings(),0);
+   cr_assert_null(SCIPgetBestSol(scip));
+}
+
+/* An interrupted attempt leaves the original model usable after its transform
+ * is discarded. This exercises public dispatch and teardown, not a private
+ * producer hook or a timing-dependent interrupt in rational arithmetic. */
+Test(integerquadratic,interrupted_model_can_be_retransformed)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPinterruptSolve(scip) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_USERINTERRUPT);
+   cr_assert_eq(fixings(),0);
+   SCIP_CALL_ABORT( SCIPfreeTransform(scip) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),2);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),-4.6,1e-6);
+}
+
 #else
 Test(integerquadratic,unavailable_feature_rejected)
 {
