@@ -713,3 +713,42 @@ static void cancelledDomain(int style)
 
 Test(diagonal, cancelled_log_keeps_undefined_source_domain) { cancelledDomain(0); }
 Test(diagonal, zero_power_keeps_undefined_source_domain) { cancelledDomain(1); }
+
+Test(diagonal, duplicate_inclusion_releases_unregistered_data)
+{
+   SCIP_Longint used = BMSgetBlockMemoryUsed(SCIPblkmem(scip));
+   SCIP_PRESOL* original = SCIPfindPresol(scip, "diagonal");
+   SCIP_PRESOLDATA* data = SCIPpresolGetData(original);
+   cr_assert_eq(SCIPincludePresolDiagonal(scip), SCIP_INVALIDDATA);
+   cr_assert_eq(SCIPfindPresol(scip, "diagonal"), original);
+   cr_assert_eq(SCIPpresolGetData(original), data);
+   cr_assert_eq(BMSgetBlockMemoryUsed(SCIPblkmem(scip)), used);
+}
+
+Test(diagonal, excessive_native_expression_depth_refuses_without_fixing)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_EXPR* deep;
+   SCIP_EXPR* parent;
+   SCIP_EXPR* combined;
+   SCIP_EXPR* children[2];
+   SCIP_CONS* row;
+   int j;
+   model(quadratic, 1.0, 3.0);
+   row = SCIPgetOrigConss(scip)[0];
+   SCIP_CALL( SCIPcreateExprVar(scip, &deep, SCIPfindVar(scip, "x0"), NULL, NULL) );
+   for( j = 0; j < 130; ++j )
+   {
+      SCIP_CALL( SCIPcreateExprPow(scip, &parent, deep, 1.0, NULL, NULL) );
+      SCIP_CALL( SCIPreleaseExpr(scip, &deep) );
+      deep = parent;
+   }
+   children[0] = SCIPgetExprNonlinear(row);
+   children[1] = deep;
+   SCIP_CALL( SCIPcreateExprSum(scip, &combined, 2, children, NULL, 0.0, NULL, NULL) );
+   SCIP_CALL( SCIPchgExprNonlinear(scip, row, combined) );
+   cr_assert_not(recognize(scip, &plan));
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+   SCIP_CALL( SCIPreleaseExpr(scip, &combined) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &deep) );
+}
