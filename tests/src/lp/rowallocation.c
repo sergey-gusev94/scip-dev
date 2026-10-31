@@ -173,11 +173,11 @@ static SCIP_DECL_EVENTEXEC(checkRows)
             && row->cols_index[i] == savedindex[i] && row->linkpos[i] == savedlink[i]);
       {
          SCIP_ROW after = *row;
-         after.cols = before.cols;
-         after.cols_index = before.cols_index;
-         after.vals = before.vals;
-         after.linkpos = before.linkpos;
-         after.size = before.size;
+         before.cols = after.cols;
+         before.cols_index = after.cols_index;
+         before.vals = after.vals;
+         before.linkpos = after.linkpos;
+         before.size = after.size;
          CHECK(memcmp(&after,&before,sizeof(before)) == 0);
       }
       boundary = 1;

@@ -117,9 +117,12 @@ static void columnContracts(SCIP* scip)
       rows = (SCIP_ROW**)malloc((size_t)col->len*sizeof(*rows));
       vals = (SCIP_Real*)malloc((size_t)col->len*sizeof(*vals));
       links = (int*)malloc((size_t)col->len*sizeof(*links));
-      memcpy(rows,col->rows,(size_t)col->len*sizeof(*rows));
-      memcpy(vals,col->vals,(size_t)col->len*sizeof(*vals));
-      memcpy(links,col->linkpos,(size_t)col->len*sizeof(*links));
+      if( col->len > 0 )
+      {
+         memcpy(rows,col->rows,(size_t)col->len*sizeof(*rows));
+         memcpy(vals,col->vals,(size_t)col->len*sizeof(*vals));
+         memcpy(links,col->linkpos,(size_t)col->len*sizeof(*links));
+      }
       for( k = 1; k <= 3; ++k )
       {
          SCIP_Longint used = SCIPgetMemUsed(scip);
@@ -131,8 +134,8 @@ static void columnContracts(SCIP* scip)
       }
       CALL(colEnsureSize(col,mem,scip->set,want));
       for( i = 0; i < col->len; ++i ) CHECK(col->rows[i] == rows[i] && col->vals[i] == vals[i] && col->linkpos[i] == links[i]);
-      { SCIP_COL after = *col; after.rows = saved.rows; after.vals = saved.vals; after.linkpos = saved.linkpos; after.size = saved.size;
-         CHECK(memcmp(&after,&saved,sizeof(saved)) == 0); }
+      { saved.rows = col->rows; saved.vals = col->vals; saved.linkpos = col->linkpos; saved.size = col->size;
+         CHECK(memcmp(col,&saved,sizeof(saved)) == 0); }
       boundary = 1; allocations = 0;
       CALL(colEnsureSize(col,mem,scip->set,want));
       CHECK(allocations == 0); boundary = 0;
