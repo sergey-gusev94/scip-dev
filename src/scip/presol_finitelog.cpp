@@ -256,16 +256,6 @@ Plan makePlan(SCIP* scip, SCIP_EXPR* expr, int& work, std::map<Q,std::pair<doubl
    if( plan.values.empty() ) throw Refusal();
    return plan;
 }
-SCIP_RETCODE addLinear(SCIP* scip, const std::string& name,
-   const std::vector<SCIP_VAR*>& vars, const std::vector<double>& coefs, double lhs, double rhs)
-{
-   SCIP_CONS* cons = nullptr;
-   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, name.c_str(), static_cast<int>(vars.size()),
-      const_cast<SCIP_VAR**>(vars.data()), const_cast<double*>(coefs.data()), lhs, rhs) );
-   SCIP_RETCODE retcode = SCIPaddCons(scip, cons);
-   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
-   return retcode;
-}
 /** Release our captures on every native error and C++ exception path. Objects
  * already added to SCIP remain owned by the problem and are freed with it. */
 struct InstallResources
@@ -286,6 +276,14 @@ struct InstallResources
       if( selector != nullptr ) SCIP_CALL_ABORT( SCIPreleaseVar(scip, &selector) );
    }
 };
+SCIP_RETCODE addLinear(SCIP* scip, const std::string& name,
+   const std::vector<SCIP_VAR*>& vars, const std::vector<double>& coefs, double lhs, double rhs)
+{
+   InstallResources owned(scip);
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &owned.cons, name.c_str(), static_cast<int>(vars.size()),
+      const_cast<SCIP_VAR**>(vars.data()), const_cast<double*>(coefs.data()), lhs, rhs) );
+   return SCIPaddCons(scip, owned.cons);
+}
 SCIP_RETCODE install(SCIP* scip, const Plan& p, int id)
 {
    InstallResources owned(scip);

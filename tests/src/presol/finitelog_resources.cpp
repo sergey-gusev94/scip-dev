@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <climits>
 #define CHECK(x) do { if( !(x) ) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::abort(); } } while(0)
 #ifdef SCIP_WITH_FINITELOG
 static int failat;
@@ -77,6 +78,30 @@ SCIP_RETCODE SCIPincludePresolFinitelogResources(SCIP*);
 #undef SCIPreleaseCons
 #undef SCIPaddVar
 #undef SCIPaddCons
+static int callbackmode;
+static bool observedcallback;
+static SCIP_DECL_PRESOLEXEC(probeCallback)
+{
+   SCIP* s = scip;
+   observedcallback = true;
+      stopcalls = 0; stopat = callbackmode == 0 ? 1 : callbackmode == 1 ? 25 : 0;
+      stopaftergroup = callbackmode == 2;
+      calls = 0; failat = callbackmode == 3 ? 1 : 0; throwallocation = callbackmode == 3;
+      SCIP_RESULT observed;
+      int changes = 0;
+      int added = 0;
+      SCIP_RETCODE code = execFinitelog(s,SCIPfindPresol(s,"finitelog"),0,SCIP_PRESOLTIMING_FAST,
+         0,0,0,0,0,0,0,0,0,0,&changes,&changes,&changes,&changes,&changes,
+         &changes,&added,&changes,&changes,&changes,&observed);
+      CHECK(code == (callbackmode == 3 ? SCIP_NOMEMORY : SCIP_OKAY));
+      CHECK(added == (callbackmode == 2 ? 5 : 0));
+      CHECK(SCIPgetNConss(s) == (callbackmode == 2 ? 6 : 1));
+      CHECK(captures.empty());
+      stopat = 0; stopaftergroup = false; failat = 0; throwallocation = false;
+   SCIP_CALL( SCIPinterruptSolve(s) );
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
 int main()
 {
    int failures = 0;
@@ -124,21 +149,12 @@ int main()
       CHECK(SCIPaddCons(s,cons) == SCIP_OKAY);
       CHECK(SCIPreleaseCons(s,&cons) == SCIP_OKAY);
       CHECK(SCIPsetBoolParam(s,"presolving/finitelog/enabled",TRUE) == SCIP_OKAY);
-      CHECK(SCIPtransformProb(s) == SCIP_OKAY);
-      stopcalls = 0; stopat = mode == 0 ? 1 : mode == 1 ? 25 : 0;
-      stopaftergroup = mode == 2;
-      calls = 0; failat = mode == 3 ? 1 : 0; throwallocation = mode == 3;
-      SCIP_RESULT result;
-      int changes = 0;
-      int added = 0;
-      SCIP_RETCODE code = execFinitelog(s,SCIPfindPresol(s,"finitelog"),0,SCIP_PRESOLTIMING_FAST,
-         0,0,0,0,0,0,0,0,0,0,&changes,&changes,&changes,&changes,&changes,
-         &changes,&added,&changes,&changes,&changes,&result);
-      CHECK(code == (mode == 3 ? SCIP_NOMEMORY : SCIP_OKAY));
-      CHECK(added == (mode == 2 ? 5 : 0));
-      CHECK(SCIPgetNConss(s) == (mode == 2 ? 6 : 1));
-      CHECK(captures.empty());
-      stopat = 0; stopaftergroup = false; failat = 0; throwallocation = false;
+      SCIP_PRESOL* probe = nullptr;
+      callbackmode = mode; observedcallback = false;
+      CHECK(SCIPincludePresolBasic(s,&probe,"stopprobe","native presolve test stage",INT_MAX,1,
+         SCIP_PRESOLTIMING_FAST,probeCallback,nullptr) == SCIP_OKAY);
+      CHECK(SCIPpresolve(s) == SCIP_OKAY);
+      CHECK(observedcallback);
       CHECK(SCIPreleaseVar(s,&x) == SCIP_OKAY);
       CHECK(SCIPfree(&s) == SCIP_OKAY);
    }

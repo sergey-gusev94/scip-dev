@@ -8,6 +8,7 @@
 #include "scip/cons_nonlinear.h"
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 #include "scip/pub_presol.h"
 #include "scip/struct_presol.h"
 #include "include/scip_test.h"
@@ -259,7 +260,8 @@ static int runCurrent(void)
    cr_assert(added ? result == SCIP_SUCCESS : (result == SCIP_DIDNOTFIND || result == SCIP_DIDNOTRUN));
    return added;
 }
-Test(finitelog, complete_live_map_and_all_integer_lifts)
+static SCIP_Bool liveMapChecked;
+static void checkLiveMap(void)
 {
    SCIP_VAR* tx;
    SCIP_VAR* ty;
@@ -268,16 +270,10 @@ Test(finitelog, complete_live_map_and_all_integer_lifts)
    SCIP_CONS* original;
    SCIP_EXPR* originalexpr;
    int i,j,c;
-   variables(SCIP_VARTYPE_INTEGER,-1,2,-2);
-   SCIP_CALL( SCIPchgVarObj(scip,y,3) );
-   SCIP_CALL( SCIPaddOrigObjoffset(scip,7) );
-   SCIP_CALL( SCIPsetObjsense(scip,SCIP_OBJSENSE_MAXIMIZE) );
-   row("[nonlinear] <source>: <z> - log(10-0.5*<x>+0.25*<y>) <= 0;");
-   row("[linear] <side>: <x> - <y> <= 1;");
-   SCIP_CALL( SCIPtransformProb(scip) );
    SCIP_CALL( SCIPgetTransformedVar(scip,x,&tx) );
    SCIP_CALL( SCIPgetTransformedVar(scip,y,&ty) );
    SCIP_CALL( SCIPgetTransformedVar(scip,z,&tz) );
+   liveMapChecked = TRUE;
    original = SCIPfindCons(scip,"source");
    originalexpr = SCIPgetExprNonlinear(original);
    cr_assert_eq(runCurrent(),5);
@@ -332,6 +328,28 @@ Test(finitelog, complete_live_map_and_all_integer_lifts)
    }
    SCIP_CALL( SCIPfreeSol(scip,&sol) );
    cr_assert_eq(runCurrent(),0); /* done state prevents duplicate publication */
+}
+static SCIP_DECL_PRESOLEXEC(probeLiveMap)
+{
+   checkLiveMap();
+   *result = SCIP_DIDNOTFIND;
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   return SCIP_OKAY;
+}
+Test(finitelog, complete_live_map_and_all_integer_lifts)
+{
+   SCIP_PRESOL* probe;
+   variables(SCIP_VARTYPE_INTEGER,-1,2,-2);
+   SCIP_CALL( SCIPchgVarObj(scip,y,3) );
+   SCIP_CALL( SCIPaddOrigObjoffset(scip,7) );
+   SCIP_CALL( SCIPsetObjsense(scip,SCIP_OBJSENSE_MAXIMIZE) );
+   row("[nonlinear] <source>: <z> - log(10-0.5*<x>+0.25*<y>) <= 0;");
+   row("[linear] <side>: <x> - <y> <= 1;");
+   SCIP_CALL( SCIPincludePresolBasic(scip,&probe,"mapprobe","check current graph before other presolvers",
+      INT_MAX,1,SCIP_PRESOLTIMING_FAST,probeLiveMap,NULL) );
+   liveMapChecked = FALSE;
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(liveMapChecked);
 }
 Test(finitelog, copy_depth_and_permissions_keep_redundant_authority)
 {
