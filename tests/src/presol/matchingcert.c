@@ -314,11 +314,11 @@ static void checkerError(int which)
    SCIP_CALL( SCIPtransformProb(scip) );
    SCIP_CONSHDLR* h=SCIPfindConshdlr(scip,"nonlinear");
    stockCheck=h->conscheck;checkerCalls=0;failCheck=which;h->conscheck=failingCheck;
-   int before=scip->primal->nexistingsols;
+   int before=scip->primal->nexistingsols+scip->origprimal->nexistingsols;
    SCIP_RETCODE rc=invoke(&result,&boundchanges);
    h->conscheck=stockCheck;
    cr_assert_eq(rc,SCIP_ERROR);cr_assert_eq(checkerCalls,which);
-   cr_assert_eq(scip->primal->nexistingsols,before,"temporary certificate solution leaked");
+   cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before,"temporary certificate solution leaked");
    cr_assert_eq(boundchanges,0);cr_assert_null(SCIPgetBestSol(scip));
 }
 Test(matchingcert,transformed_checker_error_frees_temporary) { checkerError(1); }
@@ -359,7 +359,7 @@ Test(matchingcert,live_domain_excludes_attainer)
 {
    SCIP_VAR* t;model(4,7,0,0,0,0);SCIP_CALL( SCIPtransformProb(scip) );
    SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
-   SCIP_CALL( SCIPchgVarLb(scip,t,-1) );refused();
+   SCIP_CALL( SCIPchgVarLbGlobal(scip,t,-1) );refused();
 }
 Test(matchingcert,copy_registers_independent_plugin_and_depth_guard)
 {
@@ -397,11 +397,12 @@ Test(matchingcert,storage_event_error_keeps_pool_owned_solution)
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&eventhdlr,"storage-error","inject native storage error",failStorage,NULL) );
    SCIP_CALL( SCIPtransformProb(scip) );
    SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,NULL) );
+   int before=scip->primal->nexistingsols+scip->origprimal->nexistingsols;
    cr_assert_eq(invoke(&result,&boundchanges),SCIP_ERROR);
    SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,NULL,-1) );
    /* SCIP already inserted its copy before issuing the event. The feature's
     * temporary must be gone, and the pool must retain its own valid point. */
    cr_assert_eq(SCIPgetNSols(scip),1);
-   cr_assert_eq(scip->primal->nexistingsols,SCIPgetNSols(scip));
+   cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before+1);
    SCIP_Bool feasible;SCIP_CALL( SCIPcheckSolOrig(scip,SCIPgetBestSol(scip),&feasible,TRUE,TRUE) );cr_assert(feasible);
 }
