@@ -200,6 +200,7 @@ set(scipsources
     scip/presol_implics.c
     scip/presol_implint.c
     scip/presol_inttobinary.c
+    scip/presol_finitefibers.cpp
     scip/presol_qpkktref.c
     scip/presol_redvub.c
     scip/presol_sparsify.c
@@ -747,6 +748,7 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_finitefibers.h
     scip/presol_qpkktref.h
     scip/presol_redvub.h
     scip/presol_sparsify.h
