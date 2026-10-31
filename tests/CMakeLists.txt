@@ -55,8 +55,8 @@ if( CRITERION_FOUND )
     # glob recurse into the src/ subdirectory and collect all C-files
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/countfrontier_core.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,

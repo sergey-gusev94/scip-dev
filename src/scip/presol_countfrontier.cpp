@@ -353,19 +353,20 @@ static SCIP_DECL_PRESOLEXEC(presolExecCountfrontier)
       SCIP_SOL* sol = nullptr;
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
       for( size_t i = 0; i < binaries.size(); ++i )
-         SCIP_CALL( SCIPsetSolVal(scip, sol, binaries[i], (optimum.assignment >> i) & 1u) );
-      SCIP_CALL( SCIPsetSolVal(scip, sol, carrier, value) );
+         SCIP_CALL_FINALLY( SCIPsetSolVal(scip, sol, binaries[i], (optimum.assignment >> i) & 1u), SCIPfreeSol(scip, &sol) );
+      SCIP_CALL_FINALLY( SCIPsetSolVal(scip, sol, carrier, value), SCIPfreeSol(scip, &sol) );
       SCIP_Bool feasible = FALSE;
-      SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      SCIP_CALL_FINALLY( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible), SCIPfreeSol(scip, &sol) );
       if( feasible && !SCIPisStopped(scip) )
-         SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+         SCIP_CALL_FINALLY( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE), SCIPfreeSol(scip, &sol) );
       if( !feasible || SCIPisStopped(scip) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;
       }
       SCIP_Bool stored = FALSE;
-      SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      SCIP_CALL_FINALLY( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
+         sol != nullptr ? SCIPfreeSol(scip, &sol) : SCIP_OKAY );
       if( SCIPisStopped(scip) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
@@ -397,11 +398,12 @@ SCIP_RETCODE SCIPincludePresolCountfrontier(SCIP* scip)
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
    data->enabled = FALSE;
    SCIP_PRESOL* presol = nullptr;
-   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "countfrontier",
+   SCIP_CALL_FINALLY( SCIPincludePresolBasic(scip, &presol, "countfrontier",
          "exact binary polynomial optimization retaining one resource total", 100000000, 1,
-         SCIP_PRESOLTIMING_FAST, presolExecCountfrontier, reinterpret_cast<SCIP_PRESOLDATA*>(data)) );
-   SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyCountfrontier) );
+         SCIP_PRESOLTIMING_FAST, presolExecCountfrontier, reinterpret_cast<SCIP_PRESOLDATA*>(data)),
+      SCIPfreeBlockMemory(scip, &data) );
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeCountfrontier) );
+   SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyCountfrontier) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/countfrontier/enabled",
          "enable exact count-conditioned binary frontier optimization", &data->enabled, FALSE,
          FALSE, nullptr, nullptr) );

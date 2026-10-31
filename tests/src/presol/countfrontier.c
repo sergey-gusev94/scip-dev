@@ -5,6 +5,9 @@
 #include "scip/scipdefplugins.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_presol.h"
+#include "scip/presol_countfrontier.h"
+#include "scip/struct_scip.h"
+#include "scip/struct_primal.h"
 #include "include/scip_test.h"
 
 #include <stdio.h>
@@ -13,6 +16,15 @@ static SCIP_VAR* boundedowner;
 static SCIP_VAR* ownerbits[2];
 static SCIP_CONS* ownerlink;
 static int hiddenchecks;
+static int publicationmode;
+static int initialsolutions;
+
+static SCIP_DECL_PRESOLEXEC(recordSolutionOwnership)
+{
+   initialsolutions = scip->primal->nexistingsols - SCIPgetNSols(scip);
+   *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
 
 static SCIP_DECL_PRESOLEXEC(aggregateOwner)
 {
@@ -46,6 +58,17 @@ static SCIP_DECL_PRESOLEXEC(aggregateOwner)
 static SCIP_DECL_CONSCHECK(checkHidden)
 {
    ++hiddenchecks;
+   if( publicationmode != 0 )
+   {
+      *result = SCIP_FEASIBLE;
+      if( hiddenchecks == 1 + (publicationmode - 15) % 3 )
+      {
+         if( publicationmode < 18 )
+            return SCIP_ERROR;
+         SCIP_CALL( SCIPinterruptSolve(scip) );
+      }
+      return SCIP_OKAY;
+   }
    *result = SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "x0"))
       + SCIPgetSolVal(scip, sol, SCIPfindVar(scip, "x1")) > 0.5 ? SCIP_INFEASIBLE : SCIP_FEASIBLE;
    return SCIP_OKAY;
@@ -119,6 +142,7 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_SOL* best;
    SCIP_Bool feasible;
    int i;
+   publicationmode = refusal >= 15 && refusal <= 20 ? refusal : 0;
    SCIP_CALL( SCIPcreate(&scip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    SCIP_CALL( SCIPcreateProbBasic(scip, "count-frontier") );
@@ -132,6 +156,8 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/countfrontier/enabled", enabled) );
    SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
    SCIP_CALL( SCIPsetObjsense(scip, sense) );
+   if( refusal == -2 )
+      SCIP_CALL( SCIPaddOrigObjoffset(scip, 17) );
    for( i = 0; i < n; ++i )
    {
       char name[16];
@@ -148,6 +174,10 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
    SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
    SCIP_CALL( SCIPcreateConsBasicLinear(scip, &count, "resource", n, vars, (SCIP_Real*)weights, lower, upper) );
    SCIP_CALL( SCIPaddCons(scip, count) );
+   if( refusal == 21 )
+      SCIP_CALL( SCIPchgVarUb(scip, carrier, 124) );
+   if( refusal == 22 )
+      SCIP_CALL( SCIPsetConsModifiable(scip, row, TRUE) );
    if( refusal == 1 )
       SCIP_CALL( SCIPsetConsChecked(scip, count, FALSE) );
    if( refusal == 2 )
@@ -204,7 +234,14 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
             "install metadata before feature recognition", 300000000, 1,
             SCIP_PRESOLTIMING_FAST, installNativeBoundMetadata, NULL) );
    }
-   if( refusal == 13 )
+   if( publicationmode != 0 )
+   {
+      SCIP_PRESOL* earlier;
+      initialsolutions = -1;
+      SCIP_CALL( SCIPincludePresolBasic(scip, &earlier, "solution-ownership", "record preexisting solver-owned solutions",
+            300000000, 1, SCIP_PRESOLTIMING_FAST, recordSolutionOwnership, NULL) );
+   }
+   if( refusal == 13 || publicationmode != 0 )
    {
       SCIP_CONSHDLR* handler;
       hiddenchecks = 0;
@@ -228,18 +265,64 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
       SCIP_CALL( SCIPincludePresolBasic(scip, &earlier, "bounded-owner", "retain a bounded inactive coordinate",
             200000000, 1, SCIP_PRESOLTIMING_FAST, aggregateOwner, NULL) );
    }
-   SCIP_CALL( SCIPsolve(scip) );
+   if( refusal == -3 )
+   {
+      SCIP* copies[2];
+      SCIP* source = scip;
+      int depth;
+      for( depth = 0; depth < 2; ++depth )
+      {
+         SCIP_Bool valid;
+         SCIP_Bool copiedenabled;
+         SCIP_CALL( SCIPcreate(&copies[depth]) );
+         SCIP_CALL( SCIPcopyOrig(source, copies[depth], NULL, NULL, "nested", FALSE, FALSE, FALSE, &valid) );
+         cr_assert(valid);
+         cr_assert_eq(SCIPgetSubscipDepth(copies[depth]), depth + 1);
+         SCIP_CALL( SCIPgetBoolParam(copies[depth], "presolving/countfrontier/enabled", &copiedenabled) );
+         cr_assert(copiedenabled);
+         source = copies[depth];
+      }
+      for( depth = 1; depth >= 0; --depth )
+      {
+         SCIP_Bool valid;
+         SCIP_CALL( SCIPsolve(copies[depth]) );
+         cr_expect_gt(SCIPpresolGetNChgBds(SCIPfindPresol(copies[depth], "countfrontier")), 0);
+         cr_expect_float_eq(SCIPgetPrimalbound(copies[depth]), expected, 1e-9);
+         SCIP_CALL( SCIPcheckSolOrig(copies[depth], SCIPgetBestSol(copies[depth]), &valid, FALSE, TRUE) );
+         cr_expect(valid);
+         SCIP_CALL( SCIPsetBoolParam(copies[depth], "presolving/countfrontier/enabled", FALSE) );
+         SCIP_CALL( SCIPgetBoolParam(scip, "presolving/countfrontier/enabled", &valid) );
+         cr_expect(valid); /* plugin data belongs to each SCIP instance */
+         SCIP_CALL( SCIPfree(&copies[depth]) );
+      }
+   }
+   if( publicationmode >= 15 && publicationmode <= 17 )
+      cr_assert_eq(SCIPsolve(scip), SCIP_ERROR);
+   else
+      SCIP_CALL( SCIPsolve(scip) );
+   if( publicationmode != 0 )
+   {
+      SCIP_VAR* auxiliary;
+      SCIP_CALL( SCIPgetTransformedVar(scip, carrier, &auxiliary) );
+      cr_expect_eq(hiddenchecks, 1 + (publicationmode - 15) % 3);
+      cr_expect_eq(SCIPvarGetLbGlobal(auxiliary), -100000);
+      /* No unsubmitted solution may survive a callback error. Stored solutions
+       * after an interruption during trySol are allowed by the publication contract. */
+      cr_assert_geq(initialsolutions, 0);
+      cr_expect_eq(scip->primal->nexistingsols, initialsolutions + SCIPgetNSols(scip));
+   }
    if( refusal == 10 || refusal == 11 )
       cr_assert(metadatainstalled);
    if( !enabled || refusal > 0 )
    {
       cr_expect_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "countfrontier")), 0);
-      cr_expect_eq(SCIPgetNSols(scip), 0);
+      if( publicationmode != 20 )
+         cr_expect_eq(SCIPgetNSols(scip), 0);
    }
    else
    {
       cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "countfrontier")), 0);
-      cr_expect_float_eq(SCIPgetPrimalbound(scip), expected, 1e-9);
+      cr_expect_float_eq(SCIPgetPrimalbound(scip), expected + (refusal == -2 ? 17 : 0), 1e-9);
       /* At zero nodes with every other presolver disabled, SCIP need not yet refresh the global dual bound. */
       {
          SCIP_VAR* auxiliary;
@@ -251,6 +334,27 @@ static void checkSource(const char* expression, SCIP_Real lhs, SCIP_Real rhs,
       cr_assert_not_null(best);
       SCIP_CALL( SCIPcheckSolOrig(scip, best, &feasible, FALSE, TRUE) );
       cr_expect(feasible);
+      {
+         SCIP_Real total = 0;
+         SCIP_VAR* live;
+         SCIP_CALL( SCIPgetTransformedVar(scip, carrier, &live) );
+         cr_expect_float_eq(SCIPgetSolVal(scip, best, carrier), expected / cost, 1e-9);
+         cr_expect_eq(SCIPgetSolVal(scip, best, carrier), SCIPgetSolVal(scip, best, live));
+         for( i = 0; i < n; ++i )
+         {
+            SCIP_Real bit = SCIPgetSolVal(scip, best, vars[i]);
+            SCIP_CALL( SCIPgetTransformedVar(scip, vars[i], &live) );
+            cr_expect(bit == 0 || bit == 1);
+            cr_expect_eq(bit, SCIPgetSolVal(scip, best, live));
+            cr_expect_eq(SCIPvarGetLbGlobal(live), 0);
+            cr_expect_eq(SCIPvarGetUbGlobal(live), 1);
+            total += weights[i] * bit;
+         }
+         cr_expect(total >= lower && total <= upper);
+         cr_expect_float_eq(SCIPgetSolOrigObj(scip, best), expected + (refusal == -2 ? 17 : 0), 1e-9);
+         cr_expect_float_eq(SCIPgetSolTransObj(scip, best),
+            SCIPtransformObj(scip, SCIPgetSolOrigObj(scip, best)), 1e-9);
+      }
       cr_expect_eq(SCIPgetNNodes(scip), 0);
    }
    if( refusal == 13 )
@@ -366,4 +470,59 @@ Test(countfrontier, hidden_and_inactive_owners_prevent_primal_publication)
    /* The relaxed winner has x0=x2=1, violating the retained owner=x0+x2<=1. */
    checkSource("-3*<x0>-2*<x1>-3*<x2>-<z>", -1e20, 0,
       weights, 1, 1, 3, 1, SCIP_OBJSENSE_MINIMIZE, -6, TRUE, 14);
+}
+
+
+Test(countfrontier, checker_errors_release_unsubmitted_solution)
+{
+   SCIP_Real weights[2] = {1, 1};
+   int mode;
+   for( mode = 15; mode <= 17; ++mode )
+      checkSource("125*<x0>+126*<x1>-256*<x0>*<x1>-<z>", -1e20, 0,
+         weights, 1, 1, 2, 1, SCIP_OBJSENSE_MINIMIZE, 125, TRUE, mode);
+}
+
+Test(countfrontier, stop_during_each_publication_check_prevents_tightening)
+{
+   SCIP_Real weights[2] = {1, 1};
+   int mode;
+   for( mode = 18; mode <= 20; ++mode )
+      checkSource("125*<x0>+126*<x1>-256*<x0>*<x1>-<z>", -1e20, 0,
+         weights, 1, 1, 2, 1, SCIP_OBJSENSE_MINIMIZE, 125, TRUE, mode);
+}
+
+
+Test(countfrontier, original_objective_offset_and_nested_copy_maps)
+{
+   SCIP_Real weights[2] = {1, 1};
+   checkSource("125*<x0>+126*<x1>-256*<x0>*<x1>-<z>", -1e20, 0,
+      weights, 1, 1, 2, 1, SCIP_OBJSENSE_MINIMIZE, 125, TRUE, -2);
+   checkSource("125*<x0>+126*<x1>-256*<x0>*<x1>-<z>", -1e20, 0,
+      weights, 1, 1, 2, 1, SCIP_OBJSENSE_MINIMIZE, 125, TRUE, -3);
+}
+
+Test(countfrontier, carrier_bound_and_modifiable_row_refuse)
+{
+   SCIP_Real weights[2] = {1, 1};
+   int mode;
+   for( mode = 21; mode <= 22; ++mode )
+      checkSource("125*<x0>+126*<x1>-256*<x0>*<x1>-<z>", -1e20, 0,
+         weights, 1, 1, 2, 1, SCIP_OBJSENSE_MINIMIZE, 125, TRUE, mode);
+}
+
+
+Test(countfrontier, failed_duplicate_registration_releases_data)
+{
+   SCIP* scip;
+   SCIP_Longint used;
+   SCIP_Bool enabled;
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPgetBoolParam(scip, "presolving/countfrontier/enabled", &enabled) );
+   cr_expect_not(enabled);
+   used = BMSgetBlockMemoryUsed(SCIPblkmem(scip));
+   cr_expect_eq(SCIPincludePresolCountfrontier(scip), SCIP_INVALIDDATA);
+   cr_expect_eq(BMSgetBlockMemoryUsed(SCIPblkmem(scip)), used);
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
