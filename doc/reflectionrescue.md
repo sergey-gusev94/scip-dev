@@ -4,8 +4,9 @@
 presolver. Its default is false. It is a separate source and memory contract
 from small-window Boolean optimization: the original polynomial must have
 natural reach greater than 16, and the verified section has reach at most 24.
-The implementation starts from frozen baseline
-`a767087e2e1cc3908eb4fbb9581b2336a9a4529b`.
+The private corrected-source preparation starts from baseline
+`b4a481d944097755c652877421d4d40ba043f3fa`. Its mandatory self-comparison
+and reviewed freeze remain required before feature dispatch.
 
 The original model must have 25–36 full binary coordinates (declared binary or
 integer with exact bounds zero and one), one free continuous variable carrying
@@ -117,7 +118,8 @@ and canonical polynomial and are checked, enforced, nondeleted and static;
 the current row must also be active and enabled. Original rows need not remain
 active after transformation. Objective offsets stay with SCIP.
 
-The producer refuses active pricing/Benders, reoptimization, global cliques,
+The producer refuses copied sub-SCIPs, nonroot depth, disabled weak dual
+reductions, active pricing/Benders, reoptimization, global cliques,
 any fixed/aggregated/multiaggregated/negated stored variable owner, original,
 global or local holes, implications or variable bounds on every mapped column.
 It requires the standard rowless constraint-handler and event-handler set,

@@ -225,6 +225,8 @@ Source capture(SCIP* scip, const std::function<bool()>& stop)
       || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip) || SCIPgetNConss(scip) != 1 || SCIPgetNFixedVars(scip)
       || SCIPgetNCliques(scip) || SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip)
       || SCIPisReoptEnabled(scip) || stop() ) throw Refusal("native source scope");
+   if( SCIPgetSubscipDepth(scip) > 0 || SCIPgetDepth(scip) > 0 || !SCIPallowWeakDualReds(scip) )
+      throw Refusal("native depth or reduction permission");
    plugins(scip);
    Source source;
    source.carrier = source.livecarrier = nullptr;

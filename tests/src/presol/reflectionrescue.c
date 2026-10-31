@@ -294,3 +294,37 @@ Test(reflectionrescue, continuous_square_and_zero_hidden_domain_are_refused)
       free_model(&scip);
    }
 }
+
+Test(reflectionrescue, reduction_permission_and_original_copy)
+{
+   int variant;
+   for( variant = 0; variant < 3; ++variant )
+   {
+      SCIP* source = NULL;
+      SCIP* target = NULL;
+      SCIP_Bool valid = FALSE;
+      create_model(&source);
+      SCIP_CALL_ABORT(SCIPsetPresolving(source, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(source, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(source, "presolving/maxrounds", 1));
+      SCIP_CALL_ABORT(SCIPsetIntParam(source, "presolving/reflectionrescue/maxrounds", 1));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(source, "presolving/reflectionrescue/enabled", TRUE));
+      if( variant == 0 ) SCIP_CALL_ABORT(SCIPsetBoolParam(source, "misc/allowweakdualreds", FALSE));
+      if( variant == 1 ) SCIP_CALL_ABORT(SCIPsetBoolParam(source, "misc/allowstrongdualreds", FALSE));
+      target = source;
+      if( variant == 2 )
+      {
+         SCIP_CALL_ABORT(SCIPcreate(&target));
+         SCIP_CALL_ABORT(SCIPcopyOrig(source, target, NULL, NULL, "copy", FALSE, FALSE, FALSE, &valid));
+         cr_assert(valid);
+         cr_assert_eq(SCIPgetSubscipDepth(target), 1);
+         cr_assert_not_null(SCIPfindPresol(target, "reflectionrescue"));
+      }
+      SCIP_CALL_ABORT(SCIPpresolve(target));
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(target, "reflectionrescue")), variant == 1);
+      if( variant == 1 ) cr_assert_float_eq(SCIPgetPrimalbound(target), -25, 1e-9);
+      else cr_assert_null(SCIPgetBestSol(target));
+      if( variant == 2 ) SCIP_CALL_ABORT(SCIPfree(&target));
+      free_model(&source);
+   }
+}
