@@ -11,7 +11,48 @@
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
+#include <stdint.h>
+#include "scip/struct_scip.h"
+#include "scip/struct_primal.h"
+
+/* Deterministic refusal at the feature's scratch allocation boundary. The
+ * normal path still uses the actual corrected SCIP buffer owner. */
+static int pairallocations;
+static int failpairallocation;
+
+static SCIP_RETCODE allocatePairs(SCIP* owner, int64_t** pairs, int count)
+{
+   if( ++pairallocations == failpairallocation )
+   {
+      *pairs = NULL;
+      return SCIP_NOMEMORY;
+   }
+   return SCIPallocClearBufferArray(owner, pairs, count);
+}
+
+static SCIP_Bool failcreatesol;
+
+static SCIP_RETCODE createProbeSol(SCIP* owner, SCIP_SOL** sol, SCIP_HEUR* heur)
+{
+   if( failcreatesol )
+   {
+      /* An unusable non-NULL output models the constructor's partial-output
+       * failure contract. The feature must not pass this to SCIPfreeSol. */
+      *sol = (SCIP_SOL*)owner;
+      return SCIP_NOMEMORY;
+   }
+   return SCIPcreateSol(owner, sol, heur);
+}
+
+#pragma push_macro("SCIPcreateSol")
+#undef SCIPcreateSol
+#define SCIPcreateSol(owner, sol, heur) createProbeSol(owner, sol, heur)
+#pragma push_macro("SCIPallocClearBufferArray")
+#undef SCIPallocClearBufferArray
+#define SCIPallocClearBufferArray(owner, pairs, count) allocatePairs(owner, pairs, count)
 #include "scip/presol_gridcounts.c"
+#pragma pop_macro("SCIPallocClearBufferArray")
+#pragma pop_macro("SCIPcreateSol")
 #include "include/scip_test.h"
 
 static SCIP_DECL_PRICERREDCOST(emptyPricing)
@@ -458,4 +499,178 @@ Test(gridcounts, copied_eligible_models_are_refused_with_switch_enabled)
    cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_expect_eq(SCIPgetPrimalbound(scip), 3.0);
    cr_expect_eq(SCIPgetNNodes(scip), 0);
+}
+
+/* Invoke the owning callback in its legal presolve stage and catch deliberate
+ * refusal errors here, so SCIP can still release the native problem normally. */
+static int checkaction;
+static int targetcheck;
+static int checkcalls;
+static SCIP_Bool probing;
+static SCIP_Bool probed;
+static SCIP_RETCODE probecode;
+static SCIP_RESULT proberesult;
+
+static SCIP_DECL_CONSENFOLP(probeEnfolp)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSENFOPS(probeEnfops)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSLOCK(probeLock)
+{
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_CONSCHECK(probeCheck)
+{
+   *result = SCIP_FEASIBLE;
+   if( probing && ++checkcalls == targetcheck )
+   {
+      if( checkaction == 1 )
+         SCIP_CALL( SCIPinterruptSolve(scip) );
+      else if( checkaction == 2 )
+         return SCIP_ERROR;
+      else if( checkaction == 3 )
+         *result = SCIP_INFEASIBLE;
+   }
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLEXEC(probeGrid)
+{
+   size_t used;
+   int oldfixed;
+   int oldsolutions;
+   SCIP_VAR* var;
+   int i;
+   *result = SCIP_DIDNOTRUN;
+   if( probed )
+      return SCIP_OKAY;
+   probed = TRUE;
+   if( checkaction == 4 )
+      SCIP_CALL( SCIPinterruptSolve(scip) );
+   oldfixed = *nfixedvars;
+   oldsolutions = scip->primal->nexistingsols;
+   used = BMSgetNUsedBufferMemory(SCIPbuffer(scip));
+   probing = TRUE;
+   probecode = presolExecGridcounts(scip, SCIPfindPresol(scip, "gridcounts"), nrounds, presoltiming,
+      nnewfixedvars, nnewaggrvars, nnewchgvartypes, nnewchgbds, nnewholes,
+      nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides,
+      nfixedvars, naggrvars, nchgvartypes, nchgbds, naddholes,
+      ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, &proberesult);
+   probing = FALSE;
+   cr_expect_eq(BMSgetNUsedBufferMemory(SCIPbuffer(scip)), used);
+   cr_expect_eq(*nfixedvars, oldfixed);
+   cr_expect_eq(scip->primal->nexistingsols, oldsolutions);
+   cr_expect_eq(SCIPgetNVars(scip), SCIPgetNOrigVars(scip));
+   for( i = 0; i < SCIPgetNOrigVars(scip); ++i )
+   {
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[i], &var) );
+      cr_expect_eq(SCIPvarGetStatus(var), SCIP_VARSTATUS_LOOSE);
+   }
+   /* Stop the test after observing the direct callback, before other plugins
+    * can change this intentionally unmodified problem. */
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   return SCIP_OKAY;
+}
+
+static void runProbe(int action, int check)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   createModel(scip, 5, 2, a, b, c, 0);
+   checkaction = action;
+   targetcheck = check;
+   checkcalls = 0;
+   probing = FALSE;
+   probed = FALSE;
+   pairallocations = 0;
+   failpairallocation = action == 5 ? 2 : 0;
+   failcreatesol = action == 6;
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, NULL, "grid-probe", "exercise complete point checks",
+      0, 100000000, 1, FALSE, probeEnfolp, probeEnfops, probeCheck, probeLock, NULL) );
+   SCIP_CALL( SCIPincludePresolBasic(scip, NULL, "grid-probe", "observe feature refusal and cleanup",
+      101000000, 1, SCIP_PRESOLTIMING_FAST, probeGrid, NULL) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert(probed);
+   cr_expect_eq(SCIPgetNSols(scip), 0);
+   if( action == 2 )
+      cr_expect_eq(probecode, SCIP_ERROR);
+   else if( action == 5 || action == 6 )
+      cr_expect_eq(probecode, SCIP_NOMEMORY);
+   else
+      cr_expect_eq(probecode, SCIP_OKAY);
+   cr_expect_eq(proberesult, action == 4 ? SCIP_DIDNOTRUN : SCIP_DIDNOTFIND);
+   cr_expect_eq(checkcalls, check);
+}
+
+Test(gridcounts, stops_before_publication_after_original_check)
+{
+   runProbe(1, 1);
+}
+
+Test(gridcounts, stops_before_publication_after_current_check)
+{
+   runProbe(1, 2);
+}
+
+Test(gridcounts, stopped_entry_does_not_inspect_source)
+{
+   runProbe(4, 0);
+   cr_expect_eq(pairallocations, 0);
+}
+
+Test(gridcounts, original_check_error_releases_owned_state)
+{
+   runProbe(2, 1);
+}
+
+Test(gridcounts, current_check_error_releases_owned_state)
+{
+   runProbe(2, 2);
+}
+
+Test(gridcounts, live_allocation_refusal_releases_source_buffer)
+{
+   runProbe(5, 0);
+   cr_expect_eq(pairallocations, 2);
+}
+
+Test(gridcounts, original_check_refusal_prevents_fixing)
+{
+   runProbe(3, 1);
+}
+
+Test(gridcounts, current_check_refusal_prevents_fixing)
+{
+   runProbe(3, 2);
+}
+
+Test(gridcounts, refuses_without_strong_dual_permission)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   createModel(scip, 5, 2, a, b, c, 0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_expect_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_expect_eq(SCIPgetPrimalbound(scip), 3.0);
+   cr_expect_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 0);
+}
+
+Test(gridcounts, failed_constructor_output_is_not_owned)
+{
+   runProbe(6, 0);
 }

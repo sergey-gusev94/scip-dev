@@ -489,6 +489,7 @@ static SCIP_RETCODE liveModelMatches(SCIP* scip, const GRID* source, SCIP_VAR** 
    SCIP_Bool* matches)
 {
    GRID live;
+   SCIP_RETCODE retcode = SCIP_OKAY;
    int i;
    *matches = FALSE;
    memset(&live, 0, sizeof(live));
@@ -501,7 +502,7 @@ static SCIP_RETCODE liveModelMatches(SCIP* scip, const GRID* source, SCIP_VAR** 
       SCIP_CONS* originalcons = SCIPgetOrigConss(scip)[i];
       SCIP_CONS* livecons;
       const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(originalcons));
-      SCIP_CALL( SCIPgetTransformedCons(scip, originalcons, &livecons) );
+      SCIP_CALL_TERMINATE( retcode, SCIPgetTransformedCons(scip, originalcons, &livecons), CLEANUP );
       if( livecons == NULL || SCIPconsIsDeleted(livecons) || !SCIPconsIsActive(livecons)
          || !SCIPconsIsEnabled(livecons) || !SCIPconsIsChecked(livecons) || !SCIPconsIsEnforced(livecons)
          || SCIPconsIsLocal(livecons) || SCIPconsIsModifiable(livecons)
@@ -547,7 +548,7 @@ static SCIP_RETCODE liveModelMatches(SCIP* scip, const GRID* source, SCIP_VAR** 
 
 CLEANUP:
    SCIPfreeBufferArray(scip, &live.pairs);
-   return SCIP_OKAY;
+   return retcode;
 }
 
 static SCIP_DECL_PRESOLCOPY(presolCopyGridcounts)
@@ -573,6 +574,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    GRID grid;
    SCIP_VAR* transformed[MAXVARS];
    SCIP_SOL* sol = NULL;
+   SCIP_RETCODE retcode = SCIP_OKAY;
    SCIP_Bool feasible;
    int64_t objective;
    int i;
@@ -580,7 +582,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled )
       return SCIP_OKAY;
-   if( data->copied || SCIPgetSubscipDepth(scip) > 0 )
+   if( data->copied || SCIPgetSubscipDepth(scip) > 0 || SCIPisStopped(scip) )
       return SCIP_OKAY;
    if( nrounds != 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || !SCIPallowStrongDualReds(scip)
       || SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0
@@ -599,7 +601,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
       goto CLEANUP;
    for( i = 0; i < grid.nvars; ++i )
    {
-      SCIP_CALL( SCIPgetTransformedVar(scip, grid.vars[i], &transformed[i]) );
+      SCIP_CALL_TERMINATE( retcode, SCIPgetTransformedVar(scip, grid.vars[i], &transformed[i]), CLEANUP );
       if( SCIPvarGetStatus(transformed[i]) != SCIP_VARSTATUS_LOOSE
          || SCIPvarGetLbGlobal(transformed[i]) != SCIPvarGetLbOriginal(grid.vars[i])
          || SCIPvarGetUbGlobal(transformed[i]) != SCIPvarGetUbOriginal(grid.vars[i])
@@ -614,18 +616,24 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
             : SCIPvarGetType(transformed[i]) > SCIP_VARTYPE_INTEGER || SCIPvarGetObj(transformed[i]) != 0.0) )
          goto CLEANUP;
    }
-   SCIP_CALL( liveModelMatches(scip, &grid, transformed, &feasible) );
+   SCIP_CALL_TERMINATE( retcode, liveModelMatches(scip, &grid, transformed, &feasible), CLEANUP );
    if( !feasible )
       goto CLEANUP;
 
-   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   {
+      SCIP_SOL* candidate = NULL;
+      /* A failed constructor may leave partial output that is not safe to free.
+       * Take ownership only after successful construction. */
+      SCIP_CALL_TERMINATE( retcode, SCIPcreateSol(scip, &candidate, NULL), CLEANUP );
+      sol = candidate;
+   }
    for( i = 0; i < grid.nvars; ++i )
-      SCIP_CALL( SCIPsetSolVal(scip, sol, transformed[i], i == grid.epi ? (SCIP_Real)objective : grid.point[i]) );
-   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
-   if( feasible )
-      SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
-   SCIP_CALL( SCIPfreeSol(scip, &sol) );
-   if( !feasible )
+      SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip, sol, transformed[i], i == grid.epi ? (SCIP_Real)objective : grid.point[i]), CLEANUP );
+   SCIP_CALL_TERMINATE( retcode, SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE), CLEANUP );
+   if( feasible && !SCIPisStopped(scip) )
+      SCIP_CALL_TERMINATE( retcode, SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible), CLEANUP );
+   SCIP_CALL_TERMINATE( retcode, SCIPfreeSol(scip, &sol), CLEANUP );
+   if( !feasible || SCIPisStopped(scip) )
       goto CLEANUP;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "gridcounts: certified epigraph optimum %.0f (%d grid positions, %d groups)\n",
@@ -634,8 +642,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    {
       SCIP_Bool fixed;
       SCIP_Bool infeasible;
-      SCIP_CALL( SCIPfixVar(scip, transformed[i], i == grid.epi ? (SCIP_Real)objective : grid.point[i],
-         &infeasible, &fixed) );
+      SCIP_CALL_TERMINATE( retcode, SCIPfixVar(scip, transformed[i], i == grid.epi ? (SCIP_Real)objective : grid.point[i],
+         &infeasible, &fixed), CLEANUP );
       if( infeasible )
       {
          *result = SCIP_CUTOFF;
@@ -647,8 +655,14 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    *result = SCIP_SUCCESS;
 
 CLEANUP:
+   if( sol != NULL )
+   {
+      SCIP_RETCODE freecode = SCIPfreeSol(scip, &sol);
+      if( retcode == SCIP_OKAY )
+         retcode = freecode;
+   }
    SCIPfreeBufferArray(scip, &grid.pairs);
-   return SCIP_OKAY;
+   return retcode;
 }
 
 SCIP_RETCODE SCIPincludePresolGridcounts(SCIP* scip)
