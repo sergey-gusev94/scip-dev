@@ -132,6 +132,7 @@ ROOT's full-corpus experiment and performance decision. The historical
 8-CW cap and all previous reviewed deferrals remain separate evidence.
 
 Private b4 requalification also checks failed duplicate and invalid-stage plugin
-inclusion: private data is freed when basic inclusion returns an error, before
+inclusion: an explicit INIT/PROBLEM guard also applies in Release builds.
+Private data is freed when basic inclusion returns an error, before
 a presolver owns it. Successful inclusion installs its destructor first.
 No changed selection policy, source grammar, cap or performance claim follows.

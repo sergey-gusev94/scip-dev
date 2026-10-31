@@ -356,7 +356,10 @@ static SCIP_DECL_PRESOLEXEC(execNuclear){
  SCIP_CALL(reset(scip,d));return rc;
 }
 SCIP_RETCODE SCIPincludePresolNuclear(SCIP* scip){
- SCIP_PRESOL* p;SCIP_PRESOLDATA* d;SCIP_RETCODE rc;SCIP_CALL(SCIPallocBlockMemory(scip,&d));d->enabled=FALSE;d->orig=d->trans=NULL;d->cap=0.0;
+ SCIP_PRESOL* p;SCIP_PRESOLDATA* d;SCIP_RETCODE rc;
+ /* Core stage assertions are compiled out in the ordinary Release build. */
+ if(SCIPgetStage(scip)!=SCIP_STAGE_INIT&&SCIPgetStage(scip)!=SCIP_STAGE_PROBLEM)return SCIP_INVALIDCALL;
+ SCIP_CALL(SCIPallocBlockMemory(scip,&d));d->enabled=FALSE;d->orig=d->trans=NULL;d->cap=0.0;
  rc=SCIPincludePresolBasic(scip,&p,NAME,"bounded direct-selector F1 eigenvalue cap",10000000,-1,SCIP_PRESOLTIMING_FAST,execNuclear,d);
  /* No presolver owns d until inclusion succeeds. Basic inclusion has no free callback. */
  if(rc!=SCIP_OKAY){SCIPfreeBlockMemory(scip,&d);return rc;}
