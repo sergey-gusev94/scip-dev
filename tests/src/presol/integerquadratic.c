@@ -602,14 +602,29 @@ Test(integerquadratic,zero_scaled_finite_raw_control_activates)
    cr_assert_eq(rawWitnessObserved,1);
    cr_assert_eq(fixings(),1);
 }
+/* Inject a live objective change at a supported PRESOLVING API stage. */
+static SCIP_DECL_PRESOLEXEC(changeTestObjective)
+{
+   SCIP_VAR* transformed;
+   (void)presol; (void)nrounds; (void)presoltiming;
+   (void)nnewfixedvars; (void)nnewaggrvars; (void)nnewchgvartypes; (void)nnewchgbds;
+   (void)nnewholes; (void)nnewdelconss; (void)nnewaddconss; (void)nnewupgdconss;
+   (void)nnewchgcoefs; (void)nnewchgsides;
+   (void)nfixedvars; (void)naggrvars; (void)nchgvartypes; (void)nchgbds; (void)naddholes;
+   (void)ndelconss; (void)naddconss; (void)nupgdconss; (void)nchgcoefs; (void)nchgsides;
+   SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&transformed) );
+   SCIP_CALL( SCIPchgVarObj(scip,transformed,-4.0) );
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 /* A source winner is not authoritative after the live objective changes. */
 Test(integerquadratic,changed_live_objective_declines)
 {
-   SCIP_VAR* transformed;
+   SCIP_PRESOL* injector;
    oneCoordinate(0);
-   SCIP_CALL_ABORT( SCIPtransformProb(scip) );
-   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&transformed) );
-   SCIP_CALL_ABORT( SCIPchgVarObj(scip,transformed,-4.0) );
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&injector,"changetestobjective","test live objective change",20000000,1,
+      SCIP_PRESOLTIMING_FAST,changeTestObjective,NULL) );
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
    cr_assert_eq(fixings(),0);
