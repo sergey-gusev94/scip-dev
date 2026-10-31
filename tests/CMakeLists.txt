@@ -107,7 +107,9 @@ if( CRITERION_FOUND )
                 set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
                 continue()
             endif()
-            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=realloc")
+            # Intercept the allocator even when libscip is shared (the default).
+            target_sources(${testName} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/blockmemshell/memory.c)
+            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--export-dynamic -Wl,--wrap=realloc")
         endif()
 
 

@@ -382,6 +382,80 @@ static void conflictContracts(SCIP* scip)
    CALL(SCIPsetBoolParam(scip,"conflict/usegenres",oldgenres));
    puts("PASS both enabled conflict capacity refusals through real SCIPconflictInit, retained values, propagated error and retry");
 }
+static void lateMutationContracts(SCIP* scip)
+{
+   BMS_BLKMEM* mem = scip->mem->probmem;
+   SCIP_EVENTHDLR* handler = SCIPfindEventhdlr(scip,"allocation-events");
+   int mode;
+   for( mode = 0; mode < 6; ++mode )
+   {
+      SCIP_VAR* var = newVar(scip);
+      SCIP_COL* col;
+      SCIP_ROW* row;
+      SCIP_EVENTQUEUE* queue;
+      SCIP_EVENT* event;
+      SCIP_RETCODE retcode;
+      CALL(SCIPvarColumn(var,mem,scip->set,scip->stat,scip->transprob,scip->lp)); col = var->data.col;
+      CALL(SCIPcreateEmptyRowUnspec(scip,&row,"late-mutation",-1.0,1.0,FALSE,TRUE,TRUE));
+      CALL(SCIPcatchRowEvent(scip,row,SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,NULL));
+      CALL(colAddCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row,1.25,-1));
+      CALL(colLink(col,mem,scip->set,scip->eventqueue,scip->lp));
+      CHECK(row->len == 1 && col->len == 1 && row->nunlinked == 0 && col->nunlinked == 0);
+      CALL(SCIPeventqueueCreate(&queue)); CALL(SCIPeventqueueDelay(queue));
+      do { CALL(SCIPeventCreateSync(&event,mem)); CALL(SCIPeventqueueAdd(queue,mem,scip->set,NULL,NULL,NULL,scip->eventfilter,&event)); }
+      while( queue->nevents < queue->eventssize );
+      reallocfail = 1; realloccalls = 0;
+      if( mode == 0 ) retcode = colUnlink(col,mem,scip->set,queue,scip->lp);
+      else if( mode == 1 ) retcode = SCIPcolFree(&var->data.col,mem,scip->set,queue,scip->lp);
+      else if( mode == 2 ) retcode = SCIPcolDelCoef(col,mem,scip->set,queue,scip->lp,row);
+      else if( mode == 3 ) retcode = SCIPcolChgCoef(col,mem,scip->set,queue,scip->lp,row,2.5);
+      else if( mode == 4 ) retcode = SCIPcolIncCoef(col,mem,scip->set,queue,scip->lp,row,1.25);
+      else retcode = SCIPcolChgCoef(col,mem,scip->set,queue,scip->lp,row,0.0);
+      reallocfail = 0;
+      CHECK(retcode == SCIP_NOMEMORY && realloccalls == 1 && var->data.col == col);
+      if( mode <= 1 )
+      {
+         CHECK(row->len == 0 && col->nunlinked == col->len && col->nlprows == 0 && col->linkpos[0] == -1);
+         CALL(SCIPcolFree(&var->data.col,mem,scip->set,queue,scip->lp));
+         CHECK(var->data.col == NULL);
+         /* Direct native column-free coverage; restore a column for normal variable release. */
+         CALL(SCIPcolCreate(&var->data.col,mem,scip->set,scip->stat,var,0,NULL,NULL,FALSE));
+      }
+      else if( mode == 2 || mode == 5 )
+         CHECK(row->len == 0 && col->len == 0 && row->nunlinked == 0 && col->nunlinked == 0 && row->sqrnorm == 0.0);
+      else
+      {
+         CHECK(row->len == 1 && col->len == 1 && row->vals[0] == 2.5 && col->vals[0] == 2.5);
+         CHECK(row->linkpos[0] == 0 && col->linkpos[0] == 0 && row->nunlinked == 0 && col->nunlinked == 0);
+      }
+      CALL(SCIPeventqueueProcess(queue,mem,scip->set,scip->primal,scip->lp,scip->branchcand,scip->eventfilter));
+      CALL(SCIPeventqueueFree(&queue));
+      CALL(SCIPdropRowEvent(scip,row,SCIP_EVENTTYPE_ROWCOEFCHANGED,handler,NULL,-1));
+      CALL(SCIPreleaseVar(scip,&var)); CALL(SCIPreleaseRow(scip,&row));
+   }
+   /* All paired existing-coefficient APIs preserve both owners on locked-row refusal. */
+   {
+      SCIP_VAR* var = newVar(scip);
+      SCIP_ROW* row;
+      SCIP_COL* col;
+      SCIP_ROW oldrow;
+      SCIP_COL oldcol;
+      CALL(SCIPvarColumn(var,mem,scip->set,scip->stat,scip->transprob,scip->lp)); col = var->data.col;
+      CALL(SCIPcreateEmptyRowUnspec(scip,&row,"locked-mutation",-1.0,1.0,FALSE,TRUE,TRUE));
+      CALL(colAddCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row,1.25,-1)); CALL(colLink(col,mem,scip->set,scip->eventqueue,scip->lp));
+      row->modifiable = FALSE; SCIProwLock(row); oldrow = *row; oldcol = *col;
+      CHECK(SCIPcolDelCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row) == SCIP_INVALIDDATA);
+      CHECK(SCIPcolChgCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row,2.5) == SCIP_INVALIDDATA);
+      CHECK(SCIPcolIncCoef(col,mem,scip->set,scip->eventqueue,scip->lp,row,1.25) == SCIP_INVALIDDATA);
+      CHECK(SCIProwDelCoef(row,mem,scip->set,scip->eventqueue,scip->lp,col) == SCIP_INVALIDDATA);
+      CHECK(SCIProwChgCoef(row,mem,scip->set,scip->eventqueue,scip->lp,col,2.5) == SCIP_INVALIDDATA);
+      CHECK(SCIProwIncCoef(row,mem,scip->set,scip->eventqueue,scip->lp,col,1.25) == SCIP_INVALIDDATA);
+      CHECK(memcmp(row,&oldrow,sizeof(oldrow)) == 0 && memcmp(col,&oldcol,sizeof(oldcol)) == 0 && row->vals[0] == 1.25 && col->vals[0] == 1.25);
+      SCIProwUnlock(row); row->modifiable = TRUE;
+      CALL(SCIPreleaseVar(scip,&var)); CALL(SCIPreleaseRow(scip,&row));
+   }
+   puts("PASS delayed refusal on column unlink/free/delete/change/increment/zero, retained ownership, coherent pairs, retry and locked-row preflight");
+}
 static int tested;
 static SCIP_DECL_EVENTEXEC(checkRows)
 {
@@ -392,7 +466,7 @@ static SCIP_DECL_EVENTEXEC(checkRows)
    CALL(SCIPgetRealParam(scip,"memory/arraygrowfac",&oldgrow));
    CALL(SCIPsetIntParam(scip,"memory/arraygrowinit",1));
    CALL(SCIPsetRealParam(scip,"memory/arraygrowfac",1.0));
-   columnContracts(scip); conflictContracts(scip); reserveContracts(scip); insertionContracts(scip); linkContracts(scip); queueContracts(scip);
+   columnContracts(scip); conflictContracts(scip); reserveContracts(scip); insertionContracts(scip); linkContracts(scip); queueContracts(scip); lateMutationContracts(scip);
    CALL(SCIPsetIntParam(scip,"memory/arraygrowinit",oldinit));
    CALL(SCIPsetRealParam(scip,"memory/arraygrowfac",oldgrow));
    return SCIP_OKAY;

@@ -2597,6 +2597,8 @@ SCIP_RETCODE colUnlink(
    SCIP_LP*              lp                  /**< current LP data */
    )
 {
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   int oldnlprows = col->nlprows;
    int i;
 
    assert(col != NULL);
@@ -2613,17 +2615,42 @@ SCIP_RETCODE colUnlink(
          if( col->linkpos[i] >= 0 )
          {
             assert(col->rows[i]->cols[col->linkpos[i]] == col);
-            SCIP_CALL( rowDelCoefPos(col->rows[i], blkmem, set, eventqueue, lp, col->linkpos[i]) );
+            if( col->rows[i]->nlocks > 0 )
+            {
+               retcode = rowDelCoefPos(col->rows[i], blkmem, set, eventqueue, lp, col->linkpos[i]);
+               break;
+            }
+            retcode = rowDelCoefPos(col->rows[i], blkmem, set, eventqueue, lp, col->linkpos[i]);
             col->linkpos[i] = -1;
             col->nunlinked++;
+            if( retcode != SCIP_OKAY )
+               break;
          }
       }
    }
-   assert(col->nunlinked == col->len);
+   /* Completed removals remain detached even if their notification refused.
+    * Rebuild the linked LP prefix only for a partial unlink; healthy free keeps
+    * its original notification order and needs no swaps.
+    */
+   col->nlprows = 0;
+   if( retcode != SCIP_OKAY )
+   {
+      for( i = 0; i < col->len; ++i )
+      {
+         if( col->linkpos[i] >= 0 && col->rows[i]->lppos >= 0 )
+         {
+            colSwapCoefs(col, i, col->nlprows);
+            col->nlprows++;
+         }
+      }
+   }
+   if( oldnlprows > 0 )
+      col->nonlprowssorted = FALSE;
+   assert(retcode != SCIP_OKAY || col->nunlinked == col->len);
 
    checkLinks(lp);
 
-   return SCIP_OKAY;
+   return retcode;
 }
 
 /** insert row coefficients in corresponding columns */
@@ -3752,17 +3779,22 @@ SCIP_RETCODE SCIPcolDelCoef(
    assert(0 <= pos && pos < col->len);
    assert(col->rows[pos] == row);
 
-   /* if row knows of the column, remove the column from the row's col vector */
+   /* Check the row before changing either vector. */
    if( col->linkpos[pos] >= 0 )
    {
-      assert(row->cols[col->linkpos[pos]] == col);
-      assert(row->cols_index[col->linkpos[pos]] == col->index);
-      assert(SCIPsetIsEQ(set, row->vals[col->linkpos[pos]], col->vals[pos]));
-      SCIP_CALL( rowDelCoefPos(row, blkmem, set, eventqueue, lp, col->linkpos[pos]) );
+      int rowpos = col->linkpos[pos];
+      assert(row->cols[rowpos] == col);
+      assert(row->cols_index[rowpos] == col->index);
+      assert(SCIPsetIsEQ(set, row->vals[rowpos], col->vals[pos]));
+      if( row->nlocks > 0 )
+         return rowDelCoefPos(row, blkmem, set, eventqueue, lp, rowpos);
+      SCIP_CALL( colDelCoefPos(col, set, lp, pos) );
+      SCIP_CALL( rowDelCoefPos(row, blkmem, set, eventqueue, lp, rowpos) );
    }
-
-   /* delete the row from the column's row vector */
-   SCIP_CALL( colDelCoefPos(col, set, lp, pos) );
+   else
+   {
+      SCIP_CALL( colDelCoefPos(col, set, lp, pos) );
+   }
 
    checkLinks(lp);
 
@@ -3802,17 +3834,22 @@ SCIP_RETCODE SCIPcolChgCoef(
       assert(0 <= pos && pos < col->len);
       assert(col->rows[pos] == row);
 
-      /* if row knows of the column, change the corresponding coefficient in the row */
       if( col->linkpos[pos] >= 0 )
       {
-         assert(row->cols[col->linkpos[pos]] == col);
-         assert(row->cols_index[col->linkpos[pos]] == col->index);
-         assert(SCIPsetIsEQ(set, row->vals[col->linkpos[pos]], col->vals[pos]));
-         SCIP_CALL( rowChgCoefPos(row, blkmem, set, eventqueue, lp, col->linkpos[pos], val) );
+         int rowpos = col->linkpos[pos];
+         SCIP_Real newval = val;
+         assert(row->cols[rowpos] == col);
+         assert(row->cols_index[rowpos] == col->index);
+         assert(SCIPsetIsEQ(set, row->vals[rowpos], col->vals[pos]));
+         if( row->nlocks > 0 )
+            return rowChgCoefPos(row, blkmem, set, eventqueue, lp, rowpos, newval);
+         SCIP_CALL( colChgCoefPos(col, set, lp, pos, newval) );
+         SCIP_CALL( rowChgCoefPos(row, blkmem, set, eventqueue, lp, rowpos, newval) );
       }
-
-      /* change the coefficient in the column */
-      SCIP_CALL( colChgCoefPos(col, set, lp, pos, val) );
+      else
+      {
+         SCIP_CALL( colChgCoefPos(col, set, lp, pos, val) );
+      }
    }
 
    checkLinks(lp);
@@ -3856,17 +3893,22 @@ SCIP_RETCODE SCIPcolIncCoef(
       assert(0 <= pos && pos < col->len);
       assert(col->rows[pos] == row);
 
-      /* if row knows of the column, change the corresponding coefficient in the row */
       if( col->linkpos[pos] >= 0 )
       {
-         assert(row->cols[col->linkpos[pos]] == col);
-         assert(row->cols_index[col->linkpos[pos]] == col->index);
-         assert(SCIPsetIsEQ(set, row->vals[col->linkpos[pos]], col->vals[pos]));
-         SCIP_CALL( rowChgCoefPos(row, blkmem, set, eventqueue, lp, col->linkpos[pos], col->vals[pos] + incval) );
+         int rowpos = col->linkpos[pos];
+         SCIP_Real newval = col->vals[pos] + incval;
+         assert(row->cols[rowpos] == col);
+         assert(row->cols_index[rowpos] == col->index);
+         assert(SCIPsetIsEQ(set, row->vals[rowpos], col->vals[pos]));
+         if( row->nlocks > 0 )
+            return rowChgCoefPos(row, blkmem, set, eventqueue, lp, rowpos, newval);
+         SCIP_CALL( colChgCoefPos(col, set, lp, pos, newval) );
+         SCIP_CALL( rowChgCoefPos(row, blkmem, set, eventqueue, lp, rowpos, newval) );
       }
-
-      /* change the coefficient in the column */
-      SCIP_CALL( colChgCoefPos(col, set, lp, pos, col->vals[pos] + incval) );
+      else
+      {
+         SCIP_CALL( colChgCoefPos(col, set, lp, pos, col->vals[pos] + incval) );
+      }
    }
 
    checkLinks(lp);
@@ -5755,6 +5797,9 @@ SCIP_RETCODE SCIProwDelCoef(
    assert(row->cols[pos] == col);
    assert(row->cols_index[pos] == col->index);
 
+   if( row->nlocks > 0 )
+      return rowDelCoefPos(row, blkmem, set, eventqueue, lp, pos);
+
    /* if column knows of the row, remove the row from the column's row vector */
    if( row->linkpos[pos] >= 0 )
    {
@@ -5805,6 +5850,9 @@ SCIP_RETCODE SCIProwChgCoef(
       assert(0 <= pos && pos < row->len);
       assert(row->cols[pos] == col);
       assert(row->cols_index[pos] == col->index);
+
+      if( row->nlocks > 0 )
+         return rowChgCoefPos(row, blkmem, set, eventqueue, lp, pos, val);
 
       /* if column knows of the row, change the corresponding coefficient in the column */
       if( row->linkpos[pos] >= 0 )
@@ -5859,6 +5907,9 @@ SCIP_RETCODE SCIProwIncCoef(
       assert(0 <= pos && pos < row->len);
       assert(row->cols[pos] == col);
       assert(row->cols_index[pos] == col->index);
+
+      if( row->nlocks > 0 )
+         return rowChgCoefPos(row, blkmem, set, eventqueue, lp, pos, row->vals[pos] + incval);
 
       /* if column knows of the row, change the corresponding coefficient in the column */
       if( row->linkpos[pos] >= 0 )
