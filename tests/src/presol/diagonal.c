@@ -583,3 +583,120 @@ Test(diagonal, arithmetic_encloses_reference_values_and_refuses_saturation)
    cr_assert_not(logPoint(0.0, logtwo, &result));
    cr_assert_not(expPoint(201.0, &result));
 }
+
+/** A copied solver owns fresh plugin data and may use the same theorem at positive copy depth. */
+Test(diagonal, native_copy_inherits_option_and_keeps_independent_owners)
+{
+   SCIP* child;
+   SCIP_Bool valid;
+   SCIP_Bool enabled;
+   DIAGONAL_PLAN plan;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcreate(&child) );
+   SCIP_CALL( SCIPcopy(scip, child, NULL, NULL, "diagonal-copy", TRUE, FALSE, FALSE, FALSE, &valid) );
+   cr_assert(valid);
+   cr_assert_eq(SCIPgetSubscipDepth(child), 1);
+   SCIP_CALL( SCIPgetBoolParam(child, "presolving/diagonal/enabled", &enabled) );
+   cr_assert(enabled);
+   cr_assert_neq(SCIPpresolGetData(SCIPfindPresol(child, "diagonal")),
+      SCIPpresolGetData(SCIPfindPresol(scip, "diagonal")));
+   cr_assert(recognize(child, &plan));
+   SCIP_CALL( SCIPpresolve(child) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(child, "diagonal")), 3);
+   SCIP_CALL( SCIPsolve(child) );
+   cr_assert_eq(SCIPgetStatus(child), SCIP_STATUS_OPTIMAL);
+   SCIP_CALL( SCIPfree(&child) );
+   cr_assert(recognize(scip, &plan));
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 0);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "diagonal")), 3);
+}
+
+/** Original and current variables, carrier, row and objective offset retain their ordinary maps. */
+Test(diagonal, published_original_point_preserves_carrier_row_and_offset)
+{
+   SCIP_SOL* solution;
+   SCIP_Bool feasible;
+   SCIP_EXPR* expression;
+   SCIP_Real objective = -pow(8.0, 0.2);
+   int j;
+   model(quadratic, 1.0, 3.0);
+   expression = SCIPgetExprNonlinear(SCIPgetOrigConss(scip)[0]);
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 7.0) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/diagonal/enabled", TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   solution = SCIPgetBestSol(scip);
+   cr_assert_not_null(solution);
+   cr_assert_eq(SCIPgetNOrigVars(scip), 4);
+   cr_assert_eq(SCIPgetNOrigConss(scip), 1);
+   for( j = 0; j < 3; ++j )
+   {
+      SCIP_VAR* original;
+      SCIP_VAR* current;
+      char name[16];
+      (void)SCIPsnprintf(name, sizeof(name), "x%d", j);
+      original = SCIPfindVar(scip, name);
+      SCIP_CALL( SCIPgetTransformedVar(scip, original, &current) );
+      cr_assert_eq(SCIPvarGetType(original), SCIP_VARTYPE_INTEGER);
+      cr_assert_eq(SCIPvarGetLbOriginal(original), 1.0);
+      cr_assert_eq(SCIPvarGetUbOriginal(original), 3.0);
+      cr_assert_eq(SCIPvarGetObj(original), 0.0);
+      cr_assert_eq(SCIPgetSolVal(scip, solution, original), 2.0);
+      cr_assert_eq(SCIPgetSolVal(scip, solution, current), 2.0);
+   }
+   cr_assert_float_eq(SCIPgetSolVal(scip, solution, SCIPfindVar(scip, "t")), objective, 1e-7);
+   cr_assert_float_eq(SCIPgetSolOrigObj(scip, solution), 7.0+objective, 1e-7);
+   SCIP_CALL( SCIPevalExpr(scip, expression, solution, 0) );
+   cr_assert_float_eq(SCIPexprGetEvalValue(expression), 0.0, 1e-7);
+   SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+}
+
+Test(diagonal, interrupted_evaluation_does_not_return_a_winner)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner = -1.0;
+   model(quadratic, 1.0, 3.0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   cr_assert(recognize(scip, &plan));
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   cr_assert(SCIPisStopped(scip));
+   cr_assert_not(uniqueWinner(scip, &plan, &winner));
+   cr_assert_eq(winner, -1.0);
+   cr_assert_eq(SCIPvarGetLbGlobal(plan.vars[0]), 1.0);
+   cr_assert_eq(SCIPvarGetUbGlobal(plan.vars[0]), 3.0);
+}
+
+/** Native simplification must retain the domain even when the numerical term cancels. */
+static void cancelledDomain(int style)
+{
+   DIAGONAL_PLAN plan;
+   SCIP_Real winner;
+   SCIP_EXPR* partial;
+   SCIP_EXPR* simplified;
+   SCIP_EXPR* combined;
+   SCIP_EXPR* children[2];
+   SCIP_Bool changed;
+   SCIP_Bool infeasible;
+   SCIP_CONS* row;
+   const char* source = style == 0 ? "log(<x0>-1)-log(<x0>-1)" : "log(<x0>-1)^0";
+   model(quadratic, 1.0, 3.0);
+   row = SCIPgetOrigConss(scip)[0];
+   SCIP_CALL( SCIPparseExpr(scip, &partial, source, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPsimplifyExpr(scip, partial, &simplified, &changed, &infeasible, NULL, NULL) );
+   cr_assert_not(infeasible);
+   children[0] = SCIPgetExprNonlinear(row);
+   children[1] = simplified;
+   SCIP_CALL( SCIPcreateExprSum(scip, &combined, 2, children, NULL, 0.0, NULL, NULL) );
+   SCIP_CALL( SCIPchgExprNonlinear(scip, row, combined) );
+   cr_assert(!recognize(scip, &plan) || !uniqueWinner(scip, &plan, &winner));
+   SCIP_CALL( SCIPreleaseExpr(scip, &combined) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &partial) );
+}
+
+Test(diagonal, cancelled_log_keeps_undefined_source_domain) { cancelledDomain(0); }
+Test(diagonal, zero_power_keeps_undefined_source_domain) { cancelledDomain(1); }
