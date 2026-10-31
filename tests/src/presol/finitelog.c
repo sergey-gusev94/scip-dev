@@ -375,6 +375,25 @@ Test(finitelog, modifiable_other_handler_refuses)
    cr_assert_eq(runCurrent(),0);
    cr_assert_eq(SCIPgetNConss(scip),2);
 }
+
+Test(finitelog, current_inventory_cap_refuses_before_publication)
+{
+   int i;
+   variables(SCIP_VARTYPE_INTEGER,0,3,1);
+   row("[nonlinear] <valid>: <z> + log(1+<x>+<y>) >= 0;");
+   for( i = 0; i < 126; ++i )
+   {
+      SCIP_VAR* extra;
+      char name[32];
+      snprintf(name,sizeof(name),"extra%d",i);
+      SCIP_CALL( SCIPcreateVarBasic(scip,&extra,name,0,1,0,SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip,extra) );
+      SCIP_CALL( SCIPreleaseVar(scip,&extra) );
+   }
+   cr_assert_eq(runCurrent(),0);
+   cr_assert_eq(SCIPgetNVars(scip),129);
+   cr_assert_eq(SCIPgetNConss(scip),1);
+}
 #else
 Test(finitelog, unavailable_enable_is_explicit)
 {
