@@ -3,7 +3,18 @@
  */
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include "scip/scip_general.h"
+static int stopafter=-1;
+static SCIP_Bool testIsStopped(SCIP* solver)
+{
+   if( stopafter==0 ) (void)SCIPinterruptSolve(solver);
+   if( stopafter>0 ) --stopafter;
+   return SCIPisStopped(solver);
+}
+#undef SCIPisStopped
+#define SCIPisStopped(solver) testIsStopped(solver)
 #include "scip/sepa_pathcuts.c"
+#undef SCIPisStopped
 #include "include/scip_test.h"
 
 static SCIP* scip;
@@ -14,6 +25,7 @@ static SCIP_VAR* products[3];
 static void setup(void)
 {
    int i;
+   stopafter=-1;
    SCIP_CALL( SCIPcreate(&scip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    if( SCIPfindSepa(scip,"pathcuts")==NULL ) SCIP_CALL( SCIPincludeSepaPathcuts(scip) );
@@ -292,4 +304,63 @@ Test(pathcuts,nonviolated_row_is_released,.init=setupLP,.fini=teardown)
    cr_assert_eq(result,SCIP_DIDNOTFIND);
    cr_assert_eq(SCIPgetNCuts(scip),0);
    for( i=0; i<11; ++i ) cr_assert_eq(SCIPvarGetNUses(cut.vars[i]),uses[i]);
+}
+
+Test(pathcuts,stop_during_source_scan_releases_iterator,.init=setup,.fini=teardown)
+{
+   const char* input="[nonlinear] <carrier>: -1 <= <v0>^2 + <v1>^2 + <v2>^2 + <v3>^2 + <v0>*<v1> + <v1>*<v2> + <v2>*<v3> <= 1";
+   SCIP_CONS* cons;
+   SCIP_EXPRITER* iters[SCIP_EXPRITER_MAXNACTIVE-1];
+   SCIP_Bool success,infeasible;
+   VERTEX vertices[MAXVERTICES];
+   EDGE edges[MAXEDGES];
+   int nv,ne,i;
+   SCIP_CALL( SCIPparseCons(scip,&cons,input,TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&success) );
+   cr_assert(success);
+   SCIP_CALL( SCIPaddCons(scip,cons) );
+   SCIP_CALL( SCIPreleaseCons(scip,&cons) );
+   SCIP_CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   SCIP_CALL( SCIPconstructLP(scip,&infeasible) );
+   stopafter=4; /* Interrupt inside the expression walk, after iterator creation. */
+   SCIP_CALL( collect(scip,vertices,&nv,edges,&ne,&success) );
+   cr_assert(!success);
+   cr_assert(SCIPisStopped(scip));
+   for( i=0; i<SCIP_EXPRITER_MAXNACTIVE-1; ++i )
+   {
+      SCIP_CALL( SCIPcreateExpriter(scip,&iters[i]) );
+      SCIP_CALL( SCIPexpriterInit(iters[i],NULL,SCIP_EXPRITER_DFS,FALSE) );
+   }
+   for( i=SCIP_EXPRITER_MAXNACTIVE-2; i>=0; --i ) SCIPfreeExpriter(&iters[i]);
+}
+
+Test(pathcuts,pending_row_refuses_discovery,.init=setupLP,.fini=teardown)
+{
+   SCIP_ROW* row;
+   SCIP_Bool infeasible;
+   SCIP_RESULT result=SCIP_SUCCESS;
+   SCIP_SEPA* sepa=SCIPfindSepa(scip,"pathcuts");
+   SCIP_SEPADATA* data=SCIPsepaGetData(sepa);
+   SCIP_CALL( SCIPsetBoolParam(scip,"separating/pathcuts/enabled",TRUE) );
+   SCIP_CALL( SCIPcreateEmptyRowUnspec(scip,&row,"pending",0.0,SCIPinfinity(scip),FALSE,FALSE,TRUE) );
+   SCIP_CALL( SCIPaddVarToRow(scip,row,v[0].var,1.0) );
+   SCIP_CALL( SCIPaddRow(scip,row,TRUE,&infeasible) );
+   SCIP_CALL( SCIPreleaseRow(scip,&row) );
+   cr_assert_gt(SCIPgetNCuts(scip),0);
+   SCIP_CALL( sepaExeclpPathcuts(scip,sepa,&result,FALSE,-1) );
+   cr_assert_eq(result,SCIP_DIDNOTRUN);
+   cr_assert_eq(data->points,0);
+}
+
+Test(pathcuts,nonroot_refuses_discovery,.init=setupLP,.fini=teardown)
+{
+   SCIP_RESULT result=SCIP_SUCCESS;
+   SCIP_SEPA* sepa=SCIPfindSepa(scip,"pathcuts");
+   SCIP_CALL( SCIPsetBoolParam(scip,"separating/pathcuts/enabled",TRUE) );
+   SCIP_CALL( SCIPstartProbing(scip) );
+   SCIP_CALL( SCIPnewProbingNode(scip) );
+   cr_assert_gt(SCIPgetDepth(scip),0);
+   SCIP_CALL( sepaExeclpPathcuts(scip,sepa,&result,FALSE,-1) );
+   cr_assert_eq(result,SCIP_DIDNOTRUN);
+   cr_assert_eq(SCIPsepaGetData(sepa)->points,0);
+   SCIP_CALL( SCIPendProbing(scip) );
 }
