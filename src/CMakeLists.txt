@@ -33,9 +33,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
     unset(SCIP_SHAREDSCALAR_BINARY64 CACHE)
     check_c_source_compiles("
         #include <float.h>
-        #if !defined(__x86_64__) || !defined(__SSE2__) || defined(__FAST_MATH__) \\
-          || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ != 0) \\
-          || FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024 || FLT_EVAL_METHOD != 0
+        #if !defined(__x86_64__) || !defined(__SSE2__) || defined(__FAST_MATH__)
+        #error Unqualified shared-scalar compiler
+        #endif
+        #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ != 0
+        #error Unqualified finite-only math
+        #endif
+        #if FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024 || FLT_EVAL_METHOD != 0
         #error Unqualified shared-scalar arithmetic
         #endif
         int main(void) { return 0; }" SCIP_SHAREDSCALAR_BINARY64)
