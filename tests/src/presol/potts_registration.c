@@ -206,10 +206,17 @@ static SCIP_DECL_PRESOLEXEC(addOwnerMetadata)
 
 static int hiddenChecks;
 static int hiddenError;
+static int hiddenInterrupt;
 static SCIP_DECL_CONSCHECK(checkHiddenModel)
 {
    ++hiddenChecks;
    if( hiddenError ) return SCIP_ERROR;
+   if( hiddenInterrupt )
+   {
+      SCIP_CALL( SCIPinterruptSolve(scip) );
+      *result = SCIP_FEASIBLE;
+      return SCIP_OKAY;
+   }
    *result = SCIP_INFEASIBLE;
    return SCIP_OKAY;
 }
@@ -255,10 +262,11 @@ void checkLiveRows(int scenario)
    SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    SCIP_CALL( SCIPsetIntParam(scip, "presolving/pottselimination/maxrounds", 1) );
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", scenario < 3 || scenario >= 11 || scenario % 2 == 1) );
-   if( scenario == 11 || scenario == 19 )
+   if( scenario == 11 || scenario == 19 || scenario == 21 )
    {
       hiddenChecks = 0;
       hiddenError = scenario == 19;
+      hiddenInterrupt = scenario == 21;
       SCIP_CALL( SCIPincludeConshdlrBasic(scip, &hidden, "hidden-potts-model",
          "infeasible model with no explicit constraint objects", 300000000, 300000000, -1,
          FALSE, enforceHiddenLP, enforceHiddenPseudo, checkHiddenModel, lockHiddenModel, NULL) );
@@ -351,6 +359,13 @@ void checkLiveRows(int scenario)
    }
    else
       SCIP_CALL( SCIPpresolve(scip) );
+   if( scenario == 21 )
+   {
+      cr_assert_gt(hiddenChecks, 0);
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_USERINTERRUPT);
+      cr_assert_eq(SCIPvarGetLbGlobal(carrier), -100.0);
+      hiddenInterrupt = 0;
+   }
    if( scenario == 0 )
       cr_assert_eq(SCIPvarGetLbGlobal(carrier), 1.0, "positive control must execute exact Potts publication");
    else if( scenario < 3 )
@@ -520,3 +535,5 @@ Test(potts_registration, carrier_sense_offset_maps)
       cr_assert_eq(BMSgetMemoryUsed(), 0);
    }
 }
+
+Test(potts_registration, interrupted_checker_withholds_publication) { checkLiveRows(21); }
