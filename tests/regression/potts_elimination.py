@@ -54,11 +54,11 @@ def model(path, unary, edges, sense="minimize", extra=None, perturb=False, varia
 
 def solve(binary, path, enabled=False):
     settings = path.with_suffix(".set")
-    settings.write_text("lp/threads = 1\nparallel/maxnthreads = 1\nlimits/time = 600\nlimits/nodes = 1000\n"
+    settings.write_text("lp/threads = 1\nparallel/maxnthreads = 1\nlimits/time = 20\nlimits/nodes = 1000\nrandomization/randomseedshift = 0\nrandomization/permutationseed = 0\nrandomization/lpseed = 0\n"
                         + ("presolving/pottselimination/enabled = TRUE\n" if enabled else ""))
     run = subprocess.run([str(binary), "-s", str(settings), "-c", f"read {path}", "-c", "optimize",
                           "-c", "display statistics", "-c", "quit"], text=True, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, timeout=60,
+                         stderr=subprocess.STDOUT, timeout=30,
                          env={**os.environ, **{key: "1" for key in ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS"]}})
     if run.returncode:
         raise AssertionError(run.stdout)
