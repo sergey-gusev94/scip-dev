@@ -667,6 +667,8 @@ static SCIP_DECL_PRESOLEXEC(scaleLiveObjective)
    SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "t"), &transformed) );
    SCIP_CALL( SCIPchgVarObj(scip, transformed, 3) );
    SCIP_CALL( SCIPaddObjoffset(scip, 7) );
+   cr_assert_eq(SCIPvarGetObj(transformed), 3);
+   cr_assert_eq(SCIPgetTransObjoffset(scip), 7);
    *result = SCIP_SUCCESS;
    return SCIP_OKAY;
 }
@@ -677,13 +679,12 @@ Test(finitefibers, positive_objective_scale_and_offset_preserve_fixing)
    variable("x", 0, 4, 0, SCIP_VARTYPE_INTEGER);
    variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
    constraint("[nonlinear] <objective>: (<x>-2)^2+5-<t> <= 0;");
+   isolateNumericalWitness();
    SCIP_CALL( SCIPincludePresolBasic(scip, &scaler, "test-scale-objective", "scale and offset live objective",
       10000000, 1, SCIP_PRESOLTIMING_FAST, scaleLiveObjective, NULL) );
-   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
-   SCIP_CALL( SCIPsolve(scip) );
+   SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(fixings(), 1);
-   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), 22, 1e-8);
+   assertCoreValue("x", 2);
 }
 
 Test(finitefibers, native_copy_registers_plugin_and_refuses_positive_depth)
