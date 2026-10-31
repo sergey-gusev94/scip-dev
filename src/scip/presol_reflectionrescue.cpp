@@ -307,6 +307,18 @@ Source capture(SCIP* scip, const std::function<bool()>& stop)
    return source;
 }
 
+/** Own a pending point across SCIP error returns and C++ allocation refusals.
+ * SCIPtrySolFree clears the same pointer on successful submission. */
+struct SolutionGuard
+{
+   SCIP* scip;
+   SCIP_SOL*& solution;
+   ~SolutionGuard()
+   {
+      if( solution ) SCIP_CALL_ABORT( SCIPfreeSol(scip, &solution) );
+   }
+};
+
 static SCIP_DECL_PRESOLFREE(freePresol)
 {
    auto* data = reinterpret_cast<Data*>(SCIPpresolGetData(presol));
@@ -343,18 +355,15 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          throw Refusal("carrier attainer outside current box");
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed during reflection proof");
       SCIP_SOL* solution = nullptr;
+      SolutionGuard guard{scip, solution};
       SCIP_CALL( SCIPcreateSol(scip, &solution, nullptr) );
       for( size_t i = 0; i < source.current.size(); ++i ) SCIP_CALL( SCIPsetSolVal(scip, solution, source.current[i], optimum.point[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, solution, source.livecarrier, value) );
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
-      if( !feasible || stop() ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
-      try
-      {
-         if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
-      }
-      catch( const Refusal& ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); throw; }
+      if( !feasible || stop() ) return SCIP_OKAY;
+      if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
       SCIP_Bool stored = FALSE;
       SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point submission");
