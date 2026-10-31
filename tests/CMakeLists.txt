@@ -195,3 +195,10 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# Include the finite-log owner to inject errors only at its native API boundary.
+add_executable(unittest-presol-finitelog_resources EXCLUDE_FROM_ALL src/presol/finitelog_resources.cpp)
+target_include_directories(unittest-presol-finitelog_resources PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(unittest-presol-finitelog_resources libscip)
+add_test(NAME unittest-presol-finitelog_resources COMMAND unittest-presol-finitelog_resources)
+add_dependencies(unittests unittest-presol-finitelog_resources)
