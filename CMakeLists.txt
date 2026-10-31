@@ -699,6 +699,10 @@ else()
 endif()
 
 # Boost
+find_package(Boost 1.68.0 QUIET)
+if(Boost_FOUND)
+    include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+endif()
 if(SCIP_WITH_EXACTSOLVE)
     set(BOOST_REQUIRED_VERSION 1.68.0)
     if(Boost_FOUND AND (Boost_VERSION VERSION_GREATER_EQUAL ${BOOST_REQUIRED_VERSION}))

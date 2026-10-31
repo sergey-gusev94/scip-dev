@@ -190,6 +190,7 @@ set(scipsources
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
     scip/presol_milp.cpp
+    scip/presol_matchingcert.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
@@ -737,6 +738,7 @@ set(scipheaders
     scip/paramset.h
     scip/presol_boundshift.h
     scip/presol_milp.h
+    scip/presol_matchingcert.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
     scip/presol_dualagg.h
@@ -1323,3 +1325,8 @@ if(SCIP_WITH_MPFR)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/scip)
 endif()
 
+
+# The optional matching certificate keeps no-Boost baseline builds available.
+if(Boost_FOUND)
+    set_source_files_properties(scip/presol_matchingcert.cpp PROPERTIES COMPILE_DEFINITIONS SCIP_WITH_MATCHINGCERT)
+endif()
