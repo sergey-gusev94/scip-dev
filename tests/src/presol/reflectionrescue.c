@@ -118,6 +118,17 @@ static SCIP_DECL_PRESOLEXEC(changeSource)
       cr_assert_eq(SCIPgetNOrigConss(scip), 1);
       cr_assert_eq(SCIPconshdlrGetNConss(SCIPconsGetHdlr(current)), 2);
    }
+   else if( guardvariant == 6 ) SCIP_CALL(SCIPchgRhsNonlinear(scip, current, 1));
+   else if( guardvariant == 7 )
+   {
+      SCIP_CALL(SCIPgetTransformedVar(scip, original[25], &vars[1]));
+      SCIP_CALL(SCIPchgVarUb(scip, vars[1], -26));
+   }
+   else if( guardvariant == 8 )
+   {
+      SCIP_CALL(SCIPgetTransformedVar(scip, original[25], &vars[1]));
+      SCIP_CALL(SCIPchgVarObj(scip, vars[1], 2));
+   }
    ++guardcalls;
    return SCIP_OKAY;
 }
@@ -151,7 +162,7 @@ Test(reflectionrescue, disabled_and_exact_native_activation)
 Test(reflectionrescue, current_authority_and_hidden_native_stores)
 {
    int variant;
-   for( variant = 0; variant < 6; ++variant )
+   for( variant = 0; variant < 9; ++variant )
    {
       SCIP* scip = NULL;
       SCIP_PRESOL* hook = NULL;
