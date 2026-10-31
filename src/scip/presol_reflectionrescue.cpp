@@ -355,8 +355,8 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          throw Refusal("carrier attainer outside current box");
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed during reflection proof");
       SCIP_SOL* solution = nullptr;
-      SolutionGuard guard{scip, solution};
       SCIP_CALL( SCIPcreateSol(scip, &solution, nullptr) );
+      SolutionGuard guard{scip, solution};
       for( size_t i = 0; i < source.current.size(); ++i ) SCIP_CALL( SCIPsetSolVal(scip, solution, source.current[i], optimum.point[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, solution, source.livecarrier, value) );
       SCIP_Bool feasible = FALSE;
