@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
-#include <climits>
 #define CHECK(x) do { if( !(x) ) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::abort(); } } while(0)
 #ifdef SCIP_WITH_FINITELOG
 static int failat;
@@ -151,7 +150,7 @@ int main()
       CHECK(SCIPsetBoolParam(s,"presolving/finitelog/enabled",TRUE) == SCIP_OKAY);
       SCIP_PRESOL* probe = nullptr;
       callbackmode = mode; observedcallback = false;
-      CHECK(SCIPincludePresolBasic(s,&probe,"stopprobe","native presolve test stage",INT_MAX,1,
+      CHECK(SCIPincludePresolBasic(s,&probe,"stopprobe","native presolve test stage",10000000,1,
          SCIP_PRESOLTIMING_FAST,probeCallback,nullptr) == SCIP_OKAY);
       CHECK(SCIPpresolve(s) == SCIP_OKAY);
       CHECK(observedcallback);

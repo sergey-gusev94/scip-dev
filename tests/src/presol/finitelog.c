@@ -8,7 +8,6 @@
 #include "scip/cons_nonlinear.h"
 #include <string.h>
 #include <stdio.h>
-#include <limits.h>
 #include "scip/pub_presol.h"
 #include "scip/struct_presol.h"
 #include "include/scip_test.h"
@@ -346,7 +345,7 @@ Test(finitelog, complete_live_map_and_all_integer_lifts)
    row("[nonlinear] <source>: <z> - log(10-0.5*<x>+0.25*<y>) <= 0;");
    row("[linear] <side>: <x> - <y> <= 1;");
    SCIP_CALL( SCIPincludePresolBasic(scip,&probe,"mapprobe","check current graph before other presolvers",
-      INT_MAX,1,SCIP_PRESOLTIMING_FAST,probeLiveMap,NULL) );
+      10000000,1,SCIP_PRESOLTIMING_FAST,probeLiveMap,NULL) );
    liveMapChecked = FALSE;
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert(liveMapChecked);
