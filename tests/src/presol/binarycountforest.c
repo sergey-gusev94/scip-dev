@@ -555,15 +555,17 @@ Test(binarycountforest,live_bound_excludes_attainer_without_partial_fixing)
 
 Test(binarycountforest,mapped_fixed_coordinate_keeps_original_authority)
 {
-   SCIP_VAR* x;
+   SCIP_VAR* z;
    SCIP_Bool infeasible,fixed;
-   model(); isolateAdmission();
+   model();
+   variable("z",0,1,0,SCIP_VARTYPE_BINARY);
+   isolateAdmission();
    SCIP_CALL_ABORT( SCIPtransformProb(scip) );
-   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"x"),&x) );
-   SCIP_CALL_ABORT( SCIPfixVar(scip,x,1,&infeasible,&fixed) );
+   SCIP_CALL_ABORT( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"z"),&z) );
+   SCIP_CALL_ABORT( SCIPfixVar(scip,z,0,&infeasible,&fixed) );
    cr_assert(!infeasible && fixed);
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
-   cr_assert_eq(fixings(),1);
+   cr_assert_eq(fixings(),2);
 }
 
 Test(binarycountforest,stopped_attempt_does_not_poison_later_solve)
