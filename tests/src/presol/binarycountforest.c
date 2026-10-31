@@ -506,6 +506,7 @@ Test(binarycountforest,copied_original_has_independent_carrier_and_parameters)
    SCIP_CALL_ABORT( SCIPcreate(&copy) );
    SCIP_CALL_ABORT( SCIPcopyOrig(scip,copy,NULL,NULL,"copy",FALSE,FALSE,FALSE,&valid) );
    cr_assert(valid);
+   cr_assert_eq(SCIPgetSubscipDepth(copy),SCIPgetSubscipDepth(scip)+1);
    SCIP_CALL_ABORT( SCIPgetBoolParam(copy,"presolving/binarycountforest/enabled",&enabled) );
    cr_assert(enabled);
    cr_assert_neq(SCIPfindVar(copy,"e"),SCIPfindVar(scip,"e"));
