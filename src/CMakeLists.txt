@@ -16,6 +16,40 @@ if(NOT WIN32)
     set(SCIP_COMP_OPTIONS ${SCIP_COMP_OPTIONS} "$<$<COMPILE_LANGUAGE:C>:-D_XOPEN_SOURCE=600>")
 endif()
 
+# The shared-scalar screen bounds the arithmetic in BOTH these owners. Source
+# options apply to libscip and to the separately compiled SHARED executable.
+# Keep unqualified toolchains/configurations on native row construction.
+set(sharedscalar_ieee 0)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+   AND NOT CMAKE_CROSSCOMPILING AND NOT CXXONLY
+   AND NOT LTO AND NOT CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    include(CheckCSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(sharedscalar_fp_options -fno-fast-math -ffp-contract=off -fexcess-precision=standard -fno-lto)
+    string(REPLACE ";" " " CMAKE_REQUIRED_FLAGS "${sharedscalar_fp_options}")
+    # Recheck after flag/configuration changes in an existing build directory.
+    unset(SCIP_SHAREDSCALAR_BINARY64 CACHE)
+    check_c_source_compiles("
+        #include <float.h>
+        #if !defined(__x86_64__) || !defined(__SSE2__) || defined(__FAST_MATH__) \\
+          || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ != 0) \\
+          || FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024 || FLT_EVAL_METHOD != 0
+        #error Unqualified shared-scalar arithmetic
+        #endif
+        int main(void) { return 0; }" SCIP_SHAREDSCALAR_BINARY64)
+    cmake_pop_check_state()
+    if(SCIP_SHAREDSCALAR_BINARY64)
+        set(sharedscalar_ieee 1)
+        set_property(SOURCE scip/lp.c scip/sepa_sharedscalar.c APPEND PROPERTY
+            COMPILE_OPTIONS ${sharedscalar_fp_options})
+    endif()
+endif()
+set_property(SOURCE scip/sepa_sharedscalar.c APPEND PROPERTY
+    COMPILE_DEFINITIONS SCIP_SHAREDSCALAR_IEEE=${sharedscalar_ieee})
+message(STATUS "Shared-scalar binary64 screen build attestation: ${sharedscalar_ieee}")
+
 #configure the scipbuildflags.c source file for the build tree
 configure_file(${PROJECT_SOURCE_DIR}/src/scipbuildflags.c.in
   "${PROJECT_BINARY_DIR}/scipbuildflag.c" @ONLY)

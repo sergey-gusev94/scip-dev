@@ -295,7 +295,7 @@ int main(int argc,char** argv)
    }
    CALL(SCIPcreate(&copy));CALL(SCIPcopy(scip,copy,NULL,NULL,"copy",TRUE,FALSE,FALSE,FALSE,&valid));
    CHECK(SCIPfindSepa(copy,"sharedscalar")==NULL);CALL(SCIPfree(&copy));
-   printf("ACTIVATION accepted=%d applied=%d source_triples=%d renamed=%d points=%d nonviolated=%d weak=%d rows=%d workleft=%d\n",accepted,applied,data->ngraphs,renamed,data->points,nonviolated,weak,data->opportunities,data->work);
+   printf("ACTIVATION accepted=%d applied=%d source_triples=%d renamed=%d points=%d nonviolated=%d weak=%d opportunities=%d creates=%d releases=%d workleft=%d\n",accepted,applied,data->ngraphs,renamed,data->points,nonviolated,weak,data->opportunities,ordinaryCreates,ordinaryReleases,data->work);
 #ifdef SELECTION_METERS
    printf("METERS C=%lld P=%lld G=%lld U=%lld L=%lld T=%lld F=%lld cpu=%g\n",meterC,meterP,meterG,meterU,meterL,meterT,meterF,meterCPU);
 #endif
