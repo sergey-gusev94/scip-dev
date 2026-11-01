@@ -1,0 +1,2 @@
+# Out-of-range integer propagates SCIP_PARAMETERWRONGVAL from the stock phase handler.
+lp/threads = -1
