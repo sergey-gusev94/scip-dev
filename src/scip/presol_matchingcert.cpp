@@ -719,8 +719,11 @@ SCIP_DECL_PRESOLEXEC(execMatchingcert)
       std::vector<SCIP_VAR*> variables; live(scip, m, point, w, variables);
       double carrier = (m.direction * m.bound).convert_to<double>();
       if( !std::isfinite(carrier) || Q(carrier) != m.direction * m.bound || SCIPisStopped(scip) ) throw Decline();
-      Solution solution(scip); SCIP_SOL*& sol = solution.sol; SCIP_Bool feasible, stored;
-      SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
+      Solution solution(scip); SCIP_SOL* created = nullptr;
+      /* Failed construction may leave partial output unsuitable for freeSol. */
+      SCIP_CALL( SCIPcreateSol(scip, &created, nullptr) );
+      solution.sol = created;
+      SCIP_SOL*& sol = solution.sol; SCIP_Bool feasible, stored;
       for( int i = 0; i < m.n; ++i )
          SCIP_CALL( SCIPsetSolVal(scip, sol, variables[i], bool(point & (Mask(1) << i)) ^ m.complement[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, variables[m.n], carrier) );
