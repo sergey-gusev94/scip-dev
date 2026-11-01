@@ -374,8 +374,10 @@ Test(finitelog, copy_depth_and_permissions_keep_redundant_authority)
 Test(finitelog, late_unsupported_argument_discards_all_plans)
 {
    variables(SCIP_VARTYPE_INTEGER,0,3,1);
-   row("[nonlinear] <valid>: <z> + log(1+<x>+<y>) >= 0;");
+   /* The owner visits source roots in reverse insertion order. Queue the
+    * valid plan first, then encounter the invalid argument. */
    row("[nonlinear] <invalid>: <z> + log(0.5+<x>) >= 0;");
+   row("[nonlinear] <valid>: <z> + log(1+<x>+<y>) >= 0;");
    cr_assert_eq(runCurrent(),0);
    cr_assert_eq(SCIPgetNVars(scip),3);
    cr_assert_eq(SCIPgetNConss(scip),2);
