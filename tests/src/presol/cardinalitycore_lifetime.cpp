@@ -415,6 +415,7 @@ static void finishNative(SCIP*& scip, SCIP_VAR** vars)
    /* Release BMSgetMemoryUsed is constant, so this is only a conventional check.
     * Partial recovery is independently checked against live block accounting. */
    cr_expect_eq(BMSgetMemoryUsed(), 0);
+   std::fprintf(stderr, "native teardown completed: boundary=%d scip=null\n", nativeFailure);
    nativeFailure = 0;
 }
 
