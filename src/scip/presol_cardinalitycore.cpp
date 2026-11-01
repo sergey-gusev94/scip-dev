@@ -380,8 +380,11 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
          throw Refusal("source attainer outside carrier box");
       stop.check();
       OwnedSolution witness(scip);
+      SCIP_SOL* created = nullptr;
+      /* Only completed native construction establishes public-free authority. */
+      SCIP_CALL( SCIPcreateSol(scip, &created, nullptr) );
+      witness.sol = created;
       SCIP_SOL*& sol = witness.sol;
-      SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
       for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip, sol, live[i], optimum.point[i]) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, livecarrier, value) );
       SCIP_Bool feasible = FALSE;
@@ -389,7 +392,8 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
       if( !feasible || SCIPisStopped(scip) ) { SCIP_CALL( SCIPfreeSol(scip, &sol) ); return SCIP_OKAY; }
       SCIP_Bool stored = FALSE, infeasible = FALSE, tightened = FALSE;
-      SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      /* The pool takes a copy; witness retains its own completed solution. */
+      SCIP_CALL( SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( SCIPisStopped(scip) ) return SCIP_OKAY;
       if( direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, livecarrier, value, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, livecarrier, value, TRUE, &infeasible, &tightened) );
