@@ -40,6 +40,9 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#ifdef SCIP_BT11_RAW_NATIVE
+#include "scip/bt11_raw.h"
+#endif
 #include "lpi/lpi.h"
 #include "lpiexact/lpiexact.h"
 #include "scip/clock.h"
@@ -10774,7 +10777,13 @@ SCIP_RETCODE lpPrimalSimplex(
    }
 
    /* call primal simplex */
+#ifdef SCIP_BT11_RAW_NATIVE
+   bt11RawEnter(set->scip, lp->lpi, 1, lp->probing && !set->exact_enable && !instable);
+#endif
    retcode = SCIPlpiSolvePrimal(lp->lpi);
+#ifdef SCIP_BT11_RAW_NATIVE
+   bt11RawReturn(set->scip, lp->lpi, retcode);
+#endif
    if( retcode == SCIP_LPERROR )
    {
       *lperror = TRUE;
@@ -10932,7 +10941,13 @@ SCIP_RETCODE lpDualSimplex(
    }
 
    /* call dual simplex */
+#ifdef SCIP_BT11_RAW_NATIVE
+   bt11RawEnter(set->scip, lp->lpi, 2, lp->probing && !set->exact_enable && !instable);
+#endif
    retcode = SCIPlpiSolveDual(lp->lpi);
+#ifdef SCIP_BT11_RAW_NATIVE
+   bt11RawReturn(set->scip, lp->lpi, retcode);
+#endif
    if( retcode == SCIP_LPERROR )
    {
       *lperror = TRUE;
@@ -11846,6 +11861,12 @@ SCIP_RETCODE lpAlgorithm(
    }
    SCIPsetDebugMsg(set, "calling LP algorithm <%s> with a time limit of %g seconds\n", lpalgoName(lpalgo), lptimelimit);
 
+#ifdef SCIP_BT11_RAW_NATIVE
+   bt11RawDispatch(set->scip, lp->lpi, lp->probing && !set->exact_enable && !instable
+      && (lpalgo==SCIP_LPALGO_PRIMALSIMPLEX || (lpalgo==SCIP_LPALGO_DUALSIMPLEX
+         && !(set->lp_lexdualalgo && (!set->lp_lexdualrootonly || stat->maxdepth==0)
+            && (!set->lp_lexdualstalling || lp->installing)))));
+#endif
    /* call appropriate LP algorithm */
    switch( lpalgo )
    {

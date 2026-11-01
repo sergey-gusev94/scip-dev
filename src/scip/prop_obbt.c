@@ -44,6 +44,9 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#ifdef SCIP_BT11_RAW_NATIVE
+#include "scip/bt11_raw.h"
+#endif
 #include "scip/cons_indicator.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -1873,6 +1876,14 @@ SCIP_RETCODE findNewBounds(
       assert(currbound->done == FALSE);
       assert(currbound->filtered == FALSE);
 
+#ifdef SCIP_BT11_RAW_NATIVE
+      bt11RawSelect(scip, currbound->index, (int)currbound->boundtype,
+         SCIPvarGetIndex(currbound->var), (int)SCIPvarGetStatus(currbound->var),
+         SCIPvarGetProbindex(currbound->var), SCIPvarGetStatus(currbound->var)==SCIP_VARSTATUS_COLUMN
+            ? SCIPcolGetLPPos(SCIPvarGetCol(currbound->var)) : -1,
+         currbound->boundtype==SCIP_BOUNDTYPE_LOWER ? SCIPvarGetLbLocal(currbound->var)
+            : SCIPvarGetUbLocal(currbound->var));
+#endif
       /* do not visit currbound more than once */
       currbound->done = TRUE;
       exchangeBounds(propdata, nextboundidx);
@@ -1891,7 +1902,13 @@ SCIP_RETCODE findNewBounds(
       propdata->nprobingiterations -= SCIPgetNLPIterations(scip);
 
       /* now solve the LP */
+#ifdef SCIP_BT11_RAW_NATIVE
+      bt11RawBegin(scip);
+#endif
       SCIP_CALL( solveLP(scip, (int) *nleftiterations, &error, &optimal) );
+#ifdef SCIP_BT11_RAW_NATIVE
+      bt11RawEnd(scip);
+#endif
 
       propdata->nprobingiterations += SCIPgetNLPIterations(scip);
       propdata->nsolvedbounds++;
