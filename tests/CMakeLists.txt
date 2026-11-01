@@ -79,6 +79,11 @@ if( CRITERION_FOUND )
         get_filename_component(testName ${testSrc} NAME_WE)
         get_filename_component(dir ${testSrc} DIRECTORY)
 
+        # This standalone native failure test needs its actual allocating owners.
+        if(testSrc STREQUAL "memory/presolreservation.c")
+            continue()
+        endif()
+
         # intel compiler segfaults on cons_nonlinear, so skip these tests when compiler is intel
         if((CMAKE_CXX_COMPILER_ID MATCHES "Intel") AND (${dir} STREQUAL "cons/nonlinear"))
             continue()
@@ -194,4 +199,20 @@ if( CRITERION_FOUND )
                             )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
+endif()
+
+# These tests require GNU linker wrapping and compiler function instrumentation.
+if(CRITERION_FOUND AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND UNIX AND NOT APPLE)
+    add_executable(unittest-memory-presolreservation src/memory/presolreservation.c)
+    if(SHARED)
+        target_link_libraries(unittest-memory-presolreservation scip_allocation_test_core m)
+    else()
+        target_link_libraries(unittest-memory-presolreservation libscip m)
+    endif()
+    target_link_options(unittest-memory-presolreservation PRIVATE
+        -Wl,--wrap=realloc -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=free
+        -Wl,--wrap=SCIPpresolCreate -Wl,--wrap=BMSreallocMemoryArray_call)
+    add_dependencies(unittests unittest-memory-presolreservation)
+    add_test(NAME unittest-memory-presolreservation COMMAND unittest-memory-presolreservation)
+
 endif()
