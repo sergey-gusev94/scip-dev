@@ -22,6 +22,10 @@ static void setup(void)
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/matchingcert/enabled", TRUE) );
    SCIP_Bool available;
    SCIP_CALL( SCIPgetBoolParam(scip, "presolving/matchingcert/enabled", &available) );
+#ifdef SCIP_TEST_MATCHINGCERT_AVAILABLE
+   cr_assert_eq(available, SCIP_TEST_MATCHINGCERT_AVAILABLE,
+      "linked matching arithmetic disagrees with CMake Boost detection");
+#endif
    if( !available )
    {
       SCIP_CALL( SCIPfree(&scip) );
@@ -281,6 +285,10 @@ Test(matchingcert_build,optional_arithmetic_availability)
    SCIP_CALL( SCIPgetBoolParam(owner,"presolving/matchingcert/enabled",&enabled) );
    /* A Boost build enables; the optional stub prints the reason and restores
     * FALSE through SCIP's PARAMETERWRONGVAL callback convention. */
+#ifdef SCIP_TEST_MATCHINGCERT_AVAILABLE
+   cr_assert_eq(enabled, SCIP_TEST_MATCHINGCERT_AVAILABLE,
+      "linked matching arithmetic disagrees with CMake Boost detection");
+#endif
    SCIP_CALL( SCIPfree(&owner) );cr_assert_eq(BMSgetMemoryUsed(),0);
 }
 

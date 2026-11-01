@@ -141,6 +141,10 @@ if( CRITERION_FOUND )
         # Matching-certificate lifetime tests call real native constructors,
         # refuse scoped allocations, and observe invalid frees at ELF boundaries.
         if(testName STREQUAL "unittest-presol-matchingcert")
+            # Fail instead of silently skipping when the linked core disagrees
+            # with the arithmetic availability detected by this configuration.
+            target_compile_definitions(${testName} PRIVATE
+                SCIP_TEST_MATCHINGCERT_AVAILABLE=$<BOOL:${Boost_FOUND}>)
             if(NOT UNIX OR APPLE)
                 set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
                 continue()
