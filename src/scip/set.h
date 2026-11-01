@@ -620,6 +620,11 @@ void SCIPsetSortConflicthdlrsName(
    SCIP_SET*             set                 /**< global SCIP settings */
    );
 
+/** reserves registry capacity before constructing a presolver */
+SCIP_RETCODE SCIPsetEnsurePresolMemory(
+   SCIP_SET*             set                 /**< global SCIP settings */
+   );
+
 /** inserts presolver in presolver list */
 SCIP_RETCODE SCIPsetIncludePresol(
    SCIP_SET*             set,                /**< global SCIP settings */

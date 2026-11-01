@@ -4348,6 +4348,23 @@ void SCIPsetSortConflicthdlrsName(
    }
 }
 
+/** reserves registry capacity before constructing a presolver */
+SCIP_RETCODE SCIPsetEnsurePresolMemory(
+   SCIP_SET*             set                 /**< global SCIP settings */
+   )
+{
+   assert(set != NULL);
+
+   if( set->npresols >= set->presolssize )
+   {
+      int newsize = SCIPsetCalcMemGrowSize(set, set->npresols+1);
+      SCIP_ALLOC( BMSreallocMemoryArray(&set->presols, newsize) );
+      set->presolssize = newsize;
+   }
+
+   return SCIP_OKAY;
+}
+
 /** inserts presolver in presolver list */
 SCIP_RETCODE SCIPsetIncludePresol(
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -4357,12 +4374,7 @@ SCIP_RETCODE SCIPsetIncludePresol(
    assert(set != NULL);
    assert(presol != NULL);
 
-   if( set->npresols >= set->presolssize )
-   {
-      int newsize = SCIPsetCalcMemGrowSize(set, set->npresols+1);
-      SCIP_ALLOC( BMSreallocMemoryArray(&set->presols, newsize) );
-      set->presolssize = newsize;
-   }
+   SCIP_CALL( SCIPsetEnsurePresolMemory(set) );
    assert(set->npresols < set->presolssize);
 
    set->presols[set->npresols] = presol;

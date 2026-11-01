@@ -91,6 +91,8 @@ SCIP_RETCODE SCIPincludePresol(
       return SCIP_INVALIDDATA;
    }
 
+   /* Reserve before construction also installs parameter-backed fields. */
+   SCIP_CALL( SCIPsetEnsurePresolMemory(scip->set) );
    SCIP_CALL( SCIPpresolCreate(&presol, scip->set, scip->messagehdlr, scip->mem->setmem, name, desc, priority,
          maxrounds, timing, presolcopy,
          presolfree, presolinit, presolexit, presolinitpre, presolexitpre, presolexec, presoldata) );
@@ -133,6 +135,8 @@ SCIP_RETCODE SCIPincludePresolBasic(
       return SCIP_INVALIDDATA;
    }
 
+   /* Reserve before construction also installs parameter-backed fields. */
+   SCIP_CALL( SCIPsetEnsurePresolMemory(scip->set) );
    SCIP_CALL( SCIPpresolCreate(&presol, scip->set, scip->messagehdlr, scip->mem->setmem, name, desc, priority, maxrounds, timing,
          NULL,
          NULL, NULL, NULL, NULL, NULL, presolexec, presoldata) );
