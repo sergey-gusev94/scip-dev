@@ -39,6 +39,7 @@ static SCIP_SOL* poolCopy;
 static int unsafeFreeAttempts;
 static int witnessFrees;
 static int eventCalls;
+static int existingBeforeWitness;
 static int boundsAfterFailure;
 static int fixingsAfterFailure;
 static SCIP_RETCODE constructorResult;
@@ -99,6 +100,9 @@ static SCIP_RETCODE createWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
       blocksBeforeConstruction = BMSgetBlockMemoryUsed(SCIPblkmem(scip));
       armed = true;
    }
+#endif
+#if defined(__linux__)
+   existingBeforeWitness = scip->primal->nexistingsols;
 #endif
    SCIP_RETCODE ret = SCIPcreateSol(scip, sol, heur);
    outstanding = *sol;
@@ -503,8 +507,10 @@ Test(cardinalitycore_lifetime, native_pool_copy_survives_post_insertion_event_er
    cr_assert_not_null(poolCopy);
    cr_assert_eq(SCIPgetBestSol(scip), poolCopy);
    cr_expect_eq(SCIPgetNSols(scip), 1);
-   cr_expect_eq(scip->primal->nexistingsols, 1);
-   cr_expect_eq(poolCopy->primalindex, 0);
+   cr_expect_eq(scip->primal->nexistingsols, existingBeforeWitness + 1);
+   cr_assert_geq(poolCopy->primalindex, 0);
+   cr_assert_lt(poolCopy->primalindex, scip->primal->nexistingsols);
+   cr_expect_eq(scip->primal->existingsols[poolCopy->primalindex], poolCopy);
    SCIP_Bool feasible = FALSE;
    CHECK(SCIPcheckSol(scip, poolCopy, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
    cr_expect(feasible);
