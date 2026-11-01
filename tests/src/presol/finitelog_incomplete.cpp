@@ -143,7 +143,14 @@ static void exercise(SCIP* s)
    Plan p = makePlan(s,expr,work,cache);
    int beforevars = SCIPgetNVars(s);
    int beforeconss = SCIPgetNConss(s);
+   std::vector<std::pair<double,double>> originalBounds;
+   for( SCIP_VAR* var : p.vars ) originalBounds.emplace_back(SCIPvarGetLbGlobal(var),SCIPvarGetUbGlobal(var));
    SCIP_RETCODE code = install(s,p,0);
+   for( size_t i = 0; i < p.vars.size(); ++i )
+   {
+      CHECK(SCIPvarGetLbGlobal(p.vars[i]) == originalBounds[i].first);
+      CHECK(SCIPvarGetUbGlobal(p.vars[i]) == originalBounds[i].second);
+   }
    CHECK(captures.empty());
    CHECK(code == (kind == None ? SCIP_OKAY : kind == AddedEvent ? SCIP_ERROR : SCIP_NOMEMORY));
    if( kind == AddedEvent )
