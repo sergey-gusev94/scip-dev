@@ -134,6 +134,10 @@ if( CRITERION_FOUND )
             target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
         endif()
 
+        if(testName STREQUAL "unittest-presol-cardinalitycore_lifetime")
+            target_link_libraries(${testName} ${CMAKE_DL_LIBS})
+        endif()
+
         # These tests intercept real libc realloc refusals at the ELF linker boundary.
         if(testName STREQUAL "unittest-lp-lpallocation" OR testName STREQUAL "unittest-memory-callercapacity")
             if(NOT UNIX OR APPLE)
