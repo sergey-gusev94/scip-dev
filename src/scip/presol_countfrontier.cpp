@@ -365,8 +365,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecCountfrontier)
          return SCIP_OKAY;
       }
       SCIP_Bool stored = FALSE;
-      SCIP_CALL_FINALLY( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
-         sol != nullptr ? SCIPfreeSol(scip, &sol) : SCIP_OKAY );
+      /* The pool receives a copy; the temporary remains caller-owned even
+       * when a storage event returns an error after inserting that copy. */
+      SCIP_RETCODE submitcode = SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored);
+      SCIP_RETCODE freecode = SCIPfreeSol(scip, &sol);
+      SCIP_CALL( submitcode );
+      SCIP_CALL( freecode );
       if( SCIPisStopped(scip) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
