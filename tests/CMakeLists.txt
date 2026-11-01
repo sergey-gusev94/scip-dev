@@ -32,7 +32,7 @@ include(CTest)
 # this directory contains unit tests for certain units of SCIP
 #
 # the build file generation recursively scans all src-directories for
-# C and C++ files and creates an executable that respects the given directory
+# C files and explicitly listed C++ tests and creates an executable that respects the given directory
 # structure (relative to ./src/) in the build directory under tests/.
 # The executable is dynamically linked to (and automatically depends on)
 # the generated SCIP library.
@@ -52,11 +52,12 @@ set(CMAKE_C_STANDARD_REQUIRED on)
 if( CRITERION_FOUND )
 
     #
-    # glob recurse into the src/ subdirectory and collect C and C++ files
+    # glob recurse into the src/ subdirectory and collect C files
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    # Add this C++ regression explicitly: other C++ files may share a C test stem.
+    list(APPEND TEST_SRCS presol/finiteenergycover_allocation.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
