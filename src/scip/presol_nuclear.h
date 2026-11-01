@@ -4,6 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+SCIP_EXPORT
 SCIP_RETCODE SCIPincludePresolNuclear(SCIP* scip);
 /* Internal PROBLEM-stage capture and synchronous post-transform arm. */
 SCIP_Bool SCIPnuclearEnabled(SCIP* scip);
