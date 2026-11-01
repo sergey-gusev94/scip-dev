@@ -56,8 +56,12 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
-    # Add this C++ regression explicitly: other C++ files may share a C test stem.
-    list(APPEND TEST_SRCS presol/finiteenergycover_allocation.cpp)
+    # Register the feature's C++ tests explicitly; other C++ files may share a C test stem.
+    list(APPEND TEST_SRCS
+        presol/finiteenergycover_kernel.cpp
+        presol/finiteenergycover_failure.cpp
+        presol/finiteenergycover_creation.cpp
+        presol/finiteenergycover_allocation.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
