@@ -411,3 +411,197 @@ Test(matchingcert,storage_event_error_keeps_pool_owned_solution)
    cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before+1);
    SCIP_Bool feasible;SCIP_CALL( SCIPcheckSolOrig(scip,SCIPgetBestSol(scip),&feasible,TRUE,TRUE) );cr_assert(feasible);
 }
+
+/* ELF wrappers observe native ownership without replacing the constructor or
+ * registry. Only the requested native allocator call is refused. */
+#include "scip/struct_sol.h"
+#include "scip/primal.h"
+static int lifetimeMode;
+static int registryFailure;
+static int setterFailure;
+static int inSetter;
+static int invalidPublicFrees;
+static int temporaryFrees;
+static int freedBesidePoolCopy;
+static SCIP_SOL* constructed;
+static SCIP_SOL* partial;
+static void* registryAllocation;
+extern void* __real_realloc(void*, size_t);
+extern SCIP_RETCODE __real_SCIPcreateSol(SCIP*, SCIP_SOL**, SCIP_HEUR*);
+extern SCIP_RETCODE __real_SCIPfreeSol(SCIP*, SCIP_SOL**);
+extern SCIP_RETCODE __real_SCIPsetSolVal(SCIP*, SCIP_SOL*, SCIP_VAR*, SCIP_Real);
+extern void* __real_BMSallocBlockMemoryArray_call(BMS_BLKMEM*, size_t, size_t, const char*, int);
+void* __wrap_realloc(void* ptr, size_t size);
+SCIP_RETCODE __wrap_SCIPcreateSol(SCIP*, SCIP_SOL**, SCIP_HEUR*);
+SCIP_RETCODE __wrap_SCIPfreeSol(SCIP*, SCIP_SOL**);
+SCIP_RETCODE __wrap_SCIPsetSolVal(SCIP*, SCIP_SOL*, SCIP_VAR*, SCIP_Real);
+void* __wrap_BMSallocBlockMemoryArray_call(BMS_BLKMEM*, size_t, size_t, const char*, int);
+void* __wrap_realloc(void* ptr, size_t size)
+{
+   if( registryFailure && ptr == registryAllocation )
+   {
+      registryFailure=0;
+      return NULL;
+   }
+   return __real_realloc(ptr,size);
+}
+SCIP_RETCODE __wrap_SCIPcreateSol(SCIP* owner, SCIP_SOL** out, SCIP_HEUR* heur)
+{
+   if( lifetimeMode == 1 )
+   {
+      registryAllocation=owner->primal->existingsols;registryFailure=1;
+   }
+   SCIP_RETCODE rc=__real_SCIPcreateSol(owner,out,heur);
+   if( lifetimeMode ) constructed=*out;
+   if( lifetimeMode == 1 )
+   {
+      cr_assert_eq(rc,SCIP_NOMEMORY);cr_assert_eq(registryFailure,0);
+      cr_assert_not_null(*out);cr_assert_eq((*out)->primalindex,-1);
+      cr_assert_not_null((*out)->vals);cr_assert_not_null((*out)->valid);
+      partial=*out;
+   }
+   return rc;
+}
+SCIP_RETCODE __wrap_SCIPfreeSol(SCIP* owner, SCIP_SOL** sol)
+{
+   if( partial != NULL && *sol == partial )
+   {
+      /* Quarantine the old caller's invalid public free. Letting it reach the
+       * native free would corrupt existingsols[-1]. The test later completes
+       * genuine native registration and frees only that registered object. */
+      ++invalidPublicFrees;*sol=NULL;return SCIP_OKAY;
+   }
+   if( lifetimeMode && *sol == constructed )
+   {
+      ++temporaryFrees;
+      cr_assert_geq((*sol)->primalindex,0);
+      cr_assert_eq(owner->primal->existingsols[(*sol)->primalindex],*sol);
+      if( owner->primal->nsols == 1 )
+      {
+         cr_assert_neq(owner->primal->sols[0],*sol);
+         ++freedBesidePoolCopy;
+      }
+   }
+   return __real_SCIPfreeSol(owner,sol);
+}
+SCIP_RETCODE __wrap_SCIPsetSolVal(SCIP* owner, SCIP_SOL* sol, SCIP_VAR* var, SCIP_Real val)
+{
+   inSetter=lifetimeMode == 2;
+   SCIP_RETCODE rc=__real_SCIPsetSolVal(owner,sol,var,val);
+   inSetter=0;
+   return rc;
+}
+void* __wrap_BMSallocBlockMemoryArray_call(BMS_BLKMEM* mem, size_t num, size_t size, const char* file, int line)
+{
+   if( inSetter && setterFailure )
+   {
+      setterFailure=0;
+      return NULL;
+   }
+   return __real_BMSallocBlockMemoryArray_call(mem,num,size,file,line);
+}
+static void resetLifetime(void)
+{
+   lifetimeMode=registryFailure=setterFailure=inSetter=0;
+   invalidPublicFrees=temporaryFrees=freedBesidePoolCopy=0;
+   constructed=partial=NULL;registryAllocation=NULL;
+}
+static void unchangedBooleanDomains(void)
+{
+   for( int i=0;i<16;++i )
+   {
+      char name[32];SCIP_VAR* v;
+      snprintf(name,sizeof(name),"v%d",i);
+      SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,name),&v) );
+      cr_assert_eq(SCIPvarGetLbGlobal(v),0);cr_assert_eq(SCIPvarGetUbGlobal(v),1);
+   }
+}
+Test(matchingcert,native_registration_error_does_not_free_partial)
+{
+   SCIP_RESULT result;int boundchanges;resetLifetime();model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   /* Fill the actual registry to its actual capacity using successful native
+    * constructions. No fake registry, capacity change or cleared output. */
+   int capacity=scip->primal->existingsolssize;
+   cr_assert_gt(capacity,0);cr_assert_lt(capacity,1000);
+   SCIP_SOL** fillers=calloc((size_t)capacity,sizeof(*fillers));cr_assert_not_null(fillers);
+   int nfillers=0;
+   while( scip->primal->nexistingsols < capacity )
+      SCIP_CALL( SCIPcreateSol(scip,&fillers[nfillers++],NULL) );
+   SCIP_SOL** before=malloc((size_t)capacity*sizeof(*before));cr_assert_not_null(before);
+   memcpy(before,scip->primal->existingsols,(size_t)capacity*sizeof(*before));
+   int origBefore=scip->origprimal->nexistingsols;
+   lifetimeMode=1;
+   SCIP_RETCODE rc=invoke(&result,&boundchanges);
+   lifetimeMode=0;
+   cr_assert_not_null(partial);cr_assert_eq(partial->primalindex,-1);
+   cr_assert_eq(scip->primal->nexistingsols,capacity);
+   cr_assert_eq(scip->primal->existingsolssize,capacity);
+   cr_assert_eq(scip->origprimal->nexistingsols,origBefore);
+   cr_assert_eq(memcmp(before,scip->primal->existingsols,(size_t)capacity*sizeof(*before)),0);
+   cr_assert_eq(rc,SCIP_NOMEMORY);cr_assert_eq(boundchanges,0);
+   cr_assert_eq(result,SCIP_DIDNOTFIND);cr_assert_null(SCIPgetBestSol(scip));
+   unchangedBooleanDomains();
+   SCIP_VAR* t;SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   cr_assert(SCIPisInfinity(scip,-SCIPvarGetLbGlobal(t)));
+   /* Test-owned recovery of the inherited partial-constructor limitation:
+    * complete the same native registration after disabling allocation refusal.
+    * Only now is public free valid. This is not production OOM recovery. */
+   SCIP_SOL* recovered=partial;partial=NULL;
+   SCIP_CALL( SCIPprimalSolCreated(scip->primal,scip->set,recovered) );
+   cr_assert_eq(recovered->primalindex,capacity);
+   SCIP_CALL( SCIPfreeSol(scip,&recovered) );
+   cr_assert_eq(scip->primal->nexistingsols,capacity);
+   cr_assert_eq(memcmp(before,scip->primal->existingsols,(size_t)capacity*sizeof(*before)),0);
+   for( int i=0;i<nfillers;++i ) SCIP_CALL( SCIPfreeSol(scip,&fillers[i]) );
+   free(fillers);free(before);
+   printf("native registration: rc=%d, nonnull partial=1, invalid public frees=%d, recovery=native registration then free\n",rc,invalidPublicFrees);
+   cr_assert_eq(invalidPublicFrees,0,"caller freed a failed constructor's unregistered nonnull output");
+}
+Test(matchingcert,native_setter_allocation_error_frees_registered_temporary)
+{
+   SCIP_RESULT result;int boundchanges;resetLifetime();model(4,7,0,0,0,0);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   int before=scip->primal->nexistingsols+scip->origprimal->nexistingsols;
+   lifetimeMode=2;setterFailure=1;
+   SCIP_RETCODE rc=invoke(&result,&boundchanges);lifetimeMode=0;
+   cr_assert_eq(setterFailure,0);cr_assert_eq(rc,SCIP_NOMEMORY);
+   cr_assert_eq(temporaryFrees,1);cr_assert_eq(invalidPublicFrees,0);
+   cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before);
+   cr_assert_eq(boundchanges,0);cr_assert_eq(result,SCIP_DIDNOTFIND);
+   cr_assert_null(SCIPgetBestSol(scip));unchangedBooleanDomains();
+   SCIP_VAR* t;SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   cr_assert(SCIPisInfinity(scip,-SCIPvarGetLbGlobal(t)));
+}
+Test(matchingcert,stock_softtimelimit_error_retains_separate_pool_copy)
+{
+   SCIP_RESULT result;int boundchanges;resetLifetime();model(4,7,0,0,0,0);
+   /* Admitted default stock handler: a fixed time limit rejects its attempt to
+    * apply the soft limit after BESTSOLFOUND. Its callback is never replaced. */
+   SCIP_CALL( SCIPsetRealParam(scip,"limits/time",20) );
+   SCIP_CALL( SCIPsetRealParam(scip,"limits/softtime",10) );
+   SCIP_CALL( SCIPfixParam(scip,"limits/time") );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_EVENTHDLR* h=SCIPfindEventhdlr(scip,"softtimelimit");cr_assert_not_null(h);
+   SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,h,NULL,NULL) );
+   int before=scip->primal->nexistingsols+scip->origprimal->nexistingsols;
+   lifetimeMode=3;
+   SCIP_RETCODE rc=invoke(&result,&boundchanges);lifetimeMode=0;
+   SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,h,NULL,-1) );
+   SCIP_CALL( SCIPunfixParam(scip,"limits/time") );
+   cr_assert_eq(rc,SCIP_PARAMETERWRONGVAL);cr_assert_eq(temporaryFrees,1);
+   cr_assert_eq(invalidPublicFrees,0);cr_assert_eq(freedBesidePoolCopy,1);
+   cr_assert_eq(SCIPgetNSols(scip),1);
+   cr_assert_eq(scip->primal->nexistingsols+scip->origprimal->nexistingsols,before+1);
+   SCIP_SOL* pool=SCIPgetBestSol(scip);cr_assert_neq(pool,constructed);
+   cr_assert_geq(pool->primalindex,0);cr_assert_eq(scip->primal->existingsols[pool->primalindex],pool);
+   SCIP_Bool feasible;SCIP_CALL( SCIPcheckSolOrig(scip,pool,&feasible,TRUE,TRUE) );cr_assert(feasible);
+   cr_assert_eq(SCIPgetSolOrigObj(scip,pool),-2);
+   /* The native error propagates before feature counters report success.
+    * The already applied valid carrier bound and inserted pool copy persist. */
+   cr_assert_eq(boundchanges,0);cr_assert_eq(result,SCIP_DIDNOTFIND);
+   unchangedBooleanDomains();
+   SCIP_VAR* t;SCIP_CALL( SCIPgetTransformedVar(scip,SCIPfindVar(scip,"t"),&t) );
+   cr_assert_eq(SCIPvarGetLbGlobal(t),-2);
+   printf("stock softtimelimit: rc=%d, temporary frees=%d, separate pool copy=1, feature bound counter=%d\n",rc,temporaryFrees,boundchanges);
+}

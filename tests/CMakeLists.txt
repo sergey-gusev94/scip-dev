@@ -101,7 +101,7 @@ if( CRITERION_FOUND )
         #
         # Included native owners need private SCIP symbols and an allocator in the
         # executable. A shared libscip hides those symbols and bypasses --wrap.
-        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity))$")
+        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|presol-matchingcert)$")
             if(SHARED AND NOT TARGET scip_allocation_test_core)
                 get_target_property(allocation_sources libscip SOURCES)
                 get_target_property(allocation_source_dir libscip SOURCE_DIR)
@@ -130,6 +130,17 @@ if( CRITERION_FOUND )
             endif()
         else()
             target_link_libraries(${testName} ${CRITERION_LIBRARIES} libscip m)
+        endif()
+
+        # Matching-certificate lifetime tests call real native constructors,
+        # refuse scoped allocations, and observe invalid frees at ELF boundaries.
+        if(testName STREQUAL "unittest-presol-matchingcert")
+            if(NOT UNIX OR APPLE)
+                set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+                continue()
+            endif()
+            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS
+                " -Wl,--wrap=realloc -Wl,--wrap=SCIPcreateSol -Wl,--wrap=SCIPfreeSol -Wl,--wrap=SCIPsetSolVal -Wl,--wrap=BMSallocBlockMemoryArray_call")
         endif()
 
         # These tests intercept real libc realloc refusals at the ELF linker boundary.
