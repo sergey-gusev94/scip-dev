@@ -223,5 +223,12 @@ if(UNIX)
         add_test(NAME finitelog-var-event-${occurrence} COMMAND unittest-presol-finitelog_incomplete 2 ${occurrence} 1)
     endforeach()
     add_test(NAME finitelog-post-insertion-event COMMAND unittest-presol-finitelog_incomplete 6 1 1)
+    add_test(NAME unittest-presol-finitelog_incomplete-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --parallel 1 --target unittest-presol-finitelog_incomplete)
+    set_tests_properties(unittest-presol-finitelog_incomplete-build PROPERTIES RESOURCE_LOCK libscip)
+    get_property(finitelog_incomplete_tests DIRECTORY PROPERTY TESTS)
+    list(FILTER finitelog_incomplete_tests INCLUDE REGEX "^finitelog-")
+    set_tests_properties(${finitelog_incomplete_tests} PROPERTIES
+        DEPENDS unittest-presol-finitelog_incomplete-build RESOURCE_LOCK libscip)
     add_dependencies(unittests unittest-presol-finitelog_incomplete)
 endif()
