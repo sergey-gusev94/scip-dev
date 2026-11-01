@@ -875,7 +875,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecConcavecardinality)
       if( !valid ) goto CLEANUP;
       SCIP_CALL_TERMINATE( retcode, liveMatches(plan,mapped,&valid), CLEANUP );
       if( !valid || !optimize(plan) || SCIPisStopped(scip) ) goto CLEANUP;
-      SCIP_CALL_TERMINATE( retcode, SCIPcreateSol(scip,&solution,NULL), CLEANUP );
+      {
+         SCIP_SOL* created = NULL;
+         /* A failed constructor may leave incomplete output unsafe to free. */
+         SCIP_CALL_TERMINATE( retcode, SCIPcreateSol(scip,&created,NULL), CLEANUP );
+         solution = created;
+      }
       for( i = 0; i < plan->n; ++i ) SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip,solution,mapped[i],plan->point[i]), CLEANUP );
       SCIP_CALL_TERMINATE( retcode, SCIPsetSolVal(scip,solution,mapped[plan->n],0.0), CLEANUP );
       SCIP_CALL_TERMINATE( retcode, SCIPevalExpr(scip,plan->liveexpr,solution,0), CLEANUP );
