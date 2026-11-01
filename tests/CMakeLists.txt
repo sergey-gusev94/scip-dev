@@ -111,6 +111,12 @@ if( CRITERION_FOUND )
                     list(APPEND allocation_absolute_sources "${allocation_source}")
                 endforeach()
                 add_library(scip_allocation_test_core STATIC EXCLUDE_FROM_ALL ${allocation_absolute_sources})
+                # Source definitions are scoped to the directory that compiles them.
+                # This tests-owned core must retain the matching arithmetic path.
+                if(Boost_FOUND)
+                    set_property(SOURCE "${allocation_source_dir}/scip/presol_matchingcert.cpp"
+                        APPEND PROPERTY COMPILE_DEFINITIONS SCIP_WITH_MATCHINGCERT)
+                endif()
                 foreach(allocation_property INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)
                     get_target_property(allocation_values libscip ${allocation_property})
                     if(allocation_values)
