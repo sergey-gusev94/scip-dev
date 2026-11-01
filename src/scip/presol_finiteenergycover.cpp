@@ -1371,11 +1371,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
          return SCIP_OKAY;
       }
       SCIP_Bool stored;
-      code = SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored);
-      /* The native call may return an error before consuming the solution. */
-      if( solution != NULL )
-         SCIP_CALL( SCIPfreeSol(scip, &solution) );
+      /* Nonconsuming submission keeps this temporary separate from the pool,
+       * including errors after a copied solution has already been stored. */
+      code = SCIPtrySol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored);
+      SCIP_RETCODE freecode = SCIPfreeSol(scip, &solution);
       SCIP_CALL( code );
+      SCIP_CALL( freecode );
       model.budget.use(0);
       int fixings = 0;
       for( std::size_t i = 0; i < values.size(); ++i )
