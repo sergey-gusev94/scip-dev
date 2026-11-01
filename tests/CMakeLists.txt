@@ -135,7 +135,12 @@ if( CRITERION_FOUND )
         endif()
 
         if(testName STREQUAL "unittest-presol-cardinalitycore_lifetime")
-            target_link_libraries(${testName} ${CMAKE_DL_LIBS})
+            # Allocator interposition needs an ELF shared library. Keep the
+            # retained API tests available in the other build configurations.
+            if(SHARED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                target_compile_definitions(${testName} PRIVATE CARDINALITYCORE_NATIVE_FAULT_TESTS)
+                target_link_libraries(${testName} ${CMAKE_DL_LIBS})
+            endif()
         endif()
 
         # These tests intercept real libc realloc refusals at the ELF linker boundary.

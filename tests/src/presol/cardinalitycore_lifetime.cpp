@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 #include <dlfcn.h>
 #include "scip/struct_scip.h"
 #include "scip/struct_primal.h"
@@ -26,7 +26,7 @@ static SCIP_SOL* outstanding;
 
 /* The Linux probes refuse actual allocator calls inside the native constructor.
  * They never replace SCIPcreateSol with an early error return. */
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 static int nativeFailure;
 static int allocationNumber;
 static int refusedAllocations;
@@ -86,7 +86,7 @@ extern "C" void* BMSreallocMemoryArray_call(void* ptr, size_t count, size_t size
 
 static SCIP_RETCODE createWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
 {
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
    if( nativeFailure >= 1 && nativeFailure <= 3 )
    {
       /* Make the real registration call need growth without altering its fields. */
@@ -101,12 +101,12 @@ static SCIP_RETCODE createWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
       armed = true;
    }
 #endif
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
    existingBeforeWitness = scip->primal->nexistingsols;
 #endif
    SCIP_RETCODE ret = SCIPcreateSol(scip, sol, heur);
    outstanding = *sol;
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
    armed = false;
    constructorResult = ret;
    if( ret != SCIP_OKAY ) incomplete = *sol;
@@ -116,7 +116,7 @@ static SCIP_RETCODE createWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
 static SCIP_RETCODE releaseWitness(SCIP* scip, SCIP_SOL** sol)
 {
    cr_assert_eq(*sol, outstanding);
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
    if( *sol == incomplete || (*sol == poolCopy && poolCopy != nullptr) )
    {
       /* Negative-parent containment: record the invalid free request and stop
@@ -159,7 +159,7 @@ static SCIP_RETCODE submitWitness(SCIP* scip, SCIP_SOL* sol, SCIP_Bool printreas
 {
    if( failure == 4 ) { ++reached; return SCIP_ERROR; }
    SCIP_RETCODE ret = SCIPtrySol(scip, sol, printreason, completely, bounds, integral, rows, stored);
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
    submissionResult = ret;
    submissionStored = *stored;
 #endif
@@ -167,7 +167,7 @@ static SCIP_RETCODE submitWitness(SCIP* scip, SCIP_SOL* sol, SCIP_Bool printreas
    return ret;
 }
 
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 static SCIP_RETCODE submitConsumingWitness(SCIP* scip, SCIP_SOL** sol, SCIP_Bool printreason,
    SCIP_Bool completely, SCIP_Bool bounds, SCIP_Bool integral, SCIP_Bool rows, SCIP_Bool* stored)
 {
@@ -179,7 +179,7 @@ static SCIP_RETCODE submitConsumingWitness(SCIP* scip, SCIP_SOL** sol, SCIP_Bool
 }
 #endif
 
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 static SCIP_RETCODE boundWitnessLb(SCIP* scip, SCIP_VAR* var, SCIP_Real bound, SCIP_Bool force,
    SCIP_Bool* infeasible, SCIP_Bool* tightened)
 {
@@ -209,7 +209,7 @@ static SCIP_RETCODE fixWitness(SCIP* scip, SCIP_VAR* var, SCIP_Real value,
 #define SCIPcheckSol checkWitness
 #define SCIPcheckSolOrig checkOriginal
 #define SCIPtrySol submitWitness
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 #define SCIPtrySolFree submitConsumingWitness
 #endif
 #define SCIPincludePresolCardinalitycore includeLifetimeTest
@@ -372,7 +372,7 @@ Test(cardinalitycore_lifetime, depth_cache_copy_stop_and_retained_domain_are_ref
    cr_expect_eq(BMSgetMemoryUsed(), 0);
 }
 
-#if defined(__linux__)
+#if defined(CARDINALITYCORE_NATIVE_FAULT_TESTS)
 /* All allocation calls are unarmed outside the feature's constructor. */
 static void resetNative(int boundary)
 {
