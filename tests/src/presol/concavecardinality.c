@@ -11,16 +11,95 @@
  * native presolver and all ordinary SCIP calls remain untouched. */
 static int failureBoundary;
 static int liveWitnesses;
+/* The optional native allocation probes require the ordinary executable core
+ * (not a shared-library interposition assumption) and GNU ld --wrap for
+ * BMSallocBlockMemory_call and BMSreallocMemoryArray_call. The qualification
+ * packet records the exact compile/link recipe. No native source is replaced. */
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+#include "scip/struct_scip.h"
+#include "scip/struct_primal.h"
+#include "scip/struct_sol.h"
+#include "scip/misc.h"
+static SCIP_Bool constructorArmed;
+static int constructorAllocations;
+static int allocationFailures;
+static int incompleteFreeAttempts;
+static int expressionCalls;
+static int successfulFrees;
+static SCIP_SOL* incompleteWitness;
+static SCIP_SOL** registryAllocation;
+
+void* __real_BMSallocBlockMemory_call(BMS_BLKMEM*, size_t, const char*, int);
+void* __wrap_BMSallocBlockMemory_call(BMS_BLKMEM*, size_t, const char*, int);
+void* __real_BMSreallocMemoryArray_call(void*, size_t, size_t, const char*, int);
+void* __wrap_BMSreallocMemoryArray_call(void*, size_t, size_t, const char*, int);
+
+void* __wrap_BMSallocBlockMemory_call(BMS_BLKMEM* mem, size_t size, const char* file, int line)
+{
+   if( constructorArmed )
+   {
+      ++constructorAllocations;
+      /* Native SCIPsolCreate allocated its struct on call one; the next
+       * two allocations are the real and Boolean array structures. */
+      if( (failureBoundary == 3 && constructorAllocations == 2)
+         || (failureBoundary == 4 && constructorAllocations == 3) )
+      {
+         ++allocationFailures;
+         return NULL;
+      }
+   }
+   return __real_BMSallocBlockMemory_call(mem,size,file,line);
+}
+
+void* __wrap_BMSreallocMemoryArray_call(void* ptr, size_t num, size_t size, const char* file, int line)
+{
+   if( constructorArmed && failureBoundary == 5 && ptr == registryAllocation
+      && strstr(file,"primal.c") != NULL )
+   {
+      ++allocationFailures;
+      return NULL;
+   }
+   return __real_BMSreallocMemoryArray_call(ptr,num,size,file,line);
+}
+#endif
+
 static SCIP_RETCODE createdWitness(SCIP* scip, SCIP_SOL** sol, SCIP_HEUR* heur)
 {
-   SCIP_RETCODE code = SCIPcreateSol(scip,sol,heur);
+   SCIP_RETCODE code;
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+   constructorArmed = failureBoundary >= 3 && failureBoundary <= 5;
+   constructorAllocations = 0;
+   registryAllocation = scip->primal->existingsols;
+#endif
+   code = SCIPcreateSol(scip,sol,heur);
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+   constructorArmed = FALSE;
+   if( code != SCIP_OKAY && failureBoundary >= 3 && failureBoundary <= 5 )
+      incompleteWitness = *sol;
+#endif
    if( code == SCIP_OKAY ) ++liveWitnesses;
    return code;
 }
 static SCIP_RETCODE freedWitness(SCIP* scip, SCIP_SOL** sol)
 {
-   SCIP_RETCODE code = SCIPfreeSol(scip,sol);
-   if( code == SCIP_OKAY ) --liveWitnesses;
+   SCIP_RETCODE code;
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+   /* A parent negative witness stops here, before the native destructor
+    * would inspect uninitialized fields or dereference registry index -1. */
+   if( *sol == incompleteWitness && incompleteWitness != NULL )
+   {
+      ++incompleteFreeAttempts;
+      return SCIP_INVALIDDATA;
+   }
+#endif
+   code = SCIPfreeSol(scip,sol);
+   if( code == SCIP_OKAY )
+   {
+      --liveWitnesses;
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+      ++successfulFrees;
+#endif
+   }
    return code;
 }
 static SCIP_RETCODE mappedCons(SCIP* scip, SCIP_CONS* cons, SCIP_CONS** mapped)
@@ -30,6 +109,9 @@ static SCIP_RETCODE mappedCons(SCIP* scip, SCIP_CONS* cons, SCIP_CONS** mapped)
 }
 static SCIP_RETCODE evaluatedExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_SOL* sol, SCIP_Longint tag)
 {
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+   ++expressionCalls;
+#endif
    if( failureBoundary == 2 ) return SCIP_NOMEMORY;
    return SCIPevalExpr(scip,expr,sol,tag);
 }
@@ -53,6 +135,14 @@ static void setup(void)
    coordinate_type = SCIP_VARTYPE_BINARY;
    failureBoundary = 0;
    liveWitnesses = 0;
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+   constructorArmed = FALSE;
+   allocationFailures = 0;
+   incompleteFreeAttempts = 0;
+   expressionCalls = 0;
+   successfulFrees = 0;
+   incompleteWitness = NULL;
+#endif
    SCIP_CALL( SCIPcreate(&testscip) );
    SCIP_CALL( SCIPincludeDefaultPlugins(testscip) );
    if( SCIPfindPresol(testscip,"concavecardinality") == NULL )
@@ -858,3 +948,140 @@ Test(concavecardinality, changed_source_polynomial_cannot_reuse_a_captured_plan)
    cr_assert_not(valid);
    SCIPfreeBufferArray(testscip,&plan);
 }
+
+#ifdef CONCAVECARDINALITY_NATIVE_FAILURES
+/* Recovery below belongs to these tests. Native constructors do not roll
+ * back the partial object. Free only the subobjects known to have completed;
+ * never inspect the other, uninitialized fields or register/free the object
+ * through the public solution API. This is not a production rollback fix. */
+static void recoverIncompleteWitness(SCIP* scip, int boundary)
+{
+   cr_assert_not_null(incompleteWitness);
+   if( boundary >= 4 ) SCIP_CALL( SCIPrealarrayFree(&incompleteWitness->vals) );
+   if( boundary == 5 ) SCIP_CALL( SCIPboolarrayFree(&incompleteWitness->valid) );
+   BMSfreeBlockMemory(SCIPblkmem(scip),&incompleteWitness);
+}
+
+static SCIP_DECL_PRESOLEXEC(checkNativeConstructorFailure)
+{
+   SCIP_SOL* held[1024];
+   SCIP_Real lower[CC_MAXN + 1];
+   SCIP_Real upper[CC_MAXN + 1];
+   size_t buffers = BMSgetNUsedBufferMemory(SCIPbuffer(scip));
+   SCIP_RESULT featureResult;
+   SCIP_RETCODE code;
+   SCIP_Longint memory;
+   int nheld = 0;
+   int registered;
+   int fixedbefore = *nfixedvars;
+   int boundsbefore = *nchgbds;
+   int boundary = failureBoundary;
+   int attempts;
+   int i;
+   /* Fill the real native registry with successfully constructed solutions
+    * so the next constructor must execute its actual registry-growth path. */
+   if( boundary == 5 )
+      while( scip->primal->nexistingsols < scip->primal->existingsolssize )
+      {
+         cr_assert_lt(nheld,1024);
+         SCIP_CALL( SCIPcreateSol(scip,&held[nheld],NULL) );
+         ++nheld;
+      }
+   registered = scip->primal->nexistingsols;
+   memory = BMSgetBlockMemoryUsed(SCIPblkmem(scip));
+   for( i = 0; i < SCIPgetNVars(scip); ++i )
+   {
+      lower[i] = SCIPvarGetLbGlobal(SCIPgetVars(scip)[i]);
+      upper[i] = SCIPvarGetUbGlobal(SCIPgetVars(scip)[i]);
+   }
+   code = presolExecConcavecardinality(scip,SCIPfindPresol(scip,PRESOL_NAME),
+      nrounds,presoltiming,nnewfixedvars,nnewaggrvars,nnewchgvartypes,nnewchgbds,nnewholes,
+      nnewdelconss,nnewaddconss,nnewupgdconss,nnewchgcoefs,nnewchgsides,
+      nfixedvars,naggrvars,nchgvartypes,nchgbds,naddholes,ndelconss,naddconss,
+      nupgdconss,nchgcoefs,nchgsides,&featureResult);
+   cr_assert_eq(code,SCIP_NOMEMORY,"first constructor error must survive cleanup");
+   cr_assert_eq(allocationFailures,1,"must hit a native allocation, not an early wrapper return");
+   cr_assert_not_null(incompleteWitness);
+   cr_assert_eq(constructorAllocations,boundary == 3 ? 2 : 3);
+   if( boundary == 3 ) cr_assert_null(incompleteWitness->vals);
+   if( boundary == 4 ) cr_assert_null(incompleteWitness->valid);
+   if( boundary == 5 )
+   {
+      cr_assert_not_null(incompleteWitness->vals);
+      cr_assert_not_null(incompleteWitness->valid);
+      cr_assert_eq(incompleteWitness->primalindex,-1);
+      cr_assert_eq(scip->primal->existingsols,registryAllocation);
+   }
+   cr_assert_eq(scip->primal->nexistingsols,registered);
+   cr_assert_eq(featureResult,SCIP_DIDNOTFIND);
+   cr_assert_eq(expressionCalls,0);
+   cr_assert_eq(successfulFrees,0);
+   cr_assert_eq(liveWitnesses,0);
+   cr_assert_eq(BMSgetNUsedBufferMemory(SCIPbuffer(scip)),buffers);
+   cr_assert_eq(*nfixedvars,fixedbefore);
+   cr_assert_eq(*nchgbds,boundsbefore);
+   for( i = 0; i < SCIPgetNVars(scip); ++i )
+   {
+      cr_assert_eq(SCIPvarGetLbGlobal(SCIPgetVars(scip)[i]),lower[i]);
+      cr_assert_eq(SCIPvarGetUbGlobal(SCIPgetVars(scip)[i]),upper[i]);
+   }
+   attempts = incompleteFreeAttempts;
+   recoverIncompleteWitness(scip,boundary);
+   cr_assert_eq(BMSgetBlockMemoryUsed(SCIPblkmem(scip)),memory);
+   while( nheld > 0 ) SCIP_CALL( SCIPfreeSol(scip,&held[--nheld]) );
+   changed = TRUE;
+   failureBoundary = 0;
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   *result = SCIP_DIDNOTFIND;
+   /* Assert after recovery so even the parent negative witness has disclosed,
+    * clean teardown. No invalid native destructor is ever executed. */
+   cr_expect_eq(attempts,0,"feature attempted public free of incomplete native constructor output");
+   return SCIP_OKAY;
+}
+
+static void solveWithNativeConstructorFailure(int boundary)
+{
+   const int64_t a[] = {-3,8,2,11,0};
+   const int64_t t[] = {-2,0,3,1,-1};
+   SCIP_PRESOL* earlier;
+   createModel(5,a,t,2.0,2.0,1,TRUE);
+   changed = FALSE;
+   failureBoundary = boundary;
+   SCIP_CALL( SCIPincludePresolBasic(testscip,&earlier,"constructor-probe","native allocation error",110000000,1,
+      SCIP_PRESOLTIMING_FAST,checkNativeConstructorFailure,NULL) );
+   SCIP_CALL( SCIPsetBoolParam(testscip,"presolving/concavecardinality/enabled",TRUE) );
+   SCIP_CALL( SCIPpresolve(testscip) );
+   cr_assert(changed);
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(testscip,PRESOL_NAME)),0);
+}
+
+Test(concavecardinality, native_value_array_failure_keeps_partial_output_private)
+{
+   solveWithNativeConstructorFailure(3);
+}
+
+Test(concavecardinality, native_valid_array_failure_keeps_partial_output_private)
+{
+   solveWithNativeConstructorFailure(4);
+}
+
+Test(concavecardinality, native_registry_failure_keeps_unregistered_output_private)
+{
+   solveWithNativeConstructorFailure(5);
+}
+
+Test(concavecardinality, completed_witness_is_freed_after_successful_fixings)
+{
+   const int64_t a[] = {-3,8,2,11,0};
+   const int64_t t[] = {-2,0,3,1,-1};
+   createModel(5,a,t,2.0,2.0,1,TRUE);
+   SCIP_CALL( SCIPsetBoolParam(testscip,"presolving/concavecardinality/enabled",TRUE) );
+   SCIP_CALL( SCIPpresolve(testscip) );
+   cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(testscip,PRESOL_NAME)),5);
+   cr_assert_eq(expressionCalls,1);
+   cr_assert_eq(successfulFrees,1);
+   cr_assert_eq(liveWitnesses,0);
+   cr_assert_eq(incompleteFreeAttempts,0);
+   cr_assert_eq(allocationFailures,0);
+}
+#endif
