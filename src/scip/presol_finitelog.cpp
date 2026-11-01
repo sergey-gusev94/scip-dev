@@ -256,8 +256,9 @@ Plan makePlan(SCIP* scip, SCIP_EXPR* expr, int& work, std::map<Q,std::pair<doubl
    if( plan.values.empty() ) throw Refusal();
    return plan;
 }
-/** Release our captures on every native error and C++ exception path. Objects
- * already added to SCIP remain owned by the problem and are freed with it. */
+/** Release completed captures on native errors and C++ exceptions. Failed
+ * constructor outputs remain constructor-owned; nonnull alone is not a capture.
+ * Objects added to SCIP retain the problem's separate capture. */
 struct InstallResources
 {
    SCIP* scip;
@@ -280,8 +281,10 @@ SCIP_RETCODE addLinear(SCIP* scip, const std::string& name,
    const std::vector<SCIP_VAR*>& vars, const std::vector<double>& coefs, double lhs, double rhs)
 {
    InstallResources owned(scip);
-   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &owned.cons, name.c_str(), static_cast<int>(vars.size()),
+   SCIP_CONS* created = nullptr;
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &created, name.c_str(), static_cast<int>(vars.size()),
       const_cast<SCIP_VAR**>(vars.data()), const_cast<double*>(coefs.data()), lhs, rhs) );
+   owned.cons = created;
    return SCIPaddCons(scip, owned.cons);
 }
 SCIP_RETCODE install(SCIP* scip, const Plan& p, int id)
@@ -292,15 +295,19 @@ SCIP_RETCODE install(SCIP* scip, const Plan& p, int id)
    for( size_t i = 0; i < p.values.size(); ++i )
    {
       std::string name = prefix + "image_" + std::to_string(i);
-      SCIP_CALL( SCIPcreateVarBasic(scip, &owned.selector, name.c_str(), 0, 1, 0, SCIP_VARTYPE_BINARY) );
+      SCIP_VAR* created = nullptr;
+      SCIP_CALL( SCIPcreateVarBasic(scip, &created, name.c_str(), 0, 1, 0, SCIP_VARTYPE_BINARY) );
+      owned.selector = created;
       SCIP_CALL( SCIPaddVar(scip, owned.selector) );
       selectors.push_back(owned.selector);
       SCIP_CALL( SCIPreleaseVar(scip, &owned.selector) );
    }
    std::string name = prefix + "value";
-   SCIP_CALL( SCIPcreateVarBasic(scip, &owned.value, name.c_str(),
+   SCIP_VAR* createdvalue = nullptr;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &createdvalue, name.c_str(),
       *std::min_element(p.lower.begin(), p.lower.end()), *std::max_element(p.upper.begin(), p.upper.end()),
       0, SCIP_VARTYPE_CONTINUOUS) );
+   owned.value = createdvalue;
    SCIP_CALL( SCIPaddVar(scip, owned.value) );
    std::vector<double> ones(selectors.size(), 1.0);
    SCIP_CALL( addLinear(scip, prefix+"one", selectors, ones, 1, 1) );
@@ -317,10 +324,16 @@ SCIP_RETCODE install(SCIP* scip, const Plan& p, int id)
    SCIP_CALL( addLinear(scip, prefix+"upper", vars, coefs, -SCIPinfinity(scip), 0) );
    SCIP_EXPR* children[2];
    double weights[2] = {1, -1};
-   SCIP_CALL( SCIPcreateExprVar(scip, &owned.varexpr, owned.value, nullptr, nullptr) );
+   SCIP_EXPR* createdvar = nullptr;
+   SCIP_CALL( SCIPcreateExprVar(scip, &createdvar, owned.value, nullptr, nullptr) );
+   owned.varexpr = createdvar;
    children[0] = p.logexpr; children[1] = owned.varexpr;
-   SCIP_CALL( SCIPcreateExprSum(scip, &owned.equality, 2, children, weights, 0, nullptr, nullptr) );
-   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &owned.cons, (prefix+"original").c_str(), owned.equality, 0, 0) );
+   SCIP_EXPR* createdequality = nullptr;
+   SCIP_CALL( SCIPcreateExprSum(scip, &createdequality, 2, children, weights, 0, nullptr, nullptr) );
+   owned.equality = createdequality;
+   SCIP_CONS* createdcons = nullptr;
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &createdcons, (prefix+"original").c_str(), owned.equality, 0, 0) );
+   owned.cons = createdcons;
    SCIP_CALL( SCIPaddCons(scip, owned.cons) );
    return SCIP_OKAY;
 }
