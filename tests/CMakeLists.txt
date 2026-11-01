@@ -144,6 +144,15 @@ if( CRITERION_FOUND )
         endif()
 
 
+        # Refuse real throwing C++ allocations only while this producer runs.
+        if(testName STREQUAL "unittest-presol-finiteenergycover_allocation")
+            if(NOT UNIX OR APPLE)
+                set_target_properties(${testName} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+                continue()
+            endif()
+            set_property(TARGET ${testName} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=_Znwm")
+        endif()
+
         if(SANITIZE)
             add_sanitizers(${testName})
         endif(SANITIZE)
