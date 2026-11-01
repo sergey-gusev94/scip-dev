@@ -46,6 +46,7 @@
 #include "scip/scip_event.h"
 
 #include <algorithm>
+#include <new>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1393,6 +1394,10 @@ static SCIP_DECL_PRESOLEXEC(presolExecFiniteenergycover)
       *result = fixings > 0 ? SCIP_SUCCESS : SCIP_DIDNOTFIND;
    }
    catch( const Decline& ) {}
+   catch( const std::bad_alloc& )
+   {
+      return SCIP_NOMEMORY;
+   }
    return SCIP_OKAY;
 }
 }
