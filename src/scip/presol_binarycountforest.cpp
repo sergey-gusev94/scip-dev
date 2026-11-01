@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -651,7 +652,7 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    return transformed;
 }
 
-static SCIP_DECL_PRESOLEXEC(presolExecBinarycountforest)
+static SCIP_DECL_PRESOLEXEC(presolExecBinarycountforest) try
 { /*lint --e{715}*/
    SCIP_Bool enabled;
    SCIP_CALL( SCIPgetBoolParam(scip,"presolving/binarycountforest/enabled",&enabled) );
@@ -684,6 +685,10 @@ static SCIP_DECL_PRESOLEXEC(presolExecBinarycountforest)
    SCIPinfoMessage(scip,nullptr,"binarycountforest: exact optimum certified; fixed %u binary coordinates in %u interaction classes (%u exact operations)\n",
       static_cast<unsigned>(winner.size()),work.types,work.operations);
    return SCIP_OKAY;
+}
+catch( const std::bad_alloc& )
+{
+   return SCIP_NOMEMORY;
 }
 
 static SCIP_DECL_PRESOLCOPY(presolCopyBinarycountforest)
