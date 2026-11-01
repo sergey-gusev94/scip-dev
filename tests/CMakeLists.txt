@@ -205,7 +205,8 @@ add_dependencies(unittests unittest-presol-finitelog_resources)
 
 # Native allocation failures after output assignment. Fault cases quarantine the
 # SCIP instance until process exit; this does not qualify constructor rollback.
-if(UNIX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The fault injector depends on ELF symbol interposition.
     add_executable(unittest-presol-finitelog_incomplete EXCLUDE_FROM_ALL src/presol/finitelog_incomplete.cpp)
     target_include_directories(unittest-presol-finitelog_incomplete PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(unittest-presol-finitelog_incomplete libscip ${CMAKE_DL_LIBS})
