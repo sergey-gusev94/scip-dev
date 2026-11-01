@@ -16,7 +16,9 @@
 #include "scip/expr_var.h"
 #include "scip/struct_expr.h"
 #include "scip/struct_scip.h"
-#include "scip/event.h"
+#include "scip/struct_event.h"
+// Use the public release function in the tracking wrapper.
+#undef SCIPreleaseExpr
 #include <dlfcn.h>
 #include <set>
 #include <cstdio>
@@ -197,15 +199,18 @@ static SCIP_DECL_PRESOLEXEC(probe)
    exercise(scip);
    if( kind == AddedEvent )
    {
-      SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_VARADDED,handler,nullptr,filterpos) );
       // Native immediate event delivery returns before freeing the failed event
-      // and restoring delayed delivery. Explicit test-owned recovery only.
-      CHECK(SCIPeventqueueIsDelayed(scip->eventqueue));
-      SCIP_CALL( SCIPeventFree(&failedEvent,SCIPblkmem(scip)) );
-      SCIP_CALL( SCIPeventqueueProcess(scip->eventqueue,SCIPblkmem(scip),scip->set,
-         scip->primal,scip->lp,scip->branchcand,scip->eventfilter) );
-      CHECK(!SCIPeventqueueIsDelayed(scip->eventqueue));
-      std::puts("RECOVERY: test freed the failed native event and drained/reset delayed delivery before normal SCIPfree; general event rollback unqualified");
+      // and restoring queue/filter delivery. No work was queued by our handler.
+      // This explicit pinned-state recovery is owned by the test, not the core.
+      CHECK(failedEvent->eventtype == SCIP_EVENTTYPE_VARADDED);
+      CHECK(scip->eventqueue->delayevents && scip->eventqueue->nevents == 0);
+      CHECK(scip->eventfilter->delayupdates && scip->eventfilter->firstdeletedpos == -1);
+      CHECK(scip->eventfilter->delayedeventmask == SCIP_EVENTTYPE_DISABLED);
+      SCIPfreeBlockMemory(scip,&failedEvent); // VARADDED has no exact-data payload
+      scip->eventqueue->delayevents = FALSE;
+      scip->eventfilter->delayupdates = FALSE;
+      SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_VARADDED,handler,nullptr,filterpos) );
+      std::puts("RECOVERY: test freed the failed VARADDED event and reset empty queue/filter delay flags before normal SCIPfree; general event rollback unqualified");
    }
    SCIP_CALL( SCIPinterruptSolve(scip) );
    *result = SCIP_DIDNOTFIND;
