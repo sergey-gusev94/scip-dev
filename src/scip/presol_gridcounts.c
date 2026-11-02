@@ -677,6 +677,6 @@ SCIP_RETCODE SCIPincludePresolGridcounts(SCIP* scip)
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyGridcounts) );
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeGridcounts) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/gridcounts/enabled",
-      "enable exact ordered-grid assignment clique reduction", &data->enabled, FALSE, FALSE, NULL, NULL) );
+      "enable exact ordered-grid assignment clique reduction", &data->enabled, FALSE, TRUE, NULL, NULL) );
    return SCIP_OKAY;
 }

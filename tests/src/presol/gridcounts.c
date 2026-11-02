@@ -290,7 +290,7 @@ Test(gridcounts, refuses_exact_arithmetic_overflow)
    cr_assert_eq(value, 0);
 }
 
-Test(gridcounts, integration_and_default_off)
+Test(gridcounts, integration_and_default_on)
 {
    const int a[] = {1, 2};
    const int b[] = {1, 1};
@@ -298,8 +298,7 @@ Test(gridcounts, integration_and_default_off)
    SCIP_Bool enabled;
    createModel(scip, 5, 2, a, b, c, 0);
    SCIP_CALL( SCIPgetBoolParam(scip, "presolving/gridcounts/enabled", &enabled) );
-   cr_assert_not(enabled);
-   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", TRUE) );
+   cr_assert(enabled);
    SCIP_CALL( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_eq(SCIPgetPrimalbound(scip), 3.0);
