@@ -129,6 +129,20 @@ Test(integerquadratic,indefinite_declines)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-16,1e-8);
    cr_assert_eq(fixings(),0);
 }
+Test(integerquadratic,relative_side_zero_check_declines)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"constraints/linear/checkrelmaxabs",TRUE) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,nondefault_violation_scaling_declines)
+{
+   model();
+   SCIP_CALL_ABORT( SCIPsetCharParam(scip,"constraints/nonlinear/violscale",'g') );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 Test(integerquadratic,extra_continuous_coordinate_declines)
 {
    model();

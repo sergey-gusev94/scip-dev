@@ -247,6 +247,15 @@ void requireOrdinaryHandlers(SCIP* scip,Work& work)
    }
 }
 
+/** The exclusion margin assumes SCIP's default row checks. */
+void requireDefaultRowChecks(SCIP* scip)
+{
+   SCIP_Bool checkrelmaxabs;
+   char violscale;
+   if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs
+      || SCIPgetCharParam(scip,"constraints/nonlinear/violscale",&violscale)!=SCIP_OKAY || violscale!='n' ) throw Decline();
+}
+
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
@@ -255,6 +264,7 @@ Source source(SCIP* scip, Work& work)
    int count = SCIPgetNOrigVars(scip);
    if( SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
+   requireDefaultRowChecks(scip);
    requireOrdinaryHandlers(scip,work);
    SCIP_VAR* carrier = nullptr;
    for( int i=0; i<count; ++i )
