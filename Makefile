@@ -825,6 +825,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/presol_qpkktref.o \
 			scip/presol_redvub.o \
 			scip/presol_trivial.o \
+			scip/presol_gridcounts.o \
 			scip/presol_tworowbnd.o \
 			scip/presol_sparsify.o \
 			scip/presol_dualsparsify.o \
@@ -889,8 +890,11 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_integerquadratic.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_binaryaliases.o \
+			scip/presol_integerquadratic.o \
 			scip/presol_milp.o \
+			scip/presol_booleanlowreach.o \
+			scip/presol_integerenergy.o \
 			scip/certificate.o \
 			scip/rational.o
 
