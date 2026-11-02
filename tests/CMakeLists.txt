@@ -56,6 +56,7 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
