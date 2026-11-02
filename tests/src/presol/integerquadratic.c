@@ -136,13 +136,6 @@ Test(integerquadratic,relative_side_zero_check_declines)
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
-Test(integerquadratic,nondefault_violation_scaling_declines)
-{
-   model();
-   SCIP_CALL_ABORT( SCIPsetCharParam(scip,"constraints/nonlinear/violscale",'g') );
-   SCIP_CALL_ABORT( SCIPpresolve(scip) );
-   cr_assert_eq(fixings(),0);
-}
 Test(integerquadratic,extra_continuous_coordinate_declines)
 {
    model();

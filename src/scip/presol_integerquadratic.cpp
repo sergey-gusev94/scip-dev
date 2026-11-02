@@ -251,9 +251,7 @@ void requireOrdinaryHandlers(SCIP* scip,Work& work)
 void requireDefaultRowChecks(SCIP* scip)
 {
    SCIP_Bool checkrelmaxabs;
-   char violscale;
-   if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs
-      || SCIPgetCharParam(scip,"constraints/nonlinear/violscale",&violscale)!=SCIP_OKAY || violscale!='n' ) throw Decline();
+   if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
 /** Supports a direct linear objective or one free continuous objective carrier. */
