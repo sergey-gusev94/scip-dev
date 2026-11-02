@@ -382,6 +382,6 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeBooleanlowreach) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/booleanlowreach/enabled",
          "enable exact bounded-reach Boolean objective dynamic programming", &data->enabled, FALSE,
-         FALSE, nullptr, nullptr) );
+         TRUE, nullptr, nullptr) );
    return SCIP_OKAY;
 }
