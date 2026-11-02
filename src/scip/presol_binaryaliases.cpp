@@ -665,6 +665,6 @@ SCIP_RETCODE SCIPincludePresolBinaryaliases(SCIP* scip)
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeBinaryaliases) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/binaryaliases/enabled",
       "enable certified binary endpoint aliases and strict quadratic domination", &data->enabled,
-      TRUE, FALSE, nullptr, nullptr) );
+      TRUE, TRUE, nullptr, nullptr) );
    return SCIP_OKAY;
 }

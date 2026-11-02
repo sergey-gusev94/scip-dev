@@ -602,15 +602,15 @@ Test(binaryaliases, implied_integral_carrier_declines)
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.0, 1e-7);
 }
 
-Test(binaryaliases, default_registration_is_disabled)
+Test(binaryaliases, default_registration_is_enabled)
 {
    SCIP* fresh;
-   SCIP_Bool enabled = TRUE;
+   SCIP_Bool enabled = FALSE;
    SCIP_CALL( SCIPcreate(&fresh) );
    SCIP_CALL( SCIPincludeDefaultPlugins(fresh) );
    cr_assert_not_null(SCIPfindPresol(fresh, "binaryaliases"));
    SCIP_CALL( SCIPgetBoolParam(fresh, "presolving/binaryaliases/enabled", &enabled) );
-   cr_assert_not(enabled);
+   cr_assert(enabled);
    SCIP_CALL( SCIPfree(&fresh) );
 }
 
