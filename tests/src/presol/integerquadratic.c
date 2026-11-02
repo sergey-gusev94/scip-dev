@@ -700,9 +700,9 @@ Test(integerquadratic,row_within_tolerance_declines)
    cr_assert_eq(fixings(),0);
    cr_assert_float_eq(SCIPgetPrimalbound(scip),0.140625,1e-6);
 }
-Test(integerquadratic,false_equality_within_tolerance_declines)
+Test(integerquadratic,left_hand_side_within_tolerance_declines)
 {
-   decimalRow("[linear] <restriction>: 0.1<x> == 0.3;");
+   decimalRow("[linear] <restriction>: -0.1<x> >= -0.3;");
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
    cr_assert_eq(fixings(),0);
@@ -729,8 +729,41 @@ Test(integerquadratic,relative_violation_within_tolerance_declines)
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
-/* A violation beyond the same relative tolerance still excludes the point. */
-Test(integerquadratic,relative_violation_beyond_tolerance_excludes)
+/* The solver can accept x=3 here: 3 is at about the relative tolerance of 3e6, and x may also shift. */
+Test(integerquadratic,right_hand_side_within_margin_declines)
+{
+   decimalRow("[linear] <restriction>: 1000000<x> <= 2999997;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,left_hand_side_within_margin_declines)
+{
+   decimalRow("[linear] <restriction>: -1000000<x> >= -2999997;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* (2,2) violates the row by 2, but SCIP accepts (2,2.0000002), which is integral within tolerance.
+ * Excluding (2,2) would certify (2,3) with value 0.4. */
+Test(integerquadratic,integrality_shift_within_margin_declines)
+{
+   variable("x",0,5,0,SCIP_VARTYPE_INTEGER);
+   variable("y",0,5,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: (<x>-2.2)^2 + (<y>-2.4)^2 - <e> <= 0;");
+   row("[linear] <restriction>: 10000000<x> -9999999<y> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* At x=3 the violation is 5. The quadratic term moves by about 6 per unit of coefficient, so the
+ * row can move by 9 under the shift, more than the sum of its coefficients would suggest. */
+Test(integerquadratic,quadratic_shift_within_margin_declines)
+{
+   decimalRow("[nonlinear] <restriction>: 1000000*<x>^2 - 3000000*<x> <= -5;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* A violation beyond the margin still excludes the point. */
+Test(integerquadratic,relative_violation_beyond_margin_excludes)
 {
    decimalRow("[linear] <restriction>: 1000000<x> <= 2999990;");
    SCIP_CALL_ABORT( SCIPsolve(scip) );

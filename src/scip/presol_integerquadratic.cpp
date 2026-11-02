@@ -197,6 +197,22 @@ struct SidedRow
    Rational side;
 };
 
+/** Bounds how far a row of degree at most two, all that capture admits, can move
+ *  when each coordinate of the point shifts by at most shift. */
+Rational shiftBound(const Polynomial& activity, const std::vector<Rational>& point, const Rational& shift, Work& work)
+{
+   Rational bound=0;
+   for( const auto& term : activity )
+   {
+      if( term.first.empty() ) continue;
+      Rational moved=shift;
+      if( term.first.size()==2 )
+         moved=work.checked(shift*(abs(point[term.first[0]])+abs(point[term.first[1]])+shift));
+      bound=work.checked(bound+abs(term.second)*moved);
+   }
+   return bound;
+}
+
 struct Source
 {
    std::vector<SCIP_VAR*> variables;
@@ -368,21 +384,24 @@ std::vector<Rational> minimize(const Source& input, Work& work)
       center[i]=value;
    }
    Rational continuous=evaluate(input.objective,center,work);
-   // Exactly satisfied: accept. Violated beyond the relative tolerance of SCIPisFeasLE,
-   // the widest default row check (linear rows; nonlinear rows are absolute): exclude.
-   // Violated within it: the solver may accept the point, so the whole attempt refuses.
+   // Exactly satisfied: accept. Otherwise exclude only what the solver cannot accept.
+   // It takes a coordinate within feastol of the integer (the shift bound) and a row
+   // within feastol*magnitude (the relative SCIPisFeasLE, the widest default row check),
+   // so it rejects every violation above their sum. Doubling the row term leaves slack
+   // for its floating-point evaluation. Anything smaller refuses the whole attempt.
    auto feasible = [&](const std::vector<Rational>& point)
    {
-      bool withintolerance=false;
+      bool withinmargin=false;
       for( const auto& row : input.rows )
       {
          Rational activity=evaluate(row.activity,point,work);
          if( activity<=row.side ) continue;
          Rational magnitude=std::max({Rational(1),Rational(abs(activity)),Rational(abs(row.side))});
-         if( work.checked(activity-row.side) > work.checked(input.feastol*magnitude) ) return false;
-         withintolerance=true;
+         Rational margin=work.checked(2*input.feastol*magnitude+shiftBound(row.activity,point,input.feastol,work));
+         if( work.checked(activity-row.side) > margin ) return false;
+         withinmargin=true;
       }
-      if( withintolerance ) throw Decline();
+      if( withinmargin ) throw Decline();
       return true;
    };
    std::vector<Rational> point(n), winner;
