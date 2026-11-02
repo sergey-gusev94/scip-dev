@@ -4,6 +4,8 @@
  * The only reduction fixes integer coordinates to a checked globally optimal
  * feasible point. An incomplete search, unsupported source, or arithmetic/work
  * cap produces no reduction. Source binary64 numbers are exact dyadic rationals.
+ * The solver accepts points within its feasibility tolerance, so a row test that
+ * cannot separate exact feasibility from a clear violation also refuses.
  */
 #include "scip/presol_integerquadratic.h"
 #ifdef SCIP_WITH_INTEGERQUADRATIC
@@ -188,12 +190,20 @@ CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>
    return result;
 }
 
+/** One side of a source row: activity <= side. */
+struct SidedRow
+{
+   Polynomial activity;
+   Rational side;
+};
+
 struct Source
 {
    std::vector<SCIP_VAR*> variables;
    std::vector<long long> lower, upper;
    Polynomial objective;
-   std::vector<Polynomial> rows; // Every retained row is <= 0.
+   std::vector<SidedRow> rows;
+   Rational feastol;
    std::vector<Polynomial> sourceinequalities; // Includes both sides and the carrier row.
    SCIP_VAR* carrier=nullptr;
    Polynomial carrierbody;
@@ -225,6 +235,7 @@ void requireOrdinaryHandlers(SCIP* scip,Work& work)
 Source source(SCIP* scip, Work& work)
 {
    Source result;
+   result.feastol = exact(SCIPfeastol(scip),work);
    int count = SCIPgetNOrigVars(scip);
    if( SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
@@ -304,14 +315,8 @@ Source source(SCIP* scip, Work& work)
       }
       else
       {
-         if( !SCIPisInfinity(scip,rhs) )
-         {
-            Polynomial row=poly; add(row,{},-exact(rhs,work),work); result.rows.push_back(row);
-         }
-         if( !SCIPisInfinity(scip,-lhs) )
-         {
-            Polynomial row=scale(poly,-1,work); add(row,{},exact(lhs,work),work); result.rows.push_back(row);
-         }
+         if( !SCIPisInfinity(scip,rhs) ) result.rows.push_back({poly,exact(rhs,work)});
+         if( !SCIPisInfinity(scip,-lhs) ) result.rows.push_back({scale(poly,-1,work),work.checked(-exact(lhs,work))});
       }
    }
    if( !carrierfound ) throw Decline();
@@ -363,9 +368,21 @@ std::vector<Rational> minimize(const Source& input, Work& work)
       center[i]=value;
    }
    Rational continuous=evaluate(input.objective,center,work);
+   // Exactly satisfied: accept. Violated beyond the relative tolerance of SCIPisFeasLE,
+   // the widest default row check (linear rows; nonlinear rows are absolute): exclude.
+   // Violated within it: the solver may accept the point, so the whole attempt refuses.
    auto feasible = [&](const std::vector<Rational>& point)
    {
-      for( const auto& row : input.rows ) if( evaluate(row,point,work) > 0 ) return false;
+      bool withintolerance=false;
+      for( const auto& row : input.rows )
+      {
+         Rational activity=evaluate(row.activity,point,work);
+         if( activity<=row.side ) continue;
+         Rational magnitude=std::max({Rational(1),Rational(abs(activity)),Rational(abs(row.side))});
+         if( work.checked(activity-row.side) > work.checked(input.feastol*magnitude) ) return false;
+         withintolerance=true;
+      }
+      if( withintolerance ) throw Decline();
       return true;
    };
    std::vector<Rational> point(n), winner;

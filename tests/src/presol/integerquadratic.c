@@ -683,6 +683,62 @@ Test(integerquadratic,interrupted_model_can_be_retransformed)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-4.6,1e-6);
 }
 
+/* As exact binary64 values, 0.1*3 > 0.3 by 2.8e-17, but the solver accepts x=3.
+ * Excluding it would certify x=2 with value 0.390625 instead of 0.140625. */
+static void decimalRow(const char* expression)
+{
+   variable("x",0,5,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: (<x>-2.625)^2 - <e> <= 0;");
+   row(expression);
+}
+Test(integerquadratic,row_within_tolerance_declines)
+{
+   decimalRow("[linear] <restriction>: 0.1<x> <= 0.3;");
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),0.140625,1e-6);
+}
+Test(integerquadratic,false_equality_within_tolerance_declines)
+{
+   decimalRow("[linear] <restriction>: 0.1<x> == 0.3;");
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),0.140625,1e-6);
+}
+/* (2,1) satisfies the equality exactly and is a feasible seed, so only the
+ * tolerance rule stops the search from discarding the better (3,0). */
+Test(integerquadratic,false_equality_with_exact_seed_declines)
+{
+   variable("x",0,5,0,SCIP_VARTYPE_INTEGER);
+   variable("y",0,1,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: (<x>-2.625)^2 + (<y>-0.4)^2 - <e> <= 0;");
+   row("[linear] <restriction>: 0.1<x> +0.09999999999999998<y> == 0.3;");
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),0.300625,1e-6);
+}
+/* SCIP's comparison is relative: at x=3 a violation of 1 on activity 3e6 is within tolerance. */
+Test(integerquadratic,relative_violation_within_tolerance_declines)
+{
+   decimalRow("[linear] <restriction>: 1000000<x> <= 2999999;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* A violation beyond the same relative tolerance still excludes the point. */
+Test(integerquadratic,relative_violation_beyond_tolerance_excludes)
+{
+   decimalRow("[linear] <restriction>: 1000000<x> <= 2999990;");
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(),1);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip),0.390625,1e-6);
+}
+
 #else
 Test(integerquadratic,unavailable_feature_rejected)
 {
