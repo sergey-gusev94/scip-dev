@@ -194,6 +194,7 @@
 #include "scip/presol_qpkktref.h"
 #include "scip/presol_trivial.h"
 #include "scip/presol_gridcounts.h"
+#include "scip/presol_integerenergy.h"
 #include "scip/presol_tworowbnd.h"
 #include "scip/presol_sparsify.h"
 #include "scip/presol_dualsparsify.h"
