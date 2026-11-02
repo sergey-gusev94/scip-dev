@@ -535,6 +535,6 @@ SCIP_RETCODE SCIPincludePresolIntegerenergy(SCIP* scip)
       SCIP_PRESOLTIMING_FAST, presolExecIntegerenergy, NULL) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyIntegerenergy) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/integerenergy/enabled",
-      "enable exact integer graph-square infeasibility certificates", NULL, TRUE, FALSE, NULL, NULL) );
+      "enable exact integer graph-square infeasibility certificates", NULL, TRUE, TRUE, NULL, NULL) );
    return SCIP_OKAY;
 }

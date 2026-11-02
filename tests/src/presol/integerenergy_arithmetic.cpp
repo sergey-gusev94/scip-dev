@@ -230,7 +230,7 @@ Test(integerenergy_arithmetic, stop_and_plugin_copy)
    SCIP_CALL_ABORT( SCIPcreate(&scip) );
    SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(scip) );
    SCIP_CALL_ABORT( SCIPgetBoolParam(scip, "presolving/integerenergy/enabled", &enabled) );
-   cr_assert_not(enabled);
+   cr_assert(enabled);
    SCIP_CALL_ABORT( SCIPcreateProbBasic(scip, "stopped-certificate") );
    SCIP_CALL_ABORT( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
    SCIP_CALL_ABORT( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
