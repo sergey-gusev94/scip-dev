@@ -890,7 +890,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_binaryaliases.o \
+			scip/presol_milp.o \
 			scip/presol_booleanlowreach.o \
 			scip/presol_integerenergy.o \
 			scip/certificate.o \
