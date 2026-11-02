@@ -753,7 +753,7 @@ SCIP_RETCODE SCIPincludePresolIntegerquadratic(SCIP* scip)
    SCIP_CALL( SCIPsetPresolFree(scip,presol,presolFreeIntegerquadratic) );
    SCIP_CALL( SCIPsetPresolCopy(scip,presol,presolCopyIntegerquadratic) );
    SCIP_CALL( SCIPaddBoolParam(scip,"presolving/integerquadratic/enabled",
-      "enable exact bounded integer SPD quadratic optimization",nullptr,FALSE,FALSE,nullptr,nullptr) );
+      "enable exact bounded integer SPD quadratic optimization",nullptr,FALSE,TRUE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
 
