@@ -117,6 +117,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
    SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
+   SCIP_CALL( SCIPincludePresolReflectionrescue(scip) );
    SCIP_CALL( SCIPincludePresolGridcounts(scip) );
    SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
