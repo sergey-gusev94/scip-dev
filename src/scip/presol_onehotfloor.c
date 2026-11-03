@@ -19,17 +19,22 @@
  *
  *    F(x) >= L + lambda (q - 1),
  *
- * where lambda is the bottleneck of a maximum-bottleneck spanning tree. The presolver
- * raises the global lower bound of z to this value. See the topic
+ * where lambda is the bottleneck of a maximum-bottleneck spanning tree. See the topic
  * onehot-transport-floor in minlp-bench for the proof.
  *
  * Label orders are guessed from row profiles of one incident block and then verified
  * exactly on every block, so a wrong guess only refuses. All coefficients must be
- * integers of magnitude at most 2^53, and all arithmetic is exact in 64-bit integers
- * whose magnitudes stay at most 2^53, so the floor is an exact binary64 value. The span
- * q is used only when it also holds for every point that SCIP accepts within its
- * feasibility tolerance; otherwise the attempt refuses. Recognition runs once per solve,
- * stops at the first failing condition and is capped by a deterministic work budget.
+ * integers of magnitude at most 2^53. All arithmetic is exact in 64-bit integers; inputs,
+ * sums and the floor stay within 2^53 in magnitude, and the block check's intermediate
+ * values within 2^61, so the floor is an exact binary64 value.
+ *
+ * SCIP accepts points within its feasibility tolerance eps, and the bound must keep every
+ * such point. The span q is used only when it also holds at those points; otherwise the
+ * attempt refuses. Near-integer binaries move F by at most 3 eps S, S = sum of |c| over
+ * the pair terms, and the objective row allows z below F by eps max(1, |F|, |z|). The
+ * presolver therefore raises the global lower bound of z to the floor less the margin
+ * 5 eps (S + |floor| + 1), rounded down. Recognition runs once per solve, stops at the
+ * first failing condition and is capped by a deterministic work budget.
  */
 
 #include "scip/presol_onehotfloor.h"
@@ -440,7 +445,7 @@ SCIP_RETCODE expand(
    int64_t c;
    int k;
 
-   if( REFUSED(f) )
+   if( !spend(f, 1) )
       return SCIP_OKAY;
    if( depth > MAXDEPTH )
    {
@@ -460,7 +465,7 @@ SCIP_RETCODE expand(
    else if( SCIPisExprValue(scip, expr) )
    {
       if( !exactInteger(SCIPgetValueExprValue(expr), &c) || !exactMul(scale, c, &c) )
-         refuse(f, "coefficient that is not an integer");
+         refuse(f, "coefficient that is not an integer within 2^53");
       else
          SCIP_CALL( appendTerm(f, -1, -1, c) );
    }
@@ -470,14 +475,14 @@ SCIP_RETCODE expand(
 
       if( !exactInteger(SCIPgetConstantExprSum(expr), &c) || !exactMul(scale, c, &c) )
       {
-         refuse(f, "coefficient that is not an integer");
+         refuse(f, "coefficient that is not an integer within 2^53");
          return SCIP_OKAY;
       }
       SCIP_CALL( appendTerm(f, -1, -1, c) );
       for( k = 0; k < nchildren && !REFUSED(f); ++k )
       {
          if( !exactInteger(coefs[k], &c) || !exactMul(scale, c, &c) )
-            refuse(f, "coefficient that is not an integer");
+            refuse(f, "coefficient that is not an integer within 2^53");
          else
             SCIP_CALL( expand(f, children[k], c, depth + 1) );
       }
@@ -491,7 +496,7 @@ SCIP_RETCODE expand(
 
       if( !exactInteger(SCIPgetCoefExprProduct(expr), &c) || !exactMul(scale, c, &c) )
       {
-         refuse(f, "coefficient that is not an integer");
+         refuse(f, "coefficient that is not an integer within 2^53");
          return SCIP_OKAY;
       }
       SCIP_CALL( appendTerm(f, -1, -1, c) );
@@ -1069,8 +1074,7 @@ SCIP_RETCODE treeBottleneck(
       *lambda = nmerged == 0 ? f->blockweight[edges[b]] : MIN(*lambda, f->blockweight[edges[b]]);
       ++nmerged;
    }
-   if( !REFUSED(f) && nmerged != f->ngroups - 1 )
-      refuse(f, "no spanning tree");
+   assert(REFUSED(f) || nmerged == f->ngroups - 1); /* orderLabels proved the graph connected */
 
    SCIPfreeBlockMemoryArray(scip, &parent, f->ngroups);
    SCIPfreeBlockMemoryArray(scip, &edges, f->nblocks);
@@ -1104,55 +1108,71 @@ void freeFloor(
    SCIPfreeBlockMemoryArrayNull(scip, &f->group, f->nvars);
 }
 
-/** recognizes the structure and computes the exact floor; *found is FALSE on refusal */
+/** recognizes the structure and computes the bound for z, the exact floor less the tolerance margin
+ *  rounded down; *found is FALSE on refusal */
 static
 SCIP_RETCODE computeFloor(
    SCIP*                 scip,
    SCIP_VAR**            objvar,
-   int64_t*              value,
+   SCIP_Real*            bound,
    SCIP_Bool*            found
    )
 {
+   SCIP_RETCODE retcode = SCIP_OKAY;
    FLOOR f;
    int64_t base = 0;
    int64_t lambda = 0;
    int64_t span = 0;
-   int b;
+   int64_t value = 0;
+   SCIP_Real sumabs = 0.0;
+   SCIP_Real margin;
+   int t;
 
    BMSclearMemory(&f);
    f.scip = scip;
    *found = FALSE;
 
+#define CALL_OR_CLEAN(x) do { if( (retcode = (x)) != SCIP_OKAY ) goto CLEANUP; } while( FALSE )
    readVariables(&f);
    if( !REFUSED(&f) )
-      SCIP_CALL( readConstraints(&f) );
+      CALL_OR_CLEAN( readConstraints(&f) );
    if( !REFUSED(&f) )
-      SCIP_CALL( readObjective(&f) );
+      CALL_OR_CLEAN( readObjective(&f) );
    if( !REFUSED(&f) )
-      SCIP_CALL( orderLabels(&f) );
+      CALL_OR_CLEAN( orderLabels(&f) );
    if( !REFUSED(&f) )
-      SCIP_CALL( findSpan(&f, &span) );
+      CALL_OR_CLEAN( findSpan(&f, &span) );
    if( !REFUSED(&f) )
-      SCIP_CALL( treeBottleneck(&f, &lambda) );
-   for( b = 0; b < f.nblocks && !REFUSED(&f); ++b )
-      if( !exactAdd(base, f.blockmin[b], &base) )
+      CALL_OR_CLEAN( treeBottleneck(&f, &lambda) );
+#undef CALL_OR_CLEAN
+   for( t = 0; t < f.nblocks && !REFUSED(&f); ++t )
+      if( !exactAdd(base, f.blockmin[t], &base) )
          refuse(&f, "coefficient range");
-   if( !REFUSED(&f) && (!exactMul(lambda, span, value) || !exactAdd(base, *value, value)) )
+   if( !REFUSED(&f) && (!exactMul(lambda, span, &value) || !exactAdd(base, value, &value)) )
       refuse(&f, "coefficient range");
 
    if( REFUSED(&f) )
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "presolver %s: refused (%s)\n", PRESOL_NAME, f.reason);
-   else
    {
-      *found = TRUE;
-      *objvar = f.vars[f.zidx];
-      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
-         "presolver %s: objective floor %" PRId64 " = %" PRId64 " + %" PRId64 " * %" PRId64 " (%d groups, %d labels)\n",
-         PRESOL_NAME, *value, base, lambda, span, f.ngroups, f.nlabels);
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "presolver %s: refused (%s)\n", PRESOL_NAME, f.reason);
+      goto CLEANUP;
    }
 
+   /* the margin over-covers 4 eps (S + |floor| + 1); one step down covers the rounding of the difference */
+   for( t = 0; t < f.nterms; ++t )
+      if( f.terms[t].j >= 0 )
+         sumabs += fabs((SCIP_Real)f.terms[t].c);
+   margin = 5.0 * SCIPfeastol(scip) * (sumabs + fabs((SCIP_Real)value) + 1.0);
+   *bound = nextafter((SCIP_Real)value - margin, -SCIP_REAL_MAX);
+   *found = TRUE;
+   *objvar = f.vars[f.zidx];
+   SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, NULL,
+      "presolver %s: objective floor %" PRId64 " = %" PRId64 " + %" PRId64 " * %" PRId64
+      " (%d groups, %d labels), bound %.17g after the tolerance margin\n",
+      PRESOL_NAME, value, base, lambda, span, f.ngroups, f.nlabels, *bound);
+
+CLEANUP:
    freeFloor(&f);
-   return SCIP_OKAY;
+   return retcode;
 }
 
 /*
@@ -1182,11 +1202,10 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    SCIP_PRESOLDATA* data = SCIPpresolGetData(presol);
    SCIP_VAR* origvar = NULL;
    SCIP_VAR* var = NULL;
-   SCIP_Real bound;
+   SCIP_Real bound = 0.0;
    SCIP_Bool found;
    SCIP_Bool infeasible;
    SCIP_Bool tightened;
-   int64_t value = 0;
 
    *result = SCIP_DIDNOTRUN;
    if( !data->enabled || data->done )
@@ -1194,14 +1213,14 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    data->done = TRUE;
    *result = SCIP_DIDNOTFIND;
 
-   SCIP_CALL( computeFloor(scip, &origvar, &value, &found) );
+   SCIP_CALL( computeFloor(scip, &origvar, &bound, &found) );
    if( !found )
       return SCIP_OKAY;
 
-   /* |value| <= 2^53, so the bound is exact; SCIP must store it unchanged */
-   bound = (SCIP_Real)value;
+   /* SCIP must store the bound unchanged; a bound above z's upper bound would claim infeasibility, which
+    * the floor alone does not make, so it changes nothing */
    SCIP_CALL( SCIPgetTransformedVar(scip, origvar, &var) );
-   if( var == NULL || !SCIPvarIsActive(var) || bound <= SCIPvarGetLbGlobal(var)
+   if( var == NULL || !SCIPvarIsActive(var) || bound <= SCIPvarGetLbGlobal(var) || bound > SCIPvarGetUbGlobal(var)
       || SCIPadjustedVarLb(scip, var, bound) != bound )
       return SCIP_OKAY;
 
@@ -1244,7 +1263,7 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP_CALL( SCIPsetPresolInit(scip, presol, presolInitOnehotfloor) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/" PRESOL_NAME "/enabled",
-         "raise the objective variable's lower bound to the exact one-hot transport floor",
+         "raise the objective variable's lower bound to the one-hot transport floor",
          &data->enabled, FALSE, DEFAULT_ENABLED, NULL, NULL) );
 
    return SCIP_OKAY;
