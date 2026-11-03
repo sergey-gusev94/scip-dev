@@ -84,6 +84,9 @@ static void setup(void)
    SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    if( SCIPfindPresol(scip, "gridcounts") == NULL )
       SCIP_CALL( SCIPincludePresolGridcounts(scip) );
+   /* Potts elimination also solves these assignment models; keep it out so that gridcounts is tested alone. */
+   if( SCIPfindPresol(scip, "pottselimination") != NULL )
+      SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", FALSE) );
    SCIP_CALL( SCIPcreateProbBasic(scip, "gridcounts-test") );
    SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
 }
