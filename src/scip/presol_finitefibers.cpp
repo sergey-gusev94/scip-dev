@@ -6,6 +6,22 @@
  * All coefficients denote the exact rational value of the source binary64.
  * A complete finite search gives an optimum-preserving fixing of the integer
  * core. No result of an interrupted or unsupported search is published.
+ *
+ * Exact tests read stored binary64 values, while SCIP accepts points within
+ * its feasibility tolerance, so 0.1*3 <= 0.3 is false here and true there.
+ * Every test that can exclude a point therefore has three outcomes. Satisfied
+ * exactly: the point may be accepted. Violated by more than a margin that
+ * covers SCIP's tolerance and how far the row moves when the coordinates move
+ * within theirs: the point may be excluded. Anything in between: the whole
+ * attempt refuses. This covers row and bound tests at a point, false constant
+ * equalities, integer domains and interval pruning.
+ *
+ * A continuous column completed exactly from an equality only has to satisfy
+ * that row within its margin in SCIP. It gets a radius, the margin carried
+ * through earlier radii and divided by its coefficient, which later tests add
+ * in. The objective comparison gets a second radius from rounding alone: a
+ * result refuses if it moves the objective by more than the gap tolerance or
+ * by more than the winner's lead over another candidate.
  */
 #include "scip/presol_finitefibers.h"
 #include "scip/scipdefplugins.h"
@@ -85,6 +101,10 @@ struct Model
    std::vector<bool> decoded;
    std::vector<Decoder> decoders;
    std::vector<Row> rows;
+   /** A power of two at least SCIP's feasibility tolerance; small denominators keep powers cheap. */
+   Q tolerance = 0;
+   /** How far SCIP's value of each coordinate can be from an exact point of the search. */
+   std::vector<Q> shift;
    Poly objective;
    std::vector<Q> linearCost;
    int carrier = -1;
@@ -233,6 +253,55 @@ Q evaluate(const Poly& p, const std::vector<Q>& point, Budget& budget)
    return value;
 }
 
+/** Rounds up to a binary64 value, to keep the denominators of radii small. */
+Q up(const Q& x)
+{
+   double value = x.convert_to<double>();
+   if( !std::isfinite(value) ) throw Refusal();
+   while( Q(value) < x ) value = std::nextafter(value, HUGE_VAL);
+   return Q(value);
+}
+
+Q floorRational(const Q& x)
+{
+   auto quotient = numerator(x) / denominator(x);
+   boost::multiprecision::cpp_int value(quotient);
+   if( x < 0 && numerator(x) % denominator(x) != 0 ) --value;
+   return Q(value);
+}
+
+/** Bounds how far p can move when each coordinate i moves by at most reach[i]:
+ *  |c prod x'^e - c prod x^e| <= |c| prod (|x| +- r)^e - |c| prod |x|^e. */
+Q reachOf(const Poly& p, const std::vector<Q>& point, const std::vector<Q>& reach, Budget& budget)
+{
+   Q total = 0;
+   for( const auto& term : p )
+   {
+      Q exact = abs(term.second), near = exact;
+      for( size_t i = 0; i < point.size(); ++i ) if( term.first[i] )
+      {
+         int exponent = term.first[i];
+         Q x = abs(point[i]);
+         if( exponent < 0 && x <= reach[i] ) throw Refusal();
+         exact = budget.checked(exact * power(x, exponent, budget));
+         near = budget.checked(near * power(exponent > 0 ? Q(x + reach[i]) : Q(x - reach[i]), exponent, budget));
+      }
+      total = budget.checked(total + near - exact);
+   }
+   return total;
+}
+
+/** A side test at a point that SCIP may move by moved: 0 satisfied exactly, 1 inside
+ *  SCIP's tolerance, so the attempt must refuse, 2 violated so far that SCIP rejects it too.
+ *  SCIP accepts a row within feastol*max(1,|activity|,|side|), the relative linear check,
+ *  which is wider than the absolute nonlinear one; doubling covers its own rounding. */
+int sideTest(const Q& miss, const Q& value, const Q& side, const Q& moved, const Q& tolerance, Budget& budget)
+{
+   if( miss <= 0 ) return 0;
+   Q magnitude = std::max({Q(1), Q(abs(value) + moved), Q(abs(side))});
+   return miss > budget.checked(2 * tolerance * magnitude + moved) ? 2 : 1;
+}
+
 Poly specialize(const Poly& p, const std::vector<Q>& point, const std::vector<bool>& known, Budget& budget)
 {
    Poly result;
@@ -250,7 +319,8 @@ Poly specialize(const Poly& p, const std::vector<Q>& point, const std::vector<bo
    return result;
 }
 
-std::pair<Q, Q> interval(const Poly& p, const std::vector<Box>& boxes, Budget& budget)
+/** Encloses p over the boxes, each widened by shift. */
+std::pair<Q, Q> interval(const Poly& p, const std::vector<Box>& boxes, const std::vector<Q>& shift, Budget& budget)
 {
    Q lo = 0, hi = 0;
    for( const auto& term : p )
@@ -260,11 +330,12 @@ std::pair<Q, Q> interval(const Poly& p, const std::vector<Box>& boxes, Budget& b
       {
          if( !boxes[i].finite ) throw Refusal();
          int exponent = term.first[i];
-         Q x = power(boxes[i].lo, exponent, budget);
-         Q y = power(boxes[i].hi, exponent, budget);
+         Q left = boxes[i].lo - shift[i], right = boxes[i].hi + shift[i];
+         if( exponent < 0 && left <= 0 && right >= 0 ) throw Refusal();
+         Q x = power(left, exponent, budget);
+         Q y = power(right, exponent, budget);
          Q lower = std::min(x, y), upper = std::max(x, y);
-         if( exponent > 0 && exponent % 2 == 0 && boxes[i].lo <= 0 && boxes[i].hi >= 0 ) lower = 0;
-         if( exponent < 0 && boxes[i].lo <= 0 && boxes[i].hi >= 0 ) throw Refusal();
+         if( exponent > 0 && exponent % 2 == 0 && left <= 0 && right >= 0 ) lower = 0;
          Q products[] = {budget.checked(a * lower), budget.checked(a * upper),
             budget.checked(b * lower), budget.checked(b * upper)};
          a = *std::min_element(products, products + 4);
@@ -275,25 +346,43 @@ std::pair<Q, Q> interval(const Poly& p, const std::vector<Box>& boxes, Budget& b
    return {lo, hi};
 }
 
-bool rowPossible(const Row& row, const std::vector<Box>& boxes, Budget& budget)
+/** False only if SCIP rejects every point near the box: the enclosure over the box
+ *  widened by each coordinate's shift misses a side by more than SCIP's tolerance. */
+bool rowPossible(const Model& model, const Row& row, const std::vector<Box>& boxes, Budget& budget)
 {
    /* Rows with an unbounded fiber are left to the exact leaf evaluator. */
    for( const auto& term : row.p ) for( size_t i = 0; i < boxes.size(); ++i )
       if( term.first[i] && !boxes[i].finite ) return true;
-   auto range = interval(row.p, boxes, budget);
-   return (!row.haslo || range.second >= row.lo) && (!row.hashi || range.first <= row.hi);
+   auto range = interval(row.p, boxes, model.shift, budget);
+   Q value = std::max(Q(abs(range.first)), Q(abs(range.second)));
+   return !(row.haslo && sideTest(row.lo - range.second, value, row.lo, 0, model.tolerance, budget) == 2)
+      && !(row.hashi && sideTest(range.first - row.hi, value, row.hi, 0, model.tolerance, budget) == 2);
 }
 
-bool feasible(const Model& model, const std::vector<Q>& point, Budget& budget)
+/** True if the point holds exactly, false if SCIP rejects it too; otherwise refuse.
+ *  SCIP may move coordinate i by reach[i]. */
+bool feasible(const Model& model, const std::vector<Q>& point, const std::vector<Q>& reach, Budget& budget)
 {
+   bool undecided = false;
    for( int i = 0; i < model.n; ++i )
-      if( (model.boxes[i].haslo && point[i] < model.boxes[i].lo)
-         || (model.boxes[i].hashi && point[i] > model.boxes[i].hi) ) return false;
+   {
+      const Box& box = model.boxes[i];
+      int lower = box.haslo ? sideTest(box.lo - point[i], point[i], box.lo, reach[i], model.tolerance, budget) : 0;
+      int upper = box.hashi ? sideTest(point[i] - box.hi, point[i], box.hi, reach[i], model.tolerance, budget) : 0;
+      if( lower == 2 || upper == 2 ) return false;
+      undecided = undecided || lower == 1 || upper == 1;
+   }
    for( const auto& row : model.rows )
    {
       Q value = evaluate(row.p, point, budget);
-      if( (row.haslo && value < row.lo) || (row.hashi && value > row.hi) ) return false;
+      if( (!row.haslo || value >= row.lo) && (!row.hashi || value <= row.hi) ) continue;
+      Q moved = reachOf(row.p, point, reach, budget);
+      int lower = row.haslo ? sideTest(row.lo - value, value, row.lo, moved, model.tolerance, budget) : 0;
+      int upper = row.hashi ? sideTest(value - row.hi, value, row.hi, moved, model.tolerance, budget) : 0;
+      if( lower == 2 || upper == 2 ) return false;
+      undecided = true;
    }
+   if( undecided ) throw Refusal();
    return true;
 }
 
@@ -338,6 +427,12 @@ Model capture(SCIP* scip, Budget& budget)
    if( model.n < 1 || model.n > 48 || SCIPgetNOrigConss(scip) > 32 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 )
       throw Refusal();
+   /* The exclusion margins assume SCIP's default row checks. */
+   SCIP_Bool checkrelmaxabs = TRUE;
+   if( SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &checkrelmaxabs) != SCIP_OKAY || checkrelmaxabs )
+      throw Refusal();
+   model.tolerance = 1;
+   while( model.tolerance / 2 >= Q(SCIPfeastol(scip)) ) model.tolerance /= 2;
    SCIP_VAR** variables = SCIPgetOrigVars(scip);
    for( int i = 0; i < model.n; ++i )
    {
@@ -459,6 +554,39 @@ Model capture(SCIP* scip, Budget& budget)
       }
       model.decoders.push_back(decoder);
    }
+   /* SCIP counts a value within feastol of an integer as integral, and accepts a
+    * continuous bound within feastol*max(1,|bound|). A decoded image moves with its
+    * encoding: by its row's tolerance and the encoding's own shifts. */
+   for( int i = 0; i < model.n; ++i )
+   {
+      const Box& box = model.originalBoxes[i];
+      Q magnitude = std::max({Q(1), box.haslo ? Q(abs(box.lo)) : Q(0), box.hashi ? Q(abs(box.hi)) : Q(0)});
+      model.shift.push_back(model.integral[i] ? model.tolerance : Q(2 * model.tolerance * magnitude));
+   }
+   for( const auto& decoder : model.decoders )
+   {
+      const Row& row = model.rows[decoder.row];
+      Q targetcoef = 0, moved = 0;
+      for( const auto& term : row.p )
+      {
+         if( term.first == model.zero() ) continue;
+         if( term.first[decoder.target] ) targetcoef = abs(term.second);
+         else moved = budget.checked(moved + abs(term.second) * model.tolerance);
+      }
+      model.shift[decoder.target] = up(budget.checked(
+         (2 * model.tolerance * std::max(Q(1), Q(abs(row.lo))) + moved) / targetcoef));
+   }
+   /* The integers of each box. One just outside that SCIP could still accept refuses. */
+   for( int i = 0; i < model.n; ++i ) if( model.projectedIntegral[i] && model.boxes[i].finite )
+   {
+      Box& box = model.boxes[i];
+      Q lower = -floorRational(-box.lo), upper = floorRational(box.hi);
+      Q reach = model.shift[i];
+      if( sideTest(box.lo - (lower - 1), lower - 1, box.lo, reach, model.tolerance, budget) != 2
+         || sideTest((upper + 1) - box.hi, upper + 1, box.hi, reach, model.tolerance, budget) != 2 )
+         throw Refusal();
+      box.lo = lower; box.hi = upper;
+   }
    /* A free, isolated continuous objective carrier is the standard NL
     * epigraph. Its optimum endpoint is a polynomial in the finite core. */
    if( model.objective.size() == 1 )
@@ -501,6 +629,8 @@ struct Answer
    bool feasible = false;
    Q value = 0;
    std::vector<Q> point;
+   /** Every feasible candidate's objective value, and how far rounding in its completed columns can move it. */
+   std::vector<std::pair<Q, Q>> scored;
    int leaves = 0;
    const char* method = "fibers";
 };
@@ -527,6 +657,11 @@ void consider(const Model& model, std::vector<Q> point, std::vector<bool> known,
          int i = decoder.variables[0]; point[i] = residual / decoder.weights[0]; known[i] = true;
       }
    }
+   /* How far SCIP's value of each coordinate can be from this point: within its
+    * tolerance, or within its radius for a completed column. The second vector
+    * covers rounding alone, for the objective. */
+   std::vector<Q> reach(model.shift), rounding(model.n, Q(0));
+   const Q unit(std::ldexp(1.0, -52));
    for( int pass = 0; pass <= model.n; ++pass )
    {
       bool progress = false;
@@ -546,8 +681,33 @@ void consider(const Model& model, std::vector<Q> point, std::vector<bool> known,
          {
             point[variable] = budget.checked((row.lo - p[model.zero()]) / coefficient);
             known[variable] = true; progress = true;
+            /* SCIP's value y' satisfies the row within its tolerance at coordinates
+             * within their reach, so |a'||y'-y| <= tolerance + moved, where moved keeps y
+             * fixed and a' is the coefficient there, at least |a| - spread. */
+            Poly slope;
+            for( const auto& term : row.p ) if( term.first[variable] )
+            {
+               if( term.first[variable] != 1 ) throw Refusal();
+               Key key(term.first); key[variable] = 0; slope[key] = term.second;
+            }
+            auto radius = [&](std::vector<Q>& radii, const Q& tolerance)
+            {
+               radii[variable] = 0;
+               Q spread = reachOf(slope, point, radii, budget);
+               if( abs(coefficient) <= spread ) throw Refusal();
+               Q margin = budget.checked(2 * tolerance * std::max(Q(1), Q(abs(row.lo))) + reachOf(row.p, point, radii, budget));
+               radii[variable] = up(budget.checked(margin / (abs(coefficient) - spread)));
+            };
+            radius(reach, model.tolerance);
+            radius(rounding, unit);
          }
-         else if( variable < 0 && affine && p[model.zero()] != row.lo ) return;
+         else if( variable < 0 && affine && p[model.zero()] != row.lo )
+         {
+            Q value = p[model.zero()];
+            Q moved = reachOf(row.p, point, reach, budget);
+            if( sideTest(abs(value - row.lo), value, row.lo, moved, model.tolerance, budget) == 2 ) return;
+            throw Refusal();
+         }
       }
       if( !progress ) break;
    }
@@ -557,8 +717,9 @@ void consider(const Model& model, std::vector<Q> point, std::vector<bool> known,
       point[model.carrier] = evaluate(model.carrierpoly, point, budget); known[model.carrier] = true;
    }
    if( std::find(known.begin(), known.end(), false) != known.end() ) throw Refusal();
-   if( !feasible(model, point, budget) ) return;
+   if( !feasible(model, point, reach, budget) ) return;
    Q value = evaluate(model.objective, point, budget);
+   answer.scored.emplace_back(value, reachOf(model.objective, point, rounding, budget));
    if( !answer.feasible || value < answer.value )
    {
       answer.feasible = true; answer.value = value; answer.point = point;
@@ -601,7 +762,7 @@ Answer fibers(const Model& model, Budget& budget)
          boxes[i].lo = value; boxes[i].hi = value;
          bool possible = true;
          for( int r = 0; r < int(model.rows.size()); ++r ) if( r != model.carrierrow && !model.isDecoderRow(r) )
-            if( !rowPossible(model.rows[r], boxes, budget) ) { possible = false; break; }
+            if( !rowPossible(model, model.rows[r], boxes, budget) ) { possible = false; break; }
          if( possible ) retained.push_back(value);
       }
       if( retained.empty() ) return Answer();
@@ -621,7 +782,7 @@ Answer fibers(const Model& model, Budget& budget)
    {
       budget.step();
       for( int r = 0; r < int(model.rows.size()); ++r ) if( r != model.carrierrow && !model.isDecoderRow(r) )
-         if( !rowPossible(model.rows[r], boxes, budget) ) return;
+         if( !rowPossible(model, model.rows[r], boxes, budget) ) return;
       if( depth == core.size() ) { consider(model, point, known, answer, budget); return; }
       int i = core[depth]; Box saved(boxes[i]); known[i] = true;
       for( const Q& value : domains[i] )
@@ -743,14 +904,6 @@ matched:
    consider(model, bestpoint, known, answer, budget);
    if( !answer.feasible || answer.value != bestvalue ) throw Refusal();
    return answer;
-}
-
-Q floorRational(const Q& x)
-{
-   auto quotient = numerator(x) / denominator(x);
-   boost::multiprecision::cpp_int value(quotient);
-   if( x < 0 && numerator(x) % denominator(x) != 0 ) --value;
-   return Q(value);
 }
 
 Answer quadraticFiber(const Model& model, Budget& budget)
@@ -979,6 +1132,19 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
       }
       checkLive(scip, model, answer, budget);
       if( SCIPisStopped(scip) ) throw Refusal();
+      if( answer.feasible )
+      {
+         /* An exact tie has no lead to lose, so its largest reach goes to the gap test. */
+         Q reach = 0;
+         for( const auto& candidate : answer.scored )
+            if( candidate.first == answer.value ) reach = std::max(reach, candidate.second);
+         SCIP_Real gap, absgap;
+         SCIP_CALL( SCIPgetRealParam(scip, "limits/gap", &gap) );
+         SCIP_CALL( SCIPgetRealParam(scip, "limits/absgap", &absgap) );
+         if( reach > std::max({Q(absgap), Q(Q(gap) * abs(answer.value)), Q(SCIPepsilon(scip))}) ) throw Refusal();
+         for( const auto& candidate : answer.scored )
+            if( candidate.first != answer.value && candidate.second + reach > candidate.first - answer.value ) throw Refusal();
+      }
       if( !answer.feasible )
       {
          SCIPinfoMessage(scip, NULL, "finitefibers: complete exact infeasibility certificate\n");

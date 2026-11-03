@@ -707,3 +707,98 @@ Test(finitefibers, native_copy_registers_plugin_and_refuses_positive_depth)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(copy, "finitefibers")), 0);
    SCIP_CALL( SCIPfree(&copy) );
 }
+
+/* Stored decimal data: 0.1*3 exceeds 0.3 by 2.8e-17, so an exact test would exclude
+ * x = 3, which SCIP accepts. Such a point inside SCIP's tolerance makes the presolver
+ * refuse, and the ordinary solve gives SCIP's answer. */
+static void decimalModel(const char* row, const char* objective)
+{
+   variable("x", 0, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint(row);
+   constraint(objective);
+}
+
+Test(finitefibers, decimal_row_inside_the_tolerance_refuses)
+{
+   decimalModel("[linear] <row>: 0.1<x> <= 0.3;", "[nonlinear] <objective>: (<x>-2.625)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.140625, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, decimal_equality_inside_the_tolerance_is_not_infeasible)
+{
+   decimalModel("[linear] <row>: 0.1<x> == 0.3;", "[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 9, 1e-8);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, rows_clearly_violated_still_decide)
+{
+   /* x = 3 misses 0.25x <= 0.5 by 0.25, far beyond the tolerance. */
+   decimalModel("[linear] <row>: 0.25<x> <= 0.5;", "[nonlinear] <objective>: (<x>-2.625)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.390625, 1e-8);
+   cr_assert_eq(fixings(), 1);
+}
+
+Test(finitefibers, relative_maximum_row_checks_refuse)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "constraints/linear/checkrelmaxabs", TRUE) );
+   decimalModel("[linear] <row>: 0.25<x> <= 0.5;", "[nonlinear] <objective>: (<x>-2.625)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(fixings(), 0);
+}
+
+/* y1 == 0.1x+0.2x-0.3x is 2.8e-17 at x = 1, which two equalities amplify to 2.8e-3 in y3. */
+static void chainedModel(double lower, const char* objective)
+{
+   variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
+   variable("y1", lower, 1, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("y2", lower, 1, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("y3", lower, 1, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <first>: <y1> -0.1<x> -0.2<x> +0.3<x> == 0;");
+   constraint("[linear] <second>: <y2> -1e7<y1> == 0;");
+   constraint("[linear] <third>: <y3> -1e7<y2> == 0;");
+   constraint(objective);
+}
+
+Test(finitefibers, noise_amplified_through_completed_columns_refuses)
+{
+   chainedModel(-1, "[nonlinear] <objective>: (<x>-5)^2-<t> <= 0;");
+   constraint("[linear] <read>: <y3> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 16, 1e-6);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, rounding_that_can_change_the_winner_refuses)
+{
+   chainedModel(0, "[nonlinear] <objective>: (<x>-5)^2+1e4*<y3>-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 16, 1e-3);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, completed_column_with_a_clear_lead_still_acts)
+{
+   variable("x", 0, 3, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", 0, 4, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   /* y = x^2 is exact; x = 3 gives y = 9, clearly outside y <= 4. */
+   constraint("[nonlinear] <definition>: <y>-<x>^2 == 0;");
+   constraint("[nonlinear] <objective>: <y>-2*<x>-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -1, 1e-8);
+   cr_assert_eq(fixings(), 1);
+}
