@@ -802,3 +802,40 @@ Test(finitefibers, completed_column_with_a_clear_lead_still_acts)
    cr_assert_float_eq(SCIPgetPrimalbound(scip), -1, 1e-8);
    cr_assert_eq(fixings(), 1);
 }
+
+Test(finitefibers, rounding_that_can_close_the_lead_refuses)
+{
+   /* The winner x = 0 has no reach, so only the lead test can refuse: at x = 1 rounding
+    * in y3 can move 1e4*x*y3 by far more than the lead of 43.8 over 25. */
+   chainedModel(0, "[nonlinear] <objective>: (<x>-5)^2+1e4*<x>*<y3>-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 16, 1e-3);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, coefficient_vanishing_at_an_integer_keeps_its_column)
+{
+   /* At x = 0 the row reads 0 == 0.5, but SCIP accepts x = 5e-7 with y = 1e6. */
+   variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", 0, 1e6, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <product>: <x>*<y> == 0.5;");
+   constraint("[nonlinear] <objective>: <x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, decoded_bound_just_below_an_integer_refuses)
+{
+   /* y <= 2.9999999999 excludes y = 3 from the exact image, but SCIP accepts it. */
+   variable("x", 0, 5, 0, SCIP_VARTYPE_INTEGER);
+   variable("y", 0, 2.9999999999, 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <alias>: <y> -<x> == 0;");
+   constraint("[nonlinear] <objective>: (<y>-3.4)^2-<t> <= 0;");
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.16, 1e-6);
+   cr_assert_eq(fixings(), 0);
+}
