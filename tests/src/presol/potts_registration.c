@@ -30,7 +30,7 @@ Test(potts_registration, without_papilo)
    cr_assert_null(SCIPfindPresol(scip, "milp"), "the test must exercise the PaPILO-disabled registry");
    cr_assert_not_null(SCIPfindPresol(scip, "pottselimination"));
    SCIP_CALL( SCIPgetBoolParam(scip, "presolving/pottselimination/enabled", &enabled) );
-   cr_assert_not(enabled);
+   cr_assert(enabled);
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", TRUE) );
    SCIP_CALL( SCIPfree(&scip) );
    cr_assert_eq(BMSgetMemoryUsed(), 0, "SCIP resources must be released");

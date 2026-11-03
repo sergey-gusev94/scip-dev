@@ -1,6 +1,6 @@
 # Bounded signed Potts objective elimination
 
-`presolving/pottselimination/enabled = TRUE` enables an optional presolver for a complete static one-hot model. Its default is `FALSE`. Disabled execution returns immediately after reading that switch.
+`presolving/pottselimination/enabled = TRUE` enables an optional presolver for a complete static one-hot model. Its default is `TRUE`. Disabled execution returns immediately after reading that switch.
 
 The original decision variables must be binary, or integer with bounds exactly `[0,1]`, and must be covered once by disjoint exactly-one rows. Groups have a common label count between 2 and 16. The remaining variable is a continuous objective carrier with unit objective coefficient. Its only nonlinear row defines or bounds the objective polynomial in the correct direction. Current proof rows must be enabled, active, checked, enforced and undeleted; original rows must also be checked and enforced. Native cliques, implications, variable lower/upper bounds and original/global/local domain holes cause conservative refusal. Original columns must map directly to the complete active variable set; fixed or aggregated original extras decline. Other original rows, fixed/restricted decision domains, active pricers, active Benders decompositions, reoptimization and unsupported expression operators decline. There are at most 128 groups and 1,024 Boolean coordinates.
 

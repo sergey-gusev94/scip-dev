@@ -442,6 +442,6 @@ SCIP_RETCODE SCIPincludePresolPottselimination(SCIP* scip)
    SCIP_CALL_FINALLY( SCIPsetPresolFree(scip, presol, freePotts), SCIPfreeBlockMemory(scip, &data) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyPotts) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/pottselimination/enabled",
-      "enable exact bounded signed one-hot Potts elimination", &data->enabled, FALSE, FALSE, nullptr, nullptr) );
+      "enable exact bounded signed one-hot Potts elimination", &data->enabled, FALSE, TRUE, nullptr, nullptr) );
    return SCIP_OKAY;
 }
