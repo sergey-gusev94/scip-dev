@@ -210,6 +210,7 @@ set(scipsources
     scip/presol_dualsparsify.c
     scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
+    scip/presol_nuclear.c
     scip/presol_trivial.c
     scip/presol_gridcounts.c
     scip/presol_integerenergy.cpp
@@ -765,6 +766,7 @@ set(scipheaders
     scip/presol_reflectionrescue.h
     scip/reflectionrescue_internal.hpp
     scip/presol_stuffing.h
+    scip/presol_nuclear.h
     scip/presol_trivial.h
     scip/presol_gridcounts.h
     scip/presol_integerenergy.h
