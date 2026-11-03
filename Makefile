@@ -896,6 +896,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_binaryaliases.o \
 			scip/presol_booleanlowreach.o \
 			scip/presol_integerenergy.o \
 			scip/presol_reflectionrescue.o \
+			scip/presol_pottselimination.o \
 			scip/certificate.o \
 			scip/rational.o
 
