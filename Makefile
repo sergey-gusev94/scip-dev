@@ -825,6 +825,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/presol_qpkktref.o \
 			scip/presol_redvub.o \
 			scip/presol_trivial.o \
+			scip/presol_gridcounts.o \
 			scip/presol_tworowbnd.o \
 			scip/presol_sparsify.o \
 			scip/presol_dualsparsify.o \
@@ -889,7 +890,13 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_binaryaliases.o \
+			scip/presol_integerquadratic.o \
+			scip/presol_milp.o \
+			scip/presol_booleanlowreach.o \
+			scip/presol_integerenergy.o \
+			scip/presol_reflectionrescue.o \
+			scip/presol_pottselimination.o \
 			scip/certificate.o \
 			scip/rational.o
 
@@ -1723,6 +1730,7 @@ ifeq ($(MPFR),true)
 endif
 ifeq ($(BOOST),true)
 		@echo "#define SCIP_WITH_BOOST" >> $@
+		@echo "#define SCIP_WITH_INTEGERQUADRATIC" >> $@
 endif
 ifeq ($(EXACTSOLVE),true)
 		@echo "#define SCIP_WITH_EXACTSOLVE" >> $@
