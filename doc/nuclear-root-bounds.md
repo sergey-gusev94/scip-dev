@@ -1,7 +1,7 @@
 # Bounded original F1 price cap
 
 `presolving/nuclear/enabled = TRUE` enables one original-model recognition before
-transformation in the ordinary `SCIPpresolve` route. Its default is FALSE.
+transformation in the ordinary `SCIPpresolve` route. Its default is TRUE.
 Already transformed entry does no source capture. Manual transformation alone
 therefore does not enable the feature. No optimum, incumbent or feasible
 completion is inferred. Performance is unmeasured.

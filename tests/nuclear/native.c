@@ -42,7 +42,7 @@ int main(int argc,char** argv){
  }
  CALL(SCIPfree(&s));
  for(i=0;i<4;i++){
-  s=load(argv[1]);CHECK(!SCIPnuclearEnabled(s));CHECK(!fesetround(modes[i]));match(s,1);
+  s=load(argv[1]);CHECK(SCIPnuclearEnabled(s));CHECK(!fesetround(modes[i]));match(s,1);
   CALL(SCIPchgVarObj(s,target(s),-0.5));match(s,0);CHECK(!fesetround(FE_TONEAREST));CALL(SCIPfree(&s));
  }
  /* Delete each actual original row. Harmless extra rows may still admit; record outcomes,
@@ -92,7 +92,7 @@ int main(int argc,char** argv){
  /* Manual transformed entry cannot acquire a source certificate. */
  s=load(argv[1]);v=target(s);CALL(SCIPtransformProb(s));CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,v,&tr));CHECK(SCIPisInfinity(s,SCIPvarGetUbGlobal(tr)));CALL(SCIPfree(&s));
  /* Disabling a manually armed consumer releases both captures without tightening. */
- s=load(argv[1]);v=target(s);CALL(SCIPtransformProb(s));CALL(SCIPnuclearArm(s,v,1.21));CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,v,&tr));CHECK(SCIPisInfinity(s,SCIPvarGetUbGlobal(tr)));CHECK(SCIPpresolGetData(SCIPfindPresol(s,NAME))->trans==NULL);CALL(SCIPfree(&s));
+ s=load(argv[1]);CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",FALSE));v=target(s);CALL(SCIPtransformProb(s));CALL(SCIPnuclearArm(s,v,1.21));CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,v,&tr));CHECK(SCIPisInfinity(s,SCIPvarGetUbGlobal(tr)));CHECK(SCIPpresolGetData(SCIPfindPresol(s,NAME))->trans==NULL);CALL(SCIPfree(&s));
  /* With presolving disabled, transform exit still releases an unconsumed certificate. */
  s=load(argv[1]);CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));CALL(SCIPpresolve(s));CALL(SCIPfreeTransform(s));CHECK(SCIPpresolGetData(SCIPfindPresol(s,NAME))->orig==NULL&&SCIPpresolGetData(SCIPfindPresol(s,NAME))->trans==NULL);CALL(SCIPfree(&s));
  /* A proved cap below a valid original lower bound is native infeasibility. */

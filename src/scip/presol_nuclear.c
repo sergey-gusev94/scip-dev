@@ -364,5 +364,5 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP* scip){
  /* No presolver owns d until inclusion succeeds. Basic inclusion has no free callback. */
  if(rc!=SCIP_OKAY){SCIPfreeBlockMemory(scip,&d);return rc;}
  SCIP_CALL(SCIPsetPresolFree(scip,p,freeNuclear));SCIP_CALL(SCIPsetPresolCopy(scip,p,copyNuclear));SCIP_CALL(SCIPsetPresolExit(scip,p,exitNuclear));
- SCIP_CALL(SCIPaddBoolParam(scip,"presolving/nuclear/enabled","enable bounded original direct-selector F1 recognition",&d->enabled,FALSE,FALSE,NULL,NULL));return SCIP_OKAY;
+ SCIP_CALL(SCIPaddBoolParam(scip,"presolving/nuclear/enabled","enable bounded original direct-selector F1 recognition",&d->enabled,FALSE,TRUE,NULL,NULL));return SCIP_OKAY;
 }
