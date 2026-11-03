@@ -58,6 +58,7 @@ if( CRITERION_FOUND )
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
     list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
     list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
+    list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
