@@ -1,7 +1,7 @@
 # Exact reflection-section rescue
 
 `presolving/reflectionrescue/enabled=TRUE` enables a bounded exact original-model
-presolver. Its default is false. It is a separate source and memory contract
+presolver. Its default is true. It is a separate source and memory contract
 from small-window Boolean optimization: the original polynomial must have
 natural reach greater than 16, and the verified section has reach at most 24.
 The private corrected-source preparation starts from baseline

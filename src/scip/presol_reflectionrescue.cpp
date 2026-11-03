@@ -403,6 +403,6 @@ SCIP_RETCODE SCIPincludePresolReflectionrescue(SCIP* scip)
    SCIP_CALL( SCIPsetPresolFree(scip, presol, freePresol) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyPresol) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/reflectionrescue/enabled",
-      "enable exact original-model reflection rescue", &data->enabled, FALSE, FALSE, nullptr, nullptr) );
+      "enable exact original-model reflection rescue", &data->enabled, FALSE, TRUE, nullptr, nullptr) );
    return SCIP_OKAY;
 }
