@@ -81,6 +81,16 @@ static void setup(void)
    SCIP_CALL( SCIPcreateProbBasic(scip, "finite-fiber-test") );
    SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
    SCIP_CALL( SCIPsetBoolParam(scip, "presolving/finitefibers/enabled", TRUE) );
+   /* the exact presolvers that are on by default run first and can decide the same small models,
+    * so these tests switch them off and test this presolver alone */
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/binaryaliases/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/pottselimination/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/gridcounts/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/nuclear/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integerquadratic/enabled", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integerenergy/enabled", FALSE) );
 }
 
 static void teardown(void)
