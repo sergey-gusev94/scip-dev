@@ -1224,6 +1224,6 @@ extern "C" SCIP_RETCODE SCIPincludePresolFinitefibers(SCIP* scip)
       9000000, 1, SCIP_PRESOLTIMING_FAST, execFinitefibers, nullptr) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, copyFinitefibers) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/finitefibers/enabled", "enable complete exact finite-image/fiber proofs",
-      nullptr, TRUE, FALSE, nullptr, nullptr) );
+      nullptr, TRUE, TRUE, nullptr, nullptr) );
    return SCIP_OKAY;
 }
