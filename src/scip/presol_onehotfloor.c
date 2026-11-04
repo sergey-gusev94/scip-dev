@@ -60,7 +60,7 @@
 #define PRESOL_MAXROUNDS       -1
 #define PRESOL_TIMING          SCIP_PRESOLTIMING_FAST
 
-#define DEFAULT_ENABLED        FALSE
+#define DEFAULT_ENABLED        TRUE
 
 #define MAXVARS                512       /**< binary variables, without the objective variable */
 #define MAXCONSS               257       /**< original constraints, with the objective constraint */
