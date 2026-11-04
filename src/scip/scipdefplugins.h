@@ -193,6 +193,7 @@
 #include "scip/presol_finitefibers.h"
 #include "scip/presol_pottselimination.h"
 #include "scip/presol_milp.h"
+#include "scip/presol_onehotfloor.h"
 #include "scip/presol_redvub.h"
 #include "scip/presol_integerquadratic.h"
 #include "scip/presol_qpkktref.h"

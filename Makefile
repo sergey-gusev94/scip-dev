@@ -827,6 +827,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/presol_redvub.o \
 			scip/presol_trivial.o \
 			scip/presol_gridcounts.o \
+			scip/presol_onehotfloor.o \
 			scip/presol_tworowbnd.o \
 			scip/presol_sparsify.o \
 			scip/presol_dualsparsify.o \
