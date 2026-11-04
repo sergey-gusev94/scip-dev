@@ -56,6 +56,9 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
+    list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
+    list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
@@ -194,4 +197,14 @@ if( CRITERION_FOUND )
                             )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
+endif()
+
+# Header-only exact categorical kernel tests do not depend on Criterion.
+add_executable(unittest-presol-pottselimination src/presol/pottselimination.cpp)
+target_include_directories(unittest-presol-pottselimination PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME presol-pottselimination COMMAND unittest-presol-pottselimination)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME presol-potts-native
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression/potts_elimination.py $<TARGET_FILE:scip>)
 endif()

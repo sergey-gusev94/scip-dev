@@ -189,7 +189,11 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_pottselimination.cpp
+    scip/presol_integerquadratic.cpp
     scip/presol_milp.cpp
+    scip/presol_booleanlowreach.cpp
+    scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
@@ -205,8 +209,12 @@ set(scipsources
     scip/presol_redvub.c
     scip/presol_sparsify.c
     scip/presol_dualsparsify.c
+    scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
+    scip/presol_nuclear.c
     scip/presol_trivial.c
+    scip/presol_gridcounts.c
+    scip/presol_integerenergy.cpp
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
     scip/prop_genvbounds.c
@@ -737,7 +745,11 @@ set(scipheaders
     scip/nodesel_uct.h
     scip/paramset.h
     scip/presol_boundshift.h
+    scip/presol_pottselimination.h
+    scip/presol_booleanlowreach.h
+    scip/presol_integerquadratic.h
     scip/presol_milp.h
+    scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
     scip/presol_dualagg.h
@@ -753,8 +765,13 @@ set(scipheaders
     scip/presol_redvub.h
     scip/presol_sparsify.h
     scip/presol_dualsparsify.h
+    scip/presol_reflectionrescue.h
+    scip/reflectionrescue_internal.hpp
     scip/presol_stuffing.h
+    scip/presol_nuclear.h
     scip/presol_trivial.h
+    scip/presol_gridcounts.h
+    scip/presol_integerenergy.h
     scip/presol_tworowbnd.h
     scip/presolve.h
     scip/pricer.h
