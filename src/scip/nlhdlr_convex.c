@@ -1597,14 +1597,37 @@ SCIP_RETCODE estimateGradient(
 
    *success = FALSE;
 
-   SCIP_CALL( estimateGradientInner(scip, nlhdlrexprdata, sol, rowprep, success) );
+   nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
+   assert(nlhdlrdata != NULL);
+
+   if( nlhdlrdata->evalsol == NULL )
+   {
+      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
+   }
+
+   /* the reference point can lie outside the global bounds, for example within the feasibility tolerance;
+    * the curvature holds only within the global bounds, so the gradient is taken at the projection of the reference point
+    * onto them; if no gradient is found there or at a perturbed point within the bounds, then no estimator is computed
+    */
+   for( i = 0; i < nlhdlrexprdata->nleafs; ++i )
+   {
+      SCIP_VAR* var;
+      SCIP_Real val;
+
+      var = SCIPgetVarExprVar(nlhdlrexprdata->leafexprs[i]);
+      assert(var != NULL);
+
+      val = SCIPgetSolVal(scip, sol, var);
+      val = MIN(SCIPvarGetUbGlobal(var), MAX(SCIPvarGetLbGlobal(var), val));
+
+      SCIP_CALL( SCIPsetSolVal(scip, nlhdlrdata->evalsol, var, val) );
+   }
+
+   SCIP_CALL( estimateGradientInner(scip, nlhdlrexprdata, nlhdlrdata->evalsol, rowprep, success) );
 
    /* if succeeded, then there was no gradient evaluation error, so we are done */
    if( *success )
       return SCIP_OKAY;
-
-   nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
-   assert(nlhdlrdata != NULL);
 
    /* we take maxperturb == 0 as signal to not try perturbation */
    if( nlhdlrdata->maxperturb == 0.0 )
@@ -1614,11 +1637,6 @@ SCIP_RETCODE estimateGradient(
    }
 
    SCIPdebugMsg(scip, "gradient evaluation error, try perturbed point\n");
-
-   if( nlhdlrdata->evalsol == NULL )
-   {
-      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
-   }
 
    if( nlhdlrdata->randnumgen == NULL )
    {
@@ -1655,11 +1673,16 @@ SCIP_RETCODE estimateGradient(
       else
          val += p;
 
-      /* if still exceeding bound, then |ub-lb| < 2*maxperturb and we pick a random value between bounds
-       * (if ub-lb < 2eps, then SCIPrandomGetReal() still gives a reasonable number in [lb,ub])
+      /* if still exceeding bound, then |ub-lb| < 2*maxperturb and we pick a random value between bounds;
+       * if ub-lb < 2eps, then lb+eps > ub-eps, so we take the midpoint, which stays within the bounds
        */
       if( val <= lb || val >= ub )
-         val = SCIPrandomGetReal(nlhdlrdata->randnumgen, lb + SCIPepsilon(scip), ub - SCIPepsilon(scip));
+      {
+         if( ub - lb < 2.0 * SCIPepsilon(scip) )
+            val = 0.5 * (lb + ub);
+         else
+            val = SCIPrandomGetReal(nlhdlrdata->randnumgen, lb + SCIPepsilon(scip), ub - SCIPepsilon(scip));
+      }
 
       SCIP_CALL( SCIPsetSolVal(scip, nlhdlrdata->evalsol, var, val) );
    }
@@ -1714,6 +1737,42 @@ SCIP_RETCODE estimateConvexSecant(
          x, SCIPvarGetLbGlobal(var), SCIPvarGetUbGlobal(var));
 #endif
 
+   /* the reference value can lie outside the global bounds of var, for example within the feasibility tolerance;
+    * the curvature holds only within the global bounds, so the secant must use integer points within them
+    */
+   x = MAX(x, SCIPvarGetLbGlobal(var));
+   x = MIN(x, SCIPvarGetUbGlobal(var));
+
+   if( nlhdlrdata->evalsol == NULL )
+   {
+      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
+   }
+
+   /* a globally fixed variable has no second integer point within its bounds;
+    * its domain is a single point, so the constant f(lb) is an exact estimator
+    */
+   if( SCIPvarGetLbGlobal(var) == SCIPvarGetUbGlobal(var) )  /*lint !e777*/
+   {
+      SCIP_CALL( SCIPsetSolVal(scip, nlhdlrdata->evalsol, var, x) );
+      SCIP_CALL( SCIPevalExpr(scip, nlexpr, nlhdlrdata->evalsol, 0L) );
+
+      /* evaluation error or a too large constant -> skip */
+      fleft = SCIPexprGetEvalValue(nlexpr);
+      if( SCIPisInfinity(scip, REALABS(fleft)) )
+      {
+         SCIPdebugMsg(scip, "evaluation error / too large value (%g) for %p\n", fleft, (void*)nlexpr);
+         return SCIP_OKAY;
+      }
+
+      SCIPdebugMsg(scip, "fixed variable, constant estimator f(%g)=%g\n", x, fleft);
+
+      SCIProwprepAddConstant(rowprep, fleft);
+      SCIProwprepSetLocal(rowprep, FALSE);
+      *success = TRUE;
+
+      return SCIP_OKAY;
+   }
+
    /* find out coordinates of var left and right to sol */
    if( SCIPisIntegral(scip, x) )
    {
@@ -1737,11 +1796,6 @@ SCIP_RETCODE estimateConvexSecant(
    assert(left != right);
 
    /* now evaluate at left and right */
-   if( nlhdlrdata->evalsol == NULL )
-   {
-      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
-   }
-
    SCIP_CALL( SCIPsetSolVal(scip, nlhdlrdata->evalsol, var, left) );
    SCIP_CALL( SCIPevalExpr(scip, nlexpr, nlhdlrdata->evalsol, 0L) );
 
