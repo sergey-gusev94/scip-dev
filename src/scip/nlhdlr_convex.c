@@ -1597,14 +1597,36 @@ SCIP_RETCODE estimateGradient(
 
    *success = FALSE;
 
-   SCIP_CALL( estimateGradientInner(scip, nlhdlrexprdata, sol, rowprep, success) );
+   nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
+   assert(nlhdlrdata != NULL);
+
+   if( nlhdlrdata->evalsol == NULL )
+   {
+      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
+   }
+
+   /* the reference point can violate the global bounds within the feasibility tolerance;
+    * the curvature holds only within the global bounds, so the gradient is taken at the reference point projected onto them
+    */
+   for( i = 0; i < nlhdlrexprdata->nleafs; ++i )
+   {
+      SCIP_VAR* var;
+      SCIP_Real val;
+
+      var = SCIPgetVarExprVar(nlhdlrexprdata->leafexprs[i]);
+      assert(var != NULL);
+
+      val = SCIPgetSolVal(scip, sol, var);
+      val = MIN(SCIPvarGetUbGlobal(var), MAX(SCIPvarGetLbGlobal(var), val));
+
+      SCIP_CALL( SCIPsetSolVal(scip, nlhdlrdata->evalsol, var, val) );
+   }
+
+   SCIP_CALL( estimateGradientInner(scip, nlhdlrexprdata, nlhdlrdata->evalsol, rowprep, success) );
 
    /* if succeeded, then there was no gradient evaluation error, so we are done */
    if( *success )
       return SCIP_OKAY;
-
-   nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
-   assert(nlhdlrdata != NULL);
 
    /* we take maxperturb == 0 as signal to not try perturbation */
    if( nlhdlrdata->maxperturb == 0.0 )
@@ -1614,11 +1636,6 @@ SCIP_RETCODE estimateGradient(
    }
 
    SCIPdebugMsg(scip, "gradient evaluation error, try perturbed point\n");
-
-   if( nlhdlrdata->evalsol == NULL )
-   {
-      SCIP_CALL( SCIPcreateSol(scip, &nlhdlrdata->evalsol, NULL) );
-   }
 
    if( nlhdlrdata->randnumgen == NULL )
    {
@@ -1719,6 +1736,10 @@ SCIP_RETCODE estimateConvexSecant(
     */
    x = MAX(x, SCIPvarGetLbGlobal(var));
    x = MIN(x, SCIPvarGetUbGlobal(var));
+
+   /* a globally fixed variable has no second integer point within its bounds; leave it to the gradient */
+   if( SCIPvarGetLbGlobal(var) == SCIPvarGetUbGlobal(var) )  /*lint !e777*/
+      return SCIP_OKAY;
 
    /* find out coordinates of var left and right to sol */
    if( SCIPisIntegral(scip, x) )

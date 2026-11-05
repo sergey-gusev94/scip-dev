@@ -436,10 +436,10 @@ Test(nlhdlrconvex, estimate, .init = setup, .fini = teardown)
    gradest_univariate(2.0, exp(exp(2.0)), exp(2.0)*exp(exp(2.0)), &x1coef, &constant);
    estimate("exp(exp(<x1>))", FALSE, sol, x1coef, 0.0, 0.0, constant);
 
-   /* concave sqrt(x1*x2) at x1=4, x2=9 */
-   SCIPsetSolVal(scip, sol, x_1, 4.0);
-   SCIPsetSolVal(scip, sol, x_2, 9.0);
-   gradest_bivariate(4.0, 9.0, 2.0*3.0, 0.5*3.0/2.0, 0.5*2.0/3.0, &x1coef, &x2coef, &constant);
+   /* concave sqrt(x1*x2) at x1=1, x2=4 */
+   SCIPsetSolVal(scip, sol, x_1, 1.0);
+   SCIPsetSolVal(scip, sol, x_2, 4.0);
+   gradest_bivariate(1.0, 4.0, 1.0*2.0, 0.5*2.0/1.0, 0.5*1.0/2.0, &x1coef, &x2coef, &constant);
    estimate("<x1>^0.5*<x2>^0.5)", FALSE, sol, x1coef, x2coef, 0.0, constant);
 
    /* convex x3*exp(x3) with x3 being integer */
@@ -477,4 +477,162 @@ Test(nlhdlrconvex, secantwithinbounds, .init = setup, .fini = teardown)
    estimate("(4.1 - <x3>)^(-2)", FALSE, sol, 0.0, 0.0, x3coef, constant);
 
    SCIPfreeSol(scip, &sol);
+}
+
+/** checks that a row is valid at all points (x3, f(x3)) for the integers x3 in its bounds [1,4]
+ *
+ * The row is given by its coefficients for x3 and for the auxiliary variable of f, a constant, and its sides.
+ */
+static
+void checkRowAtIntegers(
+   SCIP_EXPR*            expr,
+   SCIP_SOL*             evalsol,
+   SCIP_Real             x3coef,
+   SCIP_Real             auxcoef,
+   SCIP_Real             constant,
+   SCIP_Real             lhs,
+   SCIP_Real             rhs
+)
+{
+   int k;
+
+   for( k = 1; k <= 4; ++k )
+   {
+      SCIP_Real fk;
+      SCIP_Real activity;
+      SCIP_Real tol;
+
+      SCIP_CALL( SCIPsetSolVal(scip, evalsol, x_3, (SCIP_Real)k) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, evalsol, 0L) );
+      fk = SCIPexprGetEvalValue(expr);
+      cr_assert(fk != SCIP_INVALID);
+
+      activity = x3coef * k + auxcoef * fk + constant;
+      tol = 1e-6 * MAX3(1.0, REALABS(fk), REALABS(x3coef * k));
+
+      cr_expect(activity <= rhs + tol, "row violated at x3=%d: activity %g > rhs %g (f=%g)", k, activity, rhs, fk);
+      cr_expect(activity >= lhs - tol, "row violated at x3=%d: activity %g < lhs %g (f=%g)", k, activity, lhs, fk);
+   }
+}
+
+/** given a string for a convex f(x3), runs the estimator and the solution linearization of nlhdlr_convex at a
+ * reference value of x3 and checks that the estimator and every cut in the cut pool are valid at the integer points
+ * of the bounds of x3
+ */
+static
+void checkEstimatorsAtIntegers(
+   const char*           exprstr,
+   SCIP_Real             x3val
+)
+{
+   SCIP_NLHDLREXPRDATA* nlhdlrexprdata = NULL;
+   SCIP_NLHDLR_METHOD enforcing;
+   SCIP_NLHDLR_METHOD participating;
+   SCIP_PTRARRAY* rowpreps;
+   SCIP_ROWPREP* rowprep;
+   SCIP_EXPR* oexpr;
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_SOL* sol;
+   SCIP_SOL* evalsol;
+   SCIP_CUT** cuts;
+   SCIP_Real auxvalue;
+   SCIP_Real x3coef = 0.0;
+   SCIP_Bool success;
+   SCIP_Bool addedbranchscores;
+   SCIP_Bool changed;
+   SCIP_Bool infeas;
+   int ncuts;
+   int i;
+
+   SCIP_CALL( SCIPparseExpr(scip, &oexpr, (char*)exprstr, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPsimplifyExpr(scip, oexpr, &expr, &changed, &infeas, NULL, NULL) );
+   cr_assert(!infeas);
+   SCIP_CALL( SCIPreleaseExpr(scip, &oexpr) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, (char*)"nlin", expr, -SCIPinfinity(scip), 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   expr = SCIPgetExprNonlinear(cons);
+
+   SCIP_CALL( SCIPregisterExprUsageNonlinear(scip, expr, TRUE, FALSE, FALSE, FALSE) );
+
+   enforcing = SCIP_NLHDLR_METHOD_NONE;
+   participating = SCIP_NLHDLR_METHOD_NONE;
+   SCIP_CALL( nlhdlrDetectConvex(scip, conshdlr, nlhdlr, expr, cons, &enforcing, &participating, &nlhdlrexprdata) );
+   cr_assert((participating & SCIP_NLHDLR_METHOD_SEPABELOW) != 0, "expected %s to be detected as convex", exprstr);
+
+   SCIP_CALL( initSepa(scip, conshdlr, &cons, 1, &infeas) );
+   SCIP_CALL( nlhdlrInitSepaConvex(scip, conshdlr, cons, nlhdlr, expr, nlhdlrexprdata, FALSE, TRUE, &infeas) );
+   /* the secant is used only for a univariate function of an integer variable */
+   cr_assert_eq(nlhdlrexprdata->nleafs, 1);
+
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPcreateSol(scip, &evalsol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, x_3, x3val) );
+
+   /* estimator */
+   SCIP_CALL( SCIPcreatePtrarray(scip, &rowpreps) );
+   SCIP_CALL( nlhdlrEvalAuxConvexConcave(scip, nlhdlr, expr, nlhdlrexprdata, &auxvalue, sol) );
+   SCIP_CALL( nlhdlrEstimateConvex(scip, conshdlr, nlhdlr, expr, nlhdlrexprdata, sol, auxvalue, FALSE,
+         -SCIPinfinity(scip), FALSE, rowpreps, &success, &addedbranchscores) );
+   cr_assert(success);
+
+   rowprep = (SCIP_ROWPREP*) SCIPgetPtrarrayVal(scip, rowpreps, 0);
+   cr_assert(!SCIProwprepIsLocal(rowprep));
+   SCIPmergeRowprepTerms(scip, rowprep);
+   for( i = 0; i < SCIProwprepGetNVars(rowprep); ++i )
+   {
+      cr_assert(SCIProwprepGetVars(rowprep)[i] == x_3);
+      x3coef = SCIProwprepGetCoefs(rowprep)[i];
+   }
+   /* estimator x3coef * x3 - side <= f(x3) */
+   checkRowAtIntegers(expr, evalsol, x3coef, -1.0, -SCIProwprepGetSide(rowprep), -SCIPinfinity(scip), 0.0);
+   SCIPfreeRowprep(scip, &rowprep);
+   SCIP_CALL( SCIPfreePtrarray(scip, &rowpreps) );
+
+   /* solution linearization, which adds global cuts to the cut pool */
+   SCIP_CALL( nlhdlrSollinearizeConvex(scip, conshdlr, cons, nlhdlr, expr, nlhdlrexprdata, sol, TRUE, FALSE, TRUE) );
+
+   cuts = SCIPgetPoolCuts(scip);
+   ncuts = SCIPgetNPoolCuts(scip);
+   for( i = 0; i < ncuts; ++i )
+   {
+      SCIP_ROW* row;
+      SCIP_Real auxcoef = 0.0;
+      int j;
+
+      row = SCIPcutGetRow(cuts[i]);
+      x3coef = 0.0;
+      for( j = 0; j < SCIProwGetNNonz(row); ++j )
+      {
+         SCIP_VAR* var = SCIPcolGetVar(SCIProwGetCols(row)[j]);
+
+         if( var == x_3 )
+            x3coef = SCIProwGetVals(row)[j];
+         else
+         {
+            cr_assert(var == SCIPgetExprAuxVarNonlinear(expr));
+            auxcoef = SCIProwGetVals(row)[j];
+         }
+      }
+      checkRowAtIntegers(expr, evalsol, x3coef, auxcoef, SCIProwGetConstant(row), SCIProwGetLhs(row), SCIProwGetRhs(row));
+   }
+
+   SCIP_CALL( SCIPfreeSol(scip, &evalsol) );
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   SCIP_CALL( nlhdlrfreeExprDataConvexConcave(scip, nlhdlr, expr, &nlhdlrexprdata) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+}
+
+/* tests that the gradient estimator, used when the secant fails, is built at a point within the bounds
+ *
+ * f(x3) = (10000*x3 - 9999.9999)^(-2) + exp(30*(1-x3)) is convex on the bounds [1,4] of x3 and has a pole just below
+ * the lower bound. At x3 = 1 - 9e-7, the secant through 1 and 2 is too steep and the estimator falls back to the
+ * gradient. At the reference value, which lies beyond the pole, the tangent would cut off the integer points 2, 3, 4.
+ */
+Test(nlhdlrconvex, gradientwithinbounds, .init = setup, .fini = teardown)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "nlhdlr/convex/extendedform", FALSE) );
+   SCIP_CALL( SCIPsetBoolParam(scip, "nlhdlr/convex/detectsum", TRUE) );
+
+   checkEstimatorsAtIntegers("(10000*<x3> - 9999.9999)^(-2) + exp(30*(1 - <x3>))", 1.0 - 9e-7);
 }
