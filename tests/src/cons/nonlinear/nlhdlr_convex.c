@@ -449,3 +449,32 @@ Test(nlhdlrconvex, estimate, .init = setup, .fini = teardown)
 
    SCIPfreeSol(scip, &sol);
 }
+
+/* tests that the secant for an integer variable uses only integer points within the variable's bounds
+ *
+ * The functions below are convex on the bounds [1,4] of x3 and have a pole just outside them. A reference
+ * value slightly outside the bounds, within the feasibility tolerance, must not lead to a secant through
+ * an integer point beyond the pole, which would cut off feasible integer points.
+ */
+Test(nlhdlrconvex, secantwithinbounds, .init = setup, .fini = teardown)
+{
+   SCIP_Real x3coef = 0.0;
+   SCIP_Real constant = 0.0;
+   SCIP_SOL* sol;
+
+   SCIP_CALL( SCIPsetBoolParam(scip, "nlhdlr/convex/extendedform", FALSE) );
+
+   SCIPcreateSol(scip, &sol, NULL);
+
+   /* pole at 0.9, x3 slightly below its lower bound 1: secant through 1 and 2, not through 0 and 1 */
+   SCIPsetSolVal(scip, sol, x_3, 1.0 - 1.1e-8);
+   secantest(1.0, pow(1.0 - 0.9, -2.0), 2.0, pow(2.0 - 0.9, -2.0), &x3coef, &constant);
+   estimate("(<x3> - 0.9)^(-2)", FALSE, sol, 0.0, 0.0, x3coef, constant);
+
+   /* pole at 4.1, x3 slightly above its upper bound 4: secant through 3 and 4, not through 4 and 5 */
+   SCIPsetSolVal(scip, sol, x_3, 4.0 + 1.1e-8);
+   secantest(3.0, pow(4.1 - 3.0, -2.0), 4.0, pow(4.1 - 4.0, -2.0), &x3coef, &constant);
+   estimate("(4.1 - <x3>)^(-2)", FALSE, sol, 0.0, 0.0, x3coef, constant);
+
+   SCIPfreeSol(scip, &sol);
+}

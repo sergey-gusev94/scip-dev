@@ -1714,6 +1714,12 @@ SCIP_RETCODE estimateConvexSecant(
          x, SCIPvarGetLbGlobal(var), SCIPvarGetUbGlobal(var));
 #endif
 
+   /* the reference value can violate the bounds of var within the feasibility tolerance;
+    * the curvature holds only within the global bounds, so the secant must use integer points within them
+    */
+   x = MAX(x, SCIPvarGetLbGlobal(var));
+   x = MIN(x, SCIPvarGetUbGlobal(var));
+
    /* find out coordinates of var left and right to sol */
    if( SCIPisIntegral(scip, x) )
    {
