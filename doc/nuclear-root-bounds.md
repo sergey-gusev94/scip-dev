@@ -36,6 +36,7 @@ Generate independent fixtures, then compile and run the focused standalone test:
 ```sh
 python3 tests/nuclear/fixtures.py /scratch/nuclear-fixtures
 c++ -std=c++17 -I src -I "$BUILD" tests/nuclear/native.cpp \
+  "$BUILD/src/CMakeFiles/libscip.dir/scip/presol_nuclear.cpp.o" \
   -L "$BUILD/lib" -Wl,-rpath,"$BUILD/lib" -lscip -o /scratch/nuclear-native
 ~/agent-tools/solver.sh 120 /scratch/nuclear-native /scratch/nuclear-fixtures
 ```

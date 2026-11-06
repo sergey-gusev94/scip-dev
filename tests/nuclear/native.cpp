@@ -26,8 +26,10 @@ int main(int argc,char** argv){
   for(int t=0;t<2;t++){CALL(SCIPpresolve(s));SCIP_VAR* tr=nullptr;CALL(SCIPgetTransformedVar(s,v,&tr));CHECK(SCIPvarGetUbGlobal(tr)<1.3);CALL(SCIPfreeTransform(s));CHECK(SCIPisInfinity(s,SCIPvarGetUbOriginal(v)));}
   CALL(SCIPchgVarObj(s,v,-.5));match(s,false);CALL(SCIPreleaseVar(s,&v));CALL(SCIPfree(&s));
   s=load(path);CALL(std::fesetround(FE_DOWNWARD)==0?SCIP_OKAY:SCIP_ERROR);match(s,false);CHECK(std::fegetround()==FE_DOWNWARD);CHECK(std::fesetround(FE_TONEAREST)==0);CALL(SCIPfree(&s));
-  s=load(path);CALL(SCIPtransformProb(s));CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));CALL(SCIPpresolve(s));CHECK(!SCIPnuclearEnabled(s)||SCIPgetStage(s)>=SCIP_STAGE_TRANSFORMED);CALL(SCIPfree(&s));
+  s=load(path);CALL(SCIPtransformProb(s));match(s,false);CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));CALL(SCIPpresolve(s));CALL(SCIPfree(&s));
  }
- SCIP* s=load(std::string(argv[1])+"/f3-duplicate.cip");match(s,false);CALL(SCIPfree(&s));
+ for(const char* file:{"f3-duplicate","f1-scaled","f2-zero-loss","f2-late"}){
+  SCIP* s=load(std::string(argv[1])+"/"+file+".cip");match(s,std::string(file)=="f2-late");CALL(SCIPfree(&s));
+ }
  std::puts("nuclear native regressions passed");return 0;
 }

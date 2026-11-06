@@ -218,9 +218,9 @@ inline void prepare(Data& d,const Profile& profile,Work& work,Certificate& cert,
   Q q2=0,e2=0;for(int j:d.donors){q2=maxq(q2,partial[j].back().first);e2=maxq(e2,partial[j].back().second);}
   Q gg=0,hh=0;
   for(int i=0;i<n;i++){
-   auto nb=d.node_rows[i]->band(d.node_rows[i]->rhs);Q distance=0,negative=0;
-   for(int y:d.selectors[i]){distance+=d.distance.at(y);negative+=d.negative.at(y);}
-   Q mass=minq(1+distance,up((1+nb.first+nb.second+2*negative)/(1-nb.second)));
+   auto nb=d.node_rows[i]->band(d.node_rows[i]->rhs);Q distance=0,negative=0,aliasdifference=0;
+   for(int y:d.selectors[i]){distance+=d.distance.at(y);negative+=d.negative.at(y);aliasdifference+=2*maxq(0,d.distance.at(y)-profile.integral());}
+   Q mass=minq(1+distance,up((1+nb.first+nb.second+2*negative)/(1-nb.second)+aliasdifference));
    Q er=reload[i].first,tr=reload[i].second;gg=maxq(gg,up((1+tr)*mass/(1-tr)));hh=maxq(hh,up(er/(1-tr)));
   }
   condition=up(gg*q2);require(condition<1,"F2 contraction");Q initial=maxq(up(gg*K+hh),up((gg*e2+hh)/(1-condition)));
