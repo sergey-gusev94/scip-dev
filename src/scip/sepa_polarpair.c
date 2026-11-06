@@ -7,6 +7,7 @@
 #include "scip/expr_product.h"
 #include "scip/expr_pow.h"
 #include <math.h>
+#include <float.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,6 +218,8 @@ static SCIP_RETCODE radiusmargin(SCIP* scip,SCIP_VAR* r,double* sign,double* rhs
    else if(scalar<0 && SCIPvarGetLbOriginal(orig)>=0){*sign=-1;bound=SCIPvarGetLbOriginal(orig);}
    else return SCIP_OKAY;
    if(!isfinite(bound) || SCIPisInfinity(scip,bound)){*sign=0;return SCIP_OKAY;}
+   /* relDiff itself uses rounded subtraction/division and max with 1. */
+   eps=nextafter(eps+16*DBL_EPSILON,INFINITY);
    /* Round every positive operation outward; use a loose but certified bound. */
    delta=nextafter(eps*fmax(1,bound),INFINITY);
    delta=nextafter(delta/nextafter(1-eps,-INFINITY),INFINITY);
