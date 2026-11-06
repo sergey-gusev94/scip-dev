@@ -17,8 +17,11 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
    SCIP_CALL( SCIPgetTransformedVar(scip,original[1],&u) );
    SCIP_CALL( SCIPgetTransformedVar(scip,original[2],&v) );
    SCIP_CALL( SCIPgetTransformedVar(scip,original[3],&service) );
-   Group group{{service,p,original[4],Q(1)/3,Q(7)},
-               {service,u,original[5],Q(2)/7,Q(3)}};
+   SCIP_VAR *selector0,*selector1;
+   SCIP_CALL( SCIPgetTransformedVar(scip,original[4],&selector0) );
+   SCIP_CALL( SCIPgetTransformedVar(scip,original[5],&selector1) );
+   Group group{{service,p,selector0,Q(1)/3,Q(7)},
+               {service,u,selector1,Q(2)/7,Q(3)}};
    // coefficient construction uses active transformed columns in production;
    // this check exercises exact arithmetic independently of those mappings.
    std::vector<double> anchors{1.25,128.0};
@@ -28,6 +31,11 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
       require(Q(mixed.at(m.t))<=m.c/m.alpha*k*k,"load rounding strengthened support");
       require(Q(mixed.at(m.y))<=-m.c*(k-1)*(k-1),"indicator rounding strengthened support");
    }
+   SCIP_ROW* mixedrow=nullptr;
+   SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&mixedrow,sepa,"independent-anchors",-SCIPinfinity(scip),0,FALSE,FALSE,FALSE) );
+   for(const auto& x:mixed) {SCIP_CALL( SCIPaddVarToRow(scip,mixedrow,x.first,x.second) );}
+   require(storedRowIsValid(scip,mixedrow,mixed,service),"mixed rational support changed during conversion");
+   SCIP_CALL( SCIPreleaseRow(scip,&mixedrow) );
    const double tiny=std::ldexp(1.0,-40);
    Row proposed{{p,std::ldexp(1.0,-19)},{u,-tiny},{v,-(2.0-tiny)},{service,-1.0}};
    // This is a certified rotated-cone support. Its direction has squared norm <1.
