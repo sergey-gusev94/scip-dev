@@ -202,7 +202,7 @@ exppoint (Rat x)
    return negative ? std::make_pair (Rat (1) / u, Rat (1) / l) : std::make_pair (l, u);
 }
 std::pair<Rat, Rat>
-function (const std::string &name, Rat l, Rat u)
+functionexact (const std::string &name, Rat l, Rat u)
 {
    if (name == "identity")
       return { l, u };
@@ -244,6 +244,12 @@ function (const std::string &name, Rat l, Rat u)
          return { p > 0 && p % 2 == 0 && l <= 0 && u >= 0 ? Rat (0) : std::min (a, b), std::max (a, b) };
       }
    throw Decline ();
+}
+std::pair<Rat, Rat>
+function (const std::string &name, Rat l, Rat u)
+{
+   auto interval = functionexact (name, l, u);
+   return { qdouble (downward (interval.first)), qdouble (upward (interval.second)) };
 }
 struct Affine
 {
@@ -315,7 +321,7 @@ class Plan
    std::vector<Group> groups;
    std::map<int, std::vector<SourceRow>> definitions;
    std::map<SCIP_EXPR *, Image> images;
-   std::set<SCIP_EXPR *> absent;
+   std::set<SCIP_EXPR *> absent, actednodes;
    std::set<std::pair<SCIP_EXPR *, int>> visited;
    std::map<int, Rat> bound;
    std::map<int, int> copies;
@@ -889,6 +895,7 @@ class Plan
                   stored = Rat (negative ? -rounded : rounded, D);
                }
             movement += absq (normalized - stored) * mag (t.first);
+            guard (movement);
             if (stored != 0)
                prepared[t.first] = stored * Rat (D);
          }
@@ -902,17 +909,21 @@ class Plan
          {
             t.second /= Rat (gcd);
             m += absq (t.second) * mag (t.first);
+            guard (m);
          }
       if (m >= qdouble (SCIPinfinity (scip)) / 16)
          throw Decline ();
       Rat error = movement * rowfactor + 128 * ((int)prepared.size () + 2) * eps () * std::max (Rat (1), m);
-      charge (1024 * (prepared.size () + 1));
+      guard (error);
+      charge (2048 * (prepared.size () + 1));
       Row r;
       r.terms = std::move (prepared);
       r.haslo = hl;
       r.hashi = hu;
       r.lo = l / R * rowfactor - error;
       r.hi = u / R * rowfactor + error;
+      guard (r.lo);
+      guard (r.hi);
       rows.push_back (std::move (r));
    }
    void
@@ -1076,6 +1087,7 @@ class Plan
       for (size_t k = 0; k < zs.size (); ++k)
          out[zs[k]] -= ra[k] / A;
       equal (out, 0, error);
+      actednodes.insert (e);
       ++blocks;
       return true;
    }
@@ -1151,6 +1163,7 @@ class Plan
          }
       row (lower, true, 0, false, 0);
       row (upper, false, 0, true, 0);
+      actednodes.insert (e);
       ++blocks;
       return true;
    }
@@ -1293,6 +1306,7 @@ class Plan
       int num = graph (numerator, n.first, n.second, W);
       out[num] -= Rat (1) / S;
       equal (out, 0, im->radius * std::max (absq (l), absq (u)) / (W * S));
+      actednodes.insert (e);
       ++blocks;
       return true;
    }
@@ -1398,6 +1412,7 @@ class Plan
             Rat error = width * std::max (Rat (0), -b.first) / (A * T);
             row (lower, true, -error, false, 0);
             row (upper, false, 0, true, error);
+            actednodes.insert (e);
             ++blocks;
             return true;
          }
@@ -1408,7 +1423,7 @@ class Plan
    {
       Depth nesting (depth);
       tick ();
-      if (!visited.insert ({ e, direction }).second)
+      if (actednodes.count (e) || !visited.insert ({ e, direction }).second)
          return;
       if (affine (e).valid)
          return;
