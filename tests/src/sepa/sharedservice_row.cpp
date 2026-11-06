@@ -28,8 +28,8 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
    auto mixed=coefficients(group,anchors);
    for(size_t i=0;i<group.size();++i) {
       Q k(anchors[i]);const auto& m=group[i];
-      require(Q(mixed.at(m.t))<=m.c/m.alpha*k*k,"load rounding strengthened support");
-      require(Q(mixed.at(m.y))<=-m.c*(k-1)*(k-1),"indicator rounding strengthened support");
+      require(Q(mixed.at(m.t))<=m.c/m.alpha*k*k/2,"load rounding strengthened support");
+      require(Q(mixed.at(m.y))<=-m.c*(k-1)*(k-1)/2,"indicator rounding strengthened support");
    }
    SCIP_ROW* mixedrow=nullptr;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&mixedrow,sepa,"independent-anchors",-SCIPinfinity(scip),0,FALSE,FALSE,FALSE) );

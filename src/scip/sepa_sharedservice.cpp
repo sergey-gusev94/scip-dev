@@ -105,7 +105,7 @@ struct Parser {
       throw Decline();
    }
 };
-struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0; };
+struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0,upper=0; };
 using Group=std::vector<Mode>;
 struct Side { Poly p; };
 // Exact interval bounds, including the forward error of binary64 evaluation.
@@ -194,7 +194,7 @@ Q affineAllowance(const Poly& p,const Box& box,const Q& eps) {
    }
    // Covers relative activity/side tests, including checkrelmaxabs, and
    // subtraction roundoff. The nonlinear handler instead uses absolute eps.
-   return eps/(1-eps)*magnitude+value.error;
+   return eps/(1-eps)*(magnitude+value.error)+value.error;
 }
 struct Source { Poly p,d; SCIP_EXPR* expr; double bound; Q q; };
 struct Premise { Poly p; };
@@ -202,7 +202,7 @@ Q lowerMargin(SCIP_VAR* v,const Q& eps) {
    Q lb(SCIPvarGetLbGlobal(v));return std::max(Q(0),Q(-lb+eps/(1-eps)*std::max(Q(1),Q(abs(lb)))));
 }
 void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack,int& work) {
-   Q eps(SCIPfeastol(scip));if(eps<=0 || eps>=Q(1)/100) throw Decline();
+   Q eps=Q(SCIPfeastol(scip))*(1+unit)*(1+unit)*(1+unit)*(1+unit)+4*subnormal;if(eps<=0 || eps>=Q(1)/100) throw Decline();
    Box box;Q ds=lowerMargin(group[0].s,eps),dy=eps;
    auto bounds=[&](SCIP_VAR* v) {
       double upper=SCIPvarGetUbGlobal(v),lower=SCIPvarGetLbGlobal(v);
@@ -210,7 +210,17 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
       Q l(lower),u(upper);
       return Interval(l-eps/(1-eps)*std::max(Q(1),Q(abs(l))),u+eps/(1-eps)*std::max(Q(1),Q(abs(u))));
    };
-   for(const auto& m:group) {box[m.t]=bounds(m.t);box[m.y]={-dy,1+dy};}
+   for(size_t i=0;i<group.size();++i) {
+      auto& m=group[i];const auto& p=links[i].p;
+      Q a=get(p,{m.t}),b=abs(get(p,{m.y})),constant=abs(get(p,{}));
+      Q n(2*p.size()+4),gamma=n*unit/(1-n*unit),rho=eps/(1-eps)*(1+gamma)+gamma;
+      if(a<=rho*a) throw Decline();
+      Q hi=(b*(1+dy)+constant+eps/(1-eps)+2*n*subnormal+rho*(b*(1+dy)+constant))/(a-rho*a);
+      if(!SCIPisInfinity(scip,SCIPvarGetUbGlobal(m.t))) hi=std::min(hi,bounds(m.t).hi);
+      Q lb(SCIPvarGetLbGlobal(m.t));
+      box[m.t]={lb-eps/(1-eps)*std::max(Q(1),Q(abs(lb))),hi};
+      box[m.y]={-dy,1+dy};m.upper=hi;
+   }
    for(const auto& t:pack) for(auto v:t.first) if(!box.count(v)) box[v]=bounds(v);
    Q lower=get(pack,{})+2*get(pack,{group[0].y});
    for(const auto& t:pack) if(!t.first.empty()) lower+=t.second*box.at(t.first[0]).lo;
@@ -381,25 +391,25 @@ Row coefficients(const Group& group,const std::vector<double>& anchors) {
    std::map<SCIP_VAR*,Q,VarLess> exact;
    for(size_t i=0;i<group.size();++i) {
       const auto& m=group[i];Q k(anchors[i]);
-      exact[m.t]+=m.c/m.alpha*k*k; exact[m.y]-=m.c*(k-1)*(k-1);
+      exact[m.t]+=m.c/m.alpha*k*k/2; exact[m.y]-=m.c*(k-1)*(k-1)/2;
    }
    Row row;for(const auto& t:exact) row[t.first]=downward(t.second);
    if(row.count(group[0].s)) throw Decline();
-   row[group[0].s]=-1.0;return row;
+   row[group[0].s]=-0.5;return row;
 }
 
 double allowance(SCIP* scip,const Group& group,const std::vector<double>& anchors,const Row& row) {
-   Q side=group[0].ds;
+   Q side=group[0].ds/2;
    for(size_t i=0;i<group.size();++i) {
       const auto& m=group[i];Q k(anchors[i]);
-      Q a=m.c/m.alpha*k*k,b=m.c*(k-1)*(k-1);
+      Q a=m.c/m.alpha*k*k/2,b=m.c*(k-1)*(k-1)/2;
       side+=a*(m.offerror+m.activeerror)+b*m.dy;
       side+=(a-Q(row.at(m.t)))*m.dt+(-b-Q(row.at(m.y)))*m.dy;
    }
-   Q eps(SCIPfeastol(scip)),radius=group[0].ds,magnitude=0;
+   Q radius=group[0].ds,magnitude=0;
    for(const auto& m:group) {
-      Q ub(SCIPvarGetUbGlobal(m.t));Q hi=ub+eps/(1-eps)*std::max(Q(1),Q(abs(ub)));
-      radius+=Q(row.at(m.t))*hi+abs(Q(row.at(m.y)))*m.dy;
+      Q hi=m.upper;
+      radius+=2*(Q(row.at(m.t))*hi+abs(Q(row.at(m.y)))*m.dy);
       magnitude+=abs(Q(row.at(m.t)))*std::max(hi,m.dt)+abs(Q(row.at(m.y)))*(1+m.dy);
    }
    magnitude+=2*std::max(Q(0),radius)+1+side;
@@ -421,7 +431,7 @@ bool storedRowIsValid(SCIP* scip, SCIP_ROW* row, const Row& desired, SCIP_VAR* s
       if(!std::isfinite(value) || desired.find(var)==desired.end()) return false;
       stored[var]=value;
    }
-   if(stored[service]!=-1.0) return false;
+   if(stored[service]!=desired.at(service)) return false;
    for(const auto& x:desired)
       if(SCIPvarGetLbGlobal(x.first)<0.0 || stored[x.first]!=x.second) return false;
    return true;
