@@ -62,6 +62,7 @@
 #include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
+#include "scip/presol_finitelog.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -2447,6 +2448,7 @@ SCIP_RETCODE SCIPpresolve(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
+      SCIP_CALL( SCIPpresolveFinitelogOriginal(scip) );
       /* initialize solving data structures and transform problem */
       SCIP_CALL( SCIPtransformProb(scip) );
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
