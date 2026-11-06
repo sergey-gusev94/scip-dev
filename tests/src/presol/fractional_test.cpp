@@ -44,6 +44,27 @@ static void nonlinear(SCIP *s, const char *name, const char *expression, double 
    ok(SCIPreleaseCons(s, &c));
    ok(SCIPreleaseExpr(s, &e));
 }
+static void residuals()
+{
+   SCIP *s = fresh();
+   Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+   LP r{s, w, {}, {}, {}, {}, {}, {}};
+   r.var(-2, 3, 5);
+   r.var(-1, 4, -2);
+   r.row({{0, 2}, {1, -3}}, -7, 8, true, true);
+   r.row({{0, -1}, {1, 4}}, 0, 10, false, true);
+   for (const auto &pi : std::vector<std::vector<double>>{{1, -2}, {-3, 4}, {.125, .75}, {0, 0}})
+   {
+      Q p0 = q(pi[0]), p1 = q(pi[1]);
+      if (p1 > 0)
+         p1 = 0; // its selected lower side is absent
+      Q base = p0 * (p0 >= 0 ? -7 : 8) + p1 * 10;
+      Q a = 5 - 2 * p0 + p1, b = -2 + 3 * p0 - 4 * p1;
+      Q exact = base + a * (a >= 0 ? -2 : 3) + b * (b >= 0 ? -1 : 4);
+      require(r.certify(pi) == exact, "signed dual and complete residual box are exact");
+   }
+   ok(SCIPfree(&s));
+}
 static void carriers()
 {
    for (bool maximize : {false, true})
@@ -242,6 +263,7 @@ int main()
 {
    try
    {
+      residuals();
       carriers();
       imported();
       acceptedPremise(false);

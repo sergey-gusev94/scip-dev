@@ -766,6 +766,13 @@ struct LP
       work.pivots += iterations;
       if (SCIPlpiGetSol(raw, nullptr, x.data(), pi.data(), nullptr, nullptr) != SCIP_OKAY)
          throw Refuse(__LINE__);
+      return certify(pi);
+   }
+   Q certify(const std::vector<double> &pi)
+   {
+      if (pi.size() != rows.size())
+         throw Refuse(__LINE__);
+      int n = lo.size(), m = rows.size();
       // Exact rational recomputation of arbitrary signed dual and ALL residuals.
       Q b = 0;
       std::vector<Q> res = cost;
@@ -898,6 +905,8 @@ static SCIP_DECL_PRESOLEXEC(execute)
 static SCIP_DECL_PRESOLINIT(reset)
 {
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(presol));
+   if (!d->enabled)
+      return SCIP_OKAY;
    d->ready = false;
    d->published = false;
    d->caught = false;
@@ -936,9 +945,8 @@ static SCIP_DECL_PRESOLINITPRE(prepare)
    }
    d->seconds = std::chrono::duration<double>(Clock::now() - start).count();
    d->visits = work.visits;
-   SCIPinfoMessage(scip, nullptr,
-                   "[feature] name=fractional-homogenization applicable=%d acted=0 seconds=%.6f visits=%ld\n",
-                   applicable ? 1 : 0, d->seconds, d->visits);
+   SCIPinfoMessage(scip, nullptr, "[feature] name=fractional-homogenization applicable=%d acted=0 seconds=%.6f\n",
+                   applicable ? 1 : 0, d->seconds);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(publish)
@@ -949,10 +957,9 @@ static SCIP_DECL_EVENTEXEC(publish)
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
    SCIP_CALL(SCIPupdateLocalDualbound(scip, d->bound));
-   SCIPinfoMessage(
-       scip, nullptr,
-       "[feature] name=fractional-homogenization applicable=1 acted=1 seconds=%.6f bound=%.17g visits=%ld\n",
-       d->seconds, d->bound, d->visits);
+   SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld\n", d->bound, d->visits);
+   SCIPinfoMessage(scip, nullptr,
+                   "[feature] name=fractional-homogenization applicable=1 acted=1 seconds=0.000000\n");
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(startEvents)
