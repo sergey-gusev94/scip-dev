@@ -270,7 +270,7 @@ struct Collector
       const char *op = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
       SCIP_EXPR **children = SCIPexprGetChildren(e);
       int count = SCIPexprGetNChildren(e);
-      if (std::strcmp(op, "value") == 0)
+      if (std::strcmp(op, "val") == 0)
          return {{{ZERO, exact(SCIPgetValueExprValue(e))}}, ONE};
       if (std::strcmp(op, "var") == 0)
          return {{{variablekey(index(SCIPgetVarExprVar(e))), Rat(1)}}, ONE};
@@ -415,7 +415,7 @@ void logs(SCIP_EXPR *e, const Rat &factor, std::vector<LogTerm> &out, Work &w, i
    if (depth > 128)
       throw Refuse();
    const char *op = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
-   if (std::strcmp(op, "value") == 0)
+   if (std::strcmp(op, "val") == 0)
    {
       exact(SCIPgetValueExprValue(e));
       return;
@@ -615,7 +615,7 @@ std::unique_ptr<Node> snapshot(SCIP_EXPR *e, const std::vector<SCIP_VAR *> &vars
    n->source = e;
    n->op = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
    int count = SCIPexprGetNChildren(e);
-   if (n->op == "value")
+   if (n->op == "val")
       n->constant = exact(SCIPgetValueExprValue(e));
    else if (n->op == "var")
    {
@@ -648,7 +648,7 @@ bool unchanged(const Node &n, const std::vector<SCIP_VAR *> &vars)
    SCIP_EXPR *e = n.source;
    if (n.op != SCIPexprhdlrGetName(SCIPexprGetHdlr(e)) || int(n.children.size()) != SCIPexprGetNChildren(e))
       return false;
-   if (n.op == "value" && n.constant != exact(SCIPgetValueExprValue(e)))
+   if (n.op == "val" && n.constant != exact(SCIPgetValueExprValue(e)))
       return false;
    if (n.op == "var" && vars[n.varindex] != SCIPgetVarExprVar(e))
       return false;
@@ -673,7 +673,7 @@ Jet evaluate(const Node &n, const std::vector<Rat> &point, Work &w)
 {
    w.charge();
    Jet out;
-   if (n.op == "value")
+   if (n.op == "val")
    {
       out.value = Interval(n.constant);
       return out;
