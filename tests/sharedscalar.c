@@ -235,9 +235,23 @@ static void stored_rows(void)
    SCIP_CALL_ABORT(SCIPfree(&s));
    assert(BMSgetMemoryUsed()==0);
 }
+static void exact_refusal(void)
+{
+#ifdef SCIP_WITH_EXACTSOLVE
+   SCIP* s;
+   SCIP_ROW* row=(SCIP_ROW*)1;
+   SCIP_VAR* vars[3]={NULL,NULL,NULL};
+   SCIP_INTERVAL boxes[3];
+   SCIP_CALL_ABORT(SCIPcreate(&s));
+   SCIP_CALL_ABORT(SCIPenableExactSolving(s,TRUE));
+   SCIP_CALL_ABORT(ssRow(s,NULL,vars,boxes,0,1,1,FALSE,&row));
+   assert(row==NULL); ++checks;
+   SCIP_CALL_ABORT(SCIPfree(&s));
+#endif
+}
 int main(void)
 {
-   numerical(); budgets(); stored_rows(); original_model();
+   numerical(); budgets(); exact_refusal(); stored_rows(); original_model();
    printf("PASS %d shared-scalar assertions\n",checks);
    return 0;
 }
