@@ -74,10 +74,33 @@ static void budgets(void)
    assert(strcmp(d.reason,"lpwork")==0);
    checks+=7;
 }
+static SCIP_VAR *pendingx,*pendingv;
+static int pendingtested;
+static SCIP_DECL_SEPAEXECLP(pendingCut)
+{
+   SCIP_ROW* r;SCIP_Bool infeasible;
+   *result=SCIP_DIDNOTRUN;
+   if(pendingtested) return SCIP_OKAY;
+   SCIP_CALL(SCIPcreateEmptyRowSepa(scip,&r,sepa,"pending-valid",-1,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+   SCIP_CALL(SCIPaddVarToRow(scip,r,pendingx,1));SCIP_CALL(SCIPaddVarToRow(scip,r,pendingv,1));
+   SCIP_CALL(SCIPaddRow(scip,r,TRUE,&infeasible));SCIP_CALL(SCIPreleaseRow(scip,&r));
+   *result=SCIP_SEPARATED;return SCIP_OKAY;
+}
+static SCIP_DECL_SEPAEXECLP(pendingObserver)
+{
+   *result=SCIP_DIDNOTFIND;
+   if(!pendingtested && SCIPsepaGetData(SCIPfindSepa(scip,"sharedscalar"))->submitted>0)
+   {
+      assert(SCIPgetNCuts(scip)>0);
+      pendingtested=1;checks+=2;
+   }
+   return SCIP_OKAY;
+}
 static void original_model(void)
 {
    SCIP* s;
    SCIP_VAR *x,*v,*w;
+   SCIP_SEPA* testsepa;
    SCIP_CONS* c;
    SCIP_SOL* sol;
    SCIP_Bool success,feasible;
@@ -103,7 +126,10 @@ static void original_model(void)
       assert(success);
       SCIP_CALL_ABORT(SCIPaddCons(s,c)); SCIP_CALL_ABORT(SCIPreleaseCons(s,&c));
    }
-   SCIP_CALL_ABORT(SCIPsolve(s));
+   pendingx=x;pendingv=v;
+   SCIP_CALL_ABORT(SCIPincludeSepaBasic(s,&testsepa,"pendingcut","pending row",1000000,0,1,FALSE,FALSE,pendingCut,NULL,NULL));
+   SCIP_CALL_ABORT(SCIPincludeSepaBasic(s,&testsepa,"pendingobserver","root schedule regression",-200000,0,1,FALSE,FALSE,pendingObserver,NULL,NULL));
+   SCIP_CALL_ABORT(SCIPsolve(s));assert(pendingtested);
    assert(SCIPsepaGetData(SCIPfindSepa(s,"sharedscalar"))->submitted>0); ++checks;
    assert(SCIPgetDualbound(s)<=-4.0/27.0+1e-6); ++checks;
    sol=SCIPgetBestSol(s); assert(sol!=NULL);
