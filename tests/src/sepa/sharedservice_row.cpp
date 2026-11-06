@@ -17,6 +17,17 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
    SCIP_CALL( SCIPgetTransformedVar(scip,original[1],&u) );
    SCIP_CALL( SCIPgetTransformedVar(scip,original[2],&v) );
    SCIP_CALL( SCIPgetTransformedVar(scip,original[3],&service) );
+   Group group{{service,p,original[4],Q(1)/3,Q(7)},
+               {service,u,original[5],Q(2)/7,Q(3)}};
+   // coefficient construction uses active transformed columns in production;
+   // this check exercises exact arithmetic independently of those mappings.
+   std::vector<double> anchors{1.25,128.0};
+   auto mixed=coefficients(group,anchors);
+   for(size_t i=0;i<group.size();++i) {
+      Q k(anchors[i]);const auto& m=group[i];
+      require(Q(mixed.at(m.t))<=m.c/m.alpha*k*k,"load rounding strengthened support");
+      require(Q(mixed.at(m.y))<=-m.c*(k-1)*(k-1),"indicator rounding strengthened support");
+   }
    const double tiny=std::ldexp(1.0,-40);
    Row proposed{{p,std::ldexp(1.0,-19)},{u,-tiny},{v,-(2.0-tiny)},{service,-1.0}};
    // This is a certified rotated-cone support. Its direction has squared norm <1.
