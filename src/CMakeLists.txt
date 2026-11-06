@@ -174,6 +174,7 @@ set(scipsources
     scip/network.c
     scip/nlhdlr_bilinear.c
     scip/nlhdlr_convex.c
+    scip/termwise.cpp
     scip/nlhdlr_default.c
     scip/nlhdlr_perspective.c
     scip/nlhdlr_quadratic.c

@@ -40,6 +40,11 @@
 extern "C" {
 #endif
 
+/** validates a cleaned row produced by an exact termwise certificate, if any */
+SCIP_EXPORT
+SCIP_Bool SCIPvalidateTermwiseRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr,
+   SCIP_VAR* auxvar, SCIP_ROWPREP* rowprep);
+
 /** includes convex nonlinear handler in nonlinear constraint handler
  *
  * @ingroup NlhdlrIncludes

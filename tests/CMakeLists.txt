@@ -195,3 +195,9 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# Small exact proof/row tests also run on installations without Criterion.
+add_executable(unittest-termwise EXCLUDE_FROM_ALL termwise.c)
+target_link_libraries(unittest-termwise libscip m)
+target_include_directories(unittest-termwise PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+add_test(NAME termwise COMMAND unittest-termwise)

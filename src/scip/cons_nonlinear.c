@@ -13527,6 +13527,9 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
       }
    }
 
+   if( sepasuccess )
+      sepasuccess = SCIPvalidateTermwiseRowConvex(nlhdlr, expr, auxvar, rowprep);
+
    /* if cut looks good (numerics ok and cutting off solution), then turn into row and add to sepastore */
    if( sepasuccess )
    {
