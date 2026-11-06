@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -123,6 +124,9 @@ const Q subnormal=Q(1)/Q(boost::multiprecision::cpp_int(1)<<1074);
 struct Evaluation {
    Interval value;
    Q error;
+   Evaluation(Interval v,Q e):value(v),error(e) {
+      if(value.mag()+error>Q(std::numeric_limits<double>::max())) throw Decline();
+   }
 };
 Evaluation operator+(const Evaluation& a,const Evaluation& b) {
    return {a.value+b.value,a.error+b.error+unit*(a.value.mag()+b.value.mag()+a.error+b.error)+subnormal};
@@ -197,7 +201,7 @@ struct Premise { Poly p; };
 Q lowerMargin(SCIP_VAR* v,const Q& eps) {
    Q lb(SCIPvarGetLbGlobal(v));return std::max(Q(0),Q(-lb+eps/(1-eps)*std::max(Q(1),Q(abs(lb)))));
 }
-void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack) {
+void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack,int& work) {
    Q eps(SCIPfeastol(scip));if(eps<=0 || eps>=Q(1)/100) throw Decline();
    Box box;Q ds=lowerMargin(group[0].s,eps),dy=eps;
    auto bounds=[&](SCIP_VAR* v) {
@@ -223,7 +227,9 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
          if(bin>=128) throw Decline();
          b[m.s]={left==0?-ds:left,right};b[m.y]={1-dy,1+dy};
          b[m.t].lo=std::min(Q(0),b[m.t].lo);
-         int count=0;auto eval=evaluate(scip,src.expr,b,count);auto den=polynomial(src.d,b);
+         int count=0;auto eval=evaluate(scip,src.expr,b,count);
+         work+=count;if(work>20000) throw Decline();
+         auto den=polynomial(src.d,b);
          if(den.lo<=0) throw Decline();
          Q error=den.hi*(eps+eval.error+unit*(eval.value.mag()+abs(Q(src.bound)))+subnormal);
          error+=projectionError(src.p,b,{{m.s,ds},{m.t,m.dt},{m.y,dy}});
@@ -236,6 +242,7 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
 
 
 std::vector<Group> discover(SCIP* scip) {
+   int certificatework=0,attempts=0;
    Parser parser; std::vector<Side> affine; std::vector<Source> nonlinear;
    auto conss=SCIPgetOrigConss(scip); int nconss=SCIPgetNOrigConss(scip);
    for(int i=0;i<nconss;++i) {
@@ -330,13 +337,14 @@ std::vector<Group> discover(SCIP* scip) {
             key.push_back(m.t);key.push_back(m.y);
          }
          if(!valid || !signatures.insert(key).second) continue;
+         if(attempts++>=16) return groups;
          try {
             std::vector<Source> sources;std::vector<Premise> links;
             for(const auto& m:g) {
                auto source=nonlinear[m.source];source.q=get(source.p,mon(m.s,m.t));
                sources.push_back(source);links.push_back({affine[m.link].p});
             }
-            qualify(scip,g,sources,links,pack);
+            qualify(scip,g,sources,links,pack,certificatework);
          } catch(...) {continue;}
          // A transformed pointer is insufficient: refuse aggregation and negation.
          for(auto& m:g) for(SCIP_VAR** v:{&m.s,&m.t,&m.y}) {
@@ -484,24 +492,27 @@ static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
 
 static SCIP_DECL_SEPAINITSOL(initsolSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && (activeMain==nullptr || activeMain==scip);
-   if(d->main) {activeMain=scip;d->replay=!d->saved.empty();}
-   return SCIP_OKAY;
-}
-static SCIP_DECL_SEPAEXITSOL(exitsolSharedservice) {
-   if(activeMain==scip) activeMain=nullptr;
+   if(!d->main && d->enabled && SCIPgetSubscipDepth(scip)==0 && activeMain==nullptr) {
+      d->main=true;activeMain=scip;
+   }
+   if(d->main) d->replay=!d->saved.empty();
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAINIT(initSharedservice) {
    auto d=SCIPsepaGetData(sepa);
+   d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && (activeMain==nullptr || activeMain==scip);
+   if(d->main) activeMain=scip;
    SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   if(d->enabled && d->main && d->tried) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
-   SCIP_CALL( releaseGroups(scip,d) );return SCIP_OKAY;
+   if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
+   SCIP_CALL( releaseGroups(scip,d) );
+   if(activeMain==scip) activeMain=nullptr;
+   return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAFREE(freeSharedservice) {
+   if(activeMain==scip) activeMain=nullptr;
    SCIP_CALL( releaseGroups(scip,SCIPsepaGetData(sepa)) );
    delete SCIPsepaGetData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;
 }
@@ -580,7 +591,6 @@ SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
    SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"sharedservice","exclusive shared-service perspective cuts",100000,0,1.0,FALSE,FALSE,execSharedservice,nullptr,data) );
    SCIP_CALL( SCIPsetSepaInit(scip,sepa,initSharedservice) );
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,initsolSharedservice) );
-   SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,exitsolSharedservice) );
    SCIP_CALL( SCIPsetSepaExit(scip,sepa,exitSharedservice) );
    SCIP_CALL( SCIPsetSepaFree(scip,sepa,freeSharedservice) );
    SCIP_CALL( SCIPsetSepaCopy(scip,sepa,copySharedservice) );
