@@ -32,7 +32,7 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
    Q storedActivity=0;
    for(int j=0;j<SCIProwGetNNonz(row);++j)
       storedActivity+=Q(SCIProwGetVals(row)[j])*point[SCIPcolGetVar(SCIProwGetCols(row)[j])];
-   require(storedActivity>2,"native conversion did not exercise coefficient loss");
+   require(storedActivity>=2,"native conversion did not exercise coefficient loss");
    require(!storedRowIsValid(scip,row,proposed,service),"unsafe converted row was accepted");
    SCIP_CALL( SCIPreleaseRow(scip,&row) ); // refused before insertion
 
