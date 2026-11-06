@@ -12,6 +12,7 @@
 #include "scip/pub_misc.h"
 #include "scip/pub_nlhdlr.h"
 #include "scip/scip_numerics.h"
+#include "scip/scip_copy.h"
 #include "scip/composite_interval.h"
 #include <stdint.h>
 #include <string.h>
@@ -191,7 +192,9 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* data;int i,j,n,left,used,idx,nn;
  SCIP_EXPR** children;SCIP_Bool sum;double started;
- if(DBL_MANT_DIG!=53||d->visits>=VISITS)return SCIP_OKAY;
+ if(DBL_MANT_DIG!=53||SCIPgetSubscipDepth(scip)>0||d->visits>=VISITS||d->seconds>=10)return SCIP_OKAY;
+ if(SCIPgetStage(scip)==SCIP_STAGE_SOLVING&&SCIPgetDepth(scip)>0)return SCIP_OKAY;
+ if(!d->applicable&&SCIPgetNRuns(scip)>1)return SCIP_OKAY;
  started=ticks();d->entered=started;sum=SCIPisExprSum(scip,expr);n=sum?SCIPexprGetNChildren(expr):1;
  if(n>VISITS-d->visits){d->visits=VISITS;d->seconds+=ticks()-started;return SCIP_OKAY;}
  SCIP_CALL( SCIPallocBlockMemory(scip,&data) );memset(data,0,sizeof(*data));data->sum=sum;data->nchildren=n;
@@ -339,7 +342,7 @@ static SCIP_DECL_NLHDLREVALAUX(evalauxComposite)
 static SCIP_DECL_NLHDLREXIT(exitComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_Bool enabled;
- SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(!enabled)return SCIP_OKAY;
+ SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(!enabled||SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;
  while(d->templates){TEMPLATE* c=d->templates;d->templates=c->next;SCIPfreeBlockMemory(scip,&c);}d->ntemplates=0;
  SCIPinfoMessage(scip,NULL,"[feature] name=composite applicable=%d acted=%d seconds=%.9f\n",d->applicable,d->acted,d->seconds);
  return SCIP_OKAY;

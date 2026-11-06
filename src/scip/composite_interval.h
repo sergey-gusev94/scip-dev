@@ -83,7 +83,8 @@ static CI csqrtpt(double x)
  {
   a=cm(cp(l),cp(l));b=cm(cp(u),cp(u));
   if(a.hi<=x&&b.lo>=x)return ci(fmax(0,l),u);
-  if(a.hi>x)l=down(l);if(b.lo<x)u=up(u);
+  if(a.hi>x)l=down(l);
+  if(b.lo<x)u=up(u);
  }
  return ce(cm(cp(.5),clogpt(x)));
 }
