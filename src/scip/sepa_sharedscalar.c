@@ -55,6 +55,7 @@ struct SCIP_SepaData
    SCIP_Longint allowance;
    SCIP_Longint chargedlp;
    SCIP_Real lastbound;
+   SCIP_Real reportedsepatime;
    const char* reason;
 };
 
@@ -322,10 +323,9 @@ static SCIP_DECL_NLHDLRDETECT(ssDetect)
    SCIP_CALL( SCIPstopClock(scip, d->detectionclock) );
    if( d->nblocks == 0 )
       return SCIP_OKAY;
-   /* Keep the usage requests attached to a live nonlinear-handler registration.
-    * We neither enforce nor estimate the root expression; the usual handlers do.
-    */
-   *participating = SCIP_NLHDLR_METHOD_ALL;
+   /* Usage counters belong to the requested power expressions, not this root's
+    * enforcement data. Do not alter enforcement or perspective detection. */
+   *participating = SCIP_NLHDLR_METHOD_NONE;
    return SCIP_OKAY;
 }
 static SCIP_DECL_NLHDLREVALAUX(ssEvalaux)
@@ -333,17 +333,6 @@ static SCIP_DECL_NLHDLREVALAUX(ssEvalaux)
    *auxvalue = SCIPexprGetEvalValue(expr);
    return SCIP_OKAY;
 }
-static SCIP_DECL_NLHDLRINTEVAL(ssInteval)
-{  /*lint --e{715}*/
-   return SCIP_OKAY;
-}
-static SCIP_DECL_NLHDLRESTIMATE(ssEstimate)
-{  /*lint --e{715}*/
-   *success = FALSE;
-   *addedbranchscores = FALSE;
-   return SCIP_OKAY;
-}
-
 /** Construct, inspect and certify the row SCIP actually stores. */
 static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
    SCIP_INTERVAL box[3], SCIP_Real e, SCIP_Real a, SCIP_Real b, SCIP_Bool upper,
@@ -485,6 +474,18 @@ static SCIP_Bool ssProgress(SCIP_SEPADATA* d, SCIP_Real bound, SCIP_Longint iter
    return TRUE;
 }
 
+static SCIP_RETCODE ssPruneRows(SCIP* scip, SCIP_SEPADATA* d)
+{
+   int i;
+   for( i = d->nrows-1; i >= 0; --i )
+      if( !SCIProwIsInLP(d->rows[i]) )
+      {
+         SCIP_CALL( SCIPreleaseRow(scip, &d->rows[i]) );
+         d->rows[i] = d->rows[--d->nrows];
+      }
+   return SCIP_OKAY;
+}
+
 static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
@@ -494,21 +495,16 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
    int ncandidates = 0;
    int i;
    *result = SCIP_DIDNOTRUN;
+   SCIP_CALL( ssPruneRows(scip, d) );
    if( !d->enabled || SCIPisExact(scip) || !d->submit || d->stopped || d->nblocks == 0 || SCIPgetDepth(scip) != 0
       || SCIPgetSubscipDepth(scip) != 0 || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL
-      || SCIPgetNCuts(scip) != 0 || SCIPisStopped(scip) )
+      || SCIPisStopped(scip) )
       return SCIP_OKAY;
    bound = SCIPgetLPObjval(scip);
    if( !isfinite(bound) || SCIPisInfinity(scip, REALABS(bound)) )
       return SCIP_OKAY;
    if( !ssProgress(d, bound, SCIPgetNLPIterations(scip), SCIPfeastol(scip)) )
       return SCIP_OKAY;
-   for( i = d->nrows-1; i >= 0; --i )
-      if( !SCIProwIsInLP(d->rows[i]) )
-      {
-         SCIP_CALL( SCIPreleaseRow(scip, &d->rows[i]) );
-         d->rows[i] = d->rows[--d->nrows];
-      }
    if( d->batches >= SS_ROUNDS || d->submitted >= SS_TOTAL || d->work >= SS_WORK )
    {
       d->stopped = TRUE;
@@ -617,7 +613,10 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
          }
          d->rows[d->nrows++] = candidates[i]; /* keep its existing capture */
          ++d->submitted;
-         *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
+         if( infeasible || *result == SCIP_CUTOFF )
+            *result = SCIP_CUTOFF;
+         else
+            *result = SCIP_SEPARATED;
       }
       else
          SCIP_CALL( SCIPreleaseRow(scip, &candidates[i]) );
@@ -662,10 +661,15 @@ static SCIP_RETCODE ssClear(SCIP* scip, SCIP_SEPADATA* d)
 static SCIP_DECL_SEPAEXITSOL(sepaExitsolSharedscalar)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
+   SCIP_Real sepatime = SCIPsepaGetTime(sepa) + SCIPsepaGetSetupTime(sepa);
+   SCIP_Real seconds = SCIPgetClockTime(scip, d->detectionclock)
+      + (sepatime >= d->reportedsepatime ? sepatime-d->reportedsepatime : sepatime);
+   d->reportedsepatime = sepatime;
+   SCIP_CALL( ssPruneRows(scip, d) );
    if( d->enabled )
       SCIPinfoMessage(scip, NULL, "[feature] name=sharedscalar applicable=%d acted=%d seconds=%.9f\n",
          d->nblocks > 0, d->submitted > 0,
-         SCIPgetClockTime(scip, d->detectionclock) + SCIPsepaGetTime(sepa) + SCIPsepaGetSetupTime(sepa));
+         seconds);
    if( d->enabled )
       SCIPinfoMessage(scip, NULL, "[sharedscalar] blocks=%d batches=%d rows=%d retained=%d lpwork=%" SCIP_LONGINT_FORMAT " stop=%s\n",
          d->nblocks, d->batches, d->submitted, d->nrows,
@@ -693,7 +697,7 @@ SCIP_RETCODE SCIPincludeSepaSharedscalar(SCIP* scip)
    d->reason = "complete";
    SCIP_CALL( SCIPcreateClock(scip, &d->detectionclock) );
    SCIP_CALL( SCIPincludeSepaBasic(scip, &sepa, "sharedscalar", "shared-scalar cubic moment supports",
-      -100000, 1, 1.0, FALSE, TRUE, sepaExeclpSharedscalar, NULL, d) );
+      -100000, 0, 1.0, FALSE, FALSE, sepaExeclpSharedscalar, NULL, d) );
    SCIP_CALL( SCIPsetSepaFree(scip, sepa, sepaFreeSharedscalar) );
    SCIP_CALL( SCIPsetSepaExitsol(scip, sepa, sepaExitsolSharedscalar) );
    SCIP_CALL( SCIPaddBoolParam(scip, "separating/sharedscalar/enabled",
@@ -704,7 +708,5 @@ SCIP_RETCODE SCIPincludeSepaSharedscalar(SCIP* scip)
       &d->submit, TRUE, TRUE, NULL, NULL) );
    SCIP_CALL( SCIPincludeNlhdlrNonlinear(scip, &h, "sharedscalar", "shared square/cube coordinate provider",
       100000, -100000, ssDetect, ssEvalaux, NULL) );
-   SCIPnlhdlrSetProp(h, ssInteval, NULL);
-   SCIPnlhdlrSetSepa(h, NULL, NULL, ssEstimate, NULL);
    return SCIP_OKAY;
 }
