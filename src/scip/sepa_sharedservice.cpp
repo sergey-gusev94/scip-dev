@@ -72,7 +72,8 @@ struct Parser {
       return true;
    }
    RationalPoly expr(SCIP* scip,SCIP_EXPR* e,int depth=0) {
-      if(++visits>100000) throw Budget(); if(depth>128) throw Decline();
+      if(++visits>100000) throw Budget();
+      if(depth>128) throw Decline();
       if(SCIPisExprVar(scip,e)) return {{{{SCIPgetVarExprVar(e)},Q(1)}}, {{{},Q(1)}}};
       if(SCIPisExprValue(scip,e) && !std::isfinite(SCIPgetValueExprValue(e))) throw Decline();
       if(SCIPisExprValue(scip,e)) return {{{{},Q(SCIPgetValueExprValue(e))}}, {{{},Q(1)}}};
@@ -289,8 +290,11 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
          SCIP_CALL( SCIPreleaseRow(scip,&row) );return SCIP_OKAY;
       };
       if(d->rounds==0) {
-         for(double k:{1.,2.,4.,8.,16.,32.,64.,128.}) for(const auto& g:d->groups) {
-            try {SCIP_CALL(insert(g,std::vector<double>(g.size(),k),true));} catch(const Decline&) {}
+         for(double k:{1.,2.,4.,8.,16.,32.,64.,128.}) {
+            for(const auto& g:d->groups) {
+               try {SCIP_CALL(insert(g,std::vector<double>(g.size(),k),true));} catch(const Decline&) {}
+               if(*result==SCIP_CUTOFF) break;
+            }
             if(*result==SCIP_CUTOFF) break;
          }
       } else for(const auto& g:d->groups) {
