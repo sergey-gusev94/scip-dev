@@ -1,0 +1,260 @@
+/* Copyright (c) 2026 Zuse Institute Berlin. Licensed under Apache-2.0. */
+/* Standalone tests also run without Criterion. Including the owner lets the
+ * publication tests inject a proved bound without adding a production hook. */
+#include "scip/presol_fractional.cpp"
+#include <cstdio>
+#include <cstdlib>
+
+static void require(bool condition, const char *message)
+{
+   if (!condition)
+   {
+      std::fprintf(stderr, "FAIL: %s\n", message);
+      std::exit(1);
+   }
+}
+static void ok(SCIP_RETCODE code)
+{
+   require(code == SCIP_OKAY, "SCIP call");
+}
+static SCIP *fresh()
+{
+   SCIP *s = nullptr;
+   ok(SCIPcreate(&s));
+   ok(SCIPincludeDefaultPlugins(s));
+   ok(SCIPsetIntParam(s, "display/verblevel", 0));
+   ok(SCIPsetRealParam(s, "limits/time", 20));
+   ok(SCIPsetIntParam(s, "lp/threads", 1));
+   return s;
+}
+static void addvar(SCIP *s, const char *name, double lb, double ub, double obj, SCIP_VARTYPE type)
+{
+   SCIP_VAR *v;
+   ok(SCIPcreateVarBasic(s, &v, name, lb, ub, obj, type));
+   ok(SCIPaddVar(s, v));
+   ok(SCIPreleaseVar(s, &v));
+}
+static void nonlinear(SCIP *s, const char *name, const char *expression, double lhs, double rhs)
+{
+   SCIP_EXPR *e;
+   SCIP_CONS *c;
+   ok(SCIPparseExpr(s, &e, expression, nullptr, nullptr, nullptr));
+   ok(SCIPcreateConsBasicNonlinear(s, &c, name, e, lhs, rhs));
+   ok(SCIPaddCons(s, c));
+   ok(SCIPreleaseCons(s, &c));
+   ok(SCIPreleaseExpr(s, &e));
+}
+static void carriers()
+{
+   for (bool maximize : {false, true})
+      for (bool reverse : {false, true})
+         for (double scale : {.125, 1., 16.})
+         {
+            SCIP *s = fresh();
+            ok(SCIPcreateProbBasic(s, "carrier"));
+            ok(SCIPsetObjsense(s, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE));
+            ok(SCIPaddOrigObjoffset(s, 7));
+            addvar(s, "x", 1, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+            addvar(s, "z", -SCIPinfinity(s), SCIPinfinity(s), 3, SCIP_VARTYPE_CONTINUOUS);
+            char expr[150];
+            std::snprintf(expr, sizeof(expr), "%.17g * ((2*<x>+1)/(<x>+1)-<z>)", scale);
+            bool lower = maximize != reverse;
+            nonlinear(s, "carrier", expr, lower ? 0 : -SCIPinfinity(s), lower ? SCIPinfinity(s) : 0);
+            bool refused = false;
+            Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+            try
+            {
+               Packet p(s, w);
+               p.read();
+               require(p.rho == q(scale), "actual stored carrier scale");
+               Q b = bound(p);
+               require(b <= (maximize ? Q(-49) / 4 : Q(23) / 2), "offset and sense certificate");
+            }
+            catch (const Refuse &)
+            {
+               refused = true;
+            }
+            require(refused == reverse, "both one-sided directions");
+            ok(SCIPfree(&s));
+         }
+}
+static void imported()
+{
+   for (const char *name : {"fractional_min.nl", "fractional_max.nl"})
+   {
+      SCIP *s = fresh();
+      std::string path = std::string(FRACTIONAL_TEST_DATA) + "/" + name;
+      ok(SCIPreadProb(s, path.c_str(), nullptr));
+      Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+      Packet p(s, w);
+      p.read();
+      Q b = bound(p);
+      require(b <= (p.sign == 1 ? Q(23) / 2 : Q(-49) / 4), "real .nl import certificate");
+      ok(SCIPfree(&s));
+   }
+}
+static void acceptedPremise(bool nonlinearrow)
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "accepted-premise"));
+   addvar(s, "x", 0, 2, 0, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "z", -SCIPinfinity(s), SCIPinfinity(s), 1, SCIP_VARTYPE_CONTINUOUS);
+   nonlinear(s, "objective", "1000000000*<x>/(<x>+1)-<z>", -SCIPinfinity(s), 0);
+   if (nonlinearrow)
+      nonlinear(s, "premise", "1000000*<x>", 1000000, SCIPinfinity(s));
+   else
+   {
+      SCIP_CONS *c;
+      SCIP_VAR *v = SCIPfindVar(s, "x");
+      double a = 1;
+      ok(SCIPcreateConsBasicLinear(s, &c, "premise", 1, &v, &a, 1, SCIPinfinity(s)));
+      ok(SCIPaddCons(s, c));
+      ok(SCIPreleaseCons(s, &c));
+   }
+   // Linear rows accept relative violation; nonlinear rows use absolute units.
+   double x = nonlinearrow ? 1 - 4e-13 : 1 - 5e-7;
+   double z = 1e9 * x / (x + 1);
+   SCIP_SOL *sol;
+   ok(SCIPcreateOrigSol(s, &sol, nullptr));
+   ok(SCIPsetSolVal(s, sol, SCIPfindVar(s, "x"), x));
+   ok(SCIPsetSolVal(s, sol, SCIPfindVar(s, "z"), z));
+   SCIP_Bool accepted = FALSE;
+   ok(SCIPcheckSolOrig(s, sol, &accepted, FALSE, TRUE));
+   require(accepted, "near-tolerance source point accepted");
+   Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+   Packet p(s, w);
+   p.read();
+   Q b = bound(p);
+   Q exact = q(1e9) * q(x) / (q(x) + 1);
+   require(b <= exact, "premise debt survives objective amplification");
+   if (!nonlinearrow)
+      require(exact < Q(500000000) - 100, "amplification is material");
+   ok(SCIPfreeSol(s, &sol));
+   ok(SCIPfree(&s));
+}
+static int observed;
+static double sent;
+static bool checkscale;
+static SCIP_DECL_EVENTEXEC(observe)
+{
+   auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "fractional-root")));
+   require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPgetDepth(scip) == 0, "solving-stage root only");
+   require(d->published, "real publisher ran before observer");
+   std::fprintf(stderr, "publication sent=%.17g seen=%.17g cutoff=%.17g\n", sent, SCIPgetLocalDualbound(scip),
+                SCIPgetCutoffbound(scip));
+   if (SCIPisInfinity(scip, std::abs(SCIPgetLocalDualbound(scip))))
+      require(SCIPtransformObj(scip, sent) >= SCIPgetCutoffbound(scip) - 1e-8,
+              "cutoff publication closes the current root");
+   else
+      require(std::abs(SCIPgetLocalDualbound(scip) - sent) < 1e-7, "original units after publication");
+   if (checkscale)
+   {
+      require(SCIPgetTransObjoffset(scip) != 0, "presolve offset exercised");
+      require(SCIPgetTransObjscale(scip) != 1, "nonunit objective scale exercised");
+   }
+   ++observed;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(observeStart)
+{
+   ok(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(observeStop)
+{
+   ok(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
+   return SCIP_OKAY;
+}
+static void publication(bool maximize, int cutoff)
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "publication"));
+   ok(SCIPsetObjsense(s, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE));
+   ok(SCIPaddOrigObjoffset(s, 500));
+   ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetLongintParam(s, "limits/nodes", 1));
+   std::vector<SCIP_VAR *> vs;
+   std::vector<double> a, b;
+   int n = cutoff ? 3 : 30;
+   for (int j = 0; j < n; ++j)
+   {
+      std::string name = "b" + std::to_string(j);
+      double aa = cutoff ? 1 : 20 + (7 * j) % 31;
+      double bb = cutoff ? 1 : 18 + (5 * j) % 29;
+      addvar(s, name.c_str(), 0, 1, cutoff ? 1 : 6 * (aa + (11 * j) % 13), SCIP_VARTYPE_BINARY);
+      vs.push_back(SCIPfindVar(s, name.c_str()));
+      a.push_back(aa);
+      b.push_back(bb);
+   }
+   if (!cutoff)
+   {
+      addvar(s, "fixed", 1, 1, 84, SCIP_VARTYPE_CONTINUOUS);
+      ok(SCIPsetBoolParam(s, "misc/allowstrongdualreds", FALSE));
+      ok(SCIPsetBoolParam(s, "misc/allowweakdualreds", FALSE));
+   }
+   else
+      ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   for (int i = 0; i < (cutoff ? 1 : 2); ++i)
+   {
+      SCIP_CONS *c;
+      double edge = cutoff ? 1.5 : i == 0 ? 300.5 : 280.5;
+      ok(SCIPcreateConsBasicLinear(s, &c, i ? "b" : "a", n, vs.data(), i ? b.data() : a.data(),
+                                   maximize ? -SCIPinfinity(s) : edge, maximize ? edge : SCIPinfinity(s)));
+      ok(SCIPaddCons(s, c));
+      ok(SCIPreleaseCons(s, &c));
+   }
+   if (cutoff == 1)
+   {
+      SCIP_SOL *sol;
+      SCIP_Bool stored;
+      ok(SCIPcreateOrigSol(s, &sol, nullptr));
+      for (int j = 0; j < n; ++j)
+         ok(SCIPsetSolVal(s, sol, vs[j], j < (maximize ? 1 : 2) ? 1 : 0));
+      ok(SCIPaddSolFree(s, &sol, &stored));
+      require(stored, "cutoff incumbent stored");
+   }
+   if (cutoff == 2)
+      ok(SCIPsetObjlimit(s, 501.5));
+   auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
+   d->enabled = TRUE;
+   d->ready = true;
+   sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
+   d->bound = sent;
+   // This test owns the independently supplied bound; recognition tests above
+   // exercise the certificate. Do not recompute it in presolve here.
+   ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
+   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
+   SCIP_EVENTHDLR *h;
+   ok(SCIPincludeEventhdlrBasic(s, &h, "observer", "publication observer", observe, nullptr));
+   ok(SCIPsetEventhdlrInitsol(s, h, observeStart));
+   ok(SCIPsetEventhdlrExitsol(s, h, observeStop));
+   observed = 0;
+   checkscale = !cutoff;
+   ok(SCIPsolve(s));
+   require(observed == 1 && d->published, "one publication at first root focus");
+   if (cutoff)
+      require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
+              "at/beyond cutoff closes through SCIP");
+   ok(SCIPfree(&s));
+}
+int main()
+{
+   try
+   {
+      carriers();
+      imported();
+      acceptedPremise(false);
+      acceptedPremise(true);
+      for (bool m : {false, true})
+         for (int c = 0; c < 3; ++c)
+            publication(m, c);
+   }
+   catch (const Refuse &e)
+   {
+      std::fprintf(stderr, "unexpected refusal at %d\n", e.line);
+      return 1;
+   }
+   std::puts("PASS: carriers, .nl imports, accepted premises, original units, root cutoff publication");
+   return 0;
+}

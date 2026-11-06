@@ -3,10 +3,11 @@
 #define SCIP_PRESOL_FRACTIONAL_H
 #include "scip/scip.h"
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
-/** Include the opt-in common-denominator bound presolver and root publisher. */
-SCIP_EXPORT SCIP_RETCODE SCIPincludePresolFractional(SCIP* scip);
+   /** Include the opt-in common-denominator bound presolver and root publisher. */
+   SCIP_EXPORT SCIP_RETCODE SCIPincludePresolFractional(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif

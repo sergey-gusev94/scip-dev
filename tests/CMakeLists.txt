@@ -195,3 +195,11 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# The fractional certificate regression does not require Criterion.
+add_executable(unittest-presol-fractional src/presol/fractional_test.cpp)
+target_include_directories(unittest-presol-fractional PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(unittest-presol-fractional PRIVATE FRACTIONAL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/src/presol")
+target_link_libraries(unittest-presol-fractional libscip m)
+add_dependencies(unittests unittest-presol-fractional)
+add_test(NAME unittest-presol-fractional COMMAND unittest-presol-fractional)
