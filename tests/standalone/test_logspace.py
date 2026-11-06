@@ -150,3 +150,56 @@ def test_accepted_premises_have_containing_log_allowances(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("acted=1") == 2
+
+
+def test_direct_integer_table_includes_smallest_positive_interpretation(tmp_path):
+    m = Model()
+    m.hideOutput()
+    n = m.addVar("n", "I", lb=1, ub=2)
+    y = m.addVar("y", lb=0.5, ub=2)
+    m.addCons(n * y == 1)
+    m.setObjective(n + y)
+    path = tmp_path / "direct_integer.cip"
+    m.writeProblem(str(path))
+    out = run(path)
+    assert "acted=1" in out
+    assert value(out) == pytest.approx(2, abs=1e-5)
+
+
+def test_submitting_nothing_keeps_nodes_and_lp_iterations_identical(tmp_path):
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=-1, ub=1)
+    y = m.addVar("y", lb=-1, ub=1)
+    t = m.addVar("t", lb=-1, ub=1)
+    m.addCons(x * y <= t)
+    m.setObjective(t)
+    path = tmp_path / "signed.cip"
+    m.writeProblem(str(path))
+    on = run(path)
+    off = run(path, False)
+    assert "acted=1" not in on
+
+    def measured(out):
+        rows = [
+            l.split(":")[1].split()[2]
+            for l in out.splitlines()
+            if l.startswith(
+                (
+                    "  primal LP ",
+                    "  dual LP ",
+                    "  lex dual LP ",
+                    "  barrier LP ",
+                    "  diving/probing LP",
+                    "  strong branching ",
+                )
+            )
+        ]
+        return (
+            value(out),
+            re.findall(r"Dual Bound\s*:\s*([^\n]+)", out)[-1],
+            re.findall(r"Solving Nodes\s*:\s*([^\n]+)", out)[-1],
+            rows,
+        )
+
+    assert measured(on) == measured(off)

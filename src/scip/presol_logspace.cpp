@@ -499,7 +499,7 @@ void read(Plan &p) {
     for (int j : p.logged)
       if (SCIPvarGetType(p.vars[j]) == SCIP_VARTYPE_INTEGER) {
         if (!std::isfinite(p.high[j]) || p.high[j] > INT_MAX - 1 ||
-            p.low[j] < 1 || p.high[j] - p.low[j] > 255)
+            p.high[j] - p.low[j] > 255)
           throw Refuse();
         entries += int(std::floor(p.high[j] + p.tol) -
                        std::ceil(p.low[j] - p.tol) + 1);
