@@ -7,12 +7,13 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
 
 BINARY=os.environ.get('SCIP_TEST_BINARY')
-ROOT=Path.home()/'agent-work/minlp/shared-service-perspective-lead-tests'
+
 
 
 def cip(form=4, *, mismatch=False, packing=True, links=True, duplicate=False,
@@ -39,15 +40,14 @@ def cip(form=4, *, mismatch=False, packing=True, links=True, duplicate=False,
 
 
 def solve(text,enabled=True,presolve=False,source=None):
-    ROOT.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='native-',dir=ROOT) as directory:
+    with tempfile.TemporaryDirectory(prefix='sharedservice-native-') as directory:
         path=Path(source) if source else Path(directory)/'model.cip'
         if source is None:path.write_text(text)
         commands=[f'set separating sharedservice enabled {"TRUE" if enabled else "FALSE"}',
                   'set limits nodes 1','set limits time 15']
         if not presolve:commands.append('set presolving maxrounds 0')
         commands += [f'read {path}','optimize','quit']
-        cmd=[str(Path.home()/'agent-tools/solver.sh'),'25',BINARY]
+        cmd=shlex.split(os.environ.get('SCIP_TEST_WRAPPER',''))+[BINARY]
         for command in commands:cmd+=['-c',command]
         out=subprocess.run(cmd,capture_output=True,text=True,timeout=30,
                            env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1'))
@@ -72,6 +72,10 @@ class SharedService(unittest.TestCase):
                 out=solve(cip(**kwargs))
                 self.assertIn('applicable=0 acted=0',out)
 
+    def test_packing_allows_two(self):
+        out=solve(cip().replace('<y0> + <y1> <= 1','<y0> + <y1> <= 2'))
+        self.assertIn('applicable=0 acted=0',out)
+
     def test_disabled_is_inert(self):
         self.assertNotIn('[feature]',solve(cip(),enabled=False))
 
@@ -81,7 +85,9 @@ class SharedService(unittest.TestCase):
         self.assertIn('applicable=0 acted=0',out)  # presolve eliminates/aggregates the block
 
     def test_real_nl_with_presolve(self):
-        path=Path.home()/'minlp-bench-data/minlplib/nl/sssd08-04persp.nl'
+        directory=os.environ.get('MINLPLIB_NL_DIR')
+        if directory is None:self.skipTest('set MINLPLIB_NL_DIR for real-NL regression')
+        path=Path(directory)/'sssd08-04persp.nl'
         if not path.exists():self.skipTest('MINLPLib cache is unavailable')
         self.assertIn('applicable=1 acted=1',solve(None,presolve=True,source=path))
 
