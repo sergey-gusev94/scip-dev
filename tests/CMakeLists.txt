@@ -28,6 +28,12 @@
 
 include(CTest)
 
+# These certificate tests run even without Criterion.
+add_executable(unittest-composite composite_envelopes.c)
+target_include_directories(unittest-composite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(unittest-composite libscip m)
+add_test(NAME composite-envelopes COMMAND unittest-composite)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
