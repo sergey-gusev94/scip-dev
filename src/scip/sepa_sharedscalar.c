@@ -36,6 +36,7 @@ typedef struct
 struct SCIP_SepaData
 {
    SCIP_Bool enabled;
+   SCIP_CLOCK* detectionclock;
    SCIP_Bool submit;
    SCIP_Bool discovered;
    SCIP_Bool requested;
@@ -272,6 +273,23 @@ static SCIP_RETCODE ssDiscover(SCIP* scip, SCIP_SEPADATA* d)
    }
    SCIPfreeExpriter(&it);
    SCIPhashmapFree(&map);
+   /* Incomplete groups never request coordinates or enter later passes. */
+   {
+      int complete = 0;
+      for( i = 0; i < d->nblocks; ++i )
+      {
+         if( d->blocks[i].power[0] != NULL && d->blocks[i].power[1] != NULL )
+            d->blocks[complete++] = d->blocks[i];
+         else
+         {
+            int k;
+            for( k = 0; k < 2; ++k )
+               if( d->blocks[i].power[k] != NULL )
+                  SCIP_CALL( SCIPreleaseExpr(scip, &d->blocks[i].power[k]) );
+         }
+      }
+      d->nblocks = complete;
+   }
    return SCIP_OKAY;
 }
 
@@ -284,6 +302,7 @@ static SCIP_DECL_NLHDLRDETECT(ssDetect)
    if( !d->enabled || SCIPgetSubscipDepth(scip) != 0
       || SCIPgetStage(scip) < SCIP_STAGE_INITSOLVE || cons == NULL )
       return SCIP_OKAY;
+   SCIP_CALL( SCIPstartClock(scip, d->detectionclock) );
    SCIP_CALL( ssDiscover(scip, d) );
    if( !d->requested )
    {
@@ -294,9 +313,12 @@ static SCIP_DECL_NLHDLRDETECT(ssDetect)
          if( d->blocks[i].power[0] == NULL || d->blocks[i].power[1] == NULL )
             continue;
          for( k = 0; k < 2; ++k )
-            SCIP_CALL( SCIPregisterExprUsageNonlinear(scip, d->blocks[i].power[k], TRUE, FALSE, TRUE, TRUE) );
+            SCIP_CALL( SCIPregisterExprUsageNonlinear(scip, d->blocks[i].power[k], TRUE, FALSE, FALSE, FALSE) );
       }
    }
+   SCIP_CALL( SCIPstopClock(scip, d->detectionclock) );
+   if( d->nblocks == 0 )
+      return SCIP_OKAY;
    /* Keep the usage requests attached to a live nonlinear-handler registration.
     * We neither enforce nor estimate the root expression; the usual handlers do.
     */
@@ -378,6 +400,25 @@ static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
    return SCIP_OKAY;
 }
 
+/** Observed-work and stagnation stop at batch boundaries. */
+static SCIP_Bool ssProgress(SCIP_SEPADATA* d, SCIP_Real bound, SCIP_Longint iterations, SCIP_Real tol)
+{
+   if( d->batches == 0 )
+      return TRUE;
+   if( bound-d->lastbound <= tol*MAX(1.0, REALABS(d->lastbound)) )
+      ++d->stagnant;
+   else
+      d->stagnant = 0;
+   d->lastbound = bound;
+   if( iterations-d->firstiters >= d->allowance || d->stagnant >= 3 )
+   {
+      d->stopped = TRUE;
+      d->reason = d->stagnant >= 3 ? "stagnation" : "lpwork";
+      return FALSE;
+   }
+   return TRUE;
+}
+
 static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
@@ -387,27 +428,15 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
    int ncandidates = 0;
    int i;
    *result = SCIP_DIDNOTRUN;
-   if( !d->enabled || !d->submit || d->stopped || SCIPgetDepth(scip) != 0
+   if( !d->enabled || !d->submit || d->stopped || d->nblocks == 0 || SCIPgetDepth(scip) != 0
       || SCIPgetSubscipDepth(scip) != 0 || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL
       || SCIPgetNCuts(scip) != 0 || SCIPisStopped(scip) )
       return SCIP_OKAY;
    bound = SCIPgetLPObjval(scip);
    if( !isfinite(bound) || SCIPisInfinity(scip, REALABS(bound)) )
       return SCIP_OKAY;
-   if( d->batches > 0 )
-   {
-      if( bound-d->lastbound <= SCIPfeastol(scip) * MAX(1.0, REALABS(d->lastbound)) )
-         ++d->stagnant;
-      else
-         d->stagnant = 0;
-      d->lastbound = bound;
-      if( SCIPgetNLPIterations(scip)-d->firstiters >= d->allowance || d->stagnant >= 3 )
-      {
-         d->stopped = TRUE;
-         d->reason = d->stagnant >= 3 ? "stagnation" : "lpwork";
-         return SCIP_OKAY;
-      }
-   }
+   if( !ssProgress(d, bound, SCIPgetNLPIterations(scip), SCIPfeastol(scip)) )
+      return SCIP_OKAY;
    for( i = d->nrows-1; i >= 0; --i )
       if( !SCIProwIsInLP(d->rows[i]) )
       {
@@ -464,7 +493,15 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
          SCIP_ROW* row;
          int pos;
          SCIP_Bool duplicate = FALSE;
-         d->work += 128; /* fixed bound on scalar certificate and row operations */
+         {
+            int charge = 512 + 16*d->nrows + 4*ncandidates;
+            if( charge > SS_WORK-d->work )
+            {
+               d->work = SS_WORK;
+               break;
+            }
+            d->work += charge;
+         }
          if( SCIPisInfinity(scip, REALABS(e)) || !isfinite(scale) )
             continue;
          if( !ssDirection(sign*(x-e), sign*(v-e*x)/scale, sign*(t-e*v)/scale/scale, &a, &b) )
@@ -549,6 +586,10 @@ static SCIP_DECL_SEPAEXITSOL(sepaExitsolSharedscalar)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
    if( d->enabled )
+      SCIPinfoMessage(scip, NULL, "[feature] name=sharedscalar applicable=%d acted=%d seconds=%.9f\n",
+         d->nblocks > 0, d->submitted > 0,
+         SCIPgetClockTime(scip, d->detectionclock) + SCIPsepaGetTime(sepa) + SCIPsepaGetSetupTime(sepa));
+   if( d->enabled )
       SCIPinfoMessage(scip, NULL, "[sharedscalar] blocks=%d batches=%d rows=%d retained=%d lpwork=%" SCIP_LONGINT_FORMAT " stop=%s\n",
          d->nblocks, d->batches, d->submitted, d->nrows,
          d->batches ? SCIPgetNLPIterations(scip)-d->firstiters : (SCIP_Longint)0, d->reason ? d->reason : "complete");
@@ -559,6 +600,7 @@ static SCIP_DECL_SEPAFREE(sepaFreeSharedscalar)
 {  /*lint --e{715}*/
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
    SCIP_CALL( ssClear(scip, d) );
+   SCIP_CALL( SCIPfreeClock(scip, &d->detectionclock) );
    SCIPfreeBlockMemory(scip, &d);
    SCIPsepaSetData(sepa, NULL);
    return SCIP_OKAY;
@@ -572,8 +614,9 @@ SCIP_RETCODE SCIPincludeSepaSharedscalar(SCIP* scip)
    SCIP_NLHDLR* h;
    SCIP_CALL( SCIPallocClearBlockMemory(scip, &d) );
    d->reason = "complete";
+   SCIP_CALL( SCIPcreateClock(scip, &d->detectionclock) );
    SCIP_CALL( SCIPincludeSepaBasic(scip, &sepa, "sharedscalar", "shared-scalar cubic moment supports",
-      100000, 1, 1.0, FALSE, FALSE, sepaExeclpSharedscalar, NULL, d) );
+      -100000, 1, 1.0, FALSE, TRUE, sepaExeclpSharedscalar, NULL, d) );
    SCIP_CALL( SCIPsetSepaFree(scip, sepa, sepaFreeSharedscalar) );
    SCIP_CALL( SCIPsetSepaExitsol(scip, sepa, sepaExitsolSharedscalar) );
    SCIP_CALL( SCIPaddBoolParam(scip, "separating/sharedscalar/enabled",
