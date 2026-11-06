@@ -165,6 +165,7 @@ std::vector<Group> discover(SCIP* scip) {
          SCIP_VAR *s=term.first[k],*t=term.first[1-k];
          if(binary(s) || SCIPvarGetLbGlobal(s)<0.0 || gates.find(t)==gates.end()) continue;
          for(auto y:gates[t]) {
+            parser.charge();
             Poly a;
             for(const auto& m:p) { Key key; for(auto v:m.first) if(v!=y) key.push_back(v); a[key]+=m.second; }
             for(auto it=a.begin();it!=a.end();) {if(it->second==0) it=a.erase(it);else ++it;}
@@ -250,7 +251,7 @@ static SCIP_DECL_SEPAINIT(initSharedservice) {
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   if(d->enabled) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
+   if(d->enabled && SCIPgetSubscipDepth(scip)==0) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
    d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAFREE(freeSharedservice) {delete SCIPsepaGetData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;}
