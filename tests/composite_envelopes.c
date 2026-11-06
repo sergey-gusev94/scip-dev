@@ -37,6 +37,10 @@ static void propagation(void)
  CHECK(ok);CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));
  CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,y,&ty));
  CHECK(SCIPvarGetUbGlobal(ty)<.75);CHECK(SCIPvarGetUbGlobal(ty)>=2/exp(1.0)-1e-6);
+ CALL(SCIPsetRealParam(s,"limits/time",5));CALL(SCIPsetLongintParam(s,"limits/nodes",50));
+ CALL(SCIPsolve(s));
+ CHECK(SCIPgetDualbound(s)<=-2/exp(1.0)+1e-5);
+ CHECK(SCIPgetPrimalbound(s)>=-2/exp(1.0)-1e-5);CHECK(SCIPgetPrimalbound(s)<-.73);
  CALL(SCIPreleaseVar(s,&y));CALL(SCIPreleaseVar(s,&w));CALL(SCIPreleaseVar(s,&z));CALL(SCIPreleaseVar(s,&x));CALL(SCIPfree(&s));
 }
 int main(void){arithmetic();propagation();puts("composite interval and internal-column propagation tests passed");return 0;}
