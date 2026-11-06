@@ -53,6 +53,9 @@ int main(void)
    CALL(SCIPcleanupRowprep2(scip, row, NULL, SCIPgetHugeValue(scip), &success));
    CHECK(success);
    CHECK(SCIPtermwiseValidate(proof, aux, row));
+   SCIProwprepSetSidetype(row, SCIP_SIDETYPE_RIGHT);
+   CHECK(!SCIPtermwiseValidate(proof, aux, row));
+   SCIProwprepSetSidetype(row, SCIP_SIDETYPE_LEFT);
    SCIProwprepAddSide(row, 1.0);
    CHECK(!SCIPtermwiseValidate(proof, aux, row));
    SCIPfreeRowprep(scip, &row);
@@ -81,6 +84,28 @@ int main(void)
    CHECK(proof != NULL);
    CHECK(curvature == SCIP_EXPRCURV_CONVEX);
    CALL(SCIPcreateRowprep(scip, &row, SCIP_SIDETYPE_RIGHT, FALSE));
+   CALL(SCIPtermwiseEstimate(scip, proof, sol, row, &success));
+   CHECK(success);
+   CALL(SCIPaddRowprepTerm(scip, row, aux, -1.0));
+   CHECK(SCIPtermwiseValidate(proof, aux, row));
+   SCIPfreeRowprep(scip, &row);
+   SCIPtermwiseFree(&proof);
+   CALL(SCIPreleaseExpr(scip, &expr));
+   /* A solver-accepted bound violation must be covered by a support proof.
+    * log(1+t*x) is concave on the exact [1,2]^2 box, but fails immediately
+    * below its lower corner. The tolerance-expanded gate must refuse it. */
+   CALL(SCIPsetSolVal(scip, sol, t, 1.0 - 0.5 * SCIPfeastol(scip)));
+   CALL(SCIPsetSolVal(scip, sol, x, 1.0));
+   CALL(SCIPcheckSolOrig(scip, sol, &success, FALSE, TRUE));
+   CHECK(success);
+   CALL(SCIPparseExpr(scip, &expr, "log(1+<t>*<x>)", NULL, NULL, NULL));
+   proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
+   CHECK(proof == NULL);
+   CALL(SCIPreleaseExpr(scip, &expr));
+   CALL(SCIPparseExpr(scip, &expr, "log(<t>*<x>)", NULL, NULL, NULL));
+   proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
+   CHECK(proof != NULL);
+   CALL(SCIPcreateRowprep(scip, &row, SCIP_SIDETYPE_LEFT, FALSE));
    CALL(SCIPtermwiseEstimate(scip, proof, sol, row, &success));
    CHECK(success);
    CALL(SCIPaddRowprepTerm(scip, row, aux, -1.0));

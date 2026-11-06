@@ -85,6 +85,37 @@ struct Bounds
    bool lowerfinite = false, upperfinite = false;
    Rat lower = 0, upper = 0;
 };
+// Use declared source bounds, not presolve implications from exact rows.
+// SCIPrelDiff accepts |v-b| <= eps*max(1,|v|,|b|). Solving this
+// inequality gives the outward radius eps*max(1,|b|)/(1-eps).
+Bounds acceptedbox(SCIP *scip, SCIP_VAR *v)
+{
+   SCIP_VAR *original = v;
+   double scalar = 1.0, constant = 0.0, factor = 1.0;
+   if (SCIPvarGetOrigvarSum(&original, &scalar, &constant) != SCIP_OKAY || original == NULL ||
+       scalar != 1.0 || constant != 0.0)
+      throw Refuse();
+   if (SCIPgetRealParam(scip, "numerics/checkfeastolfac", &factor) != SCIP_OKAY)
+      throw Refuse();
+   Rat eps = exact(SCIPfeastol(scip)) * exact(std::max(1.0, factor)) + Rat(1) / Rat(Int(1) << 40);
+   if (eps < 0 || eps >= Rat(1) / 10)
+      throw Refuse();
+   double lo = SCIPvarGetLbOriginal(original), hi = SCIPvarGetUbOriginal(original);
+   Bounds b;
+   b.lowerfinite = !SCIPisInfinity(scip, -lo);
+   b.upperfinite = !SCIPisInfinity(scip, hi);
+   if (b.lowerfinite)
+   {
+      Rat value = exact(lo);
+      b.lower = checked(value - eps * std::max(Rat(1), Rat(abs(value))) / (1 - eps));
+   }
+   if (b.upperfinite)
+   {
+      Rat value = exact(hi);
+      b.upper = checked(value + eps * std::max(Rat(1), Rat(abs(value))) / (1 - eps));
+   }
+   return b;
+}
 struct Proof
 {
    SCIP_EXPR *expression;
@@ -240,14 +271,7 @@ struct Collector
          return int(it - vars.begin());
       if (vars.size() == 3)
          throw Refuse();
-      Bounds b;
-      double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
-      b.lowerfinite = !SCIPisInfinity(scip, -lo);
-      b.upperfinite = !SCIPisInfinity(scip, hi);
-      if (b.lowerfinite)
-         b.lower = exact(lo);
-      if (b.upperfinite)
-         b.upper = exact(hi);
+      Bounds b = acceptedbox(scip, v);
       vars.push_back(v);
       box.push_back(b);
       return int(vars.size()) - 1;
@@ -737,10 +761,10 @@ bool currentbox(SCIP *scip, const Certificate &c)
 {
    for (int j = 0; j < int(c.vars.size()); ++j)
    {
-      double lo = SCIPvarGetLbGlobal(c.vars[j]), hi = SCIPvarGetUbGlobal(c.vars[j]);
-      if (c.box[j].lowerfinite && (SCIPisInfinity(scip, -lo) || exact(lo) < c.box[j].lower))
+      Bounds now = acceptedbox(scip, c.vars[j]);
+      if (c.box[j].lowerfinite && (!now.lowerfinite || now.lower < c.box[j].lower))
          return false;
-      if (c.box[j].upperfinite && (SCIPisInfinity(scip, hi) || exact(hi) > c.box[j].upper))
+      if (c.box[j].upperfinite && (!now.upperfinite || now.upper > c.box[j].upper))
          return false;
    }
    return unchanged(*c.tree, c.vars);
@@ -900,7 +924,9 @@ extern "C" SCIP_Bool SCIPtermwiseValidate(void *raw, SCIP_VAR *auxvar, SCIP_ROWP
    Certificate &c = *static_cast<Certificate *>(raw);
    try
    {
-      if (!c.hasplane || !unchanged(*c.tree, c.vars))
+      if (!c.hasplane || !unchanged(*c.tree, c.vars) ||
+          SCIProwprepGetSidetype(rowprep) !=
+              (c.curvature == SCIP_EXPRCURV_CONVEX ? SCIP_SIDETYPE_RIGHT : SCIP_SIDETYPE_LEFT))
          return FALSE;
       Rat aux = 0;
       std::vector<Rat> coefs(c.vars.size(), Rat(0));
