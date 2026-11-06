@@ -13,6 +13,9 @@
 #include "scip/pub_nlhdlr.h"
 #include "scip/scip_numerics.h"
 #include "scip/scip_copy.h"
+#include "scip/pub_lp.h"
+#include "scip/scip_lp.h"
+#include "scip/scip_cut.h"
 #include "scip/composite_interval.h"
 #include <stdint.h>
 #include <string.h>
@@ -292,19 +295,20 @@ static void term(SCIP_VAR** vars,CI* coefs,int* n,SCIP_VAR* v,CI a)
  int k;for(k=0;k<*n;k++)if(vars[k]==v)break;
  if(k==*n){vars[k]=v;coefs[k]=cp(0);(*n)++;}coefs[k]=ca(coefs[k],a);
 }
-static SCIP_DECL_NLHDLRESTIMATE(estimateComposite)
+static SCIP_DECL_NLHDLRENFO(enfoComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;
- SCIP_VAR** vars;CI* coefs;double* stored;int j,i,k,n,slot=0;double started=ticks();
- *success=FALSE;*addedbranchscores=FALSE;d->entered=started;
- if(SCIPgetDepth(scip)!=0||SCIPisStopped(scip)||d->work>=WORK)return SCIP_OKAY;
+ SCIP_VAR** vars;CI* coefs;double* stored;int j,i,k,n;double started=ticks();
+ *result=SCIP_DIDNOTFIND;d->entered=started;
+ if(branchcandonly||SCIPgetDepth(scip)!=0||SCIPisStopped(scip)||d->work>=WORK)return SCIP_OKAY;
  SCIP_CALL( SCIPallocBufferArray(scip,&vars,x->nchildren+MAXV) );
  SCIP_CALL( SCIPallocBufferArray(scip,&coefs,x->nchildren+MAXV) );
  SCIP_CALL( SCIPallocBufferArray(scip,&stored,x->nchildren+MAXV) );
  for(j=0;j<x->ng&&d->work<WORK;j++)if(x->groups[j].tape)
  {
   GROUP* g=&x->groups[j];SCIP_INTERVAL box=SCIPexprGetActivity(g->carrier.expr);
-  double t=g->carrier.b,h,a,b,slope,c,at=0;CI va,vb,r,constant,error=cp(0);long left=1024;SCIP_ROWPREP* row;
+  double t=g->carrier.b,h,a,b,slope,c,at=0;CI va,vb,r,constant,error=cp(0);long left=1024;SCIP_ROWPREP* row;SCIP_ROW* cut=NULL;SCIP_VAR* own=SCIPgetExprAuxVarNonlinear(expr);SCIP_Bool infeasible=FALSE;
+  if(own==NULL||!SCIPvarIsActive(own))continue;
   if(!usable(box.inf)||!usable(box.sup)||box.inf>=box.sup)continue;
   for(i=0;i<g->carrier.n;i++)t+=g->carrier.a[i]*SCIPgetSolVal(scip,sol,g->carrier.vars[i]);
   h=(box.sup-box.inf)*1e-4;a=fmax(box.inf,t-h);b=fmin(box.sup,t+h);if(!(a<b))continue;
@@ -324,19 +328,62 @@ static SCIP_DECL_NLHDLRESTIMATE(estimateComposite)
   for(k=0;k<n;k++)
   {
    CI delta;stored[k]=coefs[k].lo*.5+coefs[k].hi*.5;
-   if(!usable(stored[k])||!usable(SCIPvarGetLbLocal(vars[k]))||!usable(SCIPvarGetUbLocal(vars[k])))break;
+   if(vars[k]==own||!SCIPvarIsActive(vars[k])||!usable(stored[k])||!usable(SCIPvarGetLbLocal(vars[k]))||!usable(SCIPvarGetUbLocal(vars[k])))break;
    delta=cs(cp(stored[k]),coefs[k]);error=ca(error,cm(delta,ci(SCIPvarGetLbLocal(vars[k]),SCIPvarGetUbLocal(vars[k]))));
    at+=stored[k]*SCIPgetSolVal(scip,sol,vars[k]);
   }
   if(k<n)continue;
   constant=cs(constant,error);c=overestimate?constant.hi:constant.lo;if(!usable(c))continue;
   /* Only propose a support that still separates the parent at this solution. */
-  if(overestimate? !SCIPisFeasLT(scip,at+c,targetvalue):!SCIPisFeasGT(scip,at+c,targetvalue))continue;
+  if(overestimate? !SCIPisFeasLT(scip,at+c,SCIPgetSolVal(scip,sol,own)):!SCIPisFeasGT(scip,at+c,SCIPgetSolVal(scip,sol,own)))continue;
   SCIP_CALL( SCIPcreateRowprep(scip,&row,overestimate?SCIP_SIDETYPE_LEFT:SCIP_SIDETYPE_RIGHT,TRUE) );
   for(k=0;k<n;k++){SCIP_CALL( SCIPaddRowprepTerm(scip,row,vars[k],stored[k]) );}
+  SCIP_CALL( SCIPaddRowprepTerm(scip,row,own,-1) );
   SCIProwprepAddConstant(row,c);
   (void)SCIPsnprintf(SCIProwprepGetName(row),SCIP_MAXSTRLEN,"composite_%s_%d",overestimate?"upper":"lower",j);
-  SCIP_CALL( SCIPsetPtrarrayVal(scip,rowpreps,slot++,row) );*success=TRUE;d->acted=TRUE;
+  SCIP_CALL( SCIPgetRowprepRowCons(scip,&cut,row,cons) );
+  SCIPfreeRowprep(scip,&row);
+  /* Certify the materialized SCIP_ROW, after column merging and side export.
+   * There is no later rowprep cleanup or normalization. Unexpected columns or
+   * aggregations refuse. The actual coefficient -q of the parent is retained. */
+  {
+   double q=0,side;CI proof;SCIP_Bool valid=TRUE;
+   for(k=0;k<n;k++)stored[k]=0;
+   for(i=0;i<SCIProwGetNNonz(cut);i++)
+   {
+    SCIP_VAR* v=SCIPcolGetVar(SCIProwGetCols(cut)[i]);double beta=SCIProwGetVals(cut)[i];
+    if(v==own){q=-beta;continue;}
+    for(k=0;k<n;k++)if(vars[k]==v)break;
+    if(k==n||!usable(beta)){valid=FALSE;break;}stored[k]=beta;
+   }
+   if(!usable(q)||q<=0)valid=FALSE;
+   if(valid)
+   {
+    error=cp(0);
+    for(k=0;k<n;k++)error=ca(error,cm(cs(cp(stored[k]),cm(cp(q),coefs[k])),ci(SCIPvarGetLbLocal(vars[k]),SCIPvarGetUbLocal(vars[k]))));
+    constant=ca(cp(overestimate?r.hi:r.lo),cm(cp(slope),cp(g->carrier.b)));
+    if(x->sum)constant=ca(constant,cp(SCIPgetConstantExprSum(expr)));
+    proof=ca(cs(error,cm(cp(q),constant)),cp(SCIProwGetConstant(cut)));
+    side=overestimate?proof.lo:proof.hi;
+    if(!usable(side))valid=FALSE;
+    else if(overestimate)
+    {
+     SCIP_CALL( SCIPchgRowLhs(scip,cut,fmin(SCIProwGetLhs(cut),side)) );
+     valid=SCIProwGetLhs(cut)<=side;
+    }
+    else
+    {
+     SCIP_CALL( SCIPchgRowRhs(scip,cut,fmax(SCIProwGetRhs(cut),side)) );
+     valid=SCIProwGetRhs(cut)>=side;
+    }
+   }
+   if(valid&&SCIPisCutEfficacious(scip,sol,cut))
+   {
+    SCIP_CALL( SCIPaddRow(scip,cut,FALSE,&infeasible) );d->acted=TRUE;
+    *result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
+   }
+  }
+  SCIP_CALL( SCIPreleaseRow(scip,&cut) );if(infeasible)break;
  }
  SCIPfreeBufferArray(scip,&stored);SCIPfreeBufferArray(scip,&coefs);SCIPfreeBufferArray(scip,&vars);
  d->seconds+=ticks()-started;return SCIP_OKAY;
@@ -391,7 +438,7 @@ SCIP_RETCODE SCIPincludeNlhdlrComposite(SCIP* scip)
  SCIP_CALL( SCIPincludeNlhdlrNonlinear(scip,&h,NAME,"certified whole scalar ranges",5,5,detectComposite,evalauxComposite,d) );
  SCIPnlhdlrSetCopyHdlr(h,copyComposite);SCIPnlhdlrSetFreeHdlrData(h,freeComposite);SCIPnlhdlrSetFreeExprData(h,freeCompositeExpr);
  SCIPnlhdlrSetInitExit(h,initComposite,exitComposite);SCIPnlhdlrSetProp(h,intevalComposite,reverseComposite);
- SCIPnlhdlrSetSepa(h,NULL,NULL,estimateComposite,NULL);
+ SCIPnlhdlrSetSepa(h,NULL,enfoComposite,NULL,NULL);
  /* The framework's enabled switch skips the callbacks entirely when off. */
  SCIP_CALL( SCIPsetBoolParam(scip,"nlhdlr/composite/enabled",FALSE) );
  return SCIP_OKAY;
