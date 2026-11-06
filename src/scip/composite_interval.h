@@ -52,7 +52,7 @@ static CI ce(CI a) { return ci(cexppt(a.lo).lo,cexppt(a.hi).hi); }
  * u=(m-1)/(m+1), 1<=m<=2. The positive tail is <2^-120. */
 static CI clogseries(double m)
 {
- CI u=cd(cp(m-1),cp(m+1)),u2=cm(u,u),t=u,s=u;int j;
+ CI u=cd(cs(cp(m),cp(1)),ca(cp(m),cp(1))),u2=cm(u,u),t=u,s=u;int j;
  for(j=1;j<40;j++){t=cm(t,u2);s=ca(s,cd(t,cp((double)(2*j+1))));}
  return ca(cm(cp(2),s),ci(0,0x1p-120));
 }
