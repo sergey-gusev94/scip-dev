@@ -120,6 +120,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolGateextraction(scip) );
    SCIP_CALL( SCIPincludePresolImplint(scip) );
    SCIP_CALL( SCIPincludePresolQPKKTref(scip) );
+   SCIP_CALL( SCIPincludePresolFractional(scip) );
    SCIP_CALL( SCIPincludePresolDualcomp(scip) );
    SCIP_CALL( SCIPincludePresolStuffing(scip) );
    SCIP_CALL( SCIPincludePresolDomcol(scip) );
