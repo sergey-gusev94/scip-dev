@@ -6,5 +6,5 @@ scratch=$2
 mkdir -p "$scratch"
 cc -std=c99 -O1 -I src -I "$prefix" tests/polarpair.c -L "$prefix/lib" \
   -Wl,-rpath,"$prefix/lib" -lscip -lm -o "$scratch/polarpair-test"
-OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ~/agent-tools/solver.sh 30 "$scratch/polarpair-test"
+(ulimit -v 5242880; OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 timeout 30 "$scratch/polarpair-test")
 rm "$scratch/polarpair-test"
