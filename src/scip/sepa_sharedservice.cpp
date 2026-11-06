@@ -247,22 +247,40 @@ struct SCIP_SepaData {
    std::set<Row> seen;
 };
 
+static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
+   data->seen.clear();
+   for(auto& group:data->groups) for(auto& mode:group)
+      for(SCIP_VAR** var:{&mode.s,&mode.t,&mode.y}) {
+         SCIP_CALL( SCIPreleaseVar(scip,var) );
+      }
+   data->groups.clear();return SCIP_OKAY;
+}
+
 static SCIP_DECL_SEPAINIT(initSharedservice) {
-   auto d=SCIPsepaGetData(sepa); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
+   auto d=SCIPsepaGetData(sepa);
+   SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
    auto d=SCIPsepaGetData(sepa);
    if(d->enabled && SCIPgetSubscipDepth(scip)==0) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
-   d->groups.clear();d->seen.clear();return SCIP_OKAY;
+   SCIP_CALL( releaseGroups(scip,d) );return SCIP_OKAY;
 }
-static SCIP_DECL_SEPAFREE(freeSharedservice) {delete SCIPsepaGetData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;}
+static SCIP_DECL_SEPAFREE(freeSharedservice) {
+   SCIP_CALL( releaseGroups(scip,SCIPsepaGetData(sepa)) );
+   delete SCIPsepaGetData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;
+}
 static SCIP_DECL_SEPACOPY(copySharedservice) {return SCIPincludeSepaSharedservice(scip);}
 static SCIP_DECL_SEPAEXECLP(execSharedservice) {
    auto d=SCIPsepaGetData(sepa);*result=SCIP_DIDNOTRUN;
    if(!d->enabled || SCIPgetDepth(scip)!=0 || SCIPgetSubscipDepth(scip)!=0 || d->rounds>=16 || d->rows>=128 || SCIPisExact(scip)) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    try {
-      if(!d->tried) { d->tried=true;d->groups=discover(scip); }
+      if(!d->tried) {
+         d->tried=true;d->groups=discover(scip);
+         // Keep cached variables alive even when a restart removes their columns.
+         for(const auto& group:d->groups) for(const auto& mode:group)
+            for(auto var:{mode.s,mode.t,mode.y}) { SCIP_CALL( SCIPcaptureVar(scip,var) ); }
+      }
       *result=SCIP_DIDNOTFIND;
       auto insert=[&](const Group& group,const std::vector<double>& anchors,bool seed)->SCIP_RETCODE {
          if(d->rows>=128) return SCIP_OKAY;
