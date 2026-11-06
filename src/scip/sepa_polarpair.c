@@ -27,7 +27,7 @@ struct SCIP_SepaData
    TERM* terms; int nt;
    DIAG* diag;
    BAND* bands; int nb;
-   int work, rounds, cuts, applicable;
+   int work, rounds, cuts, applicable, tightenings;
 };
 
 static int anglecmp(const ANGLE* a, const ANGLE* b, int constant)
@@ -241,8 +241,9 @@ static SCIP_RETCODE anglecuts(SCIP* scip,SCIP_SEPA* sepa,TERM* p,TERM* terms,int
       SCIP_INTERVAL interval;SCIP_Bool cutoff=FALSE;
       interval.inf=terms[i].orient>0?lo:-hi;interval.sup=terms[i].orient>0?hi:-lo;
       SCIP_CALL(SCIPtightenExprIntervalNonlinear(scip,terms[i].arg,interval,&cutoff,&tight));
-      if(cutoff){*result=SCIP_CUTOFF;return SCIP_OKAY;}
+      if(cutoff){d->tightenings+=tight+1;*result=SCIP_CUTOFF;return SCIP_OKAY;}
    }
+   d->tightenings+=tight;
    if(tight && *result!=SCIP_SEPARATED)*result=SCIP_REDUCEDDOM;
    h=fmax(fabs(lo),fabs(hi));if(!isfinite(h) || h>=1)return SCIP_OKAY;
    ih=(int64_t)ceil(h*1024);ik=(2*1024*1024-ih*ih)/(2*1024); /* k <= 1-h^2/2 */
@@ -324,11 +325,11 @@ static SCIP_DECL_SEPAEXECLP(execPolar)
 static SCIP_DECL_SEPAEXITSOL(exitPolar)
 {
    SCIP_SEPADATA* d=SCIPsepaGetData(sepa);
-   if(d->built)SCIPinfoMessage(scip,NULL,"[feature] name=polarpair applicable=%d acted=%d seconds=%.6f\n",d->applicable>0,d->cuts>0,SCIPsepaGetTime(sepa));
+   if(d->built)SCIPinfoMessage(scip,NULL,"[feature] name=polarpair applicable=%d acted=%d seconds=%.6f\n",d->applicable>0,d->cuts>0 || d->tightenings>0,SCIPsepaGetTime(sepa));
    if(d->terms)SCIPfreeBlockMemoryArray(scip,&d->terms,PP_MAX);
    if(d->diag)SCIPfreeBlockMemoryArray(scip,&d->diag,2*PP_MAX);
    if(d->bands)SCIPfreeBlockMemoryArray(scip,&d->bands,PP_MAX);
-   d->built=FALSE;d->nt=d->nb=d->work=d->rounds=d->cuts=d->applicable=0;
+   d->built=FALSE;d->nt=d->nb=d->work=d->rounds=d->cuts=d->applicable=d->tightenings=0;
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAFREE(freePolar)
