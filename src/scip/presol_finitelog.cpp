@@ -868,7 +868,7 @@ class Plan
          R = std::max (R, absq (t.second));
       R = scale (R);
       Rat threshold = 32 * qdouble (std::max (SCIPepsilon (scip), SCIPsumepsilon (scip)));
-      const Int D = Int (1) << 40;
+      const Int D = Int (1) << 24;
       std::map<int, Rat> prepared;
       Rat movement = 0;
       for (auto &t : a)
