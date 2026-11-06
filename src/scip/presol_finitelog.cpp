@@ -916,7 +916,24 @@ class Plan
          throw Decline ();
       Rat pad = 256 * eps () * std::max (Rat (1), std::max (absq (lo / s), absq (hi / s)));
       int h = newvar (lo / s - pad, hi / s + pad);
-      graphs.push_back ({ h, e, 1 / s, pad });
+      auto a = affine (e);
+      if (a.valid)
+         {
+            // Affine links must use the protected linear-constraint path:
+            // a nonlinear-to-linear conversion could otherwise discard terms.
+            Rat envelope = a.magnitude;
+            for (auto &t : a.mags)
+               envelope += t.second * mag (t.first);
+            int n = 2 * a.ops + (int)a.terms.size () + 2;
+            Rat error = n * eps () / (1 - n * eps ()) * envelope;
+            std::map<int, Rat> terms;
+            for (auto &t : a.terms)
+               terms[t.first] = -t.second;
+            terms[h] = s;
+            equal (terms, a.constant, s * pad + error);
+         }
+      else
+         graphs.push_back ({ h, e, 1 / s, pad });
       return h;
    }
    std::vector<int>
@@ -1059,8 +1076,20 @@ class Plan
       return true;
    }
    std::pair<Rat, Rat>
+   rounded (const Rat &l, const Rat &u, bool accepted)
+   {
+      if (!accepted)
+         return { l, u };
+      Rat lo = qdouble (std::nextafter (downward (l), -INFINITY));
+      Rat hi = qdouble (std::nextafter (upward (u), INFINITY));
+      guard (lo);
+      guard (hi);
+      return { lo, hi };
+   }
+   std::pair<Rat, Rat>
    interval (SCIP_EXPR *e, bool accepted = true)
    {
+      Depth nesting (depth);
       tick ();
       std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
       auto cs = SCIPexprGetChildren (e);
@@ -1099,8 +1128,10 @@ class Plan
                   Rat a = input (as[k]);
                   if (a < 0)
                      std::swap (b.first, b.second);
-                  l += a * b.first;
-                  u += a * b.second;
+                  auto term = rounded (a * b.first, a * b.second, accepted);
+                  auto total = rounded (l + term.first, u + term.second, accepted);
+                  l = total.first;
+                  u = total.second;
                }
             return { l, u };
          }
@@ -1111,8 +1142,10 @@ class Plan
                {
                   auto b = interval (cs[k], accepted);
                   std::vector<Rat> v{ l * b.first, l * b.second, u * b.first, u * b.second };
-                  l = *std::min_element (v.begin (), v.end ());
-                  u = *std::max_element (v.begin (), v.end ());
+                  auto bnd = rounded (*std::min_element (v.begin (), v.end ()),
+                                      *std::max_element (v.begin (), v.end ()), accepted);
+                  l = bnd.first;
+                  u = bnd.second;
                   if (std::max (absq (l), absq (u)) > Rat (Int (1) << 100))
                      throw Decline ();
                }
@@ -1121,13 +1154,22 @@ class Plan
       if (n == 1 && (name == "log" || name == "exp" || name == "pow"))
          {
             auto b = interval (cs[0], accepted);
-            if (name == "log" || name == "exp")
-               return function (name, b.first, b.second);
-            double p = SCIPgetExponentExprPow (e);
-            if (p == .5)
-               return function ("sqrt", b.first, b.second);
-            if (p == -1)
-               return function ("reciprocal", b.first, b.second);
+            std::string kind = name;
+            if (name == "pow")
+               {
+                  double p = SCIPgetExponentExprPow (e);
+                  if (p != .5 && p != -1)
+                     throw Decline ();
+                  kind = p == .5 ? "sqrt" : "reciprocal";
+               }
+            auto f = function (kind, b.first, b.second);
+            if (accepted)
+               {
+                  Rat pad = 256 * eps () * std::max (Rat (1), std::max (absq (f.first), absq (f.second)));
+                  f.first -= pad;
+                  f.second += pad;
+               }
+            return rounded (f.first, f.second, accepted);
          }
       throw Decline ();
    }

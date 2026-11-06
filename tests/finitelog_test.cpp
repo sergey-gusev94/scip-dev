@@ -304,6 +304,30 @@ products (bool quotient)
    CALL (SCIPfree (&s));
 }
 static void
+cancelling_factor ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 4), t = variable (s, "t", 0, 1),
+        h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   linear (s, { u, b }, { 1, -3 }, 1, 1);
+   auto ue = atom (s, u), te = atom (s, t);
+   auto a = sum (s, { te }, { 1 }, 1e16);
+   auto c = sum (s, { a }, { 1 }, 1);
+   auto d = sum (s, { c }, { 1 }, -1e16);
+   auto root = power (s, ue, .5);
+   auto expression = product (s, root, d);
+   graph (s, expression, h);
+   check_source_and_lift (s, { { b, 0 }, { u, 1 }, { t, 0 }, { h, 0 } }, true);
+   CALL (SCIPreleaseExpr (s, &expression));
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &d));
+   CALL (SCIPreleaseExpr (s, &c));
+   CALL (SCIPreleaseExpr (s, &a));
+   CALL (SCIPreleaseExpr (s, &te));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPfree (&s));
+}
+static void
 scaled_reciprocal ()
 {
    SCIP *s = solver ();
@@ -468,6 +492,7 @@ main (int argc, char **argv)
    products (false);
    std::cout << "quotient" << std::endl;
    products (true);
+   cancelling_factor ();
    scaled_reciprocal ();
    std::cout << "stored rows" << std::endl;
    stored_rows ();
