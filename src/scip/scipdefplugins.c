@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/sepa_polarpair.h"
 #include "scip/debug.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -233,6 +234,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaFlower(scip) );
    SCIP_CALL( SCIPincludeSepaRlt(scip) );
    SCIP_CALL( SCIPincludeSepaDisjunctive(scip) );
+   SCIP_CALL( SCIPincludeSepaPolarpair(scip) );
    SCIP_CALL( SCIPincludeSepaGauge(scip) );
    SCIP_CALL( SCIPincludeSepaInterminor(scip) );
    SCIP_CALL( SCIPincludeSepaMinor(scip) );

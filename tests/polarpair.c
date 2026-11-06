@@ -1,0 +1,37 @@
+/* Standalone correctness checks linked to SCIP; no Criterion dependency. */
+#include <assert.h>
+#include "scip/scipdefplugins.h"
+#include "../src/scip/sepa_polarpair.c"
+static int checked=0;
+static SCIP_DECL_SEPAEXECLP(testRows)
+{
+   SCIP_VAR* v[3];double c[3];SCIP_RESULT r=SCIP_DIDNOTFIND;
+   (void)allowlocal;(void)depth;(void)result;
+   v[0]=SCIPfindVar(scip,"t_p");v[1]=SCIPfindVar(scip,"t_u");v[2]=SCIPfindVar(scip,"t_v");
+   assert(v[0] && v[1] && v[2]);
+   c[0]=ldexp(1.,-20);c[1]=-ldexp(1.,-40);c[2]=-2+ldexp(1.,-40);
+   SCIP_CALL(addrow(scip,SCIPfindSepa(scip,"polarpair"),v,c,3,0,&r));
+   assert(r==SCIP_DIDNOTFIND);++checked;
+   return SCIP_OKAY;
+}
+int main(void)
+{
+   SCIP* s=NULL;SCIP_VAR *p,*u,*v,*b,*c;SCIP_CONS* cons;SCIP_SEPA* test=NULL;
+   double x[3]={1e300,-1e300,1e-300},a[3];int64_t sum=0;int i;
+   direction(x,3,a);for(i=0;i<3;++i){int64_t k=(int64_t)(a[i]*PP_GRID);sum+=k*k;}
+   assert(sum<=(int64_t)PP_GRID*PP_GRID);++checked;
+   SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));if(!SCIPfindSepa(s,"polarpair"))SCIP_CALL(SCIPincludeSepaPolarpair(s));
+   SCIP_CALL(SCIPincludeSepaBasic(s,&test,"testpolar","row regression",100000,1,1,FALSE,FALSE,testRows,NULL,NULL));
+   SCIP_CALL(SCIPcreateProbBasic(s,"rowtest"));
+   SCIP_CALL(SCIPcreateVarBasic(s,&p,"p",0,10,-1,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,p));
+   SCIP_CALL(SCIPcreateVarBasic(s,&u,"u",0,SCIPinfinity(s),0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,u));
+   SCIP_CALL(SCIPcreateVarBasic(s,&v,"v",0,SCIPinfinity(s),0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,v));
+   {SCIP_VAR* vs[3]={p,u,v};double co[3]={1,1,1};SCIP_CALL(SCIPcreateConsBasicLinear(s,&cons,"keep",3,vs,co,1,SCIPinfinity(s)));SCIP_CALL(SCIPaddCons(s,cons));SCIP_CALL(SCIPreleaseCons(s,&cons));}
+   SCIP_CALL(SCIPcreateVarBasic(s,&b,"b",0,1,-100,SCIP_VARTYPE_BINARY));SCIP_CALL(SCIPaddVar(s,b));
+   SCIP_CALL(SCIPcreateVarBasic(s,&c,"c",0,1,-100,SCIP_VARTYPE_BINARY));SCIP_CALL(SCIPaddVar(s,c));
+   {SCIP_VAR* vs[2]={b,c};double co[2]={1,1};SCIP_CALL(SCIPcreateConsBasicLinear(s,&cons,"fractional",2,vs,co,-SCIPinfinity(s),1.5));SCIP_CALL(SCIPaddCons(s,cons));SCIP_CALL(SCIPreleaseCons(s,&cons));}
+   SCIP_CALL(SCIPreleaseVar(s,&b));SCIP_CALL(SCIPreleaseVar(s,&c));
+   SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPsetIntParam(s,"lp/solvefreq",1));SCIP_CALL(SCIPsetLongintParam(s,"limits/nodes",1));
+   SCIP_CALL(SCIPsolve(s));SCIP_CALL(SCIPreleaseVar(s,&p));SCIP_CALL(SCIPreleaseVar(s,&u));SCIP_CALL(SCIPreleaseVar(s,&v));SCIP_CALL(SCIPfree(&s));
+   printf("checked=%d\n",checked);assert(checked>=2);return 0;
+}

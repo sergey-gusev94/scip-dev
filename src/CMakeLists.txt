@@ -252,6 +252,7 @@ set(scipsources
     scip/sepa_disjunctive.c
     scip/sepa_eccuts.c
     scip/sepa_flower.c
+    scip/sepa_polarpair.c
     scip/sepa_gauge.c
     scip/sepa_gomory.c
     scip/sepa_impliedbounds.c
@@ -918,6 +919,7 @@ set(scipheaders
     scip/sepa_disjunctive.h
     scip/sepa_eccuts.h
     scip/sepa_flower.h
+    scip/sepa_polarpair.h
     scip/sepa_gauge.h
     scip/sepa_gomory.h
     scip/sepa.h
