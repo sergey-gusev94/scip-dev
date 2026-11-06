@@ -195,3 +195,10 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# The stored-row certificate regression does not require Criterion.
+add_executable(sharedservice-row-test src/sepa/sharedservice_row.cpp)
+target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-row-test PRIVATE libscip)
+add_test(NAME sharedservice-row-test COMMAND sharedservice-row-test)
+set_tests_properties(sharedservice-row-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)

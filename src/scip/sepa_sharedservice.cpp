@@ -236,6 +236,25 @@ Row coefficients(const Group& group,const std::vector<double>& anchors) {
    if(row.count(group[0].s)) throw Decline();
    row[group[0].s]=-1.0;return row;
 }
+
+// This certifies the actual row after SCIPvarAddToRow has converted variables
+// and possibly removed coefficients. Every participating column is nonnegative.
+bool storedRowIsValid(SCIP* scip, SCIP_ROW* row, const Row& desired, SCIP_VAR* service) {
+   if(SCIProwGetLhs(row)!=-SCIPinfinity(scip) || SCIProwGetRhs(row)!=0.0 || SCIProwGetConstant(row)!=0.0)
+      return false;
+   Row stored;
+   for(int j=0;j<SCIProwGetNNonz(row);++j) {
+      SCIP_VAR* var=SCIPcolGetVar(SCIProwGetCols(row)[j]);
+      double value=SCIProwGetVals(row)[j];
+      if(!std::isfinite(value) || desired.find(var)==desired.end()) return false;
+      stored[var]=value;
+   }
+   if(stored[service]!=-1.0) return false;
+   for(const auto& x:desired)
+      if(SCIPvarGetLbGlobal(x.first)<0.0 || stored[x.first]>x.second) return false;
+   return true;
+}
+
 }
 
 struct SCIP_SepaData {
@@ -302,12 +321,21 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
          SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&row,sepa,"sharedservice",-SCIPinfinity(scip),0.0,FALSE,FALSE,FALSE) );
          // One coefficient per active column, no scaling or merging afterward.
          for(const auto& x:coeffs) {SCIP_CALL( SCIPaddVarToRow(scip,row,x.first,x.second) );}
-         Row stored;
-         for(int j=0;j<SCIProwGetNNonz(row);++j) stored[SCIPcolGetVar(SCIProwGetCols(row)[j])]=SCIProwGetVals(row)[j];
-         bool qualified=stored[group[0].s]==-1.0 && SCIProwGetRhs(row)==0.0 && SCIProwGetConstant(row)==0.0;
-         for(const auto& x:coeffs) if(stored[x.first]>x.second) qualified=false;
-         if(qualified && (seed || SCIPisCutEfficacious(scip,nullptr,row))) {
-            SCIP_CALL( SCIPaddRow(scip,row,TRUE,&infeasible) );
+         if(storedRowIsValid(scip,row,coeffs,group[0].s) && (seed || SCIPisCutEfficacious(scip,nullptr,row))) {
+            // No rowprep cleanup or scaling is used. In non-exact mode the
+            // pinned sepastore captures this same row and LP application locks
+            // it without changing coefficients. Lock during insertion as well.
+            SCIProwLock(row);
+            SCIP_RETCODE retcode=SCIPaddRow(scip,row,TRUE,&infeasible);
+            SCIProwUnlock(row);
+            SCIP_CALL( retcode );
+            bool found=false;
+            for(int j=0;j<SCIPgetNCuts(scip);++j) if(SCIPgetCuts(scip)[j]==row) found=true;
+            if(!found || !storedRowIsValid(scip,row,coeffs,group[0].s)) {
+               SCIPerrorMessage("sharedservice: stored row changed during insertion\n");
+               SCIP_CALL( SCIPreleaseRow(scip,&row) );
+               return SCIP_INVALIDDATA;
+            }
             d->seen.insert(coeffs);++d->rows;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
          }
          SCIP_CALL( SCIPreleaseRow(scip,&row) );return SCIP_OKAY;
