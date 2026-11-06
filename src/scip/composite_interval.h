@@ -71,6 +71,22 @@ static CI cl(CI a)
  if(a.hi<=0)return ci(INFINITY,-INFINITY);
  return ci(a.lo<=0?-INFINITY:clogpt(a.lo).lo,clogpt(a.hi).hi);
 }
+/* sqrt is only a proposal. Outward products verify both endpoints, so no
+ * accuracy assumption about libm sqrt enters the certificate. */
+static CI csqrtpt(double x)
+{
+ double z,l,u;int j;CI a,b;
+ if(x==0)return cp(0);
+ z=sqrt(x);if(!isfinite(z)||z<0)return whole();
+ l=down(z);u=up(z);
+ for(j=0;j<16;j++)
+ {
+  a=cm(cp(l),cp(l));b=cm(cp(u),cp(u));
+  if(a.hi<=x&&b.lo>=x)return ci(fmax(0,l),u);
+  if(a.hi>x)l=down(l);if(b.lo<x)u=up(u);
+ }
+ return ce(cm(cp(.5),clogpt(x)));
+}
 static CI cintpt(double x,int p)
 {
  CI a=cp(x),r=cp(1);while(p){if(p&1)r=cm(r,a);p>>=1;if(p)a=cm(a,a);}return r;
@@ -89,6 +105,7 @@ static CI cw(CI a,double p)
  }
  if(a.hi<0)return ci(INFINITY,-INFINITY);
  if(a.lo<0)a.lo=0;
+ if(p==.5)return ci(csqrtpt(a.lo).lo,csqrtpt(a.hi).hi);
  if(p>0){l=a.lo==0?cp(0):ce(cm(cp(p),clogpt(a.lo)));u=ce(cm(cp(p),clogpt(a.hi)));}
  else {l=ce(cm(cp(p),clogpt(a.hi)));u=a.lo==0?ci(INFINITY,INFINITY):ce(cm(cp(p),clogpt(a.lo)));}
  return ci(l.lo,u.hi);

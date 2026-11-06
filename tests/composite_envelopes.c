@@ -14,6 +14,7 @@ static void arithmetic(void)
   x=i/8.0;v=cexppt(x);CHECK((long double)v.lo<=expl((long double)x));CHECK(expl((long double)x)<=(long double)v.hi);
   x=ldexp(1.0+(i+2400)/4801.0,i/3);v=clogpt(x);
   CHECK((long double)v.lo<=logl((long double)x));CHECK(logl((long double)x)<=(long double)v.hi);
+  v=csqrtpt(x);CHECK((long double)v.lo<=sqrtl((long double)x));CHECK(sqrtl((long double)x)<=(long double)v.hi);
  }
  v=cw(ci(-2,3),2);CHECK(v.lo<=0&&v.hi>=9);
  v=cl(ci(-1,2));CHECK(isinf(v.lo)&&v.lo<0&&v.hi>=log(2.0));
