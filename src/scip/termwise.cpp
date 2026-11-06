@@ -155,6 +155,7 @@ Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
 }
 struct Proof
 {
+   SCIP *owner;
    SCIP_EXPR *expression;
    std::vector<SCIP_VAR *> vars;
    std::vector<Bounds> box;
@@ -849,6 +850,7 @@ extern "C" void *SCIPtermwiseCertify(SCIP *scip, SCIP_EXPR *expression, void *ra
          if (!nonzero(domain, c.box))
             throw Refuse();
       proof.reset(new Certificate);
+      proof->owner = scip;
       proof->expression = expression;
       proof->vars = c.vars;
       proof->box = c.box;
@@ -961,7 +963,7 @@ extern "C" SCIP_Bool SCIPtermwiseValidate(void *raw, SCIP_VAR *auxvar, SCIP_ROWP
    Certificate &c = *static_cast<Certificate *>(raw);
    try
    {
-      if (!c.hasplane || !unchanged(*c.tree, c.vars) ||
+      if (!c.hasplane || !currentbox(c.owner, c) ||
           SCIProwprepGetSidetype(rowprep) !=
               (c.curvature == SCIP_EXPRCURV_CONVEX ? SCIP_SIDETYPE_RIGHT : SCIP_SIDETYPE_LEFT))
          return FALSE;
