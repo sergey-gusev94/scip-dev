@@ -68,6 +68,9 @@ int main() {
       SCIP_CALL( SCIPcreateConsBasicLinear(scip,&cons,"cover",2,vars,vals,1.0,SCIPinfinity(scip)) );
       SCIP_CALL( SCIPaddCons(scip,cons) );SCIP_CALL( SCIPreleaseCons(scip,&cons) );
    }
+   SCIP_VAR* servicevars[]={original[0],original[3]};SCIP_Real servicecoefs[]={1.0,1.0};SCIP_CONS* servicecons=nullptr;
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip,&servicecons,"service-link",2,servicevars,servicecoefs,1.0,SCIPinfinity(scip)) );
+   SCIP_CALL( SCIPaddCons(scip,servicecons) );SCIP_CALL( SCIPreleaseCons(scip,&servicecons) );
    SCIP_EXPR* expr=nullptr;SCIP_CONS* cone=nullptr;
    SCIP_CALL( SCIPparseExpr(scip,&expr,"<p>^2-<u>*<v>",nullptr,nullptr,nullptr) );
    SCIP_CALL( SCIPcreateConsBasicNonlinear(scip,&cone,"cone",expr,-SCIPinfinity(scip),0.0) );
