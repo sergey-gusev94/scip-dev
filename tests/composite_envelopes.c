@@ -46,4 +46,23 @@ static void propagation(void)
  CHECK(SCIPgetPrimalbound(s)>=-2/exp(1.0)-1e-5);CHECK(SCIPgetPrimalbound(s)<-.73);
  CALL(SCIPreleaseVar(s,&y));CALL(SCIPreleaseVar(s,&w));CALL(SCIPreleaseVar(s,&z));CALL(SCIPreleaseVar(s,&x));CALL(SCIPfree(&s));
 }
-int main(void){arithmetic();propagation();puts("composite interval and internal-column propagation tests passed");return 0;}
+static void refusal_identity(void)
+{
+ SCIP_Longint nodes[2],iterations[2];double bounds[2];int status[2],arm;
+ for(arm=0;arm<2;arm++)
+ {
+  SCIP* s=NULL;SCIP_VAR *x,*y;SCIP_CONS* c=NULL;SCIP_Bool ok;
+  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"unbounded-carrier"));
+  CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",arm));CALL(SCIPsetIntParam(s,"display/verblevel",0));
+  CALL(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));CALL(SCIPsetLongintParam(s,"limits/nodes",1));CALL(SCIPsetRealParam(s,"limits/time",20));
+  CALL(SCIPcreateVarBasic(s,&x,"x",-SCIPinfinity(s),SCIPinfinity(s),0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,x));
+  CALL(SCIPcreateVarBasic(s,&y,"y",0,1,1,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,y));
+  CALL(SCIPparseCons(s,&c,"[nonlinear] <profile>: exp(-<x>^2)-<y> <= 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));CHECK(ok);
+  CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));CALL(SCIPsolve(s));
+  nodes[arm]=SCIPgetNNodes(s);iterations[arm]=SCIPgetNLPIterations(s);bounds[arm]=SCIPgetDualbound(s);status[arm]=SCIPgetStatus(s);
+  CALL(SCIPreleaseVar(s,&x));CALL(SCIPreleaseVar(s,&y));CALL(SCIPfree(&s));
+ }
+ CHECK(nodes[0]==nodes[1]);CHECK(iterations[0]==iterations[1]);CHECK(bounds[0]==bounds[1]);CHECK(status[0]==status[1]);
+}
+
+int main(void){arithmetic();propagation();refusal_identity();puts("composite interval and internal-column propagation tests passed");return 0;}

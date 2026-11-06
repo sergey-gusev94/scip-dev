@@ -1,4 +1,4 @@
-/* Apache-2.0: budgeted composite scalar ranges and supports. */
+/* Apache-2.0: budgeted composite scalar range propagation. */
 #ifndef SCIP_NLHDLR_COMPOSITE_H
 #define SCIP_NLHDLR_COMPOSITE_H
 #include "scip/scip.h"
