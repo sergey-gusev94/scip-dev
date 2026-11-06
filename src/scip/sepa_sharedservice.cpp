@@ -266,6 +266,11 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
       *result=SCIP_DIDNOTFIND;
       auto insert=[&](const Group& group,const std::vector<double>& anchors,bool seed)->SCIP_RETCODE {
          if(d->rows>=128) return SCIP_OKAY;
+         // A root restart can run presolve again after discovery. Do not let
+         // SCIP silently substitute a cached column with uncertified arithmetic.
+         for(const auto& m:group) for(auto v:{m.s,m.t,m.y})
+            if((SCIPvarGetStatus(v)!=SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(v)!=SCIP_VARSTATUS_LOOSE) || SCIPvarGetLbGlobal(v)<0.0)
+               return SCIP_OKAY;
          Row coeffs=coefficients(group,anchors);
          if(d->seen.count(coeffs)) return SCIP_OKAY;
          // Evaluate the stored row exactly on the stored LP values. An uncertain
@@ -281,7 +286,7 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
          for(const auto& x:coeffs) {SCIP_CALL( SCIPaddVarToRow(scip,row,x.first,x.second) );}
          Row stored;
          for(int j=0;j<SCIProwGetNNonz(row);++j) stored[SCIPcolGetVar(SCIProwGetCols(row)[j])]=SCIProwGetVals(row)[j];
-         bool qualified=stored[group[0].s]==-1.0;
+         bool qualified=stored[group[0].s]==-1.0 && SCIProwGetRhs(row)==0.0 && SCIProwGetConstant(row)==0.0;
          for(const auto& x:coeffs) if(stored[x.first]>x.second) qualified=false;
          if(qualified && (seed || SCIPisCutEfficacious(scip,nullptr,row))) {
             SCIP_CALL( SCIPaddRow(scip,row,TRUE,&infeasible) );
