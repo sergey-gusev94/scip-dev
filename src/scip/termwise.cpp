@@ -2,6 +2,7 @@
  * No interval Hessian, approximate identity test, or library logarithm is used.
  */
 #include "scip/termwise.h"
+#include "scip/cons_linear.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -88,7 +89,7 @@ struct Bounds
 // Use declared source bounds, not presolve implications from exact rows.
 // SCIPrelDiff accepts |v-b| <= eps*max(1,|v|,|b|). Solving this
 // inequality gives the outward radius eps*max(1,|b|)/(1-eps).
-Bounds acceptedbox(SCIP *scip, SCIP_VAR *v)
+Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
 {
    SCIP_VAR *original = v;
    double scalar = 1.0, constant = 0.0, factor = 1.0;
@@ -113,6 +114,42 @@ Bounds acceptedbox(SCIP *scip, SCIP_VAR *v)
    {
       Rat value = exact(hi);
       b.upper = checked(value + eps * std::max(Rat(1), Rat(abs(value))) / (1 - eps));
+   }
+   // Certify the singleton rows as SCIP actually stores them. Relative
+   // feasibility is in row units, so a scaled row also needs 1/|a| here.
+   SCIP_CONS **constraints = SCIPgetOrigConss(scip);
+   for (int k = 0; k < SCIPgetNOrigConss(scip); ++k)
+   {
+      if (work != nullptr)
+         work->charge();
+      SCIP_CONS *row = constraints[k];
+      if (std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(row)), "linear") != 0 || !SCIPconsIsChecked(row) ||
+          SCIPconsIsModifiable(row) || SCIPgetNVarsLinear(scip, row) != 1 ||
+          SCIPgetVarsLinear(scip, row)[0] != original)
+         continue;
+      Rat coefficient = exact(SCIPgetValsLinear(scip, row)[0]);
+      if (coefficient == 0)
+         continue;
+      double sides[2] = {SCIPgetLhsLinear(scip, row), SCIPgetRhsLinear(scip, row)};
+      for (int side = 0; side < 2; ++side)
+      {
+         if (SCIPisInfinity(scip, std::fabs(sides[side])))
+            continue;
+         Rat cut = checked(exact(sides[side]) / coefficient);
+         Rat radius = checked(eps * std::max(Rat(1) / Rat(abs(coefficient)), Rat(abs(cut))) / (1 - eps));
+         bool upper = (side == 1) == (coefficient > 0);
+         Rat bound = checked(cut + (upper ? radius : -radius));
+         if (upper && (!b.upperfinite || bound < b.upper))
+         {
+            b.upperfinite = true;
+            b.upper = bound;
+         }
+         if (!upper && (!b.lowerfinite || bound > b.lower))
+         {
+            b.lowerfinite = true;
+            b.lower = bound;
+         }
+      }
    }
    return b;
 }
@@ -271,7 +308,7 @@ struct Collector
          return int(it - vars.begin());
       if (vars.size() == 3)
          throw Refuse();
-      Bounds b = acceptedbox(scip, v);
+      Bounds b = acceptedbox(scip, v, &w);
       vars.push_back(v);
       box.push_back(b);
       return int(vars.size()) - 1;

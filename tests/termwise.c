@@ -1,5 +1,6 @@
 /* Standalone exact-certificate tests; Criterion is not required. */
 #include "scip/termwise.h"
+#include "scip/cons_linear.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
@@ -113,6 +114,31 @@ int main(void)
    SCIPfreeRowprep(scip, &row);
    SCIPtermwiseFree(&proof);
    CALL(SCIPreleaseExpr(scip, &expr));
+   /* A finite t premise can be a stored singleton row. Its relative
+    * row tolerance must travel into the proof, including at a valid anchor. */
+   {
+      SCIP_CONS *premise = NULL;
+      SCIP_Real coefficient = 1.0;
+      CALL(SCIPchgVarUb(scip, t, SCIPinfinity(scip)));
+      CALL(SCIPcreateConsBasicLinear(scip, &premise, "upper", 1, &t, &coefficient, -SCIPinfinity(scip), 2.0));
+      CALL(SCIPaddCons(scip, premise));
+      CALL(SCIPsetSolVal(scip, sol, t, 2.0 + 0.5 * SCIPfeastol(scip)));
+      CALL(SCIPsetSolVal(scip, sol, x, 1.5));
+      CALL(SCIPcheckSolOrig(scip, sol, &success, FALSE, TRUE));
+      CHECK(success);
+      CALL(SCIPparseExpr(scip, &expr, "log(10-<t>+(100+0.5*<t>)*<x>*(0.2+<x>)^(-1))", NULL, NULL, NULL));
+      proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
+      CHECK(proof != NULL);
+      CALL(SCIPcreateRowprep(scip, &row, SCIP_SIDETYPE_LEFT, FALSE));
+      CALL(SCIPtermwiseEstimate(scip, proof, sol, row, &success));
+      CHECK(success);
+      CALL(SCIPaddRowprepTerm(scip, row, aux, -1.0));
+      CHECK(SCIPtermwiseValidate(proof, aux, row));
+      SCIPfreeRowprep(scip, &row);
+      SCIPtermwiseFree(&proof);
+      CALL(SCIPreleaseExpr(scip, &expr));
+      CALL(SCIPreleaseCons(scip, &premise));
+   }
    CALL(SCIPfreeSol(scip, &sol));
    SCIPtermwiseWorkFree(scip, &work);
    CALL(SCIPreleaseVar(scip, &x));
