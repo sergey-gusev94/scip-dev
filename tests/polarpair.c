@@ -40,6 +40,19 @@ int main(void)
 
    SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));if(!SCIPfindSepa(s,"polarpair"))SCIP_CALL(SCIPincludeSepaPolarpair(s));
    SCIP_CALL(SCIPincludeSepaBasic(s,&test,"testpolar","row regression",100000,1,1,FALSE,FALSE,testRows,NULL,NULL));
+   /* A bound-feasible point can violate the exact sign cone by > feastol. */
+   SCIP_CALL(SCIPcreateProbBasic(s,"tolerance"));
+   SCIP_CALL(SCIPcreateVarBasic(s,&p,"radius",0,1,0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,p));
+   {
+      SCIP_SOL* sol=NULL;SCIP_Bool feasible=FALSE;double sign,rhs;
+      double r=-.75*SCIPfeastol(s);
+      SCIP_CALL(SCIPcreateOrigSol(s,&sol,NULL));SCIP_CALL(SCIPsetSolVal(s,sol,p,r));
+      SCIP_CALL(SCIPcheckSolOrig(s,sol,&feasible,FALSE,TRUE));assert(feasible);
+      SCIP_CALL(radiusmargin(s,p,&sign,&rhs));assert(sign==1);
+      assert(-2*r>SCIPfeastol(s));assert(-2*r<=rhs);++checked;
+      SCIP_CALL(SCIPfreeSol(s,&sol));
+   }
+   SCIP_CALL(SCIPreleaseVar(s,&p));SCIP_CALL(SCIPfreeProb(s));
    SCIP_CALL(SCIPcreateProbBasic(s,"rowtest"));
    SCIP_CALL(SCIPcreateVarBasic(s,&p,"p",0,10,-1,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,p));
    SCIP_CALL(SCIPcreateVarBasic(s,&u,"u",0,SCIPinfinity(s),0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(s,u));
@@ -51,5 +64,5 @@ int main(void)
    SCIP_CALL(SCIPreleaseVar(s,&b));SCIP_CALL(SCIPreleaseVar(s,&c));
    SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPsetIntParam(s,"lp/solvefreq",1));SCIP_CALL(SCIPsetLongintParam(s,"limits/nodes",1));
    SCIP_CALL(SCIPsolve(s));SCIP_CALL(SCIPreleaseVar(s,&p));SCIP_CALL(SCIPreleaseVar(s,&u));SCIP_CALL(SCIPreleaseVar(s,&v));SCIP_CALL(SCIPfree(&s));
-   printf("checked=%d\n",checked);assert(checked>=35);return 0;
+   printf("checked=%d\n",checked);assert(checked>=36);return 0;
 }

@@ -1,7 +1,7 @@
 /* Additive polar-pair supports. Original expressions and NLP rows are untouched. */
 #include "scip/sepa_polarpair.h"
 #include "scip/cons_nonlinear.h"
-#include "scip/cons_linear.h"
+#include "scip/scip_exact.h"
 #include "scip/expr_var.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_product.h"
@@ -19,14 +19,12 @@
 typedef struct { int n; SCIP_VAR* v[PP_ANGLE]; double a[PP_ANGLE]; double c; } ANGLE;
 typedef struct { ANGLE a; int n; SCIP_VAR* f[3]; SCIP_VAR* y; int sine; int sign; int orient; SCIP_EXPR* arg; } TERM;
 typedef struct { SCIP_VAR* x; SCIP_VAR* z; SCIP_VAR* u; } DIAG;
-typedef struct { ANGLE a; double lo; double hi; } BAND;
 struct SCIP_SepaData
 {
-   SCIP_Bool enabled, sharing, perspective, anglebounds;
+   SCIP_Bool enabled, sharing, perspective;
    SCIP_Bool built;
    TERM* terms; int nt;
    DIAG* diag;
-   BAND* bands; int nb;
    int work, rounds, cuts, applicable, tightenings;
 };
 
@@ -50,7 +48,6 @@ static int termcmp(const void* aa,const void* bb)
    for(i=0;i<a->n;++i) {k=SCIPvarGetIndex(a->f[i])-SCIPvarGetIndex(b->f[i]);if(k) return k<0?-1:1;}
    return anglecmp(&a->a,&b->a,TRUE);
 }
-static int bandcmp(const void* aa,const void* bb) {return anglecmp(&((const BAND*)aa)->a,&((const BAND*)bb)->a,FALSE);}
 static int makeangle(SCIP* scip, SCIP_EXPR* e, ANGLE* a)
 {
    int i,j,s;
@@ -97,7 +94,6 @@ static SCIP_RETCODE collect(SCIP* scip,SCIP_SEPADATA* d,SCIP_Bool requireaux)
    d->built=TRUE;
    SCIP_CALL(SCIPallocBlockMemoryArray(scip,&d->terms,PP_MAX));
    SCIP_CALL(SCIPallocBlockMemoryArray(scip,&d->diag,2*PP_MAX));memset(d->diag,0,2*PP_MAX*sizeof(*d->diag));
-   SCIP_CALL(SCIPallocBlockMemoryArray(scip,&d->bands,PP_MAX));
    if(!h)return SCIP_OKAY;
    SCIP_CALL(SCIPcreateExpriter(scip,&it));SCIP_CALL(SCIPexpriterInit(it,NULL,SCIP_EXPRITER_DFS,FALSE));
    for(i=0;i<SCIPconshdlrGetNConss(h) && d->work<PP_WORK;++i)
@@ -142,22 +138,6 @@ static SCIP_RETCODE collect(SCIP* scip,SCIP_SEPADATA* d,SCIP_Bool requireaux)
    SCIPfreeExpriter(&it);
    if(d->work>PP_WORK) {d->nt=0;return SCIP_OKAY;}
    qsort(d->terms,(size_t)d->nt,sizeof(*d->terms),termcmp);
-   /* Source rows are matched exactly to the argument's variable part. */
-   if(d->anglebounds)
-   for(i=0;i<SCIPgetNConss(scip) && d->work<PP_WORK && d->nb<PP_MAX;++i)
-   {
-      SCIP_CONS* cons=SCIPgetConss(scip)[i];BAND b;int n,sgn;
-      if(SCIPconsIsLocal(cons) || strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)),"linear"))continue;
-      n=SCIPgetNVarsLinear(scip,cons);if(n<1 || n>PP_ANGLE)continue;
-      memset(&b,0,sizeof(b));b.a.n=n;
-      for(j=0;j<n;++j){b.a.v[j]=SCIPgetVarsLinear(scip,cons)[j];b.a.a[j]=SCIPgetValsLinear(scip,cons)[j];}
-      for(j=0;j<n;++j){int k;for(k=j+1;k<n;++k)if(SCIPvarGetIndex(b.a.v[k])<SCIPvarGetIndex(b.a.v[j])){SCIP_VAR* v=b.a.v[j];double a=b.a.a[j];b.a.v[j]=b.a.v[k];b.a.a[j]=b.a.a[k];b.a.v[k]=v;b.a.a[k]=a;}}
-      sgn=b.a.a[0]>0?1:-1;for(j=0;j<n;++j)b.a.a[j]*=sgn;
-      b.lo=sgn>0?SCIPgetLhsLinear(scip,cons):-SCIPgetRhsLinear(scip,cons);
-      b.hi=sgn>0?SCIPgetRhsLinear(scip,cons):-SCIPgetLhsLinear(scip,cons);
-      d->bands[d->nb++]=b;d->work+=n;
-   }
-   qsort(d->bands,(size_t)d->nb,sizeof(*d->bands),bandcmp);
    return SCIP_OKAY;
 }
 
@@ -222,58 +202,28 @@ static void direction(double* x,int n,double* a)
    if(sq>(int64_t)PP_GRID*PP_GRID){memset(a,0,(size_t)n*sizeof(*a));return;}
    for(i=0;i<n;++i)a[i]=(double)k[i]/PP_GRID;
 }
-/* Dyadic chord planes; every multiplication below has at most 53 integer bits. */
-static SCIP_RETCODE anglecuts(SCIP* scip,SCIP_SEPA* sepa,TERM* p,TERM* terms,int n,SCIP_RESULT* result)
+/* A sign must come from a declared original bound, never a derived row.
+ * SCIP accepts x>=L by relDiff(x,L)>=-eps. Thus x>=L-eps*M/(1-eps),
+ * M=max(1,|L|). Twice this allowance bounds |r|-sign*r. */
+static SCIP_RETCODE radiusmargin(SCIP* scip,SCIP_VAR* r,double* sign,double* rhs)
 {
-   SCIP_SEPADATA* d=SCIPsepaGetData(sepa);BAND key,*b;int first,last,i,j,tight=0;double lo,hi,h;int64_t ih,ik;
-   key.a=p->a;b=bsearch(&key,d->bands,(size_t)d->nb,sizeof(*d->bands),bandcmp);
-   if(!b)return SCIP_OKAY;
-   first=(int)(b-d->bands);last=first+1;
-   while(first>0 && !bandcmp(&key,&d->bands[first-1]))--first;
-   while(last<d->nb && !bandcmp(&key,&d->bands[last]))++last;
-   lo=-SCIPinfinity(scip);hi=SCIPinfinity(scip);
-   for(i=first;i<last;++i){lo=fmax(lo,d->bands[i].lo);hi=fmin(hi,d->bands[i].hi);}
-   if(SCIPisInfinity(scip,-lo) || SCIPisInfinity(scip,hi))return SCIP_OKAY;
-   /* Outward addition, including a possibly nonzero argument offset. */
-   lo=nextafter(lo+p->a.c,-INFINITY);hi=nextafter(hi+p->a.c,INFINITY);
-   for(i=0;i<n;++i)
-   {
-      SCIP_INTERVAL interval;SCIP_Bool cutoff=FALSE;
-      interval.inf=terms[i].orient>0?lo:-hi;interval.sup=terms[i].orient>0?hi:-lo;
-      SCIP_CALL(SCIPtightenExprIntervalNonlinear(scip,terms[i].arg,interval,&cutoff,&tight));
-      if(cutoff){d->tightenings+=tight+1;*result=SCIP_CUTOFF;return SCIP_OKAY;}
-   }
-   d->tightenings+=tight;
-   if(tight && *result!=SCIP_SEPARATED)*result=SCIP_REDUCEDDOM;
-   h=fmax(fabs(lo),fabs(hi));if(!isfinite(h) || h>=1)return SCIP_OKAY;
-   ih=(int64_t)ceil(h*1024);ik=(2*1024*1024-ih*ih)/(2*1024); /* k <= 1-h^2/2 */
-   if(ik<=0)return SCIP_OKAY;
-   if(p->n==1)
-   {
-      double sign=SCIPvarGetLbGlobal(p->f[0])>=0?1:(SCIPvarGetUbGlobal(p->f[0])<=0?-1:0);
-      if(sign){SCIP_VAR* v[2]={p->y,p->f[0]};double a[2]={-sign,sign*(double)ik/1024};SCIP_CALL(addrow(scip,sepa,v,a,2,0,result));}
-   }
-   else if(p->n==2)
-   {
-      double sign[2];int64_t bound[2][2];int ok=1;
-      for(i=0;i<2;++i)
-      {
-         double lb=SCIPvarGetLbGlobal(p->f[i]),ub=SCIPvarGetUbGlobal(p->f[i]);
-         sign[i]=lb>=0?1:(ub<=0?-1:0);
-         if(!sign[i] || SCIPisInfinity(scip,fmax(fabs(lb),fabs(ub))) || fmax(fabs(lb),fabs(ub))>16){ok=0;break;}
-         bound[0][i]=(int64_t)floor((sign[i]>0?lb:-ub)*1024);
-         bound[1][i]=(int64_t)ceil((sign[i]>0?ub:-lb)*1024);
-      }
-      if(ok)for(j=0;j<2 && *result!=SCIP_CUTOFF;++j)
-      {
-         int64_t l=bound[j][0],r=bound[j][1];SCIP_VAR* v[3]={p->y,p->f[0],p->f[1]};
-         double a[3]={-sign[0]*sign[1],(double)(ik*r)/1048576*sign[0],(double)(ik*l)/1048576*sign[1]};
-         double rhs=(double)(ik*l*r)/1073741824;
-         SCIP_CALL(addrow(scip,sepa,v,a,3,rhs,result));
-      }
-   }
+   SCIP_VAR* orig=r;double scalar=1,constant=0,bound,eps=SCIPfeastol(scip),delta;
+   *sign=0;*rhs=0;
+   SCIP_CALL(SCIPvarGetOrigvarSum(&orig,&scalar,&constant));
+   if(!orig || constant!=0 || fabs(scalar)!=1 || !(eps>=0 && eps<0.5))return SCIP_OKAY;
+   if(scalar>0 && SCIPvarGetLbOriginal(orig)>=0){*sign=1;bound=SCIPvarGetLbOriginal(orig);}
+   else if(scalar<0 && SCIPvarGetUbOriginal(orig)<=0){*sign=1;bound=-SCIPvarGetUbOriginal(orig);}
+   else if(scalar>0 && SCIPvarGetUbOriginal(orig)<=0){*sign=-1;bound=-SCIPvarGetUbOriginal(orig);}
+   else if(scalar<0 && SCIPvarGetLbOriginal(orig)>=0){*sign=-1;bound=SCIPvarGetLbOriginal(orig);}
+   else return SCIP_OKAY;
+   if(!isfinite(bound) || SCIPisInfinity(scip,bound)){*sign=0;return SCIP_OKAY;}
+   /* Round every positive operation outward; use a loose but certified bound. */
+   delta=nextafter(eps*fmax(1,bound),INFINITY);
+   delta=nextafter(delta/nextafter(1-eps,-INFINITY),INFINITY);
+   *rhs=nextafter(2*delta,INFINITY);
    return SCIP_OKAY;
 }
+
 static SCIP_RETCODE separate(SCIP* scip,SCIP_SEPA* sepa,SCIP_RESULT* result)
 {
    SCIP_SEPADATA* d=SCIPsepaGetData(sepa);int start=0,roundcuts=d->cuts;
@@ -284,12 +234,11 @@ static SCIP_RETCODE separate(SCIP* scip,SCIP_SEPA* sepa,SCIP_RESULT* result)
       for(i=start;i<end;++i){if(d->terms[i].sine){if(!q)q=&d->terms[i];}else if(!p)p=&d->terms[i];}
       if(!p || !q){start=end;continue;}
       ps=p->sign;qs=q->sign;++d->applicable;
-      if(d->anglebounds)SCIP_CALL(anglecuts(scip,sepa,p,&d->terms[start],end-start,result));
       if(d->sharing)
       for(i=start;i<end && *result!=SCIP_CUTOFF;++i)
       {
          TERM* t=&d->terms[i];TERM* r=t->sine?q:p;
-         if(t->y!=r->y)
+         if(t->y!=r->y && SCIPvarIsRelaxationOnly(t->y) && SCIPvarIsRelaxationOnly(r->y))
          {SCIP_VAR* v[2]={t->y,r->y};double a[2]={1,-(double)(t->sign*r->sign)};SCIP_CALL(addrow(scip,sepa,v,a,2,0,result));a[0]=-a[0];a[1]=-a[1];SCIP_CALL(addrow(scip,sepa,v,a,2,0,result));}
       }
       if(d->enabled && *result!=SCIP_CUTOFF)
@@ -298,14 +247,15 @@ static SCIP_RETCODE separate(SCIP* scip,SCIP_SEPA* sepa,SCIP_RESULT* result)
          for(i=0;i<p->n;++i)if(p->n==3 && SCIPvarIsBinary(p->f[i])){if(z){nf=3;break;}z=p->f[i];}else if(nf<2)f[nf++]=p->f[i];else ++nf;
          if(p->n==1)
          {
-            double sign=SCIPvarGetLbGlobal(p->f[0])>=0?1:(SCIPvarGetUbGlobal(p->f[0])<=0?-1:0);
-            if(sign)
-            {double x[2]={ps*SCIPgetSolVal(scip,NULL,p->y),qs*SCIPgetSolVal(scip,NULL,q->y)},a[2];SCIP_VAR* vv[3]={p->y,q->y,p->f[0]};double cc[3];direction(x,2,a);cc[0]=ps*a[0];cc[1]=qs*a[1];cc[2]=-sign;SCIP_CALL(addrow(scip,sepa,vv,cc,3,0,result));}
+            double sign,rhs;
+            SCIP_CALL(radiusmargin(scip,p->f[0],&sign,&rhs));
+            if(sign && SCIPvarIsRelaxationOnly(p->y) && SCIPvarIsRelaxationOnly(q->y))
+            {double x[2]={ps*SCIPgetSolVal(scip,NULL,p->y),qs*SCIPgetSolVal(scip,NULL,q->y)},a[2];SCIP_VAR* vv[3]={p->y,q->y,p->f[0]};double cc[3];direction(x,2,a);cc[0]=ps*a[0];cc[1]=qs*a[1];cc[2]=-sign;SCIP_CALL(addrow(scip,sepa,vv,cc,3,rhs,result));}
          }
          else if(nf==2 && (!z || d->perspective))
          {
             u=diagonal(d,f[0],z,NULL);v=diagonal(d,f[1],z,NULL);
-            if(u && v && SCIPvarGetLbGlobal(u)>=0 && SCIPvarGetLbGlobal(v)>=0)
+            if(u && v && SCIPvarIsRelaxationOnly(p->y) && SCIPvarIsRelaxationOnly(q->y) && SCIPvarIsRelaxationOnly(u) && SCIPvarIsRelaxationOnly(v) && SCIPvarGetLbGlobal(u)>=0 && SCIPvarGetLbGlobal(v)>=0)
             {double x[3]={2*ps*SCIPgetSolVal(scip,NULL,p->y),2*qs*SCIPgetSolVal(scip,NULL,q->y),SCIPgetSolVal(scip,NULL,u)-SCIPgetSolVal(scip,NULL,v)},a[3];SCIP_VAR* vv[4]={p->y,q->y,u,v};double cc[4];direction(x,3,a);cc[0]=2*ps*a[0];cc[1]=2*qs*a[1];cc[2]=a[2]-1;cc[3]=-a[2]-1;SCIP_CALL(addrow(scip,sepa,vv,cc,4,0,result));}
          }
       }
@@ -317,7 +267,7 @@ static SCIP_DECL_SEPAEXECLP(execPolar)
 {
    SCIP_SEPADATA* d=SCIPsepaGetData(sepa);
    *result=SCIP_DIDNOTRUN;
-   if((!d->enabled && !d->sharing && !d->anglebounds) || depth!=0 || d->rounds>=8 || SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;
+   if(SCIPisExact(scip) || (!d->enabled && !d->sharing) || depth!=0 || d->rounds>=8 || SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;
    if(!d->built)SCIP_CALL(collect(scip,d,TRUE));
    ++d->rounds;*result=SCIP_DIDNOTFIND;
    SCIP_CALL(separate(scip,sepa,result));return SCIP_OKAY;
@@ -328,8 +278,7 @@ static SCIP_DECL_SEPAEXITSOL(exitPolar)
    if(d->built)SCIPinfoMessage(scip,NULL,"[feature] name=polarpair applicable=%d acted=%d seconds=%.6f\n",d->applicable>0,d->cuts>0 || d->tightenings>0,SCIPsepaGetTime(sepa));
    if(d->terms)SCIPfreeBlockMemoryArray(scip,&d->terms,PP_MAX);
    if(d->diag)SCIPfreeBlockMemoryArray(scip,&d->diag,2*PP_MAX);
-   if(d->bands)SCIPfreeBlockMemoryArray(scip,&d->bands,PP_MAX);
-   d->built=FALSE;d->nt=d->nb=d->work=d->rounds=d->cuts=d->applicable=d->tightenings=0;
+   d->built=FALSE;d->nt=d->work=d->rounds=d->cuts=d->applicable=d->tightenings=0;
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAFREE(freePolar)
@@ -344,6 +293,5 @@ SCIP_RETCODE SCIPincludeSepaPolarpair(SCIP* scip)
    SCIP_CALL(SCIPaddBoolParam(scip,"separating/polarpair/enabled","enable polar cone supports",&d->enabled,FALSE,FALSE,NULL,NULL));
    SCIP_CALL(SCIPaddBoolParam(scip,"separating/polarpair/sharing","link opposite-orientation pair auxiliaries",&d->sharing,FALSE,FALSE,NULL,NULL));
    SCIP_CALL(SCIPaddBoolParam(scip,"separating/polarpair/perspective","include switched pair cones",&d->perspective,FALSE,FALSE,NULL,NULL));
-   SCIP_CALL(SCIPaddBoolParam(scip,"separating/polarpair/anglebounds","transfer matched linear angle bounds and add symmetric chords",&d->anglebounds,FALSE,FALSE,NULL,NULL));
    return SCIP_OKAY;
 }
