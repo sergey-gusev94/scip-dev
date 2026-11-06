@@ -20,6 +20,24 @@ int main(void)
    double x[3]={1e300,-1e300,1e-300},a[3];int64_t sum=0;int i;
    direction(x,3,a);for(i=0;i<3;++i){int64_t k=(int64_t)(a[i]*PP_GRID);sum+=k*k;}
    assert(sum<=(int64_t)PP_GRID*PP_GRID);++checked;
+   {
+      double proposal[3]={2,3,-1},d[3];int ix,jx,k;
+      direction(proposal,3,d);
+      for(ix=-1;ix<=1;++ix)for(jx=-1;jx<=1;++jx)for(k=-1;k<=1;++k)
+      {
+         double xi=3.0*ix,xj=2.0*jx,phi=.7*k;
+         double pp=xi*xj*cos(phi),qq=xi*xj*sin(phi),ui=xi*xi,uj=xj*xj;
+         double activity=2*d[0]*pp+2*d[1]*qq+(d[2]-1)*ui-(d[2]+1)*uj;
+         assert(activity<=1e-10);++checked;
+      }
+      for(ix=-1;ix<=1;ix+=2)for(k=-1;k<=1;++k)
+      {
+         double xx=2.0*ix,phi=.8*k,point[2]={3,4},dir[2];
+         direction(point,2,dir);
+         assert(dir[0]*xx*cos(phi)+dir[1]*xx*sin(phi)-ix*xx<=1e-10);++checked;
+      }
+   }
+
    SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));if(!SCIPfindSepa(s,"polarpair"))SCIP_CALL(SCIPincludeSepaPolarpair(s));
    SCIP_CALL(SCIPincludeSepaBasic(s,&test,"testpolar","row regression",100000,1,1,FALSE,FALSE,testRows,NULL,NULL));
    SCIP_CALL(SCIPcreateProbBasic(s,"rowtest"));
@@ -33,5 +51,5 @@ int main(void)
    SCIP_CALL(SCIPreleaseVar(s,&b));SCIP_CALL(SCIPreleaseVar(s,&c));
    SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPsetIntParam(s,"lp/solvefreq",1));SCIP_CALL(SCIPsetLongintParam(s,"limits/nodes",1));
    SCIP_CALL(SCIPsolve(s));SCIP_CALL(SCIPreleaseVar(s,&p));SCIP_CALL(SCIPreleaseVar(s,&u));SCIP_CALL(SCIPreleaseVar(s,&v));SCIP_CALL(SCIPfree(&s));
-   printf("checked=%d\n",checked);assert(checked>=2);return 0;
+   printf("checked=%d\n",checked);assert(checked>=35);return 0;
 }
