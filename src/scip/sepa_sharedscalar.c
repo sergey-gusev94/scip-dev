@@ -48,6 +48,7 @@ struct SCIP_SepaData
    int batches;
    int submitted;
    int stagnant;
+   int checkedbatches;
    int work;
    SCIP_Longint firstiters;
    SCIP_Longint allowance;
@@ -405,15 +406,24 @@ static SCIP_Bool ssProgress(SCIP_SEPADATA* d, SCIP_Real bound, SCIP_Longint iter
 {
    if( d->batches == 0 )
       return TRUE;
+   if( iterations-d->firstiters >= d->allowance )
+   {
+      d->stopped = TRUE;
+      d->reason = "lpwork";
+      return FALSE;
+   }
+   if( d->checkedbatches == d->batches )
+      return TRUE;
+   d->checkedbatches = d->batches;
    if( bound-d->lastbound <= tol*MAX(1.0, REALABS(d->lastbound)) )
       ++d->stagnant;
    else
       d->stagnant = 0;
    d->lastbound = bound;
-   if( iterations-d->firstiters >= d->allowance || d->stagnant >= 3 )
+   if( d->stagnant >= 3 )
    {
       d->stopped = TRUE;
-      d->reason = d->stagnant >= 3 ? "stagnation" : "lpwork";
+      d->reason = "stagnation";
       return FALSE;
    }
    return TRUE;
@@ -578,8 +588,9 @@ static SCIP_RETCODE ssClear(SCIP* scip, SCIP_SEPADATA* d)
    }
    d->nblocks = 0;
    d->discovered = FALSE; d->requested = FALSE; d->stopped = FALSE;
-   d->batches = 0; d->submitted = 0; d->stagnant = 0; d->work = 0;
+   d->batches = 0; d->submitted = 0; d->stagnant = 0; d->checkedbatches = 0; d->work = 0;
    d->reason = "complete";
+   SCIP_CALL( SCIPresetClock(scip, d->detectionclock) );
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXITSOL(sepaExitsolSharedscalar)

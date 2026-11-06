@@ -61,7 +61,10 @@ static void budgets(void)
    memset(&d,0,sizeof(d));
    d.batches=1; d.allowance=1000; d.firstiters=10;
    assert(ssProgress(&d,0,11,1e-6));
+   assert(ssProgress(&d,0,11,1e-6)); /* another callback without a new batch does not count */
+   ++d.batches;
    assert(ssProgress(&d,0,12,1e-6));
+   ++d.batches;
    assert(!ssProgress(&d,0,13,1e-6));
    assert(strcmp(d.reason,"stagnation")==0);
    memset(&d,0,sizeof(d));
@@ -80,7 +83,7 @@ static void original_model(void)
    SCIP_Bool success,feasible;
    const char* rows[] = {
       "[nonlinear] <square>: <x>^2 - <v> == 0;",
-      "[nonlinear] <original>: 1000000000*<x>^3 + <w> == 0;"
+      "[nonlinear] <original>: 100000*<x>^3 + <w> == 0;"
    };
    int i;
    SCIP_CALL_ABORT(SCIPcreate(&s));
@@ -91,8 +94,8 @@ static void original_model(void)
    SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",10.0));
    SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"original-amplification"));
    SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x,"x",0,1,0,SCIP_VARTYPE_CONTINUOUS));
-   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&v,"v",0,1,0,SCIP_VARTYPE_CONTINUOUS));
-   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&w,"w",-1e9,0,1,SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&v,"v",0,1,-1,SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&w,"w",-1e5,0,-1e-5,SCIP_VARTYPE_CONTINUOUS));
    SCIP_CALL_ABORT(SCIPaddVar(s,x)); SCIP_CALL_ABORT(SCIPaddVar(s,v)); SCIP_CALL_ABORT(SCIPaddVar(s,w));
    for(i=0;i<2;++i)
    {
@@ -104,10 +107,11 @@ static void original_model(void)
    sol=SCIPgetBestSol(s); assert(sol!=NULL);
    SCIP_CALL_ABORT(SCIPcheckSolOrig(s,sol,&feasible,FALSE,TRUE)); assert(feasible);
    assert(SCIPgetNOrigConss(s)==2);
+   assert(fabs(SCIPgetPrimalbound(s)+4.0/27.0)<=1e-5);
    {
       double xx=SCIPgetSolVal(s,sol,x),vv=SCIPgetSolVal(s,sol,v),ww=SCIPgetSolVal(s,sol,w);
       assert(fabs(vv-xx*xx)<=1e-6);
-      assert(fabs(1e9*xx*xx*xx+ww)<=1e-6*fmax(1,fabs(ww)));
+      assert(fabs(1e5*xx*xx*xx+ww)<=1e-6);
       ++checks;
    }
    /* A small lifted cube residual amplified by a source coefficient is not
