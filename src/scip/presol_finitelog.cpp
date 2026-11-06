@@ -315,7 +315,8 @@ class Plan
    std::vector<Group> groups;
    std::map<int, std::vector<SourceRow>> definitions;
    std::map<SCIP_EXPR *, Image> images;
-   std::set<SCIP_EXPR *> absent, visited;
+   std::set<SCIP_EXPR *> absent;
+   std::set<std::pair<SCIP_EXPR *, int>> visited;
    std::map<int, Rat> bound;
    std::map<int, int> copies;
    std::map<int, bool> binarycache;
@@ -494,6 +495,65 @@ class Plan
       Rat g = n * eps () / (1 - n * eps ());
       return 2 * tol + 4 * g;
    }
+   int
+   degree (SCIP_EXPR *e, std::map<SCIP_EXPR *, int> &cache)
+   {
+      Depth nesting (depth);
+      tick ();
+      auto found = cache.find (e);
+      if (found != cache.end ())
+         return found->second;
+      std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
+      auto cs = SCIPexprGetChildren (e);
+      int n = SCIPexprGetNChildren (e), d = -1;
+      if (name == "val")
+         d = 0;
+      else if (name == "var")
+         d = 1;
+      else if (name == "sum" || name == "prod")
+         {
+            d = 0;
+            for (int k = 0; k < n; ++k)
+               {
+                  int c = degree (cs[k], cache);
+                  if (c < 0)
+                     {
+                        d = -1;
+                        break;
+                     }
+                  d = name == "sum" ? std::max (d, c) : std::min (3, d + c);
+               }
+         }
+      else if (name == "pow" && n == 1)
+         {
+            double p = SCIPgetExponentExprPow (e);
+            int c = degree (cs[0], cache);
+            if (c >= 0 && p >= 0 && p == std::floor (p))
+               d = p == 0 || c == 0 ? 0 : p > 2 ? 3 : std::min (3, c * (int)p);
+         }
+      charge (128);
+      cache[e] = d;
+      return d;
+   }
+   bool
+   nativequadratic ()
+   {
+      std::map<SCIP_EXPR *, int> cache;
+      auto cs = SCIPgetOrigConss (scip);
+      for (int k = 0; k < SCIPgetNOrigConss (scip); ++k)
+         {
+            tick ();
+            std::string h = SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]));
+            if (h == "linear")
+               continue;
+            if (h != "nonlinear")
+               return false;
+            int d = degree (SCIPgetExprNonlinear (cs[k]), cache);
+            if (d < 0 || d > 2)
+               return false;
+         }
+      return true;
+   }
    void
    index ()
    {
@@ -502,6 +562,9 @@ class Plan
       for (int c = 0; c < nc; ++c)
          {
             tick ();
+            if (!SCIPconsIsChecked (conss[c]) || SCIPconsIsLocal (conss[c])
+                || SCIPconsIsModifiable (conss[c]))
+               continue;
             SourceRow row;
             std::string h = SCIPconshdlrGetName (SCIPconsGetHdlr (conss[c]));
             double l, u;
@@ -1017,10 +1080,26 @@ class Plan
       return true;
    }
    bool
-   univariate (SCIP_EXPR *e, SCIP_EXPR *arg, const std::string &kind)
+   univariate (SCIP_EXPR *e, SCIP_EXPR *arg, const std::string &kind, int direction = 0)
    {
       Image *im = image (arg);
       if (!im || im->values.size () < 2)
+         return false;
+      // A graph equality would conceal the native convex unary occurrence.
+      int curvature = kind == "sqrt" || kind == "log" ? -1 : kind == "exp" ? 1 : 0;
+      if (kind == "reciprocal" || kind.compare (0, 5, "power") == 0)
+         {
+            int p = kind == "reciprocal" ? -1 : std::stoi (kind.substr (5));
+            Rat lo = *std::min_element (im->values.begin (), im->values.end ()) - im->radius;
+            Rat hi = *std::max_element (im->values.begin (), im->values.end ()) + im->radius;
+            if (p > 1 && p % 2 == 0)
+               curvature = 1;
+            else if (lo > 0)
+               curvature = 1;
+            else if (hi < 0)
+               curvature = p % 2 == 0 ? 1 : -1;
+         }
+      if (direction && direction == curvature)
          return false;
       std::vector<std::pair<Rat, Rat>> bands;
       Rat lo, hi;
@@ -1325,20 +1404,53 @@ class Plan
       return false;
    }
    void
-   visit (SCIP_EXPR *e)
+   visit (SCIP_EXPR *e, int direction = 0)
    {
       Depth nesting (depth);
       tick ();
-      if (!visited.insert (e).second)
+      if (!visited.insert ({ e, direction }).second)
          return;
       if (affine (e).valid)
          return;
       std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
       auto cs = SCIPexprGetChildren (e);
       int n = SCIPexprGetNChildren (e);
+      if (name == "sum")
+         {
+            auto as = SCIPgetCoefsExprSum (e);
+            for (int k = 0; k < n; ++k)
+               if (as[k] != 0)
+                  visit (cs[k], as[k] > 0 ? direction : -direction);
+            return;
+         }
+      if (name == "prod")
+         {
+            Rat c = input (SCIPgetCoefExprProduct (e));
+            if (c == 0)
+               return;
+            int child = -1;
+            bool multiple = false;
+            for (int k = 0; k < n; ++k)
+               {
+                  auto a = affine (cs[k]);
+                  if (a.valid && a.terms.empty ())
+                     c *= a.constant;
+                  else if (child < 0)
+                     child = k;
+                  else
+                     multiple = true;
+               }
+            if (c == 0)
+               return;
+            if (!multiple && child >= 0)
+               {
+                  visit (cs[child], c > 0 ? direction : -direction);
+                  return;
+               }
+         }
       if ((name == "log" || name == "exp") && n == 1)
          {
-            if (univariate (e, cs[0], name))
+            if (univariate (e, cs[0], name, direction))
                return;
          }
       if (name == "prod" && product (e))
@@ -1348,17 +1460,17 @@ class Plan
             double p = SCIPgetExponentExprPow (e);
             if (p == .5)
                {
-                  if (rootproduct (e, cs[0]) || univariate (e, cs[0], "sqrt"))
+                  if (rootproduct (e, cs[0]) || univariate (e, cs[0], "sqrt", direction))
                      return;
                }
             else if (p == -1)
                {
-                  if (univariate (e, cs[0], "reciprocal"))
+                  if (univariate (e, cs[0], "reciprocal", direction))
                      return;
                }
             else if (p != 0 && p != 1 && p == std::floor (p) && std::fabs (p) <= 16)
                {
-                  if (univariate (e, cs[0], "power" + std::to_string ((int)p)))
+                  if (univariate (e, cs[0], "power" + std::to_string ((int)p), direction))
                      return;
                }
          }
@@ -1530,12 +1642,20 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
          try
             {
                Plan plan (scip);
+               if (plan.nativequadratic ())
+                  throw Decline ();
                plan.index ();
                auto cs = SCIPgetOrigConss (scip);
                int n = SCIPgetNOrigConss (scip);
                for (int k = 0; k < n; ++k)
-                  if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear")
-                     plan.visit (SCIPgetExprNonlinear (cs[k]));
+                  if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear"
+                      && SCIPconsIsChecked (cs[k]) && SCIPconsIsEnforced (cs[k]) && !SCIPconsIsLocal (cs[k]))
+                     {
+                        double lo = SCIPgetLhsNonlinear (cs[k]), hi = SCIPgetRhsNonlinear (cs[k]);
+                        bool hl = !SCIPisInfinity (scip, -lo), hu = !SCIPisInfinity (scip, hi);
+                        if (hl || hu)
+                           plan.visit (SCIPgetExprNonlinear (cs[k]), hl == hu ? 0 : hu ? 1 : -1);
+                     }
                applicable = plan.blocks > 0;
                if (applicable)
                   {

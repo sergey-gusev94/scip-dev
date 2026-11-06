@@ -120,6 +120,9 @@ check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool 
 {
    std::vector<SCIP_VAR *> old (SCIPgetOrigVars (s), SCIPgetOrigVars (s) + SCIPgetNOrigVars (s));
    std::vector<SCIP_CONS *> oldcs (SCIPgetOrigConss (s), SCIPgetOrigConss (s) + SCIPgetNOrigConss (s));
+   std::map<SCIP_CONS *, std::pair<bool, bool>> flags;
+   for (auto c : oldcs)
+      flags[c] = { bool (SCIPconsIsChecked (c)), bool (SCIPconsIsEnforced (c)) };
    SCIP_SOL *sol;
    CALL (SCIPcreateOrigSol (s, &sol, nullptr));
    for (auto &p : point)
@@ -134,8 +137,8 @@ check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool 
    int nc = SCIPgetNOrigConss (s);
    for (auto c : oldcs)
       {
-         REQUIRE (SCIPconsIsChecked (c));
-         REQUIRE (SCIPconsIsEnforced (c));
+         REQUIRE (bool (SCIPconsIsChecked (c)) == flags[c].first);
+         REQUIRE (bool (SCIPconsIsEnforced (c)) == flags[c].second);
          REQUIRE (std::find (cs, cs + nc, c) != cs + nc);
       }
    if (expectaction)
@@ -286,11 +289,13 @@ products (bool quotient)
       {
          u = variable (s, "u", 1, 4);
          linear (s, { u, b }, { 1, -3 }, 1, 1);
-         factor = atom (s, u);
+         arg = atom (s, u);
+         factor = power (s, arg, .5);
       }
    auto expression = product (s, factor, te);
    graph (s, expression, h);
-   double bv = 1e-7, tv = quotient ? 2 : -5e-7, hv = quotient ? tv / (.001 + .999 * bv) : (1 + 3 * bv) * tv;
+   double bv = 1e-7, tv = quotient ? 2 : -5e-7,
+          hv = quotient ? tv / (.001 + .999 * bv) : std::sqrt (1 + 3 * bv) * tv;
    std::map<SCIP_VAR *, double> point{ { b, bv }, { t, tv }, { h, hv } };
    if (u)
       point[u] = 1 + 3 * bv;
@@ -301,6 +306,20 @@ products (bool quotient)
       CALL (SCIPreleaseExpr (s, &arg));
    CALL (SCIPreleaseExpr (s, &be));
    CALL (SCIPreleaseExpr (s, &te));
+   CALL (SCIPfree (&s));
+}
+static void
+unchecked_definition ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 9), h = variable (s, "h", 0, 4);
+   linear (s, { u, b }, { 1, -3 }, 1, 1);
+   CALL (SCIPsetConsChecked (s, SCIPgetOrigConss (s)[0], FALSE));
+   auto ue = atom (s, u), root = power (s, ue, .5);
+   graph (s, root, h);
+   check_source_and_lift (s, { { b, 0 }, { u, 9 }, { h, 3 } }, false);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &ue));
    CALL (SCIPfree (&s));
 }
 static void
@@ -492,6 +511,7 @@ main (int argc, char **argv)
    products (false);
    std::cout << "quotient" << std::endl;
    products (true);
+   unchecked_definition ();
    cancelling_factor ();
    scaled_reciprocal ();
    std::cout << "stored rows" << std::endl;
