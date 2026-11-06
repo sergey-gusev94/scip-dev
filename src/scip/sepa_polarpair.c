@@ -91,7 +91,7 @@ static SCIP_VAR* squarevar(SCIP* scip,SCIP_EXPR* e)
       return SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]);
    return NULL;
 }
-static SCIP_RETCODE collect(SCIP* scip,SCIP_SEPADATA* d)
+static SCIP_RETCODE collect(SCIP* scip,SCIP_SEPADATA* d,SCIP_Bool requireaux)
 {
    SCIP_CONSHDLR* h=SCIPfindConshdlr(scip,"nonlinear"); SCIP_EXPRITER* it; int i,j;
    d->built=TRUE;
@@ -108,7 +108,7 @@ static SCIP_RETCODE collect(SCIP* scip,SCIP_SEPADATA* d)
       {
          SCIP_VAR* y; SCIP_VAR* x; int n; SCIP_EXPR** ch;
          if(++d->work>PP_WORK)break;
-         y=SCIPgetExprAuxVarNonlinear(e); if(!y)continue;
+         y=SCIPgetExprAuxVarNonlinear(e); if(requireaux && !y)continue;
          x=squarevar(scip,e); if(x) {diagonal(d,x,NULL,y);continue;}
          n=SCIPexprGetNChildren(e);ch=SCIPexprGetChildren(e);
          if(!SCIPisExprProduct(scip,e) || n<2 || n>4 || SCIPgetCoefExprProduct(e)!=1)continue;
@@ -192,6 +192,22 @@ static SCIP_RETCODE addrow(SCIP* scip,SCIP_SEPA* sepa,SCIP_VAR** vars,double* co
    if(valid && SCIPisCutEfficacious(scip,NULL,row))
    {
       SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible));
+      /* sepastore does not clean rows. Recheck its actual stored payload too;
+       * if an insertion hook changed it, discard the pending cuts and refuse. */
+      valid=SCIProwGetConstant(row)==0 && SCIProwGetRhs(row)==rhs;
+      for(i=0;i<SCIProwGetNNonz(row);++i)
+      {
+         SCIP_VAR* v=SCIPcolGetVar(SCIProwGetCols(row)[i]);
+         for(j=0;j<n && vars[j]!=v;++j){}
+         if(j==n || SCIProwGetVals(row)[i]!=coefs[j])valid=FALSE;
+      }
+      {int nz=0;for(i=0;i<n;++i)nz+=coefs[i]!=0;if(nz!=SCIProwGetNNonz(row))valid=FALSE;}
+      if(!valid)
+      {
+         SCIP_CALL(SCIPclearCuts(scip));
+         SCIP_CALL(SCIPreleaseRow(scip,&row));
+         return SCIP_OKAY;
+      }
       ++d->cuts;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
    }
    SCIP_CALL(SCIPreleaseRow(scip,&row));return SCIP_OKAY;
@@ -301,7 +317,7 @@ static SCIP_DECL_SEPAEXECLP(execPolar)
    SCIP_SEPADATA* d=SCIPsepaGetData(sepa);
    *result=SCIP_DIDNOTRUN;
    if((!d->enabled && !d->sharing && !d->anglebounds) || depth!=0 || d->rounds>=8 || SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;
-   if(!d->built)SCIP_CALL(collect(scip,d));
+   if(!d->built)SCIP_CALL(collect(scip,d,TRUE));
    ++d->rounds;*result=SCIP_DIDNOTFIND;
    SCIP_CALL(separate(scip,sepa,result));return SCIP_OKAY;
 }
