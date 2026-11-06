@@ -728,6 +728,8 @@ double down(const Rat &x)
       throw Refuse();
    if (exact(v) > x)
       v = std::nextafter(v, -INFINITY);
+   if (exact(v) > x)
+      throw Refuse();
    return v;
 }
 double up(const Rat &x) { return -down(-x); }
@@ -745,7 +747,7 @@ bool currentbox(SCIP *scip, const Certificate &c)
 }
 } // namespace
 
-extern "C" void *SCIPtermwiseWorkCreate(void) { return new Work; }
+extern "C" void *SCIPtermwiseWorkCreate(void) { return new (std::nothrow) Work; }
 extern "C" void SCIPtermwiseMarkUsed(void *raw) { static_cast<Work *>(raw)->acted = 1; }
 extern "C" void SCIPtermwiseWorkFree(SCIP *scip, void **raw)
 {
@@ -797,9 +799,11 @@ extern "C" void *SCIPtermwiseCertify(SCIP *scip, SCIP_EXPR *expression, void *ra
    }
    catch (const Refuse &)
    {
+      proof.reset();
    }
    catch (const std::exception &)
    {
+      proof.reset();
    }
    w.seconds += std::chrono::duration<double>(Clock::now() - start).count();
    w.running = false;

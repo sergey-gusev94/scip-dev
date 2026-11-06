@@ -1941,6 +1941,8 @@ SCIP_DECL_NLHDLRDETECT(nlhdlrDetectConvex)
       void* proof;
       if( nlhdlrdata->termwisework == NULL )
          nlhdlrdata->termwisework = SCIPtermwiseWorkCreate();
+      if( nlhdlrdata->termwisework == NULL )
+         return SCIP_NOMEMORY;
       proof = SCIPtermwiseCertify(scip, expr, nlhdlrdata->termwisework, &jointcurv);
       if( proof != NULL )
       {
@@ -2286,6 +2288,9 @@ SCIP_DECL_NLHDLRSOLLINEARIZE(nlhdlrSollinearizeConvex)
       SCIP_CALL( SCIPaddRowprepTerm(scip, rowprep, SCIPgetExprAuxVarNonlinear(expr), -1.0) );
       SCIP_CALL( SCIPcleanupRowprep2(scip, rowprep, sol, SCIPgetHugeValue(scip), &success) );
    }
+
+   if( success && nlhdlrexprdata->termwiseproof != NULL )
+      success = SCIPtermwiseValidate(nlhdlrexprdata->termwiseproof, SCIPgetExprAuxVarNonlinear(expr), rowprep);
 
    /* if cleanup succeeded and rowprep is still global, add to cutpool */
    if( success && !SCIProwprepIsLocal(rowprep) )
