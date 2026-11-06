@@ -1,0 +1,390 @@
+/** Standalone native contracts; build target finitelog_test (no Criterion). */
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_pow.h"
+#include "scip/expr_product.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_var.h"
+#include "scip/presol_finitelog.h"
+#include "scip/pub_cons.h"
+#include "scip/pub_expr.h"
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#define CALL(x)                                                                                              \
+   do                                                                                                        \
+      {                                                                                                      \
+         SCIP_RETCODE code = (x);                                                                            \
+         if (code != SCIP_OKAY)                                                                              \
+            {                                                                                                \
+               std::cerr << #x << " failed: " << code << "\n";                                               \
+               std::exit (1);                                                                                \
+            }                                                                                                \
+      }                                                                                                      \
+   while (0)
+#define REQUIRE(x)                                                                                           \
+   do                                                                                                        \
+      {                                                                                                      \
+         if (!(x))                                                                                           \
+            {                                                                                                \
+               std::cerr << #x << " at " << __LINE__ << "\n";                                                \
+               std::exit (1);                                                                                \
+            }                                                                                                \
+      }                                                                                                      \
+   while (0)
+static SCIP *
+solver ()
+{
+   SCIP *s;
+   CALL (SCIPcreate (&s));
+   CALL (SCIPincludeDefaultPlugins (s));
+   CALL (SCIPsetIntParam (s, "display/verblevel", 0));
+   CALL (SCIPcreateProbBasic (s, "fixture"));
+   return s;
+}
+static SCIP_VAR *
+variable (SCIP *s, const char *name, double l, double u, bool binary = false, double cost = 0)
+{
+   SCIP_VAR *v;
+   CALL (
+       SCIPcreateVarBasic (s, &v, name, l, u, cost, binary ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
+   CALL (SCIPaddVar (s, v));
+   SCIP_VAR *r = v;
+   CALL (SCIPreleaseVar (s, &v));
+   return r;
+}
+static SCIP_EXPR *
+atom (SCIP *s, SCIP_VAR *v)
+{
+   SCIP_EXPR *e;
+   CALL (SCIPcreateExprVar (s, &e, v, nullptr, nullptr));
+   return e;
+}
+static SCIP_EXPR *
+sum (SCIP *s, const std::vector<SCIP_EXPR *> &es, const std::vector<double> &as, double c = 0)
+{
+   SCIP_EXPR *e;
+   CALL (SCIPcreateExprSum (s, &e, (int)es.size (), const_cast<SCIP_EXPR **> (es.data ()),
+                            const_cast<double *> (as.data ()), c, nullptr, nullptr));
+   return e;
+}
+static SCIP_EXPR *
+power (SCIP *s, SCIP_EXPR *arg, double p)
+{
+   SCIP_EXPR *e;
+   CALL (SCIPcreateExprPow (s, &e, arg, p, nullptr, nullptr));
+   return e;
+}
+static SCIP_EXPR *
+product (SCIP *s, SCIP_EXPR *a, SCIP_EXPR *b)
+{
+   SCIP_EXPR *es[2] = { a, b };
+   SCIP_EXPR *e;
+   CALL (SCIPcreateExprProduct (s, &e, 2, es, 1, nullptr, nullptr));
+   return e;
+}
+static void
+linear (SCIP *s, const std::vector<SCIP_VAR *> &xs, const std::vector<double> &as, double l, double u)
+{
+   SCIP_CONS *c;
+   CALL (SCIPcreateConsBasicLinear (s, &c, nullptr, (int)xs.size (), const_cast<SCIP_VAR **> (xs.data ()),
+                                    const_cast<double *> (as.data ()), l, u));
+   CALL (SCIPaddCons (s, c));
+   CALL (SCIPreleaseCons (s, &c));
+}
+static SCIP_CONS *
+graph (SCIP *s, SCIP_EXPR *e, SCIP_VAR *h)
+{
+   SCIP_EXPR *he = atom (s, h);
+   SCIP_EXPR *body = sum (s, { e, he }, { 1, -1 });
+   SCIP_CONS *c;
+   CALL (SCIPcreateConsBasicNonlinear (s, &c, "source_graph", body, 0, 0));
+   CALL (SCIPaddCons (s, c));
+   SCIP_CONS *r = c;
+   CALL (SCIPreleaseCons (s, &c));
+   CALL (SCIPreleaseExpr (s, &body));
+   CALL (SCIPreleaseExpr (s, &he));
+   return r;
+}
+static void
+check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool expectaction)
+{
+   std::vector<SCIP_VAR *> old (SCIPgetOrigVars (s), SCIPgetOrigVars (s) + SCIPgetNOrigVars (s));
+   std::vector<SCIP_CONS *> oldcs (SCIPgetOrigConss (s), SCIPgetOrigConss (s) + SCIPgetNOrigConss (s));
+   SCIP_SOL *sol;
+   CALL (SCIPcreateOrigSol (s, &sol, nullptr));
+   for (auto &p : point)
+      CALL (SCIPsetSolVal (s, sol, p.first, p.second));
+   SCIP_Bool feasible;
+   CALL (SCIPcheckSol (s, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+   REQUIRE (feasible);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE ((SCIPgetNOrigVars (s) > (int)old.size ()) == expectaction);
+   auto cs = SCIPgetOrigConss (s);
+   int nc = SCIPgetNOrigConss (s);
+   for (auto c : oldcs)
+      {
+         REQUIRE (SCIPconsIsChecked (c));
+         REQUIRE (SCIPconsIsEnforced (c));
+         REQUIRE (std::find (cs, cs + nc, c) != cs + nc);
+      }
+   if (expectaction)
+      {
+         // A second invocation on this original problem must not duplicate blocks.
+         int nv = SCIPgetNOrigVars (s);
+         CALL (SCIPpresolveFinitelogOriginal (s));
+         REQUIRE (SCIPgetNOrigVars (s) == nv);
+         SCIP *lift = solver ();
+         std::map<SCIP_VAR *, SCIP_VAR *> mapped;
+         std::set<SCIP_VAR *> oldset (old.begin (), old.end ());
+         for (int j = 0; j < SCIPgetNOrigVars (s); ++j)
+            {
+               SCIP_VAR *v = SCIPgetOrigVars (s)[j];
+               bool source = oldset.count (v);
+               double value = point.count (v) ? point.at (v) : 0;
+               mapped[v]
+                   = variable (lift, nullptr, source ? value : SCIPvarGetLbOriginal (v),
+                               source ? value : SCIPvarGetUbOriginal (v), !source && SCIPvarIsIntegral (v));
+            }
+         for (int j = 0; j < nc; ++j)
+            {
+               SCIP_CONS *c = cs[j];
+               if (std::find (oldcs.begin (), oldcs.end (), c) != oldcs.end ())
+                  continue;
+               std::string handler = SCIPconshdlrGetName (SCIPconsGetHdlr (c));
+               if (handler == "linear")
+                  {
+                     int n = SCIPgetNVarsLinear (s, c);
+                     auto vs = SCIPgetVarsLinear (s, c);
+                     auto as = SCIPgetValsLinear (s, c);
+                     std::vector<SCIP_VAR *> xs;
+                     std::vector<double> vals;
+                     for (int k = 0; k < n; ++k)
+                        {
+                           xs.push_back (mapped.at (vs[k]));
+                           vals.push_back (as[k]);
+                        }
+                     linear (lift, xs, vals, SCIPgetLhsLinear (s, c), SCIPgetRhsLinear (s, c));
+                  }
+               else if (handler == "nonlinear")
+                  {
+                     // New graph rows are affine in one new output, and their source
+                     // subexpressions depend only on the fixed raw source coordinates.
+                     SCIP_EXPR *e = SCIPgetExprNonlinear (c);
+                     REQUIRE (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (e))) == "sum");
+                     auto children = SCIPexprGetChildren (e);
+                     auto as = SCIPgetCoefsExprSum (e);
+                     double constant = SCIPgetConstantExprSum (e);
+                     std::vector<SCIP_VAR *> xs;
+                     std::vector<double> vals;
+                     for (int k = 0; k < SCIPexprGetNChildren (e); ++k)
+                        {
+                           SCIP_EXPR *child = children[k];
+                           if (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (child))) == "var"
+                               && !oldset.count (SCIPgetVarExprVar (child)))
+                              {
+                                 xs.push_back (mapped.at (SCIPgetVarExprVar (child)));
+                                 vals.push_back (as[k]);
+                              }
+                           else
+                              {
+                                 CALL (SCIPevalExpr (s, child, sol, 0));
+                                 constant += as[k] * SCIPexprGetEvalValue (child);
+                              }
+                        }
+                     linear (lift, xs, vals, SCIPgetLhsNonlinear (c) - constant,
+                             SCIPgetRhsNonlinear (c) - constant);
+                  }
+               else
+                  REQUIRE (false);
+            }
+         CALL (SCIPsetRealParam (lift, "limits/time", 5));
+         CALL (SCIPsolve (lift));
+         REQUIRE (SCIPgetBestSol (lift) != nullptr);
+         CALL (SCIPfree (&lift));
+      }
+   CALL (SCIPfreeSol (s, &sol));
+}
+static void
+packing (bool exactly)
+{
+   SCIP *s = solver ();
+   auto a = variable (s, "a", 0, 1, true), b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 12),
+        h = variable (s, "h", 0, 10, false, 1);
+   double c = std::ldexp (1., -24);
+   linear (s, { a, b }, { c, c }, exactly ? c : -SCIPinfinity (s), c);
+   linear (s, { u, a, b }, { 1, -3, -8 }, 1, 1);
+   auto ue = atom (s, u);
+   auto root = power (s, ue, .5);
+   graph (s, root, h);
+   double av = exactly ? 0 : 1, bv = av, uv = 1 + 3 * av + 8 * bv;
+   check_source_and_lift (s, { { a, av }, { b, bv }, { u, uv }, { h, std::sqrt (uv) } }, false);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPfree (&s));
+}
+static void
+scalar (bool cancellation)
+{
+   SCIP *s = solver ();
+   auto a = variable (s, "a", 0, 1, true), h = variable (s, "h", 0, SCIPinfinity (s), false, 1);
+   auto ae = atom (s, a);
+   SCIP_EXPR *arg;
+   std::map<SCIP_VAR *, double> values;
+   values[a] = 1e-7;
+   SCIP_EXPR *be = nullptr;
+   if (cancellation)
+      {
+         auto b = variable (s, "b", 0, 1, true);
+         be = atom (s, b);
+         arg = sum (s, { ae, be }, { 1e8, -1e8 }, 1e9);
+         values[a] = 1 - 1e-7;
+         values[b] = 1 + 1e-7;
+         values[h] = std::sqrt (1e9 + 1e8 * values[a] - 1e8 * values[b]);
+      }
+   else
+      {
+         arg = sum (s, { ae }, { 99999999 }, 1);
+         values[h] = std::sqrt (1 + 99999999 * values[a]);
+      }
+   auto root = power (s, arg, .5);
+   graph (s, root, h);
+   check_source_and_lift (s, values, cancellation);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &ae));
+   if (be)
+      CALL (SCIPreleaseExpr (s, &be));
+   CALL (SCIPfree (&s));
+}
+static void
+products (bool quotient)
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), t = variable (s, "t", quotient ? 1 : 0, 3),
+        h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s), false, 1);
+   auto be = atom (s, b), te = atom (s, t);
+   SCIP_EXPR *factor, *arg = nullptr;
+   SCIP_VAR *u = nullptr;
+   if (quotient)
+      {
+         arg = sum (s, { be }, { .999 }, .001);
+         factor = power (s, arg, -1);
+      }
+   else
+      {
+         u = variable (s, "u", 1, 4);
+         linear (s, { u, b }, { 1, -3 }, 1, 1);
+         factor = atom (s, u);
+      }
+   auto expression = product (s, factor, te);
+   graph (s, expression, h);
+   double bv = 1e-7, tv = quotient ? 2 : -5e-7, hv = quotient ? tv / (.001 + .999 * bv) : (1 + 3 * bv) * tv;
+   std::map<SCIP_VAR *, double> point{ { b, bv }, { t, tv }, { h, hv } };
+   if (u)
+      point[u] = 1 + 3 * bv;
+   check_source_and_lift (s, point, true);
+   CALL (SCIPreleaseExpr (s, &expression));
+   CALL (SCIPreleaseExpr (s, &factor));
+   if (arg)
+      CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &be));
+   CALL (SCIPreleaseExpr (s, &te));
+   CALL (SCIPfree (&s));
+}
+static void
+collect (SCIP *s, SCIP_EXPR *e, std::set<SCIP_VAR *> &aux)
+{
+   std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
+   if (name == "pow" && SCIPgetExponentExprPow (e) == .5)
+      {
+         SCIP_VAR *a = SCIPgetExprAuxVarNonlinear (e);
+         if (a)
+            aux.insert (a);
+      }
+   for (int k = 0; k < SCIPexprGetNChildren (e); ++k)
+      collect (s, SCIPexprGetChildren (e)[k], aux);
+}
+static void
+root_sharing (const char *path)
+{
+   SCIP *s = solver ();
+   CALL (SCIPreadProb (s, path, nullptr));
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   std::vector<SCIP_CONS *> source, links;
+   auto cs = SCIPgetOrigConss (s);
+   int nc = SCIPgetNOrigConss (s);
+   for (int k = 0; k < nc; ++k)
+      if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear")
+         {
+            if (std::string (SCIPconsGetName (cs[k])).find ("finitelog_graph") == 0)
+               links.push_back (cs[k]);
+            else
+               source.push_back (cs[k]);
+         }
+   REQUIRE (links.size () == 16);
+   CALL (SCIPsetLongintParam (s, "limits/nodes", 1));
+   CALL (SCIPsetRealParam (s, "limits/time", 30));
+   CALL (SCIPsolve (s));
+   std::set<SCIP_VAR *> sa, la;
+   for (auto c : source)
+      {
+         SCIP_CONS *t;
+         CALL (SCIPgetTransformedCons (s, c, &t));
+         if (t)
+            collect (s, SCIPgetExprNonlinear (t), sa);
+      }
+   for (auto c : links)
+      {
+         SCIP_CONS *t;
+         CALL (SCIPgetTransformedCons (s, c, &t));
+         if (t)
+            collect (s, SCIPgetExprNonlinear (t), la);
+      }
+   int shared = 0;
+   for (auto v : sa)
+      if (la.count (v))
+         ++shared;
+   REQUIRE (shared == 16);
+   REQUIRE (SCIPgetDualbound (s) > 5);
+   REQUIRE (SCIPgetDualbound (s) <= 8.3 + 1e-6);
+   std::cout << "tls4 shared root auxiliaries=" << shared << " bound=" << SCIPgetDualbound (s) << "\n";
+   CALL (SCIPfreeTransform (s));
+   int nv = SCIPgetNOrigVars (s);
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE (SCIPgetNOrigVars (s) == nv);
+   CALL (SCIPfreeProb (s));
+   CALL (SCIPcreateProbBasic (s, "next_problem"));
+   auto b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 4), h = variable (s, "h", 0, 3);
+   linear (s, { u, b }, { 1, -3 }, 1, 1);
+   auto ue = atom (s, u);
+   auto root = power (s, ue, .5);
+   graph (s, root, h);
+   check_source_and_lift (s, { { b, 0 }, { u, 1 }, { h, 1 } }, true);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPfree (&s));
+}
+int
+main (int argc, char **argv)
+{
+   packing (false);
+   packing (true);
+   scalar (false);
+   scalar (true);
+   products (false);
+   products (true);
+   if (argc == 2)
+      root_sharing (argv[1]);
+   std::cout << "finite image native contracts passed\n";
+   return 0;
+}

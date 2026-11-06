@@ -195,3 +195,9 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# These source-preservation and tolerance-lift checks use only the public API.
+# Keep them runnable in benchmark builds without the optional Criterion package.
+add_executable(finitelog_test EXCLUDE_FROM_ALL finitelog_test.cpp)
+target_include_directories(finitelog_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(finitelog_test libscip)

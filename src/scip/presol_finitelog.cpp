@@ -1,21 +1,21 @@
 /** Additive finite-image graph strengthening. Source expressions stay intact. */
 #include "scip/presol_finitelog.h"
-#include "scip/scip.h"
-#include "scip/scipdefplugins.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
-#include "scip/expr_var.h"
-#include "scip/expr_value.h"
-#include "scip/expr_sum.h"
-#include "scip/expr_product.h"
 #include "scip/expr_pow.h"
-#include "scip/pub_expr.h"
-#include "scip/pub_var.h"
+#include "scip/expr_product.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_value.h"
+#include "scip/expr_var.h"
 #include "scip/pub_cons.h"
+#include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
+#include "scip/pub_var.h"
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <boost/rational.hpp>
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -27,391 +27,1374 @@
 
 using Int = boost::multiprecision::cpp_int;
 using Rat = boost::rational<Int>;
-namespace {
-const int WORK = 1<<18;
+namespace
+{
+const int WORK = 1 << 18;
 const int ENTRIES = 4096;
-struct Decline {};
-Rat absq(const Rat& q) { return q<0 ? -q : q; }
-Rat qdouble(double x)
+struct Decline
 {
-   if(!std::isfinite(x)) throw Decline();
-   if(x==0) return Rat(0);
-   int exp; double f=std::frexp(x,&exp);
-   Int m=static_cast<int64_t>(std::ldexp(f,53)); exp-=53;
-   return exp>=0 ? Rat(m<<exp) : Rat(m,Int(1)<<-exp);
+};
+Rat
+absq (const Rat &q)
+{
+   return q < 0 ? -q : q;
 }
-Rat input(double x)
+Rat
+qdouble (double x)
 {
-   if(x!=0 && (std::fabs(x)<std::ldexp(1.,-200)||std::fabs(x)>std::ldexp(1.,200))) throw Decline();
-   return qdouble(x);
+   if (!std::isfinite (x))
+      throw Decline ();
+   if (x == 0)
+      return Rat (0);
+   int exp;
+   double f = std::frexp (x, &exp);
+   Int m = static_cast<int64_t> (std::ldexp (f, 53));
+   exp -= 53;
+   return exp >= 0 ? Rat (m << exp) : Rat (m, Int (1) << -exp);
 }
-double asdouble(const Rat& q)
+Rat
+input (double x)
 {
-   double f=static_cast<double>(q.numerator().convert_to<long double>()/q.denominator().convert_to<long double>());
-   if(!std::isfinite(f)) throw Decline();
+   if (x != 0 && (std::fabs (x) < std::ldexp (1., -200) || std::fabs (x) > std::ldexp (1., 200)))
+      throw Decline ();
+   return qdouble (x);
+}
+double
+asdouble (const Rat &q)
+{
+   double f = static_cast<double> (q.numerator ().convert_to<long double> ()
+                                   / q.denominator ().convert_to<long double> ());
+   if (!std::isfinite (f))
+      throw Decline ();
    return f;
 }
-double upward(const Rat& q)
+double
+upward (const Rat &q)
 {
-   double f=asdouble(q);
-   for(int k=0;k<4;++k) { if(qdouble(f)>=q) return f; f=std::nextafter(f,INFINITY); }
-   throw Decline();
+   double f = asdouble (q);
+   for (int k = 0; k < 4; ++k)
+      {
+         if (qdouble (f) >= q)
+            return f;
+         f = std::nextafter (f, INFINITY);
+      }
+   throw Decline ();
 }
-double downward(const Rat& q) { return -upward(-q); }
-Rat sqrtq(const Rat& q, bool up)
+double
+downward (const Rat &q)
 {
-   if(q<0) throw Decline();
-   double f=std::sqrt(asdouble(q));
-   for(int k=0;k<4;++k) {
-      Rat r=qdouble(f);
-      if(up ? r*r>=q : r*r<=q) return r;
-      f=std::nextafter(f,up?INFINITY:-INFINITY);
-   }
-   throw Decline();
+   return -upward (-q);
 }
-Rat eps() { return Rat(1,Int(1)<<52); }
-void guard(const Rat& q)
+Rat
+sqrtq (const Rat &q, bool up)
 {
-   auto bits=[](Int a) { if(a<0) a=-a; return a==0?0:static_cast<int>(boost::multiprecision::msb(a))+1; };
-   if(bits(q.numerator())>4096 || bits(q.denominator())>4096) throw Decline();
+   if (q < 0)
+      throw Decline ();
+   double f = std::sqrt (asdouble (q));
+   for (int k = 0; k < 4; ++k)
+      {
+         Rat r = qdouble (f);
+         if (up ? r * r >= q : r * r <= q)
+            return r;
+         f = std::nextafter (f, up ? INFINITY : -INFINITY);
+      }
+   throw Decline ();
 }
-Rat scale(const Rat& m, const Rat& ratio=Rat(1))
+Rat
+eps ()
 {
-   Rat v=std::max(Rat(1),absq(m))*std::max(Rat(1),ratio), s(1);
-   while(s<v) s*=2;
-   if(s>Rat(Int(1)<<100)) throw Decline();
+   return Rat (1, Int (1) << 52);
+}
+void
+guard (const Rat &q)
+{
+   auto bits = [] (Int a)
+      {
+         if (a < 0)
+            a = -a;
+         return a == 0 ? 0 : static_cast<int> (boost::multiprecision::msb (a)) + 1;
+      };
+   if (bits (q.numerator ()) > 4096 || bits (q.denominator ()) > 4096)
+      throw Decline ();
+}
+Rat
+scale (const Rat &m, const Rat &ratio = Rat (1))
+{
+   Rat v = std::max (Rat (1), absq (m)) * std::max (Rat (1), ratio), s (1);
+   while (s < v)
+      s *= 2;
+   if (s > Rat (Int (1) << 100))
+      throw Decline ();
    return s;
 }
-struct Affine {
-   Rat constant=0, magnitude=0;
-   std::map<int,Rat> terms, mags;
-   int ops=0;
-   bool valid=true;
-};
-void add(Affine& a, const Affine& b, const Rat& c)
+std::pair<Rat, Rat>
+logpoint (Rat x)
 {
-   a.constant+=c*b.constant; a.magnitude+=absq(c)*b.magnitude; a.ops+=b.ops+1;
-   for(auto& t:b.terms) { a.terms[t.first]+=c*t.second; if(a.terms[t.first]==0) a.terms.erase(t.first); }
-   for(auto& t:b.mags) a.mags[t.first]+=absq(c)*t.second;
+   if (x <= 0)
+      throw Decline ();
+   int k = 0;
+   while (x < 1)
+      {
+         x *= 2;
+         --k;
+      }
+   while (x >= 2)
+      {
+         x /= 2;
+         ++k;
+      }
+   auto series = [] (Rat z)
+      {
+         Rat power = z, sum = 0;
+         for (int j = 0; j < 24; ++j)
+            {
+               sum += 2 * power / (2 * j + 1);
+               power *= z * z;
+               guard (sum);
+               guard (power);
+            }
+         Rat tail = 2 * power / (49 * (1 - z * z));
+         return std::make_pair (sum, sum + tail);
+      };
+   auto r = series ((x - 1) / (x + 1)), two = series (Rat (1, 3));
+   if (k >= 0)
+      return { r.first + k * two.first, r.second + k * two.second };
+   return { r.first + k * two.second, r.second + k * two.first };
 }
-struct SourceRow { Affine a; Rat lhs=0,rhs=0; bool haslhs=false,hasrhs=false; };
-struct Image {
-   SCIP_EXPR* argument=nullptr;
-   std::vector<Rat> values;
-   Rat radius=0;
-   std::vector<int> bits;
-   bool encoded=false,base=false;
+std::pair<Rat, Rat>
+exppoint (Rat x)
+{
+   bool negative = x < 0;
+   if (negative)
+      x = -x;
+   if (x > 100)
+      throw Decline ();
+   int squares = 0;
+   while (x > Rat (1, 2))
+      {
+         x /= 2;
+         ++squares;
+      }
+   Rat term = 1, sum = 1;
+   for (int k = 1; k <= 32; ++k)
+      {
+         term = term * x / k;
+         sum += term;
+         guard (sum);
+      }
+   Rat tail = 2 * term * x / 33;
+   Rat l = qdouble (downward (sum)), u = qdouble (upward (sum + tail));
+   for (int k = 0; k < squares; ++k)
+      {
+         l = qdouble (downward (l * l));
+         u = qdouble (upward (u * u));
+      }
+   return negative ? std::make_pair (Rat (1) / u, Rat (1) / l) : std::make_pair (l, u);
+}
+std::pair<Rat, Rat>
+function (const std::string &name, Rat l, Rat u)
+{
+   if (name == "identity")
+      return { l, u };
+   if (name == "sqrt")
+      return { sqrtq (l, false), sqrtq (u, true) };
+   if (name == "reciprocal")
+      {
+         if (l <= 0 && u >= 0)
+            throw Decline ();
+         return { std::min (Rat (1) / l, Rat (1) / u), std::max (Rat (1) / l, Rat (1) / u) };
+      }
+   if (name == "log")
+      {
+         // Dyadic outward input endpoints keep the bounded rational series small.
+         auto a = logpoint (qdouble (downward (l))), b = logpoint (qdouble (upward (u)));
+         return { a.first, b.second };
+      }
+   if (name == "exp")
+      {
+         auto a = exppoint (qdouble (downward (l))), b = exppoint (qdouble (upward (u)));
+         return { a.first, b.second };
+      }
+   if (name.compare (0, 5, "power") == 0)
+      {
+         int p = std::stoi (name.substr (5));
+         if (p < -16 || p > 16 || (p < 0 && l <= 0 && u >= 0))
+            throw Decline ();
+         auto power = [p] (Rat x)
+            {
+               Rat out = 1;
+               for (int k = 0; k < std::abs (p); ++k)
+                  {
+                     out *= x;
+                     guard (out);
+                  }
+               return p < 0 ? Rat (1) / out : out;
+            };
+         Rat a = power (l), b = power (u);
+         return { p > 0 && p % 2 == 0 && l <= 0 && u >= 0 ? Rat (0) : std::min (a, b), std::max (a, b) };
+      }
+   throw Decline ();
+}
+struct Affine
+{
+   Rat constant = 0, magnitude = 0;
+   std::map<int, Rat> terms, mags;
+   int ops = 0;
+   bool valid = true;
 };
-struct Row { std::map<int,Rat> terms; Rat lo=0,hi=0; bool haslo=false,hashi=false; };
-struct Var { Rat lo,hi; bool binary; };
-struct Graph { int var; SCIP_EXPR* expr; Rat factor,pad; };
-struct Group { std::set<int> bits; bool exactly; };
+void
+add (Affine &a, const Affine &b, const Rat &c)
+{
+   a.constant += c * b.constant;
+   a.magnitude += absq (c) * b.magnitude;
+   a.ops += b.ops + 1;
+   for (auto &t : b.terms)
+      {
+         a.terms[t.first] += c * t.second;
+         if (a.terms[t.first] == 0)
+            a.terms.erase (t.first);
+      }
+   for (auto &t : b.mags)
+      a.mags[t.first] += absq (c) * t.second;
+}
+struct SourceRow
+{
+   Affine a;
+   Rat lhs = 0, rhs = 0;
+   bool haslhs = false, hasrhs = false;
+};
+struct Image
+{
+   SCIP_EXPR *argument = nullptr;
+   std::vector<Rat> values;
+   Rat radius = 0;
+   std::vector<int> bits;
+   bool encoded = false, base = false;
+};
+struct Row
+{
+   std::map<int, Rat> terms;
+   Rat lo = 0, hi = 0;
+   bool haslo = false, hashi = false;
+};
+struct Var
+{
+   Rat lo, hi;
+   bool binary;
+};
+struct Graph
+{
+   int var;
+   SCIP_EXPR *expr;
+   Rat factor, pad;
+};
+struct Group
+{
+   std::set<int> bits;
+   bool exactly;
+};
 
-class Plan {
-public:
-   SCIP* scip;
-   std::vector<SCIP_VAR*> original;
-   std::map<SCIP_VAR*,int> indices;
-   std::map<SCIP_EXPR*,Affine> affinecache;
+class Plan
+{
+ public:
+   SCIP *scip;
+   std::vector<SCIP_VAR *> original;
+   std::map<SCIP_VAR *, int> indices;
+   std::map<SCIP_EXPR *, Affine> affinecache;
    std::vector<SourceRow> sources;
    std::vector<Group> groups;
-   std::map<int,std::vector<SourceRow>> definitions;
-   std::map<SCIP_EXPR*,Image> images;
-   std::set<SCIP_EXPR*> absent, visited;
-   std::map<int,Rat> bound;
-   std::map<int,int> copies;
-   std::map<std::vector<int>,std::vector<int>> partitions;
-   std::map<SCIP_EXPR*,std::vector<int>> valuechoices;
+   std::map<int, std::vector<SourceRow>> definitions;
+   std::map<SCIP_EXPR *, Image> images;
+   std::set<SCIP_EXPR *> absent, visited;
+   std::map<int, Rat> bound;
+   std::map<int, int> copies;
+   std::map<int, bool> binarycache;
+   std::map<std::vector<int>, std::vector<int>> partitions;
+   std::map<SCIP_EXPR *, std::vector<int>> valuechoices;
    std::vector<Var> vars;
    std::vector<Row> rows;
    std::vector<Graph> graphs;
-   int work=0,entries=0,blocks=0,nbinary=0;
-   Rat eta,tol;
-   explicit Plan(SCIP* s):scip(s),eta(qdouble(SCIPfeastol(s))),tol(eta)
+   int work = 0, entries = 0, blocks = 0, nbinary = 0;
+   size_t memory = 0;
+   Rat eta, tol;
+   explicit Plan (SCIP *s) : scip (s), eta (qdouble (SCIPfeastol (s))), tol (eta)
    {
-      if(eta<Rat(1,Int(1)<<100)||eta>Rat(1,1000)) throw Decline();
-      original.assign(SCIPgetOrigVars(s),SCIPgetOrigVars(s)+SCIPgetNOrigVars(s));
-      for(int i=0;i<(int)original.size();++i) indices[original[i]]=i;
+      if (eta < Rat (1, Int (1) << 100) || eta > Rat (1, 1000))
+         throw Decline ();
+      original.assign (SCIPgetOrigVars (s), SCIPgetOrigVars (s) + SCIPgetNOrigVars (s));
+      for (int i = 0; i < (int)original.size (); ++i)
+         indices[original[i]] = i;
    }
-   void tick(int n=1) { if(n<0 || n>WORK-work) throw Decline(); work+=n; }
-   void check(const Affine& a) {
-      tick((int)a.terms.size()+1); guard(a.constant); guard(a.magnitude);
-      for(auto& t:a.terms) guard(t.second);
-      for(auto& t:a.mags) guard(t.second);
-   }
-   Affine affine(SCIP_EXPR* e)
+   void
+   tick (int n = 1)
    {
-      tick(); auto found=affinecache.find(e); if(found!=affinecache.end()) return found->second;
-      Affine a; const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
-      auto children=SCIPexprGetChildren(e); int n=SCIPexprGetNChildren(e);
-      if(std::string(name)=="var") {
-         auto it=indices.find(SCIPgetVarExprVar(e)); if(it==indices.end()) throw Decline();
-         a.terms[it->second]=1; a.mags[it->second]=1;
-      } else if(std::string(name)=="val") {
-         a.constant=input(SCIPgetValueExprValue(e)); a.magnitude=absq(a.constant);
-      } else if(std::string(name)=="sum") {
-         a.constant=input(SCIPgetConstantExprSum(e)); a.magnitude=absq(a.constant);
-         double* coefs=SCIPgetCoefsExprSum(e);
-         for(int k=0;k<n;++k) { Affine b=affine(children[k]); if(!b.valid) {a.valid=false;break;} add(a,b,input(coefs[k])); }
-      } else if(std::string(name)=="prod") {
-         Rat c=input(SCIPgetCoefExprProduct(e)); Affine variable; bool have=false;
-         for(int k=0;k<n;++k) {
-            Affine b=affine(children[k]);
-            if(!b.valid || (!b.terms.empty() && have)) {a.valid=false;break;}
-            if(b.terms.empty()) { if(b.magnitude!=absq(b.constant)) {a.valid=false;break;} c*=b.constant; }
-            else {variable=b;have=true;}
+      if (n < 0 || n > WORK - work)
+         throw Decline ();
+      work += n;
+   }
+   void
+   charge (size_t bytes)
+   {
+      memory += bytes;
+      if (memory > 64u * (1u << 20))
+         throw Decline ();
+   }
+   void
+   check (const Affine &a)
+   {
+      tick ((int)a.terms.size () + 1);
+      guard (a.constant);
+      guard (a.magnitude);
+      for (auto &t : a.terms)
+         guard (t.second);
+      for (auto &t : a.mags)
+         guard (t.second);
+   }
+   Affine
+   affine (SCIP_EXPR *e)
+   {
+      tick ();
+      auto found = affinecache.find (e);
+      if (found != affinecache.end ())
+         return found->second;
+      Affine a;
+      const char *name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
+      auto children = SCIPexprGetChildren (e);
+      int n = SCIPexprGetNChildren (e);
+      if (std::string (name) == "var")
+         {
+            auto it = indices.find (SCIPgetVarExprVar (e));
+            if (it == indices.end ())
+               throw Decline ();
+            a.terms[it->second] = 1;
+            a.mags[it->second] = 1;
          }
-         if(a.valid) { if(have) add(a,variable,c); else {a.constant=c;a.magnitude=absq(c);} }
-      } else a.valid=false;
-      if(a.valid) check(a);
-      affinecache.emplace(e,a); return a;
-   }
-   std::pair<Rat,Rat> bounds(int j)
-   {
-      Rat l=input(SCIPvarGetLbOriginal(original[j])),u=input(SCIPvarGetUbOriginal(original[j]));
-      if(SCIPisInfinity(scip,std::fabs(asdouble(l)))||SCIPisInfinity(scip,std::fabs(asdouble(u)))) throw Decline();
-      Rat d=2*tol*std::max(Rat(1),std::max(absq(l),absq(u)))/(1-tol);
-      return {l-d,u+d};
-   }
-   bool binary(int j)
-   {
-      if(!SCIPvarIsIntegral(original[j])) return false;
-      try { auto b=bounds(j); return b.first-eta> -1 && b.first-eta<=0 && b.second+eta>=1 && b.second+eta<2; }
-      catch(Decline&) { return false; }
-   }
-   Rat mag(int j)
-   {
-      auto it=bound.find(j); if(it!=bound.end()) return it->second;
-      auto b=bounds(j); return std::max(absq(b.first),absq(b.second));
-   }
-   Rat kappa(const Affine& a)
-   {
-      int n=std::min(WORK,2*a.ops+(int)a.terms.size()+2);
-      Rat g=n*eps()/(1-n*eps());
-      return 2*tol+4*g;
-   }
-   void index()
-   {
-      auto conss=SCIPgetOrigConss(scip); int nc=SCIPgetNOrigConss(scip);
-      for(int c=0;c<nc;++c) {
-         tick(); SourceRow row; std::string h=SCIPconshdlrGetName(SCIPconsGetHdlr(conss[c])); double l,u;
-         if(h=="linear") {
-            int n=SCIPgetNVarsLinear(scip,conss[c]); auto vs=SCIPgetVarsLinear(scip,conss[c]); auto as=SCIPgetValsLinear(scip,conss[c]);
-            tick(n);
-            for(int k=0;k<n;++k) { auto it=indices.find(vs[k]); if(it==indices.end()) throw Decline(); Rat a=input(as[k]);row.a.terms[it->second]+=a;row.a.mags[it->second]+=absq(a); }
-            row.a.ops=2*n; l=SCIPgetLhsLinear(scip,conss[c]);u=SCIPgetRhsLinear(scip,conss[c]);
-         } else if(h=="nonlinear") {
-            row.a=affine(SCIPgetExprNonlinear(conss[c]));if(!row.a.valid) continue;
-            l=SCIPgetLhsNonlinear(conss[c]);u=SCIPgetRhsNonlinear(conss[c]);
-         } else continue;
-         if(!SCIPisInfinity(scip,-l)) {row.lhs=input(l);row.haslhs=true;}
-         if(!SCIPisInfinity(scip,u)) {row.rhs=input(u);row.hasrhs=true;}
-         sources.push_back(row);
-      }
-      for(auto& row:sources) {
-         if(row.a.terms.empty()) continue;
-         bool allbin=true;Rat coef=row.a.terms.begin()->second;
-         for(auto& t:row.a.terms) if(!binary(t.first)||t.second!=coef) allbin=false;
-         if(allbin && coef!=0) {
-            bool up=coef>0; Rat c=absq(coef);
-            bool has=up?row.hasrhs:row.haslhs;
-            Rat side=up?row.rhs-row.a.constant:row.a.constant-row.lhs;
-            if(has && side==c) {
-               Rat m=row.a.magnitude+absq(up?row.rhs:row.lhs);
-               for(auto& t:row.a.mags) m+=t.second*mag(t.first);
-               Rat rho=kappa(row.a)*std::max(Rat(1),m);
-               if(c*(1-(int)row.a.terms.size()*eta)>rho) {
-                  Group g;for(auto& t:row.a.terms)g.bits.insert(t.first);
-                  g.exactly=row.haslhs&&row.hasrhs&&row.lhs==row.rhs;groups.push_back(g);
+      else if (std::string (name) == "val")
+         {
+            a.constant = input (SCIPgetValueExprValue (e));
+            a.magnitude = absq (a.constant);
+         }
+      else if (std::string (name) == "sum")
+         {
+            a.constant = input (SCIPgetConstantExprSum (e));
+            a.magnitude = absq (a.constant);
+            double *coefs = SCIPgetCoefsExprSum (e);
+            for (int k = 0; k < n; ++k)
+               {
+                  Affine b = affine (children[k]);
+                  if (!b.valid)
+                     {
+                        a.valid = false;
+                        break;
+                     }
+                  add (a, b, input (coefs[k]));
                }
-            }
          }
-         if(row.haslhs&&row.hasrhs&&row.lhs==row.rhs)
-            for(auto& t:row.a.terms) {
-               bool other=true;for(auto& v:row.a.terms)if(v.first!=t.first&&!binary(v.first))other=false;
-               if(other)definitions[t.first].push_back(row);
-            }
-      }
+      else if (std::string (name) == "prod")
+         {
+            Rat c = input (SCIPgetCoefExprProduct (e));
+            Affine variable;
+            bool have = false;
+            for (int k = 0; k < n; ++k)
+               {
+                  Affine b = affine (children[k]);
+                  if (!b.valid || (!b.terms.empty () && have))
+                     {
+                        a.valid = false;
+                        break;
+                     }
+                  if (b.terms.empty ())
+                     {
+                        if (b.magnitude != absq (b.constant))
+                           {
+                              a.valid = false;
+                              break;
+                           }
+                        c *= b.constant;
+                     }
+                  else
+                     {
+                        variable = b;
+                        have = true;
+                     }
+               }
+            if (a.valid)
+               {
+                  if (have)
+                     add (a, variable, c);
+                  else
+                     {
+                        a.constant = c;
+                        a.magnitude = absq (c);
+                     }
+               }
+         }
+      else
+         a.valid = false;
+      if (a.valid)
+         check (a);
+      charge (256 + 2048 * (a.terms.size () + a.mags.size ()));
+      affinecache.emplace (e, a);
+      return a;
    }
-   bool encoded(SCIP_EXPR* e,const Affine& a,Image& im)
+   std::pair<Rat, Rat>
+   bounds (int j)
    {
-      if(a.terms.empty())return false;
-      std::set<int> bs;for(auto& t:a.terms) {if(!binary(t.first))return false;bs.insert(t.first);}
-      bool found=false,exactly=false;size_t size=std::numeric_limits<size_t>::max();
-      for(auto& g:groups)if(std::includes(g.bits.begin(),g.bits.end(),bs.begin(),bs.end())&&g.bits.size()<size) {found=true;size=g.bits.size();exactly=g.exactly&&g.bits==bs;}
-      if(bs.size()==1&&!found){found=true;exactly=false;}
-      if(!found)return false;
-      im.argument=e;im.encoded=true;im.base=!exactly;
-      if(im.base)im.values.push_back(a.constant);
-      for(auto& t:a.terms){im.bits.push_back(t.first);im.values.push_back(a.constant+t.second);im.radius+=absq(t.second)*eta;}
+      Rat l = input (SCIPvarGetLbOriginal (original[j])), u = input (SCIPvarGetUbOriginal (original[j]));
+      if (SCIPisInfinity (scip, std::fabs (asdouble (l))) || SCIPisInfinity (scip, std::fabs (asdouble (u))))
+         throw Decline ();
+      Rat d = 2 * tol * std::max (Rat (1), std::max (absq (l), absq (u))) / (1 - tol);
+      return { l - d, u + d };
+   }
+   bool
+   binary (int j)
+   {
+      auto old = binarycache.find (j);
+      if (old != binarycache.end ())
+         return old->second;
+      bool ok = false;
+      if (SCIPvarIsIntegral (original[j]))
+         try
+            {
+               auto b = bounds (j);
+               ok = b.first - eta > -1 && b.first - eta <= 0 && b.second + eta >= 1 && b.second + eta < 2;
+            }
+         catch (Decline &)
+            {
+            }
+      binarycache[j] = ok;
+      return ok;
+   }
+   Rat
+   mag (int j)
+   {
+      auto it = bound.find (j);
+      if (it != bound.end ())
+         return it->second;
+      auto b = bounds (j);
+      return std::max (absq (b.first), absq (b.second));
+   }
+   Rat
+   kappa (const Affine &a)
+   {
+      int n = std::min (WORK, 2 * a.ops + (int)a.terms.size () + 2);
+      Rat g = n * eps () / (1 - n * eps ());
+      return 2 * tol + 4 * g;
+   }
+   void
+   index ()
+   {
+      auto conss = SCIPgetOrigConss (scip);
+      int nc = SCIPgetNOrigConss (scip);
+      for (int c = 0; c < nc; ++c)
+         {
+            tick ();
+            SourceRow row;
+            std::string h = SCIPconshdlrGetName (SCIPconsGetHdlr (conss[c]));
+            double l, u;
+            if (h == "linear")
+               {
+                  int n = SCIPgetNVarsLinear (scip, conss[c]);
+                  auto vs = SCIPgetVarsLinear (scip, conss[c]);
+                  auto as = SCIPgetValsLinear (scip, conss[c]);
+                  tick (n);
+                  for (int k = 0; k < n; ++k)
+                     {
+                        auto it = indices.find (vs[k]);
+                        if (it == indices.end ())
+                           throw Decline ();
+                        Rat a = input (as[k]);
+                        row.a.terms[it->second] += a;
+                        row.a.mags[it->second] += absq (a);
+                     }
+                  row.a.ops = 2 * n;
+                  l = SCIPgetLhsLinear (scip, conss[c]);
+                  u = SCIPgetRhsLinear (scip, conss[c]);
+               }
+            else if (h == "nonlinear")
+               {
+                  row.a = affine (SCIPgetExprNonlinear (conss[c]));
+                  if (!row.a.valid)
+                     continue;
+                  l = SCIPgetLhsNonlinear (conss[c]);
+                  u = SCIPgetRhsNonlinear (conss[c]);
+               }
+            else
+               continue;
+            if (!SCIPisInfinity (scip, -l))
+               {
+                  row.lhs = input (l);
+                  row.haslhs = true;
+               }
+            if (!SCIPisInfinity (scip, u))
+               {
+                  row.rhs = input (u);
+                  row.hasrhs = true;
+               }
+            sources.push_back (row);
+         }
+      for (auto &row : sources)
+         {
+            if (row.a.terms.empty ())
+               continue;
+            bool allbin = true;
+            Rat coef = row.a.terms.begin ()->second;
+            for (auto &t : row.a.terms)
+               if (!binary (t.first) || t.second != coef)
+                  allbin = false;
+            if (allbin && coef != 0)
+               {
+                  bool up = coef > 0;
+                  Rat c = absq (coef);
+                  bool has = up ? row.hasrhs : row.haslhs;
+                  Rat side = up ? row.rhs - row.a.constant : row.a.constant - row.lhs;
+                  if (has && side == c)
+                     {
+                        Rat m = row.a.magnitude + absq (up ? row.rhs : row.lhs);
+                        for (auto &t : row.a.mags)
+                           m += t.second * mag (t.first);
+                        Rat rho = kappa (row.a) * std::max (Rat (1), m);
+                        if (c * (1 - (int)row.a.terms.size () * eta) > rho)
+                           {
+                              Group g;
+                              for (auto &t : row.a.terms)
+                                 g.bits.insert (t.first);
+                              g.exactly = row.haslhs && row.hasrhs && row.lhs == row.rhs;
+                              groups.push_back (g);
+                           }
+                     }
+               }
+            if (row.haslhs && row.hasrhs && row.lhs == row.rhs)
+               {
+                  std::vector<int> nonbinary;
+                  for (auto &t : row.a.terms)
+                     if (!binary (t.first))
+                        nonbinary.push_back (t.first);
+                  if (nonbinary.size () == 1)
+                     definitions[nonbinary[0]].push_back (row);
+               }
+         }
+   }
+   bool
+   encoded (SCIP_EXPR *e, const Affine &a, Image &im)
+   {
+      if (a.terms.empty ())
+         return false;
+      std::set<int> bs;
+      for (auto &t : a.terms)
+         {
+            if (!binary (t.first))
+               return false;
+            bs.insert (t.first);
+         }
+      bool found = false, exactly = false;
+      size_t size = std::numeric_limits<size_t>::max ();
+      for (auto &g : groups)
+         if (std::includes (g.bits.begin (), g.bits.end (), bs.begin (), bs.end ()) && g.bits.size () < size)
+            {
+               found = true;
+               size = g.bits.size ();
+               exactly = g.exactly && g.bits == bs;
+            }
+      if (bs.size () == 1 && !found)
+         {
+            found = true;
+            exactly = false;
+         }
+      if (!found)
+         return false;
+      im.argument = e;
+      im.encoded = true;
+      im.base = !exactly;
+      if (im.base)
+         im.values.push_back (a.constant);
+      for (auto &t : a.terms)
+         {
+            im.bits.push_back (t.first);
+            im.values.push_back (a.constant + t.second);
+            im.radius += absq (t.second) * eta;
+         }
       return true;
    }
-   Image* image(SCIP_EXPR* e)
+   Image *
+   image (SCIP_EXPR *e)
    {
-      tick();auto it=images.find(e);if(it!=images.end())return &it->second;if(absent.count(e))return nullptr;
-      std::vector<Image> candidates;Affine a=affine(e);Image im;
-      if(a.valid) {
-         if(encoded(e,a,im))candidates.push_back(im);
-         bool ints=!a.terms.empty();for(auto& t:a.terms)if(!SCIPvarIsIntegral(original[t.first]))ints=false;
-         if(ints) {
-            std::set<Rat> vals{a.constant};Rat delta=0;bool done=true;
-            for(auto& t:a.terms) {
-               try {
-                  auto b=bounds(t.first);long long l=(long long)std::ceil(downward(b.first-eta)),u=(long long)std::floor(upward(b.second+eta));
-                  if(u<l||u-l>=ENTRIES||(u-l+1)*(long long)vals.size()>WORK-work){done=false;break;}
-                  tick((int)((u-l+1)*vals.size()));std::set<Rat> next;
-                  for(auto& v:vals)for(long long k=l;k<=u;++k)next.insert(v+t.second*k);
-                  if(next.size()>ENTRIES){done=false;break;}vals.swap(next);delta+=absq(t.second)*eta;
-               }catch(Decline&){done=false;break;}
-            }
-            if(done){Image b;b.argument=e;b.values.assign(vals.begin(),vals.end());b.radius=delta;candidates.push_back(b);}
+      tick ();
+      auto it = images.find (e);
+      if (it != images.end ())
+         return &it->second;
+      if (absent.count (e))
+         return nullptr;
+      std::vector<Image> candidates;
+      Affine a = affine (e);
+      Image im;
+      if (a.valid)
+         {
+            if (encoded (e, a, im))
+               candidates.push_back (im);
+            bool ints = !a.terms.empty ();
+            for (auto &t : a.terms)
+               if (!SCIPvarIsIntegral (original[t.first]))
+                  ints = false;
+            if (ints)
+               {
+                  std::set<Rat> vals{ a.constant };
+                  Rat delta = 0;
+                  bool done = true;
+                  for (auto &t : a.terms)
+                     {
+                        try
+                           {
+                              auto b = bounds (t.first);
+                              if (std::max (absq (b.first), absq (b.second)) > Rat (Int (1) << 52))
+                                 {
+                                    done = false;
+                                    break;
+                                 }
+                              long long l = (long long)std::ceil (downward (b.first - eta)),
+                                        u = (long long)std::floor (upward (b.second + eta));
+                              if (u < l || u - l >= ENTRIES
+                                  || (u - l + 1) * (long long)vals.size () > WORK - work)
+                                 {
+                                    done = false;
+                                    break;
+                                 }
+                              tick ((int)((u - l + 1) * vals.size ()));
+                              std::set<Rat> next;
+                              for (auto &v : vals)
+                                 for (long long k = l; k <= u; ++k)
+                                    next.insert (v + t.second * k);
+                              if (next.size () > ENTRIES)
+                                 {
+                                    done = false;
+                                    break;
+                                 }
+                              vals.swap (next);
+                              delta += absq (t.second) * eta;
+                           }
+                        catch (Decline &)
+                           {
+                              done = false;
+                              break;
+                           }
+                     }
+                  if (done)
+                     {
+                        Image b;
+                        b.argument = e;
+                        b.values.assign (vals.begin (), vals.end ());
+                        b.radius = delta;
+                        candidates.push_back (b);
+                     }
+               }
          }
-      }
-      if(a.valid&&a.constant==0&&a.terms.size()==1&&a.terms.begin()->second==1) {
-         int j=a.terms.begin()->first;
-         for(auto& row:definitions[j]) {
-            Rat alpha=row.a.terms.at(j);Affine b;b.constant=(row.lhs-row.a.constant)/alpha;
-            for(auto& t:row.a.terms)if(t.first!=j)b.terms[t.first]=-t.second/alpha;
-            Image d;if(!encoded(e,b,d))continue;
-            Rat rest=row.a.magnitude+absq(row.lhs),natural=absq(row.a.constant-row.lhs);
-            for(auto& t:row.a.mags)if(t.first!=j)rest+=t.second*mag(t.first);
-            for(auto& t:row.a.terms)if(t.first!=j)natural+=absq(t.second)*mag(t.first);
-            Rat k=kappa(row.a),mj=row.a.mags.at(j),denom=absq(alpha)-k*mj;
-            if(denom<=0)continue;
-            Rat ub=(natural+k*std::max(Rat(1),rest))/denom;if(ub>Rat(Int(1)<<100))continue;
-            Rat rho=k*(std::max(Rat(1),rest)+mj*ub);d.radius+=rho/absq(alpha);
-            bound[j]=std::max(bound[j],ub);candidates.push_back(d);
+      if (a.valid && a.constant == 0 && a.terms.size () == 1 && a.terms.begin ()->second == 1)
+         {
+            int j = a.terms.begin ()->first;
+            for (auto &row : definitions[j])
+               {
+                  Rat alpha = row.a.terms.at (j);
+                  Affine b;
+                  b.constant = (row.lhs - row.a.constant) / alpha;
+                  for (auto &t : row.a.terms)
+                     if (t.first != j)
+                        b.terms[t.first] = -t.second / alpha;
+                  Image d;
+                  if (!encoded (e, b, d))
+                     continue;
+                  Rat rest = row.a.magnitude + absq (row.lhs), natural = absq (row.a.constant - row.lhs);
+                  for (auto &t : row.a.mags)
+                     if (t.first != j)
+                        rest += t.second * mag (t.first);
+                  for (auto &t : row.a.terms)
+                     if (t.first != j)
+                        natural += absq (t.second) * mag (t.first);
+                  Rat k = kappa (row.a), mj = row.a.mags.at (j), denom = absq (alpha) - k * mj;
+                  if (denom <= 0)
+                     continue;
+                  Rat ub = (natural + k * std::max (Rat (1), rest)) / denom;
+                  if (ub > Rat (Int (1) << 100))
+                     continue;
+                  Rat rho = k * (std::max (Rat (1), rest) + mj * ub);
+                  d.radius += rho / absq (alpha);
+                  bound[j] = std::max (bound[j], ub);
+                  candidates.push_back (d);
+               }
          }
-      }
-      if(candidates.empty()){absent.insert(e);return nullptr;}
-      auto best=std::min_element(candidates.begin(),candidates.end(),[](const Image& x,const Image& y){return x.values.size()!=y.values.size()?x.values.size()<y.values.size():x.encoded>y.encoded;});
-      Rat m=1;for(auto& v:best->values)m=std::max(m,absq(v));best->radius+=128*eps()*m;
-      if(best->radius>m){absent.insert(e);return nullptr;}
-      return &images.emplace(e,*best).first->second;
+      if (candidates.empty ())
+         {
+            absent.insert (e);
+            return nullptr;
+         }
+      auto best = std::min_element (candidates.begin (), candidates.end (),
+                                    [] (const Image &x, const Image &y)
+                                       {
+                                          return x.values.size () != y.values.size ()
+                                                     ? x.values.size () < y.values.size ()
+                                                     : x.encoded > y.encoded;
+                                       });
+      Rat m = 1;
+      for (auto &v : best->values)
+         m = std::max (m, absq (v));
+      if (a.valid && a.ops > 0)
+         {
+            Rat envelope = a.magnitude;
+            for (auto &t : a.mags)
+               envelope += t.second * mag (t.first);
+            int n = 2 * a.ops + (int)a.terms.size () + 2;
+            best->radius += n * eps () / (1 - n * eps ()) * envelope;
+         }
+      best->radius += 128 * eps () * m;
+      if (best->radius > m)
+         {
+            absent.insert (e);
+            return nullptr;
+         }
+      return &images.emplace (e, *best).first->second;
    }
-   int newvar(Rat l,Rat u,bool bin=false)
+   int
+   newvar (Rat l, Rat u, bool bin = false)
    {
-      tick();if(vars.size()>=16384||(bin&&nbinary>=4096)||l>u||std::max(absq(l),absq(u))>Rat(Int(1)<<100))throw Decline();
-      int j=(int)(original.size()+vars.size());vars.push_back({l,u,bin});bound[j]=std::max(absq(l),absq(u));if(bin)++nbinary;return j;
+      tick ();
+      if (vars.size () >= 16384 || (bin && nbinary >= 4096) || l > u
+          || std::max (absq (l), absq (u)) > Rat (Int (1) << 100))
+         throw Decline ();
+      charge (1024);
+      int j = (int)(original.size () + vars.size ());
+      vars.push_back ({ l, u, bin });
+      bound[j] = std::max (absq (l), absq (u));
+      if (bin)
+         ++nbinary;
+      return j;
    }
-   void row(std::map<int,Rat> a,bool hl,Rat l,bool hu,Rat u)
+   void
+   row (std::map<int, Rat> a, bool hl, Rat l, bool hu, Rat u)
    {
-      for(auto it=a.begin();it!=a.end();)if(it->second==0)it=a.erase(it);else ++it;
-      tick((int)a.size()+1);if(rows.size()>=65536)throw Decline();
-      Rat m=0,error=0;
-      for(auto& t:a){guard(t.second);Rat b=mag(t.first);m+=absq(t.second)*b;error+=absq(qdouble(asdouble(t.second))-t.second)*b;}
-      if(m>Rat(Int(1)<<100))throw Decline();
-      error+=128*((int)a.size()+2)*eps()*std::max(Rat(1),m);
-      Row r;r.terms=std::move(a);r.haslo=hl;r.hashi=hu;r.lo=l-error;r.hi=u+error;rows.push_back(std::move(r));
+      for (auto it = a.begin (); it != a.end ();)
+         if (it->second == 0)
+            it = a.erase (it);
+         else
+            ++it;
+      tick ((int)a.size () + 1);
+      if (rows.size () >= 65536)
+         throw Decline ();
+      Rat m = 0, error = 0;
+      for (auto &t : a)
+         {
+            guard (t.second);
+            Rat b = mag (t.first);
+            m += absq (t.second) * b;
+            error += absq (qdouble (asdouble (t.second)) - t.second) * b;
+         }
+      if (m > Rat (Int (1) << 100))
+         throw Decline ();
+      error += 128 * ((int)a.size () + 2) * eps () * std::max (Rat (1), m);
+      charge (1024 * (a.size () + 1));
+      Row r;
+      r.terms = std::move (a);
+      r.haslo = hl;
+      r.hashi = hu;
+      r.lo = l - error;
+      r.hi = u + error;
+      rows.push_back (std::move (r));
    }
-   void equal(std::map<int,Rat> a,Rat v,Rat error=Rat(0)){row(std::move(a),true,v-error,true,v+error);}
-   std::vector<int> choices(Image& im)
+   void
+   equal (std::map<int, Rat> a, Rat v, Rat error = Rat (0))
    {
-      auto seen=valuechoices.find(im.argument);if(seen!=valuechoices.end())return seen->second;
-      std::vector<int> ps,key=im.bits;key.push_back(im.base?-1:-2);
-      auto it=partitions.find(key);
-      if(im.encoded&&it!=partitions.end())ps=it->second;
-      else {
-         entries+=(int)im.values.size();if(entries>ENTRIES)throw Decline();
-         if(im.encoded){
-            if(im.base)ps.push_back(newvar(0,1,true));
-            for(int j:im.bits){if(!copies.count(j)){int q=newvar(0,1,true);copies[j]=q;equal({{j,1},{q,-1}},0,eta);}ps.push_back(copies.at(j));}
-         }else for(size_t k=0;k<im.values.size();++k)ps.push_back(newvar(0,1,true));
-         std::map<int,Rat> sum;for(int p:ps)sum[p]=1;equal(sum,1);
-         if(im.encoded)partitions[key]=ps;
-      }
-      Affine a=affine(im.argument);if(!a.valid)throw Decline();auto terms=a.terms;
-      for(size_t k=0;k<ps.size();++k)terms[ps[k]]-=im.values[k];equal(terms,-a.constant,im.radius);
-      valuechoices[im.argument]=ps;return ps;
+      row (std::move (a), true, v - error, true, v + error);
    }
-   int graph(SCIP_EXPR* e,Rat lo,Rat hi,Rat s)
+   std::vector<int>
+   choices (Image &im)
    {
-      int h=newvar(lo/s,hi/s);Rat pad=256*eps()*std::max(Rat(1),std::max(absq(lo/s),absq(hi/s)));
-      graphs.push_back({h,e,1/s,pad});return h;
+      auto seen = valuechoices.find (im.argument);
+      if (seen != valuechoices.end ())
+         return seen->second;
+      std::vector<int> ps, key = im.bits;
+      key.push_back (im.base ? -1 : -2);
+      auto it = partitions.find (key);
+      if (im.encoded && it != partitions.end ())
+         ps = it->second;
+      else
+         {
+            entries += (int)im.values.size ();
+            if (entries > ENTRIES)
+               throw Decline ();
+            if (im.encoded)
+               {
+                  if (im.base)
+                     ps.push_back (newvar (0, 1, true));
+                  for (int j : im.bits)
+                     {
+                        if (!copies.count (j))
+                           {
+                              int q = newvar (0, 1, true);
+                              copies[j] = q;
+                              equal ({ { j, 1 }, { q, -1 } }, 0, eta);
+                           }
+                        ps.push_back (copies.at (j));
+                     }
+               }
+            else
+               for (size_t k = 0; k < im.values.size (); ++k)
+                  ps.push_back (newvar (0, 1, true));
+            std::map<int, Rat> sum;
+            for (int p : ps)
+               sum[p] = 1;
+            equal (sum, 1);
+            if (im.encoded)
+               partitions[key] = ps;
+         }
+      Affine a = affine (im.argument);
+      if (!a.valid)
+         throw Decline ();
+      auto terms = a.terms;
+      for (size_t k = 0; k < ps.size (); ++k)
+         terms[ps[k]] -= im.values[k];
+      equal (terms, -a.constant, im.radius);
+      valuechoices[im.argument] = ps;
+      return ps;
    }
-   std::vector<int> partition(const std::vector<int>& ps,int t,Rat lo,Rat hi)
+   int
+   graph (SCIP_EXPR *e, Rat lo, Rat hi, Rat s)
    {
-      if(std::max(absq(lo),absq(hi))*eta>tol)throw Decline();
-      std::vector<int> zs;std::map<int,Rat> sum{{t,-1}};
-      for(int p:ps){int z=newvar(std::min(Rat(0),lo),std::max(Rat(0),hi));zs.push_back(z);sum[z]=1;row({{z,1},{p,-lo}},true,0,false,0);row({{z,1},{p,-hi}},false,0,true,0);}
-      equal(sum,0);return zs;
+      Rat pad = 256 * eps () * std::max (Rat (1), std::max (absq (lo / s), absq (hi / s)));
+      int h = newvar (lo / s - pad, hi / s + pad);
+      graphs.push_back ({ h, e, 1 / s, pad });
+      return h;
    }
-   bool rootproduct(SCIP_EXPR* e,SCIP_EXPR* arg)
+   std::vector<int>
+   partition (const std::vector<int> &ps, int t, Rat lo, Rat hi)
    {
-      if(std::string(SCIPexprhdlrGetName(SCIPexprGetHdlr(arg)))!="prod"||SCIPexprGetNChildren(arg)!=2||SCIPgetCoefExprProduct(arg)!=1)return false;
-      auto c=SCIPexprGetChildren(arg);Image* a=image(c[0]);Image* b=image(c[1]);if(!a||!b)return false;
-      std::vector<Rat> ra,rb;Rat ea=0,eb=0;
-      auto roots=[](Image& im,std::vector<Rat>& rs,Rat& err){
-         for(auto& v:im.values){if(v-im.radius<0)return false;Int n=sqrt(v.numerator()),d=sqrt(v.denominator());if(n*n!=v.numerator()||d*d!=v.denominator())return false;Rat r(n,d);rs.push_back(r);err=std::max(err,std::max(r-sqrtq(v-im.radius,false),sqrtq(v+im.radius,true)-r));}return true;};
-      if(!roots(*a,ra,ea)||!roots(*b,rb,eb))return false;
-      if(a->values.size()>b->values.size()){std::swap(a,b);ra.swap(rb);std::swap(ea,eb);}
-      Rat am=*std::max_element(ra.begin(),ra.end()),bm=*std::max_element(rb.begin(),rb.end());Rat A=scale(am),B=scale(bm,eta/tol);
-      auto pa=choices(*a),pb=choices(*b);Rat tl=*std::min_element(rb.begin(),rb.end())/B,tu=bm/B;
-      int t=newvar(tl,tu);std::map<int,Rat> tr{{t,1}};for(size_t k=0;k<pb.size();++k)tr[pb[k]]-=rb[k]/B;equal(tr,0);
-      auto zs=partition(pa,t,tl,tu);Rat error=(am*eb+bm*ea+ea*eb)/(A*B);
-      Rat lo=sqrtq((*std::min_element(a->values.begin(),a->values.end())-a->radius)*(*std::min_element(b->values.begin(),b->values.end())-b->radius),false);
-      Rat hi=sqrtq((*std::max_element(a->values.begin(),a->values.end())+a->radius)*(*std::max_element(b->values.begin(),b->values.end())+b->radius),true);
-      int h=graph(e,lo,hi,A*B);std::map<int,Rat> out{{h,1}};for(size_t k=0;k<zs.size();++k)out[zs[k]]-=ra[k]/A;equal(out,0,error);++blocks;return true;
+      if (std::max (absq (lo), absq (hi)) * eta > tol)
+         throw Decline ();
+      std::vector<int> zs;
+      std::map<int, Rat> sum{ { t, -1 } };
+      for (int p : ps)
+         {
+            int z = newvar (std::min (Rat (0), lo), std::max (Rat (0), hi));
+            zs.push_back (z);
+            sum[z] = 1;
+            row ({ { z, 1 }, { p, -lo } }, true, 0, false, 0);
+            row ({ { z, 1 }, { p, -hi } }, false, 0, true, 0);
+         }
+      equal (sum, 0);
+      return zs;
    }
-   bool univariate(SCIP_EXPR* e,SCIP_EXPR* arg,const std::string& kind)
+   bool
+   rootproduct (SCIP_EXPR *e, SCIP_EXPR *arg)
    {
-      Image* im=image(arg);if(!im||im->values.size()<2)return false;
-      std::vector<std::pair<Rat,Rat>> bands;Rat lo,hi;bool first=true;
-      for(auto& v:im->values){Rat l=v-im->radius,u=v+im->radius;std::pair<Rat,Rat> f;
-         if(kind=="sqrt"){if(l<0)return false;f={sqrtq(l,false),sqrtq(u,true)};}
-         else if(kind=="reciprocal"){if(l<=0&&u>=0)return false;f={std::min(Rat(1)/l,Rat(1)/u),std::max(Rat(1)/l,Rat(1)/u)};}
-         else return false;
-         if(first){lo=f.first;hi=f.second;first=false;}else{lo=std::min(lo,f.first);hi=std::max(hi,f.second);}bands.push_back(f);
-      }
-      Rat S=scale(std::max(absq(lo),absq(hi)));bool useful=false;for(auto& b:bands)if(b.second-b.first<hi-lo-1024*eps()*S)useful=true;if(!useful)return false;
-      auto ps=choices(*im);int h=graph(e,lo,hi,S);std::map<int,Rat> lower{{h,1}},upper{{h,1}};
-      for(size_t k=0;k<ps.size();++k){lower[ps[k]]-=bands[k].first/S;upper[ps[k]]-=bands[k].second/S;}
-      row(lower,true,0,false,0);row(upper,false,0,true,0);++blocks;return true;
+      if (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (arg))) != "prod"
+          || SCIPexprGetNChildren (arg) != 2 || SCIPgetCoefExprProduct (arg) != 1)
+         return false;
+      auto c = SCIPexprGetChildren (arg);
+      Image *a = image (c[0]);
+      Image *b = image (c[1]);
+      if (!a || !b)
+         return false;
+      std::vector<Rat> ra, rb;
+      Rat ea = 0, eb = 0;
+      auto roots = [] (Image &im, std::vector<Rat> &rs, Rat &err)
+         {
+            for (auto &v : im.values)
+               {
+                  if (v - im.radius < 0)
+                     return false;
+                  Int n = sqrt (v.numerator ()), d = sqrt (v.denominator ());
+                  if (n * n != v.numerator () || d * d != v.denominator ())
+                     return false;
+                  Rat r (n, d);
+                  rs.push_back (r);
+                  err = std::max (
+                      err, std::max (r - sqrtq (v - im.radius, false), sqrtq (v + im.radius, true) - r));
+               }
+            return true;
+         };
+      if (!roots (*a, ra, ea) || !roots (*b, rb, eb))
+         return false;
+      if (a->values.size () > b->values.size ())
+         {
+            std::swap (a, b);
+            ra.swap (rb);
+            std::swap (ea, eb);
+         }
+      Rat am = *std::max_element (ra.begin (), ra.end ()), bm = *std::max_element (rb.begin (), rb.end ());
+      Rat A = scale (am), B = scale (bm, eta / tol);
+      auto pa = choices (*a), pb = choices (*b);
+      Rat tl = *std::min_element (rb.begin (), rb.end ()) / B, tu = bm / B;
+      int t = newvar (tl, tu);
+      std::map<int, Rat> tr{ { t, 1 } };
+      for (size_t k = 0; k < pb.size (); ++k)
+         tr[pb[k]] -= rb[k] / B;
+      equal (tr, 0);
+      auto zs = partition (pa, t, tl, tu);
+      Rat error = (am * eb + bm * ea + ea * eb) / (A * B);
+      Rat lo = sqrtq ((*std::min_element (a->values.begin (), a->values.end ()) - a->radius)
+                          * (*std::min_element (b->values.begin (), b->values.end ()) - b->radius),
+                      false);
+      Rat hi = sqrtq ((*std::max_element (a->values.begin (), a->values.end ()) + a->radius)
+                          * (*std::max_element (b->values.begin (), b->values.end ()) + b->radius),
+                      true);
+      int h = graph (e, lo, hi, A * B);
+      std::map<int, Rat> out{ { h, 1 } };
+      for (size_t k = 0; k < zs.size (); ++k)
+         out[zs[k]] -= ra[k] / A;
+      equal (out, 0, error);
+      ++blocks;
+      return true;
    }
-   void visit(SCIP_EXPR* e)
+   bool
+   univariate (SCIP_EXPR *e, SCIP_EXPR *arg, const std::string &kind)
    {
-      tick();if(!visited.insert(e).second)return;std::string name=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));auto cs=SCIPexprGetChildren(e);int n=SCIPexprGetNChildren(e);
-      if(name=="pow"&&n==1){double p=SCIPgetExponentExprPow(e);if(p==.5){if(rootproduct(e,cs[0])||univariate(e,cs[0],"sqrt"))return;}else if(p==-1){if(univariate(e,cs[0],"reciprocal"))return;}}
-      for(int k=0;k<n;++k)visit(cs[k]);
+      Image *im = image (arg);
+      if (!im || im->values.size () < 2)
+         return false;
+      std::vector<std::pair<Rat, Rat>> bands;
+      Rat lo, hi;
+      bool first = true;
+      for (auto &v : im->values)
+         {
+            Rat l = v - im->radius, u = v + im->radius;
+            std::pair<Rat, Rat> f;
+            if ((kind == "sqrt" && l < 0) || (kind == "log" && l <= 0)
+                || (kind == "reciprocal" && l <= 0 && u >= 0))
+               return false;
+            if (kind == "log" || kind == "exp")
+               tick (200);
+            try
+               {
+                  f = function (kind, l, u);
+               }
+            catch (Decline &)
+               {
+                  return false;
+               }
+            if (first)
+               {
+                  lo = f.first;
+                  hi = f.second;
+                  first = false;
+               }
+            else
+               {
+                  lo = std::min (lo, f.first);
+                  hi = std::max (hi, f.second);
+               }
+            bands.push_back (f);
+         }
+      Rat S = scale (std::max (absq (lo), absq (hi)));
+      bool useful = false;
+      for (auto &b : bands)
+         if (b.second - b.first < hi - lo - 1024 * eps () * S)
+            useful = true;
+      if (!useful)
+         return false;
+      auto ps = choices (*im);
+      int h = graph (e, lo, hi, S);
+      std::map<int, Rat> lower{ { h, 1 } }, upper{ { h, 1 } };
+      for (size_t k = 0; k < ps.size (); ++k)
+         {
+            lower[ps[k]] -= bands[k].first / S;
+            upper[ps[k]] -= bands[k].second / S;
+         }
+      row (lower, true, 0, false, 0);
+      row (upper, false, 0, true, 0);
+      ++blocks;
+      return true;
    }
-   SCIP_RETCODE install()
+   std::pair<Rat, Rat>
+   interval (SCIP_EXPR *e, bool accepted = true)
    {
-      std::vector<SCIP_VAR*> vs=original;std::string prefix="finitelog_";
-      for(size_t k=0;k<vars.size();++k){auto& v=vars[k];SCIP_VAR* x;std::string name=prefix+"v"+std::to_string(k);SCIP_CALL(SCIPcreateVarBasic(scip,&x,name.c_str(),downward(v.lo),upward(v.hi),0,v.binary?SCIP_VARTYPE_BINARY:SCIP_VARTYPE_CONTINUOUS));SCIP_CALL(SCIPaddVar(scip,x));vs.push_back(x);SCIP_CALL(SCIPreleaseVar(scip,&x));}
-      int count=0;
-      for(auto& r:rows){std::vector<SCIP_VAR*> xs;std::vector<double> as;for(auto& t:r.terms){xs.push_back(vs[t.first]);as.push_back(asdouble(t.second));}SCIP_CONS* c;std::string name=prefix+"r"+std::to_string(count++);SCIP_CALL(SCIPcreateConsBasicLinear(scip,&c,name.c_str(),(int)xs.size(),xs.data(),as.data(),r.haslo?downward(r.lo):-SCIPinfinity(scip),r.hashi?upward(r.hi):SCIPinfinity(scip)));SCIP_CALL(SCIPaddCons(scip,c));SCIP_CALL(SCIPreleaseCons(scip,&c));}
-      for(auto& g:graphs){SCIP_EXPR *v,*sum;SCIP_CALL(SCIPcreateExprVar(scip,&v,vs[g.var],nullptr,nullptr));SCIP_EXPR* children[2]={v,g.expr};double coefs[2]={1,-asdouble(g.factor)};SCIP_CALL(SCIPcreateExprSum(scip,&sum,2,children,coefs,0,nullptr,nullptr));SCIP_CONS* c;std::string name=prefix+"graph"+std::to_string(count++);SCIP_CALL(SCIPcreateConsBasicNonlinear(scip,&c,name.c_str(),sum,-upward(g.pad),upward(g.pad)));SCIP_CALL(SCIPaddCons(scip,c));SCIP_CALL(SCIPreleaseCons(scip,&c));SCIP_CALL(SCIPreleaseExpr(scip,&sum));SCIP_CALL(SCIPreleaseExpr(scip,&v));}
+      tick ();
+      std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
+      auto cs = SCIPexprGetChildren (e);
+      int n = SCIPexprGetNChildren (e);
+      if (name == "var")
+         {
+            int j = indices.at (SCIPgetVarExprVar (e));
+            if (!accepted)
+               return { input (SCIPvarGetLbOriginal (original[j])),
+                        input (SCIPvarGetUbOriginal (original[j])) };
+            try
+               {
+                  return bounds (j);
+               }
+            catch (Decline &)
+               {
+                  Image *im = image (e);
+                  if (!im)
+                     throw;
+                  return { *std::min_element (im->values.begin (), im->values.end ()) - im->radius,
+                           *std::max_element (im->values.begin (), im->values.end ()) + im->radius };
+               }
+         }
+      if (name == "val")
+         {
+            Rat v = input (SCIPgetValueExprValue (e));
+            return { v, v };
+         }
+      if (name == "sum")
+         {
+            Rat l = input (SCIPgetConstantExprSum (e)), u = l;
+            auto as = SCIPgetCoefsExprSum (e);
+            for (int k = 0; k < n; ++k)
+               {
+                  auto b = interval (cs[k], accepted);
+                  Rat a = input (as[k]);
+                  if (a < 0)
+                     std::swap (b.first, b.second);
+                  l += a * b.first;
+                  u += a * b.second;
+               }
+            return { l, u };
+         }
+      if (name == "prod")
+         {
+            Rat l = input (SCIPgetCoefExprProduct (e)), u = l;
+            for (int k = 0; k < n; ++k)
+               {
+                  auto b = interval (cs[k], accepted);
+                  std::vector<Rat> v{ l * b.first, l * b.second, u * b.first, u * b.second };
+                  l = *std::min_element (v.begin (), v.end ());
+                  u = *std::max_element (v.begin (), v.end ());
+                  if (std::max (absq (l), absq (u)) > Rat (Int (1) << 100))
+                     throw Decline ();
+               }
+            return { l, u };
+         }
+      if (n == 1 && (name == "log" || name == "pow"))
+         {
+            auto b = interval (cs[0], accepted);
+            if (name == "log")
+               return function ("log", b.first, b.second);
+            double p = SCIPgetExponentExprPow (e);
+            if (p == .5)
+               return function ("sqrt", b.first, b.second);
+            if (p == -1)
+               return function ("reciprocal", b.first, b.second);
+         }
+      throw Decline ();
+   }
+   bool
+   quotient (SCIP_EXPR *e, SCIP_EXPR *numerator, SCIP_EXPR *denominator)
+   {
+      Image *im = image (denominator);
+      if (!im || im->values.size () < 2)
+         return false;
+      std::pair<Rat, Rat> n;
+      std::vector<Rat> vals;
+      try
+         {
+            n = interval (numerator);
+            for (auto &v : im->values)
+               {
+                  Rat l = v - im->radius, u = v + im->radius;
+                  if (l <= 0 && u >= 0)
+                     return false;
+                  vals.push_back (n.first / l);
+                  vals.push_back (n.first / u);
+                  vals.push_back (n.second / l);
+                  vals.push_back (n.second / u);
+               }
+         }
+      catch (Decline &)
+         {
+            return false;
+         }
+      Rat l = *std::min_element (vals.begin (), vals.end ()),
+          u = *std::max_element (vals.begin (), vals.end ());
+      Rat W = scale (std::max (absq (l), absq (u)), eta / tol), S = 1;
+      for (auto &v : im->values)
+         S = std::max (S, absq (v));
+      S = scale (S);
+      auto ps = choices (*im);
+      int h = graph (e, l, u, W);
+      auto zs = partition (ps, h, l / W, u / W);
+      std::map<int, Rat> out;
+      for (size_t k = 0; k < zs.size (); ++k)
+         out[zs[k]] += im->values[k] / S;
+      int num = graph (numerator, n.first, n.second, W);
+      out[num] -= Rat (1) / S;
+      equal (out, 0, im->radius * std::max (absq (l), absq (u)) / (W * S));
+      ++blocks;
+      return true;
+   }
+   bool
+   product (SCIP_EXPR *e)
+   {
+      if (SCIPexprGetNChildren (e) != 2 || SCIPgetCoefExprProduct (e) != 1)
+         return false;
+      auto cs = SCIPexprGetChildren (e);
+      for (int orientation = 0; orientation < 2; ++orientation)
+         {
+            SCIP_EXPR *factor = cs[orientation];
+            SCIP_EXPR *other = cs[1 - orientation];
+            SCIP_EXPR *arg = factor;
+            std::string kind = "identity";
+            std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (factor));
+            if (name == "pow" && SCIPexprGetNChildren (factor) == 1)
+               {
+                  double p = SCIPgetExponentExprPow (factor);
+                  if (p == -1)
+                     {
+                        if (quotient (e, other, SCIPexprGetChildren (factor)[0]))
+                           return true;
+                        continue;
+                     }
+                  if (p == .5)
+                     {
+                        kind = "sqrt";
+                        arg = SCIPexprGetChildren (factor)[0];
+                     }
+               }
+            else if (name == "log" && SCIPexprGetNChildren (factor) == 1)
+               {
+                  kind = "log";
+                  arg = SCIPexprGetChildren (factor)[0];
+               }
+            if (kind == "identity" && name == "var" && binary (indices.at (SCIPgetVarExprVar (factor))))
+               continue;
+            Image *im = image (arg);
+            if (!im || im->values.size () < 2)
+               continue;
+            std::vector<std::pair<Rat, Rat>> bands;
+            std::pair<Rat, Rat> b, nom;
+            try
+               {
+                  for (auto &v : im->values)
+                     bands.push_back (function (kind, v - im->radius, v + im->radius));
+                  b = interval (other);
+                  nom = interval (other, false);
+               }
+            catch (Decline &)
+               {
+                  continue;
+               }
+            int sign = 1;
+            if (nom.second <= 0)
+               {
+                  sign = -1;
+                  b = { -b.second, -b.first };
+                  nom = { -nom.second, -nom.first };
+               }
+            if (nom.first < 0)
+               continue;
+            Rat fl = bands[0].first, fu = bands[0].second, width = 0;
+            for (auto &v : bands)
+               {
+                  fl = std::min (fl, v.first);
+                  fu = std::max (fu, v.second);
+                  width = std::max (width, v.second - v.first);
+               }
+            Rat A = scale (std::max (absq (fl), absq (fu))),
+                T = scale (std::max (absq (b.first), absq (b.second)), eta / tol);
+            std::vector<Rat> v{ fl * b.first, fl * b.second, fu * b.first, fu * b.second };
+            Rat l = *std::min_element (v.begin (), v.end ()), u = *std::max_element (v.begin (), v.end ());
+            auto ps = choices (*im);
+            int t = graph (other, sign == 1 ? b.first : -b.second, sign == 1 ? b.second : -b.first, T);
+            // Reflect the sign in the sum link instead of creating/mutating an expression.
+            auto zs = partition (ps, t, sign == 1 ? b.first / T : -b.second / T,
+                                 sign == 1 ? b.second / T : -b.first / T);
+            int h = graph (e, sign == 1 ? l : -u, sign == 1 ? u : -l, A * T);
+            std::map<int, Rat> lower{ { h, 1 } }, upper{ { h, 1 } };
+            for (size_t k = 0; k < zs.size (); ++k)
+               {
+                  if (sign == 1)
+                     {
+                        lower[zs[k]] -= bands[k].first / A;
+                        upper[zs[k]] -= bands[k].second / A;
+                     }
+                  else
+                     {
+                        lower[zs[k]] -= bands[k].second / A;
+                        upper[zs[k]] -= bands[k].first / A;
+                     }
+               }
+            Rat error = width * std::max (Rat (0), -b.first) / (A * T);
+            row (lower, true, -error, false, 0);
+            row (upper, false, 0, true, error);
+            ++blocks;
+            return true;
+         }
+      return false;
+   }
+   void
+   visit (SCIP_EXPR *e)
+   {
+      tick ();
+      if (!visited.insert (e).second)
+         return;
+      if (affine (e).valid)
+         return;
+      std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
+      auto cs = SCIPexprGetChildren (e);
+      int n = SCIPexprGetNChildren (e);
+      if ((name == "log" || name == "exp") && n == 1)
+         {
+            if (univariate (e, cs[0], name))
+               return;
+         }
+      if (name == "prod" && product (e))
+         return;
+      if (name == "pow" && n == 1)
+         {
+            double p = SCIPgetExponentExprPow (e);
+            if (p == .5)
+               {
+                  if (rootproduct (e, cs[0]) || univariate (e, cs[0], "sqrt"))
+                     return;
+               }
+            else if (p == -1)
+               {
+                  if (univariate (e, cs[0], "reciprocal"))
+                     return;
+               }
+            else if (p != 0 && p != 1 && p == std::floor (p) && std::fabs (p) <= 16)
+               {
+                  if (univariate (e, cs[0], "power" + std::to_string ((int)p)))
+                     return;
+               }
+         }
+      for (int k = 0; k < n; ++k)
+         visit (cs[k]);
+   }
+   SCIP_RETCODE
+   install ()
+   {
+      std::vector<SCIP_VAR *> vs = original;
+      std::string prefix = "finitelog_";
+      for (size_t k = 0; k < vars.size (); ++k)
+         {
+            auto &v = vars[k];
+            SCIP_VAR *x;
+            std::string name = prefix + "v" + std::to_string (k);
+            SCIP_CALL (SCIPcreateVarBasic (scip, &x, name.c_str (), downward (v.lo), upward (v.hi), 0,
+                                           v.binary ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
+            SCIP_CALL (SCIPaddVar (scip, x));
+            vs.push_back (x);
+            SCIP_CALL (SCIPreleaseVar (scip, &x));
+         }
+      int count = 0;
+      for (auto &r : rows)
+         {
+            std::vector<SCIP_VAR *> xs;
+            std::vector<double> as;
+            for (auto &t : r.terms)
+               {
+                  xs.push_back (vs[t.first]);
+                  as.push_back (asdouble (t.second));
+               }
+            SCIP_CONS *c;
+            std::string name = prefix + "r" + std::to_string (count++);
+            SCIP_CALL (SCIPcreateConsBasicLinear (scip, &c, name.c_str (), (int)xs.size (), xs.data (),
+                                                  as.data (),
+                                                  r.haslo ? downward (r.lo) : -SCIPinfinity (scip),
+                                                  r.hashi ? upward (r.hi) : SCIPinfinity (scip)));
+            SCIP_CALL (SCIPaddCons (scip, c));
+            SCIP_CALL (SCIPreleaseCons (scip, &c));
+         }
+      for (auto &g : graphs)
+         {
+            SCIP_EXPR *v, *sum;
+            SCIP_CALL (SCIPcreateExprVar (scip, &v, vs[g.var], nullptr, nullptr));
+            SCIP_EXPR *children[2] = { v, g.expr };
+            double coefs[2] = { 1, -asdouble (g.factor) };
+            SCIP_CALL (SCIPcreateExprSum (scip, &sum, 2, children, coefs, 0, nullptr, nullptr));
+            SCIP_CONS *c;
+            std::string name = prefix + "graph" + std::to_string (count++);
+            SCIP_CALL (
+                SCIPcreateConsBasicNonlinear (scip, &c, name.c_str (), sum, -upward (g.pad), upward (g.pad)));
+            SCIP_CALL (SCIPaddCons (scip, c));
+            SCIP_CALL (SCIPreleaseCons (scip, &c));
+            SCIP_CALL (SCIPreleaseExpr (scip, &sum));
+            SCIP_CALL (SCIPreleaseExpr (scip, &v));
+         }
       return SCIP_OKAY;
    }
 };
 } // namespace
-struct SCIP_PresolData { SCIP_Bool enabled=FALSE; SCIP_VAR* owner=nullptr; };
-static SCIP_DECL_PRESOLEXEC(presolExecFinitelog) { *result=SCIP_DIDNOTRUN;return SCIP_OKAY; }
-static SCIP_DECL_PRESOLFREE(presolFreeFinitelog)
+struct SCIP_PresolData
 {
-   auto d=SCIPpresolGetData(presol);if(d->owner)SCIP_CALL(SCIPreleaseVar(scip,&d->owner));delete d;SCIPpresolSetData(presol,nullptr);return SCIP_OKAY;
-}
-SCIP_RETCODE SCIPincludePresolFinitelog(SCIP* scip)
+   SCIP_Bool enabled = FALSE;
+   bool installed = false;
+};
+static SCIP_DECL_VARDELORIG (finitelogMarkerDeleted)
 {
-   SCIP_PRESOL* p;auto d=new SCIP_PRESOLDATA;
-   SCIP_CALL(SCIPincludePresolBasic(scip,&p,"finitelog","additive finite-image graphs",0,0,SCIP_PRESOLTIMING_FAST,presolExecFinitelog,d));
-   SCIP_CALL(SCIPsetPresolFree(scip,p,presolFreeFinitelog));
-   SCIP_CALL(SCIPaddBoolParam(scip,"presolving/finitelog/enabled","enable bounded additive finite-image graph strengthening",&d->enabled,FALSE,FALSE,nullptr,nullptr));
+   reinterpret_cast<SCIP_PRESOLDATA *> (*vardata)->installed = false;
+   *vardata = nullptr;
    return SCIP_OKAY;
 }
-SCIP_RETCODE SCIPpresolveFinitelogOriginal(SCIP* scip)
+static SCIP_DECL_PRESOLEXEC (presolExecFinitelog)
 {
-   auto p=SCIPfindPresol(scip,"finitelog");if(!p)return SCIP_OKAY;auto d=SCIPpresolGetData(p);
-   if(!d->enabled)return SCIP_OKAY;
-   if(SCIPgetNOrigVars(scip)==0)return SCIP_OKAY;
-   SCIP_VAR* owner=SCIPgetOrigVars(scip)[0];if(d->owner==owner)return SCIP_OKAY;
-   if(d->owner)SCIP_CALL(SCIPreleaseVar(scip,&d->owner));d->owner=owner;SCIP_CALL(SCIPcaptureVar(scip,owner));
-   auto start=std::chrono::steady_clock::now();bool acted=false,applicable=false;
-   if(!SCIPisExact(scip)&&SCIPgetNActivePricers(scip)==0&&!SCIPisReoptEnabled(scip)) {
-      try {Plan plan(scip);plan.index();auto cs=SCIPgetOrigConss(scip);int n=SCIPgetNOrigConss(scip);for(int k=0;k<n;++k)if(std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cs[k])))=="nonlinear")plan.visit(SCIPgetExprNonlinear(cs[k]));applicable=plan.blocks>0;if(applicable){SCIP_CALL(plan.install());acted=true;}}
-      catch(const Decline&) {}
-   }
-   double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-   SCIPinfoMessage(scip,nullptr,"[feature] name=finite-log-images applicable=%d acted=%d seconds=%.6f\n",applicable?1:0,acted?1:0,seconds);
+   *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLFREE (presolFreeFinitelog)
+{
+   auto d = SCIPpresolGetData (presol);
+   delete d;
+   SCIPpresolSetData (presol, nullptr);
+   return SCIP_OKAY;
+}
+SCIP_RETCODE
+SCIPincludePresolFinitelog (SCIP *scip)
+{
+   SCIP_PRESOL *p;
+   auto d = new SCIP_PRESOLDATA;
+   SCIP_CALL (SCIPincludePresolBasic (scip, &p, "finitelog", "additive finite-image graphs", 0, 0,
+                                      SCIP_PRESOLTIMING_FAST, presolExecFinitelog, d));
+   SCIP_CALL (SCIPsetPresolFree (scip, p, presolFreeFinitelog));
+   SCIP_CALL (SCIPaddBoolParam (scip, "presolving/finitelog/enabled",
+                                "enable bounded additive finite-image graph strengthening", &d->enabled,
+                                FALSE, FALSE, nullptr, nullptr));
+   return SCIP_OKAY;
+}
+SCIP_RETCODE
+SCIPpresolveFinitelogOriginal (SCIP *scip)
+{
+   auto p = SCIPfindPresol (scip, "finitelog");
+   if (!p)
+      return SCIP_OKAY;
+   auto d = SCIPpresolGetData (p);
+   if (!d->enabled)
+      return SCIP_OKAY;
+   if (SCIPgetNOrigVars (scip) == 0)
+      return SCIP_OKAY;
+   if (d->installed)
+      return SCIP_OKAY;
+   auto start = std::chrono::steady_clock::now ();
+   bool acted = false, applicable = false;
+   if (!SCIPisExact (scip) && SCIPgetNActivePricers (scip) == 0 && !SCIPisReoptEnabled (scip)
+       && SCIPgetNActiveBenders (scip) == 0)
+      {
+         try
+            {
+               Plan plan (scip);
+               plan.index ();
+               auto cs = SCIPgetOrigConss (scip);
+               int n = SCIPgetNOrigConss (scip);
+               for (int k = 0; k < n; ++k)
+                  if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear")
+                     plan.visit (SCIPgetExprNonlinear (cs[k]));
+               applicable = plan.blocks > 0;
+               if (applicable)
+                  {
+                     SCIP_CALL (plan.install ());
+                     SCIP_VAR *marker;
+                     SCIP_CALL (SCIPcreateVar (scip, &marker, nullptr, 0, 0, 0, SCIP_VARTYPE_CONTINUOUS,
+                                               FALSE, FALSE, finitelogMarkerDeleted, nullptr, nullptr,
+                                               nullptr, reinterpret_cast<SCIP_VARDATA *> (d)));
+                     SCIP_CALL (SCIPaddVar (scip, marker));
+                     SCIP_CALL (SCIPreleaseVar (scip, &marker));
+                     d->installed = true;
+                     acted = true;
+                  }
+            }
+         catch (const Decline &)
+            {
+            }
+      }
+   double seconds = std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ();
+   SCIPinfoMessage (scip, nullptr, "[feature] name=finite-log-images applicable=%d acted=%d seconds=%.6f\n",
+                    applicable ? 1 : 0, acted ? 1 : 0, seconds);
    return SCIP_OKAY;
 }
