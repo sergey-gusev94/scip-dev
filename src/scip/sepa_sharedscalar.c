@@ -52,6 +52,7 @@ struct SCIP_SepaData
    int work;
    SCIP_Longint firstiters;
    SCIP_Longint allowance;
+   SCIP_Longint chargedlp;
    SCIP_Real lastbound;
    const char* reason;
 };
@@ -359,6 +360,7 @@ static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
    if( !ssPolynomial(e, a, b, upper, c) )
       return SCIP_OKAY;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, &row, sepa, "sharedscalar", 0.0, SCIPinfinity(scip), FALSE, FALSE, TRUE) );
+   SCIP_CALL( SCIPcacheRowExtensions(scip, row) );
    for( j = 0; j < 3; ++j )
    {
       SCIP_Real value;
@@ -370,6 +372,13 @@ static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
          value = 0.5*c[j+1].inf + 0.5*c[j+1].sup;
       SCIP_CALL( SCIPaddVarToRow(scip, row, vars[j], value) );
    }
+   /* Finish conversion, merging, integer snapping and linking BEFORE reading
+    * the coefficients. Later addRow only captures this already-linked row;
+    * LP insertion locks it rather than reconstructing it.
+    */
+   SCIP_CALL( SCIPflushRowExtensions(scip, row) );
+   if( SCIProwGetNNonz(row) < 2 )
+      goto REFUSE; /* avoid a later row-to-bound conversion */
    if( SCIProwGetConstant(row) != 0.0 )
       goto REFUSE;
    for( j = 0; j < SCIProwGetNNonz(row); ++j )
@@ -401,12 +410,57 @@ static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
    return SCIP_OKAY;
 }
 
+typedef struct
+{
+   SCIP_COL* cols[3];
+   SCIP_Real vals[3];
+   SCIP_Real lhs;
+   SCIP_Real rhs;
+   SCIP_Real constant;
+   int n;
+} SS_STORED;
+
+static SS_STORED ssStored(SCIP_ROW* row)
+{
+   SS_STORED f;
+   int j;
+   f.n = SCIProwGetNNonz(row);
+   f.lhs = SCIProwGetLhs(row);
+   f.rhs = SCIProwGetRhs(row);
+   f.constant = SCIProwGetConstant(row);
+   assert(f.n <= 3);
+   for( j = 0; j < f.n; ++j )
+   {
+      f.cols[j] = SCIProwGetCols(row)[j];
+      f.vals[j] = SCIProwGetVals(row)[j];
+   }
+   return f;
+}
+
+static SCIP_Bool ssSameStored(SCIP_ROW* row, SS_STORED* f)
+{
+   int j;
+   if( SCIProwGetNNonz(row) != f->n || SCIProwGetLhs(row) != f->lhs
+      || SCIProwGetRhs(row) != f->rhs || SCIProwGetConstant(row) != f->constant
+      || SCIProwIsModifiable(row) || SCIProwIsLocal(row) )
+      return FALSE;
+   for( j = 0; j < f->n; ++j )
+   {
+      int k;
+      for( k = 0; k < f->n && f->cols[k] != SCIProwGetCols(row)[j]; ++k ) {}
+      if( k == f->n || f->vals[k] != SCIProwGetVals(row)[j] )
+         return FALSE;
+   }
+   return TRUE;
+}
+
 /** Observed-work and stagnation stop at batch boundaries. */
 static SCIP_Bool ssProgress(SCIP_SEPADATA* d, SCIP_Real bound, SCIP_Longint iterations, SCIP_Real tol)
 {
    if( d->batches == 0 )
       return TRUE;
-   if( iterations-d->firstiters >= d->allowance )
+   d->chargedlp = iterations-d->firstiters;
+   if( d->chargedlp >= d->allowance )
    {
       d->stopped = TRUE;
       d->reason = "lpwork";
@@ -548,7 +602,17 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
       SCIP_Bool infeasible;
       if( d->nrows < SS_ROWS && d->submitted < SS_TOTAL )
       {
+         SS_STORED fingerprint = ssStored(candidates[i]);
          SCIP_CALL( SCIPaddRow(scip, candidates[i], FALSE, &infeasible) );
+         /* A changed insertion contract is unsupported: never return an answer
+          * using a row whose validity certificate no longer describes storage.
+          * On this interface addRow captures the linked row without conversion.
+          */
+         if( !ssSameStored(candidates[i], &fingerprint) )
+         {
+            SCIPerrorMessage("sharedscalar row changed after certified insertion\n");
+            return SCIP_INVALIDDATA;
+         }
          d->rows[d->nrows++] = candidates[i]; /* keep its existing capture */
          ++d->submitted;
          *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
@@ -588,7 +652,7 @@ static SCIP_RETCODE ssClear(SCIP* scip, SCIP_SEPADATA* d)
    }
    d->nblocks = 0;
    d->discovered = FALSE; d->requested = FALSE; d->stopped = FALSE;
-   d->batches = 0; d->submitted = 0; d->stagnant = 0; d->checkedbatches = 0; d->work = 0;
+   d->batches = 0; d->submitted = 0; d->stagnant = 0; d->checkedbatches = 0; d->work = 0; d->chargedlp = 0;
    d->reason = "complete";
    SCIP_CALL( SCIPresetClock(scip, d->detectionclock) );
    return SCIP_OKAY;
@@ -603,7 +667,7 @@ static SCIP_DECL_SEPAEXITSOL(sepaExitsolSharedscalar)
    if( d->enabled )
       SCIPinfoMessage(scip, NULL, "[sharedscalar] blocks=%d batches=%d rows=%d retained=%d lpwork=%" SCIP_LONGINT_FORMAT " stop=%s\n",
          d->nblocks, d->batches, d->submitted, d->nrows,
-         d->batches ? SCIPgetNLPIterations(scip)-d->firstiters : (SCIP_Longint)0, d->reason ? d->reason : "complete");
+         d->chargedlp, d->reason ? d->reason : "complete");
    SCIP_CALL( ssClear(scip, d) );
    return SCIP_OKAY;
 }

@@ -126,9 +126,118 @@ static void original_model(void)
    SCIP_CALL_ABORT(SCIPfree(&s));
    assert(BMSgetMemoryUsed()==0);
 }
+/* Exercise SCIP's actual merge/link/insert path, including a dropped tiny
+ * coefficient whose carrier has no finite upper bound. */
+static SCIP_VAR* storedorig[3];
+static SCIP_ROW* storedrow;
+static SS_STORED storedfingerprint;
+static int storedcalls;
+static SCIP_DECL_SEPAEXECLP(storedSeparate)
+{
+   SCIP_VAR* vars[3];
+   SCIP_INTERVAL box[3];
+   SCIP_INTERVAL c[4];
+   SCIP_ROW* raw;
+   SCIP_Bool infeasible;
+   int j;
+   *result=SCIP_DIDNOTFIND;
+   if(storedcalls) return SCIP_OKAY;
+   ++storedcalls;
+   for(j=0;j<3;++j) SCIP_CALL(SCIPgetTransformedVar(scip,storedorig[j],&vars[j]));
+   ssGraphBounds(-1,SCIP_INTERVAL_INFINITY,box);
+   assert(ssPolynomial(-1,1,-1e-6,FALSE,c));
+   SCIP_CALL(SCIPcreateEmptyRowSepa(scip,&raw,sepa,"unsafe-unbounded",0,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+   SCIP_CALL(SCIPcacheRowExtensions(scip,raw));
+   for(j=0;j<3;++j) SCIP_CALL(SCIPaddVarToRow(scip,raw,vars[j],c[j+1].sup));
+   SCIP_CALL(SCIPflushRowExtensions(scip,raw));
+   {
+      double actual[3]={0,0,0};
+      long double x=1e6L,activity=1;
+      for(j=0;j<SCIProwGetNNonz(raw);++j)
+      {
+         int k;
+         for(k=0;k<3 && SCIPcolGetVar(SCIProwGetCols(raw)[j])!=vars[k];++k) {}
+         assert(k<3); actual[k]=SCIProwGetVals(raw)[j];
+      }
+      assert(actual[2]==0); /* SCIP drops the 1e-12 cube coefficient. */
+      activity+=actual[0]*x+actual[1]*x*x+actual[2]*x*x*x;
+      assert(activity < -1); /* The uncorrected stored row excludes a graph point. */
+      checks+=2;
+   }
+   SCIP_CALL(SCIPreleaseRow(scip,&raw));
+   SCIP_CALL(ssRow(scip,sepa,vars,box,-1,1,-1e-6,FALSE,&raw));
+   assert(raw==NULL); ++checks; /* infinite correction must refuse this row */
+   SCIP_CALL(ssRow(scip,sepa,vars,box,-1,1,-1,FALSE,&storedrow));
+   assert(storedrow!=NULL);
+   storedfingerprint=ssStored(storedrow);
+   SCIP_CALL(SCIPaddRow(scip,storedrow,TRUE,&infeasible));
+   assert(!infeasible && ssSameStored(storedrow,&storedfingerprint)); ++checks;
+   *result=SCIP_SEPARATED;
+   return SCIP_OKAY;
+}
+static void stored_rows(void)
+{
+   SCIP* s;
+   SCIP_SEPA* sepa;
+   SCIP_CONS* c;
+   SCIP_VAR* z[3];
+   double lb[3]={-1,0,-1},obj[3]={0,1,1},ones[3]={1,1,1};
+   const char* names[3]={"x","v","t"};
+   int j;
+   SCIP_CALL_ABORT(SCIPcreate(&s));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+   SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));
+   SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+   SCIP_CALL_ABORT(SCIPsetLongintParam(s,"limits/nodes",1));
+   SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",10));
+   SCIP_CALL_ABORT(SCIPincludeSepaBasic(s,&sepa,"storedtest","stored row regression",1000000,1,1,FALSE,FALSE,storedSeparate,NULL,NULL));
+   SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"stored-row"));
+   for(j=0;j<3;++j)
+   {
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&storedorig[j],names[j],lb[j],SCIPinfinity(s),obj[j],SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPaddVar(s,storedorig[j]));
+   }
+   for(j=0;j<3;++j)
+   {
+      char name[8]; snprintf(name,sizeof(name),"z%d",j);
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&z[j],name,0,1,1,SCIP_VARTYPE_BINARY));
+      SCIP_CALL_ABORT(SCIPaddVar(s,z[j]));
+   }
+   for(j=0;j<3;++j)
+   {
+      SCIP_VAR* pair[2]={z[j],z[(j+1)%3]};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&c,"triangle",2,pair,ones,1,SCIPinfinity(s)));
+      SCIP_CALL_ABORT(SCIPaddCons(s,c)); SCIP_CALL_ABORT(SCIPreleaseCons(s,&c));
+   }
+   SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&c,"coupling",3,storedorig,ones,1,SCIPinfinity(s)));
+   SCIP_CALL_ABORT(SCIPaddCons(s,c)); SCIP_CALL_ABORT(SCIPreleaseCons(s,&c));
+   SCIP_CALL_ABORT(SCIPsolve(s));
+   assert(storedcalls==1 && storedrow!=NULL);
+   assert(SCIProwIsInLP(storedrow) && ssSameStored(storedrow,&storedfingerprint)); ++checks;
+   for(j=0;j<=32;++j)
+   {
+      long double x=-1+j,activity=-SCIProwGetLhs(storedrow);
+      int k;
+      for(k=0;k<storedfingerprint.n;++k)
+      {
+         SCIP_VAR* var=SCIPcolGetVar(storedfingerprint.cols[k]);
+         int m;
+         for(m=0;m<3 && SCIPvarGetTransVar(storedorig[m])!=var;++m) {}
+         assert(m<3);
+         activity+=storedfingerprint.vals[k]*(m==0?x:m==1?x*x:x*x*x);
+      }
+      assert(activity>=0); ++checks;
+   }
+   SCIP_CALL_ABORT(SCIPreleaseRow(s,&storedrow));
+   for(j=0;j<3;++j) SCIP_CALL_ABORT(SCIPreleaseVar(s,&z[j]));
+   for(j=0;j<3;++j) SCIP_CALL_ABORT(SCIPreleaseVar(s,&storedorig[j]));
+   SCIP_CALL_ABORT(SCIPfree(&s));
+   assert(BMSgetMemoryUsed()==0);
+}
 int main(void)
 {
-   numerical(); budgets(); original_model();
+   numerical(); budgets(); stored_rows(); original_model();
    printf("PASS %d shared-scalar assertions\n",checks);
    return 0;
 }
