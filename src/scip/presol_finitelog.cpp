@@ -1181,6 +1181,14 @@ class Plan
       if (SCIPexprGetNChildren (e) != 2 || SCIPgetCoefExprProduct (e) != 1)
          return false;
       auto cs = SCIPexprGetChildren (e);
+      // A constant multiple needs only the child's table. A second product
+      // graph adds no coupling and can require an unsafe output scale.
+      for (int k = 0; k < 2; ++k)
+         {
+            auto a = affine (cs[k]);
+            if (a.valid && a.terms.empty ())
+               return false;
+         }
       for (int orientation = 0; orientation < 2; ++orientation)
          {
             SCIP_EXPR *factor = cs[orientation];

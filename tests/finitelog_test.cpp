@@ -304,6 +304,26 @@ products (bool quotient)
    CALL (SCIPfree (&s));
 }
 static void
+scaled_reciprocal ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 4),
+        h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   linear (s, { u, b }, { 1, -3 }, 1, 1);
+   auto ue = atom (s, u);
+   auto reciprocal = power (s, ue, -1);
+   SCIP_EXPR *constant;
+   CALL (SCIPcreateExprValue (s, &constant, 1e8, nullptr, nullptr));
+   auto expression = product (s, constant, reciprocal);
+   graph (s, expression, h);
+   check_source_and_lift (s, { { b, 0 }, { u, 1 }, { h, 1e8 } }, true);
+   CALL (SCIPreleaseExpr (s, &expression));
+   CALL (SCIPreleaseExpr (s, &constant));
+   CALL (SCIPreleaseExpr (s, &reciprocal));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPfree (&s));
+}
+static void
 stored_rows ()
 {
    SCIP *s = solver ();
@@ -448,6 +468,7 @@ main (int argc, char **argv)
    products (false);
    std::cout << "quotient" << std::endl;
    products (true);
+   scaled_reciprocal ();
    std::cout << "stored rows" << std::endl;
    stored_rows ();
    if (argc == 2)
