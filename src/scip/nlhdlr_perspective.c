@@ -39,6 +39,7 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
 #include "scip/pub_lp.h"
+#include "scip/scip_copy.h"
 #include "scip/intervalarith.h"
 #include <float.h>
 #include <math.h>
@@ -137,6 +138,7 @@ struct SCIP_NlhdlrData
    int                   onlypasses;
    int                   onlyattempts;
    int                   onlymaxcands;
+   unsigned int          onlylogged;
    SCIP_Longint          onlycalls;
    SCIP_Longint          onlyvisits;
    SCIP_Longint          onlyrows;
@@ -163,13 +165,25 @@ struct SCIP_NlhdlrData
    SCIP_Bool             adjrefpoint;        /**< whether to adjust the reference point if indicator is not 1 */
 };
 
+/* One diagnostic per limit per restart, plus cumulative counts. */
+static void onlyLimit(SCIP* scip, SCIP_NLHDLRDATA* data, const char* kind, unsigned int bit, SCIP_Longint* count)
+{
+   ++*count;
+   if( (data->onlylogged & bit) == 0 )
+   {
+      data->onlylogged |= bit;
+      SCIPinfoMessage(scip,NULL,"[allocationprojection-limit] kind=%s run=%d node=%lld depth=%d\n",
+         kind,SCIPgetNRuns(scip),SCIPnodeGetNumber(SCIPgetCurrentNode(scip)),SCIPgetDepth(scip));
+   }
+}
+
 /* Match a source unit link, refusing transformed aggregations and approximate identities. */
 static SCIP_Bool onlySourceLink(SCIP* scip, SCIP_CONS* cons, SCIP_VAR** x, SCIP_VAR** z, SCIP_Real* cap)
 {
    SCIP_VAR* ox;
    SCIP_VAR* oz;
    const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
-   if( !SCIPconsIsChecked(cons) ) return FALSE;
+   if( !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) ) return FALSE;
    if( strcmp(name, "linear") == 0 )
    {
       SCIP_VAR** vars;
@@ -222,7 +236,7 @@ static SCIP_Bool onlyCost(SCIP* scip, SCIP_CONS* cons)
    SCIP_Real* coefs;
    int ncarrier = 0;
    int i;
-   if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || !SCIPconsIsSeparationEnabled(cons)
+   if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || !SCIPconsIsSeparationEnabled(cons)
       || !SCIPisInfinity(scip,-SCIPgetLhsNonlinear(cons)) || SCIPgetRhsNonlinear(cons) != 0.0
       || !SCIPisExprSum(scip,root) || SCIPgetConstantExprSum(root) != 0.0
       || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE ) return FALSE;
@@ -248,14 +262,14 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
    int norig = SCIPgetNOrigConss(scip);
    int work = 0;
    int c;
-   if( norig > ONLY_SCAN_LIMIT ) { ++data->onlyscanlimit; return SCIP_OKAY; }
+   if( norig > ONLY_SCAN_LIMIT/16 ) { onlyLimit(scip,data,"scan",1u,&data->onlyscanlimit); return SCIP_OKAY; }
    SCIP_CALL( SCIPallocBufferArray(scip,&xs,MAX(1,norig)) );
    SCIP_CALL( SCIPallocBufferArray(scip,&zs,MAX(1,norig)) );
    SCIP_CALL( SCIPallocBufferArray(scip,&caps,MAX(1,norig)) );
    SCIP_CALL( SCIPhashmapCreate(&links,SCIPblkmem(scip),MAX(1,norig)) );
    for( c = 0; c < norig; ++c )
    {
-      ++work;
+      work += 16;
       if( onlySourceLink(scip,SCIPgetOrigConss(scip)[c],&xs[nlinks],&zs[nlinks],&caps[nlinks])
          && !SCIPhashmapExists(links,xs[nlinks]) )
       {
@@ -293,7 +307,7 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
          SCIP_CALL( SCIPcaptureVar(scip,cand->w) ); SCIP_CALL( SCIPcaptureCons(scip,cand->owner) );
       }
    }
-   if( work >= ONLY_SCAN_LIMIT ) ++data->onlyscanlimit;
+   if( work >= ONLY_SCAN_LIMIT ) onlyLimit(scip,data,"scan",1u,&data->onlyscanlimit);
    data->onlymaxcands = MAX(data->onlymaxcands,data->nonly);
    SCIPhashmapFree(&links);
    SCIPfreeBufferArray(scip,&caps); SCIPfreeBufferArray(scip,&zs); SCIPfreeBufferArray(scip,&xs);
@@ -345,22 +359,22 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
    int added = 0;
    if( handler == NULL ) return SCIP_OKAY;
    data = SCIPnlhdlrGetData(handler);
-   if( !data->separateonly ) return SCIP_OKAY;
+   if( !data->separateonly || SCIPgetSubscipDepth(scip) != 0 ) return SCIP_OKAY;
    start = SCIPgetSolvingTime(scip);
    ++data->onlycalls;
    if( data->onlyrun != SCIPgetNRuns(scip) )
    {
-      SCIP_CALL( onlyClear(scip,data) ); data->onlyrun = SCIPgetNRuns(scip); data->onlynode = -1;
+      SCIP_CALL( onlyClear(scip,data) ); data->onlyrun = SCIPgetNRuns(scip); data->onlynode = -1; data->onlylogged = 0;
       SCIP_CALL( onlyBuild(scip,data,conss,nconss) );
    }
    if( data->nonly == 0 || (data->onlyroot && SCIPgetDepth(scip) != 0) ) goto DONE;
    node = SCIPnodeGetNumber(SCIPgetCurrentNode(scip));
    if( node != data->onlynode ) { data->onlynode = node; data->onlypasses = 0; data->onlyattempts = 0; }
-   if( data->onlyrows >= ONLY_TOTAL_ROWS ) { ++data->onlyrowlimit; goto DONE; }
+   if( data->onlyrows >= ONLY_TOTAL_ROWS ) { onlyLimit(scip,data,"rows",2u,&data->onlyrowlimit); goto DONE; }
    if( data->onlypasses >= (SCIPgetDepth(scip) == 0 ? ONLY_ROOT_PASSES : ONLY_NODE_PASSES) )
-      { ++data->onlypasslimit; goto DONE; }
+      { onlyLimit(scip,data,"passes",4u,&data->onlypasslimit); goto DONE; }
    if( data->onlyattempts >= (SCIPgetDepth(scip) == 0 ? ONLY_ROOT_ATTEMPTS : ONLY_NODE_ATTEMPTS) )
-      { ++data->onlyattemptlimit; goto DONE; }
+      { onlyLimit(scip,data,"attempts",8u,&data->onlyattemptlimit); goto DONE; }
    ++data->onlyattempts;
    while( visits < data->nonly && visits < ONLY_CALL_VISITS && added < ONLY_PASS_ROWS
       && data->onlyrows < ONLY_TOTAL_ROWS )
@@ -414,8 +428,8 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       SCIP_CALL( SCIPreleaseRow(scip,&row) );
       if( infeasible ) break;
    }
-   if( visits == ONLY_CALL_VISITS && visits < data->nonly ) ++data->onlyvisitlimit;
-   if( added == ONLY_PASS_ROWS ) ++data->onlyperpasslimit;
+   if( visits == ONLY_CALL_VISITS && visits < data->nonly ) onlyLimit(scip,data,"visits",16u,&data->onlyvisitlimit);
+   if( added == ONLY_PASS_ROWS ) onlyLimit(scip,data,"passrows",32u,&data->onlyperpasslimit);
    if( added > 0 )
    {
       ++data->onlypasses;
@@ -1574,7 +1588,7 @@ SCIP_DECL_NLHDLREXIT(nlhdlrExitPerspective)
    nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
    assert(nlhdlrdata != NULL);
 
-   if( nlhdlrdata->separateonly )
+   if( nlhdlrdata->separateonly && SCIPgetSubscipDepth(scip) == 0 )
    {
       SCIPinfoMessage(scip,NULL,"[allocationprojection] candidates=%d calls=%lld visits=%lld rows=%lld rootpasses=%lld nodepasses=%lld lastnode=%lld lastdepth=%d scanlimit=%lld visitlimit=%lld rowlimit=%lld passrowlimit=%lld passlimit=%lld attemptlimit=%lld runs=%d\n",
          nlhdlrdata->onlymaxcands,nlhdlrdata->onlycalls,nlhdlrdata->onlyvisits,nlhdlrdata->onlyrows,
@@ -1586,6 +1600,26 @@ SCIP_DECL_NLHDLREXIT(nlhdlrExitPerspective)
    }
    SCIP_CALL( onlyClear(scip,nlhdlrdata) );
    nlhdlrdata->onlyrun = 0;
+   nlhdlrdata->onlynode = 0;
+   nlhdlrdata->onlylastnode = 0;
+   nlhdlrdata->onlylastdepth = 0;
+   nlhdlrdata->onlypasses = 0;
+   nlhdlrdata->onlyattempts = 0;
+   nlhdlrdata->onlymaxcands = 0;
+   nlhdlrdata->onlycalls = 0;
+   nlhdlrdata->onlyvisits = 0;
+   nlhdlrdata->onlyrows = 0;
+   nlhdlrdata->onlyrootpasses = 0;
+   nlhdlrdata->onlynodepasses = 0;
+   nlhdlrdata->onlyscanlimit = 0;
+   nlhdlrdata->onlyvisitlimit = 0;
+   nlhdlrdata->onlyrowlimit = 0;
+   nlhdlrdata->onlyperpasslimit = 0;
+   nlhdlrdata->onlypasslimit = 0;
+   nlhdlrdata->onlyattemptlimit = 0;
+   nlhdlrdata->onlyseconds = 0;
+   nlhdlrdata->onlylogged = 0;
+
    if( nlhdlrdata->scvars != NULL )
    {
       for( c = 0; c < SCIPhashmapGetNEntries(nlhdlrdata->scvars); ++c )
