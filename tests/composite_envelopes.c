@@ -23,7 +23,7 @@ static void arithmetic(void)
 }
 static void propagation(void)
 {
- SCIP* s=NULL;SCIP_VAR *x,*z,*w,*y;SCIP_CONS* c=NULL;SCIP_Bool ok;SCIP_VAR* ty;
+ SCIP* s=NULL;SCIP_VAR *x,*z,*w,*y;SCIP_CONS* c=NULL;SCIP_Bool ok,stored;SCIP_VAR* ty;SCIP_SOL* initial=NULL;
  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"two-groups"));
  CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPsetIntParam(s,"display/verblevel",0));
  CALL(SCIPsetIntParam(s,"presolving/maxrounds",2));CALL(SCIPsetIntParam(s,"presolving/maxrestarts",0));
@@ -35,6 +35,9 @@ static void propagation(void)
  CHECK(ok);CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));
  CALL(SCIPparseCons(s,&c,"[linear] <link>: <w> - <y> == 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));
  CHECK(ok);CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));
+ CALL(SCIPcreateSol(s,&initial,NULL));CALL(SCIPsetSolVal(s,initial,x,1));CALL(SCIPsetSolVal(s,initial,z,1));
+ CALL(SCIPsetSolVal(s,initial,w,2/exp(1.0)));CALL(SCIPsetSolVal(s,initial,y,2/exp(1.0)));
+ CALL(SCIPaddSolFree(s,&initial,&stored));CHECK(stored);
  CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,y,&ty));
  CHECK(SCIPvarGetUbGlobal(ty)<.75);CHECK(SCIPvarGetUbGlobal(ty)>=2/exp(1.0)-1e-6);
  CALL(SCIPsetRealParam(s,"limits/time",5));CALL(SCIPsetLongintParam(s,"limits/nodes",50));
