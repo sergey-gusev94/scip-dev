@@ -1,6 +1,7 @@
 /** Standalone native contracts; build target finitelog_test (no Criterion). */
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/expr_exp.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -94,8 +95,9 @@ static void
 linear (SCIP *s, const std::vector<SCIP_VAR *> &xs, const std::vector<double> &as, double l, double u)
 {
    SCIP_CONS *c;
-   CALL (SCIPcreateConsBasicLinear (s, &c, nullptr, (int)xs.size (), const_cast<SCIP_VAR **> (xs.data ()),
-                                    const_cast<double *> (as.data ()), l, u));
+   CALL (SCIPcreateConsBasicLinear (s, &c, "fixture_row", (int)xs.size (),
+                                    const_cast<SCIP_VAR **> (xs.data ()), const_cast<double *> (as.data ()),
+                                    l, u));
    CALL (SCIPaddCons (s, c));
    CALL (SCIPreleaseCons (s, &c));
 }
@@ -301,6 +303,54 @@ products (bool quotient)
    CALL (SCIPfree (&s));
 }
 static void
+stored_rows ()
+{
+   SCIP *s = solver ();
+   SCIP_VAR *x = variable (s, "large_integer", 2e10, 2e10 + 5);
+   SCIP_Bool infeasible = FALSE;
+   CALL (SCIPchgVarType (s, x, SCIP_VARTYPE_INTEGER, &infeasible));
+   REQUIRE (!infeasible);
+   SCIP_VAR *h = variable (s, "h", 0, 10, false, 1);
+   SCIP_EXPR *xe = atom (s, x);
+   SCIP_EXPR *arg = sum (s, { xe }, { 1e-10 });
+   SCIP_EXPR *root = power (s, arg, .5);
+   graph (s, root, h);
+   // Dropping 1e-10*x from a generated row loses two units at this exact point.
+   // The feature must compensate its stored coefficient vector or refuse it.
+   check_source_and_lift (s, { { x, 2e10 }, { h, std::sqrt (2.) } }, true);
+   for (int j = 0; j < SCIPgetNOrigConss (s); ++j)
+      {
+         auto c = SCIPgetOrigConss (s)[j];
+         if (std::string (SCIPconsGetName (c)).find ("finitelog_r") != 0)
+            continue;
+         REQUIRE (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (c))) == "linear");
+         REQUIRE (SCIPconsIsModifiable (c));
+         auto a = SCIPgetValsLinear (s, c);
+         for (int k = 0; k < SCIPgetNVarsLinear (s, c); ++k)
+            REQUIRE (a[k] == std::floor (a[k]) && std::fabs (a[k]) >= 1);
+      }
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &xe));
+   CALL (SCIPfree (&s));
+
+   s = solver ();
+   auto b = variable (s, "b", 0, 1, true),
+        u = variable (s, "unbounded_carrier", -SCIPinfinity (s), SCIPinfinity (s));
+   h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   linear (s, { u, b }, { 1, -1 }, 40, 40);
+   auto ue = atom (s, u);
+   SCIP_EXPR *ex;
+   CALL (SCIPcreateExprExp (s, &ex, ue, nullptr, nullptr));
+   graph (s, ex, h);
+   // This graph scale would make the atom's coefficient too small after native
+   // normalization. The entire transaction declines before adding anything.
+   check_source_and_lift (s, { { b, 0 }, { u, 40 }, { h, std::exp (40.) } }, false);
+   CALL (SCIPreleaseExpr (s, &ex));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPfree (&s));
+}
+static void
 collect (SCIP *s, SCIP_EXPR *e, std::set<SCIP_VAR *> &aux)
 {
    std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
@@ -377,12 +427,29 @@ root_sharing (const char *path)
 int
 main (int argc, char **argv)
 {
+   if (argc == 3 && std::string (argv[1]) == "--activate")
+      {
+         SCIP *s = solver ();
+         CALL (SCIPreadProb (s, argv[2], nullptr));
+         CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+         CALL (SCIPpresolveFinitelogOriginal (s));
+         CALL (SCIPfree (&s));
+         return 0;
+      }
+   std::cout << "packing upper" << std::endl;
    packing (false);
+   std::cout << "packing lower" << std::endl;
    packing (true);
+   std::cout << "scalar domain" << std::endl;
    scalar (false);
+   std::cout << "scalar cancellation" << std::endl;
    scalar (true);
+   std::cout << "product" << std::endl;
    products (false);
+   std::cout << "quotient" << std::endl;
    products (true);
+   std::cout << "stored rows" << std::endl;
+   stored_rows ();
    if (argc == 2)
       root_sharing (argv[1]);
    std::cout << "finite image native contracts passed\n";

@@ -34,6 +34,16 @@ const int ENTRIES = 4096;
 struct Decline
 {
 };
+struct Depth
+{
+   int &depth;
+   explicit Depth (int &d) : depth (d)
+   {
+      if (++depth > 128)
+         throw Decline ();
+   }
+   ~Depth () { --depth; }
+};
 Rat
 absq (const Rat &q)
 {
@@ -314,13 +324,15 @@ class Plan
    std::vector<Var> vars;
    std::vector<Row> rows;
    std::vector<Graph> graphs;
-   int work = 0, entries = 0, blocks = 0, nbinary = 0;
+   int work = 0, entries = 0, blocks = 0, nbinary = 0, depth = 0;
    size_t memory = 0;
    Rat eta, tol;
    explicit Plan (SCIP *s) : scip (s), eta (qdouble (SCIPfeastol (s))), tol (eta)
    {
       if (eta < Rat (1, Int (1) << 100) || eta > Rat (1, 1000))
          throw Decline ();
+      tick (SCIPgetNOrigVars (s));
+      charge (512u * SCIPgetNOrigVars (s));
       original.assign (SCIPgetOrigVars (s), SCIPgetOrigVars (s) + SCIPgetNOrigVars (s));
       for (int i = 0; i < (int)original.size (); ++i)
          indices[original[i]] = i;
@@ -353,6 +365,7 @@ class Plan
    Affine
    affine (SCIP_EXPR *e)
    {
+      Depth nesting (depth);
       tick ();
       auto found = affinecache.find (e);
       if (found != affinecache.end ())
@@ -531,6 +544,7 @@ class Plan
                   row.rhs = input (u);
                   row.hasrhs = true;
                }
+            charge (2048u * (row.a.terms.size () + 1));
             sources.push_back (row);
          }
       for (auto &row : sources)
@@ -778,24 +792,64 @@ class Plan
       tick ((int)a.size () + 1);
       if (rows.size () >= 65536)
          throw Decline ();
-      Rat m = 0, error = 0;
+      // Form integer rows before SCIP's constraint/LP cleanup. A coefficient
+      // is not safe merely because its initial conversion was outward/exact.
+      Rat R = 1;
+      for (auto &t : a)
+         R = std::max (R, absq (t.second));
+      R = scale (R);
+      Rat threshold = 32 * qdouble (std::max (SCIPepsilon (scip), SCIPsumepsilon (scip)));
+      const Int D = Int (1) << 40;
+      std::map<int, Rat> prepared;
+      Rat movement = 0;
       for (auto &t : a)
          {
             guard (t.second);
-            Rat b = mag (t.first);
-            m += absq (t.second) * b;
-            error += absq (qdouble (asdouble (t.second)) - t.second) * b;
+            Rat normalized = t.second / R, stored = 0;
+            if (absq (normalized) < threshold)
+               {
+                  if (t.first < (int)original.size ())
+                     {
+                        SCIP_VAR *x = original[t.first];
+                        if (SCIPisInfinity (scip, -SCIPvarGetLbOriginal (x))
+                            || SCIPisInfinity (scip, SCIPvarGetUbOriginal (x)))
+                           throw Decline ();
+                     }
+               }
+            else
+               {
+                  Int numerator = normalized.numerator () * D, denominator = normalized.denominator ();
+                  bool negative = numerator < 0;
+                  if (negative)
+                     numerator = -numerator;
+                  Int rounded = (2 * numerator + denominator) / (2 * denominator);
+                  stored = Rat (negative ? -rounded : rounded, D);
+               }
+            movement += absq (normalized - stored) * mag (t.first);
+            if (stored != 0)
+               prepared[t.first] = stored * Rat (D);
          }
-      if (m > Rat (Int (1) << 100))
+      Int gcd = 0;
+      for (auto &t : prepared)
+         gcd = boost::integer::gcd (gcd, Int (boost::multiprecision::abs (t.second.numerator ())));
+      if (gcd == 0)
+         gcd = 1;
+      Rat rowfactor = Rat (D, gcd), m = 0;
+      for (auto &t : prepared)
+         {
+            t.second /= Rat (gcd);
+            m += absq (t.second) * mag (t.first);
+         }
+      if (m >= qdouble (SCIPinfinity (scip)) / 16)
          throw Decline ();
-      error += 128 * ((int)a.size () + 2) * eps () * std::max (Rat (1), m);
-      charge (1024 * (a.size () + 1));
+      Rat error = movement * rowfactor + 128 * ((int)prepared.size () + 2) * eps () * std::max (Rat (1), m);
+      charge (1024 * (prepared.size () + 1));
       Row r;
-      r.terms = std::move (a);
+      r.terms = std::move (prepared);
       r.haslo = hl;
       r.hashi = hu;
-      r.lo = l - error;
-      r.hi = u + error;
+      r.lo = l / R * rowfactor - error;
+      r.hi = u / R * rowfactor + error;
       rows.push_back (std::move (r));
    }
    void
@@ -857,6 +911,9 @@ class Plan
    int
    graph (SCIP_EXPR *e, Rat lo, Rat hi, Rat s)
    {
+      Rat minimum = 32 * qdouble (std::max (SCIPepsilon (scip), SCIPsumepsilon (scip)));
+      if (Rat (1) / s < minimum)
+         throw Decline ();
       Rat pad = 256 * eps () * std::max (Rat (1), std::max (absq (lo / s), absq (hi / s)));
       int h = newvar (lo / s - pad, hi / s + pad);
       graphs.push_back ({ h, e, 1 / s, pad });
@@ -1061,11 +1118,11 @@ class Plan
                }
             return { l, u };
          }
-      if (n == 1 && (name == "log" || name == "pow"))
+      if (n == 1 && (name == "log" || name == "exp" || name == "pow"))
          {
             auto b = interval (cs[0], accepted);
-            if (name == "log")
-               return function ("log", b.first, b.second);
+            if (name == "log" || name == "exp")
+               return function (name, b.first, b.second);
             double p = SCIPgetExponentExprPow (e);
             if (p == .5)
                return function ("sqrt", b.first, b.second);
@@ -1146,9 +1203,9 @@ class Plan
                         arg = SCIPexprGetChildren (factor)[0];
                      }
                }
-            else if (name == "log" && SCIPexprGetNChildren (factor) == 1)
+            else if ((name == "log" || name == "exp") && SCIPexprGetNChildren (factor) == 1)
                {
-                  kind = "log";
+                  kind = name;
                   arg = SCIPexprGetChildren (factor)[0];
                }
             if (kind == "identity" && name == "var" && binary (indices.at (SCIPgetVarExprVar (factor))))
@@ -1220,6 +1277,7 @@ class Plan
    void
    visit (SCIP_EXPR *e)
    {
+      Depth nesting (depth);
       tick ();
       if (!visited.insert (e).second)
          return;
@@ -1283,12 +1341,38 @@ class Plan
                   xs.push_back (vs[t.first]);
                   as.push_back (asdouble (t.second));
                }
+            // Modifiable linear constraints bypass normalizeCons and upgrades.
+            // The coefficient/side certificate must survive native cleanup.
             SCIP_CONS *c;
             std::string name = prefix + "r" + std::to_string (count++);
-            SCIP_CALL (SCIPcreateConsBasicLinear (scip, &c, name.c_str (), (int)xs.size (), xs.data (),
-                                                  as.data (),
-                                                  r.haslo ? downward (r.lo) : -SCIPinfinity (scip),
-                                                  r.hashi ? upward (r.hi) : SCIPinfinity (scip)));
+            SCIP_CALL (SCIPcreateConsLinear (scip, &c, name.c_str (), (int)xs.size (), xs.data (), as.data (),
+                                             r.haslo ? downward (r.lo) : -SCIPinfinity (scip),
+                                             r.hashi ? upward (r.hi) : SCIPinfinity (scip), TRUE, TRUE, TRUE,
+                                             TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE));
+            std::map<SCIP_VAR *, Rat> difference;
+            for (auto &t : r.terms)
+               difference[vs[t.first]] += t.second;
+            auto storedvars = SCIPgetVarsLinear (scip, c);
+            auto storedcoefs = SCIPgetValsLinear (scip, c);
+            for (int k = 0; k < SCIPgetNVarsLinear (scip, c); ++k)
+               difference[storedvars[k]] -= qdouble (storedcoefs[k]);
+            Rat correction = 0;
+            for (auto &t : difference)
+               {
+                  auto where = std::find (vs.begin (), vs.end (), t.first);
+                  if (where == vs.end ())
+                     return SCIP_INVALIDDATA;
+                  correction += absq (t.second) * mag ((int)(where - vs.begin ()));
+               }
+            // A changed constructor coefficient is covered before the
+            // constraint is registered. Integer preparation normally makes
+            // this correction zero on the pinned build.
+            double lower = r.haslo ? downward (r.lo - correction) : -SCIPinfinity (scip);
+            double upper = r.hashi ? upward (r.hi + correction) : SCIPinfinity (scip);
+            SCIP_CALL (SCIPchgLhsLinear (scip, c, lower));
+            SCIP_CALL (SCIPchgRhsLinear (scip, c, upper));
+            if (SCIPgetLhsLinear (scip, c) > lower || SCIPgetRhsLinear (scip, c) < upper)
+               return SCIP_INVALIDDATA;
             SCIP_CALL (SCIPaddCons (scip, c));
             SCIP_CALL (SCIPreleaseCons (scip, &c));
          }
@@ -1297,12 +1381,39 @@ class Plan
             SCIP_EXPR *v, *sum;
             SCIP_CALL (SCIPcreateExprVar (scip, &v, vs[g.var], nullptr, nullptr));
             SCIP_EXPR *children[2] = { v, g.expr };
-            double coefs[2] = { 1, -asdouble (g.factor) };
+            double coefs[2] = { asdouble (Rat (1) / g.factor), -1 };
             SCIP_CALL (SCIPcreateExprSum (scip, &sum, 2, children, coefs, 0, nullptr, nullptr));
             SCIP_CONS *c;
             std::string name = prefix + "graph" + std::to_string (count++);
-            SCIP_CALL (
-                SCIPcreateConsBasicNonlinear (scip, &c, name.c_str (), sum, -upward (g.pad), upward (g.pad)));
+            SCIP_CALL (SCIPcreateConsBasicNonlinear (scip, &c, name.c_str (), sum, -upward (g.pad / g.factor),
+                                                     upward (g.pad / g.factor)));
+            SCIP_EXPR *stored = SCIPgetExprNonlinear (c);
+            Rat ah = 0, aH = 0, constant = 0;
+            if (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (stored))) != "sum")
+               return SCIP_INVALIDDATA;
+            auto schildren = SCIPexprGetChildren (stored);
+            auto scoefs = SCIPgetCoefsExprSum (stored);
+            constant = qdouble (SCIPgetConstantExprSum (stored));
+            for (int k = 0; k < SCIPexprGetNChildren (stored); ++k)
+               {
+                  SCIP_EXPR *child = schildren[k];
+                  std::string kind = SCIPexprhdlrGetName (SCIPexprGetHdlr (child));
+                  if (kind == "var" && SCIPgetVarExprVar (child) == vs[g.var])
+                     ah += qdouble (scoefs[k]);
+                  else if (SCIPcompareExpr (scip, child, g.expr) == 0)
+                     aH += qdouble (scoefs[k]);
+                  else if (kind == "val")
+                     constant += qdouble (scoefs[k]) * qdouble (SCIPgetValueExprValue (child));
+                  else
+                     return SCIP_INVALIDDATA;
+               }
+            Rat correction = absq (ah - Rat (1) / g.factor) * mag (g.var)
+                             + absq (aH + 1) * mag (g.var) / g.factor + absq (constant);
+            Rat pad = g.pad / g.factor + correction;
+            SCIP_CALL (SCIPchgLhsNonlinear (scip, c, -upward (pad)));
+            SCIP_CALL (SCIPchgRhsNonlinear (scip, c, upward (pad)));
+            if (SCIPgetLhsNonlinear (c) > -upward (pad) || SCIPgetRhsNonlinear (c) < upward (pad))
+               return SCIP_INVALIDDATA;
             SCIP_CALL (SCIPaddCons (scip, c));
             SCIP_CALL (SCIPreleaseCons (scip, &c));
             SCIP_CALL (SCIPreleaseExpr (scip, &sum));
