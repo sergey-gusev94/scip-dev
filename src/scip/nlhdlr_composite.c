@@ -182,7 +182,7 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
  children=sum?SCIPexprGetChildren(expr):&expr;
  for(i=0;i<n&&d->visits<VISITS;i++)
  {
-  AFF a;TAPE probe;left=(int)(VISITS-d->visits);used=left;
+  AFF a;TAPE probe;left=(int)fmin(256,VISITS-d->visits);used=left;
   if(!carrier(children[i],&a,&left)){d->visits+=used-left;continue;}
   d->visits+=used-left;memset(&probe,0,sizeof(probe));left=256;idx=compile(children[i],&a,&probe,&left);d->visits+=256-left;
   if(idx<0||probe.nl==0)continue;
@@ -191,17 +191,17 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
   data->membership[i]=j;
  }
  /* Compile each complete same-carrier group with its actual sum coefficients. */
- for(j=0;j<data->ng;j++)
+ for(j=0;j<data->ng&&d->visits<VISITS;j++)
  {
   GROUP* g=&data->groups[j];TAPE* t;OP root;int kids[MAXN];double coefs[MAXN];
-  SCIP_CALL( SCIPallocBlockMemory(scip,&t) );memset(t,0,sizeof(*t));nn=0;left=256;
+  SCIP_CALL( SCIPallocBlockMemory(scip,&t) );memset(t,0,sizeof(*t));nn=0;left=(int)fmin(256,VISITS-d->visits);used=left;
   SCIP_CALL( SCIPallocBlockMemoryArray(scip,&g->children,n) );
   for(i=0;i<n;i++)if(data->membership[i]==j)
   {
    idx=compile(children[i],&g->carrier,t,&left);if(idx<0||nn>=MAXN-1){left=-1;break;}
    kids[nn]=idx;coefs[nn]=sum?SCIPgetCoefsExprSum(expr)[i]:1;g->children[nn++]=i;
   }
-  g->nt=nn;
+  d->visits+=used-left;g->nt=nn;
   if(left<0||t->nl<2||t->n>=MAXN||t->ne+nn>MAXN*2)
   {SCIPfreeBlockMemory(scip,&t);continue;}
   memset(&root,0,sizeof(root));root.op=2;root.a=cp(0);root.n=nn;root.edge=t->ne;
