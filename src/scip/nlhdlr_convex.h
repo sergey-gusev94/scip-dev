@@ -35,6 +35,7 @@
 #define __SCIP_NLHDLR_CONVEX_H__
 
 #include "scip/scip.h"
+#include "scip/type_nlhdlr.h"
 
 #ifdef __cplusplus
 extern "C" {
