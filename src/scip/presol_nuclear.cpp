@@ -326,8 +326,9 @@ static SCIP_DECL_PRESOLEXEC(execNuclear){
    *result=SCIP_DIDNOTFIND;SCIP_Bool infeasible=FALSE,tightened=FALSE;
    if(d->cap<SCIPvarGetUbGlobal(d->trans)){
     SCIP_Real lb=SCIPvarGetLbGlobal(d->trans);
-    // A conflict inside the original bound-acceptance band is ambiguous.
-    if(d->cap>=lb||SCIPisFeasLT(scip,d->cap,lb)){
+    // Do not turn an upper-bound certificate into a cutoff against another
+    // bound's acceptance band. Ordinary presolve owns such conflicts.
+    if(d->cap>=lb){
      SCIP_CALL(SCIPtightenVarUbGlobal(scip,d->trans,d->cap,FALSE,&infeasible,&tightened));acted=tightened||infeasible;
      if(infeasible)*result=SCIP_CUTOFF;else if(tightened){++*nchgbds;*result=SCIP_SUCCESS;}
     }
