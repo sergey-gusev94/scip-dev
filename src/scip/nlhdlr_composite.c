@@ -196,6 +196,22 @@ static SCIP_INTERVAL convert(CI v)
 }
 static CI native(SCIP_INTERVAL v){return ci(v.inf<=-SCIP_INTERVAL_INFINITY?-INFINITY:v.inf,v.sup>=SCIP_INTERVAL_INFINITY?INFINITY:v.sup);}
 
+/* Cover both absolute and relative native bound feasibility allowances. If
+ * |x-b| <= f max(1,|x|,|b|), then |x-b| <= f/(1-f) max(1,|b|). */
+static CI variablebox(SCIP* scip,SCIP_VAR* v)
+{
+ double l=SCIPvarGetLbLocal(v),u=SCIPvarGetUbLocal(v),f=SCIPfeastol(scip);CI ratio;
+ if(!usable(l)||!usable(u)||!(f>=0&&f<1))return whole();
+ ratio=cd(cp(f),cs(cp(1),cp(f)));
+ return ci(cs(cp(l),cm(ratio,cp(fmax(1,fabs(l))))).lo,ca(cp(u),cm(ratio,cp(fmax(1,fabs(u))))).hi);
+}
+static SCIP_INTERVAL carrierbox(SCIP* scip,const AFF* a)
+{
+ CI r=cp(a->b);int i;
+ for(i=0;i<a->n;i++)r=ca(r,cm(cp(a->a[i]),variablebox(scip,a->vars[i])));
+ return convert(r);
+}
+
 static SCIP_DECL_NLHDLRDETECT(detectComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* data;int i,j,n,left,used,idx,nn;
@@ -265,7 +281,7 @@ static SCIP_DECL_NLHDLRFREEEXPRDATA(freeCompositeExpr)
 static SCIP_DECL_NLHDLRINTEVAL(intevalComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;CI r=cp(x->sum?SCIPgetConstantExprSum(expr):0);int i,j;double started=ticks();d->entered=started;
- for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,SCIPexprGetActivity(x->groups[j].carrier.expr),0));
+ for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,carrierbox(scip,&x->groups[j].carrier),0));
  for(i=0;i<x->nchildren;i++)if(x->membership[i]<0||!x->groups[x->membership[i]].tape)
   r=ca(r,cm(cp(x->sum?SCIPgetCoefsExprSum(expr)[i]:1),native(SCIPexprGetActivity(x->sum?SCIPexprGetChildren(expr)[i]:expr))));
  if(!isnan(r.lo)&&!isnan(r.hi))
@@ -279,7 +295,7 @@ static SCIP_DECL_NLHDLRREVERSEPROP(reverseComposite)
  for(i=0;i<x->nchildren&&!*infeasible;i++)if(x->membership[i]<0&&SCIPisExprVar(scip,SCIPexprGetChildren(expr)[i]))
  {
   CI r=cp(SCIPgetConstantExprSum(expr));double a=SCIPgetCoefsExprSum(expr)[i];int before=*nreductions;if(a==0)continue;
-  for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,SCIPexprGetActivity(x->groups[j].carrier.expr),0));
+  for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,carrierbox(scip,&x->groups[j].carrier),0));
   for(k=0;k<x->nchildren;k++)if(k!=i&&(x->membership[k]<0||!x->groups[x->membership[k]].tape))
    r=ca(r,cm(cp(SCIPgetCoefsExprSum(expr)[k]),native(SCIPgetExprBoundsNonlinear(scip,SCIPexprGetChildren(expr)[k]))));
   r=cd(cs(native(bounds),r),cp(a));
@@ -306,7 +322,7 @@ static SCIP_DECL_NLHDLRENFO(enfoComposite)
  SCIP_CALL( SCIPallocBufferArray(scip,&stored,x->nchildren+MAXV) );
  for(j=0;j<x->ng&&d->work<WORK;j++)if(x->groups[j].tape)
  {
-  GROUP* g=&x->groups[j];SCIP_INTERVAL box=SCIPexprGetActivity(g->carrier.expr);
+  GROUP* g=&x->groups[j];SCIP_INTERVAL box=carrierbox(scip,&g->carrier);
   double t=g->carrier.b,h,a,b,slope,c,at=0;CI va,vb,r,constant,error=cp(0);long left=1024;SCIP_ROWPREP* row;SCIP_ROW* cut=NULL;SCIP_VAR* own=SCIPgetExprAuxVarNonlinear(expr);SCIP_Bool infeasible=FALSE;
   if(own==NULL||!SCIPvarIsActive(own))continue;
   if(!usable(box.inf)||!usable(box.sup)||box.inf>=box.sup)continue;
@@ -329,7 +345,7 @@ static SCIP_DECL_NLHDLRENFO(enfoComposite)
   {
    CI delta;stored[k]=coefs[k].lo*.5+coefs[k].hi*.5;
    if(vars[k]==own||!SCIPvarIsActive(vars[k])||!usable(stored[k])||!usable(SCIPvarGetLbLocal(vars[k]))||!usable(SCIPvarGetUbLocal(vars[k])))break;
-   delta=cs(cp(stored[k]),coefs[k]);error=ca(error,cm(delta,ci(SCIPvarGetLbLocal(vars[k]),SCIPvarGetUbLocal(vars[k]))));
+   delta=cs(cp(stored[k]),coefs[k]);error=ca(error,cm(delta,variablebox(scip,vars[k])));
    at+=stored[k]*SCIPgetSolVal(scip,sol,vars[k]);
   }
   if(k<n)continue;
@@ -360,7 +376,7 @@ static SCIP_DECL_NLHDLRENFO(enfoComposite)
    if(valid)
    {
     error=cp(0);
-    for(k=0;k<n;k++)error=ca(error,cm(cs(cp(stored[k]),cm(cp(q),coefs[k])),ci(SCIPvarGetLbLocal(vars[k]),SCIPvarGetUbLocal(vars[k]))));
+    for(k=0;k<n;k++)error=ca(error,cm(cs(cp(stored[k]),cm(cp(q),coefs[k])),variablebox(scip,vars[k])));
     constant=ca(cp(overestimate?r.hi:r.lo),cm(cp(slope),cp(g->carrier.b)));
     if(x->sum)constant=ca(constant,cp(SCIPgetConstantExprSum(expr)));
     proof=ca(cs(error,cm(cp(q),constant)),cp(SCIProwGetConstant(cut)));
