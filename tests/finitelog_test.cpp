@@ -25,7 +25,7 @@
          SCIP_RETCODE code = (x);                                                                            \
          if (code != SCIP_OKAY)                                                                              \
             {                                                                                                \
-               std::cerr << #x << " failed: " << code << "\n";                                               \
+               std::cerr << #x << " failed: " << int (code) << "\n";                                         \
                std::exit (1);                                                                                \
             }                                                                                                \
       }                                                                                                      \
@@ -234,7 +234,7 @@ packing (bool exactly)
    CALL (SCIPfree (&s));
 }
 static void
-scalar (bool cancellation)
+scalar (int mode)
 {
    SCIP *s = solver ();
    auto a = variable (s, "a", 0, 1, true), h = variable (s, "h", 0, SCIPinfinity (s), false, 1);
@@ -243,14 +243,15 @@ scalar (bool cancellation)
    std::map<SCIP_VAR *, double> values;
    values[a] = 1e-7;
    SCIP_EXPR *be = nullptr;
-   if (cancellation)
+   if (mode)
       {
          auto b = variable (s, "b", 0, 1, true);
          be = atom (s, b);
-         arg = sum (s, { ae, be }, { 1e8, -1e8 }, 1e9);
+         double coefficient = mode == 1 ? 1e7 : 1e8, base = 10 * coefficient;
+         arg = sum (s, { ae, be }, { coefficient, -coefficient }, base);
          values[a] = 1 - 1e-7;
          values[b] = 1 + 1e-7;
-         values[h] = std::sqrt (1e9 + 1e8 * values[a] - 1e8 * values[b]);
+         values[h] = std::sqrt (base + coefficient * values[a] - coefficient * values[b]);
       }
    else
       {
@@ -259,7 +260,7 @@ scalar (bool cancellation)
       }
    auto root = power (s, arg, .5);
    graph (s, root, h);
-   check_source_and_lift (s, values, cancellation);
+   check_source_and_lift (s, values, mode == 1);
    CALL (SCIPreleaseExpr (s, &root));
    CALL (SCIPreleaseExpr (s, &arg));
    CALL (SCIPreleaseExpr (s, &ae));
@@ -306,18 +307,16 @@ static void
 stored_rows ()
 {
    SCIP *s = solver ();
-   SCIP_VAR *x = variable (s, "large_integer", 2e10, 2e10 + 5);
-   SCIP_Bool infeasible = FALSE;
-   CALL (SCIPchgVarType (s, x, SCIP_VARTYPE_INTEGER, &infeasible));
-   REQUIRE (!infeasible);
-   SCIP_VAR *h = variable (s, "h", 0, 10, false, 1);
-   SCIP_EXPR *xe = atom (s, x);
-   SCIP_EXPR *arg = sum (s, { xe }, { 1e-10 });
-   SCIP_EXPR *root = power (s, arg, .5);
+   SCIP_VAR *b0 = variable (s, "choice", 0, 1, true);
+   SCIP_VAR *x = variable (s, "large_carrier", 2e10, 3e10);
+   linear (s, { x, b0 }, { 1, -1e10 }, 2e10, 2e10);
+   SCIP_VAR *h = variable (s, "h", 0, 40, false, 1);
+   SCIP_EXPR *xe = atom (s, x), *root;
+   CALL (SCIPcreateExprLog (s, &root, xe, nullptr, nullptr));
    graph (s, root, h);
-   // Dropping 1e-10*x from a generated row loses two units at this exact point.
-   // The feature must compensate its stored coefficient vector or refuse it.
-   check_source_and_lift (s, { { x, 2e10 }, { h, std::sqrt (2.) } }, true);
+   // An equivalent value row has coefficient 1e-10 on x: its contribution
+   // is two at this exact point. Native cleanup must not silently lose it.
+   check_source_and_lift (s, { { b0, 0 }, { x, 2e10 }, { h, std::log (2e10) } }, true);
    for (int j = 0; j < SCIPgetNOrigConss (s); ++j)
       {
          auto c = SCIPgetOrigConss (s)[j];
@@ -330,7 +329,6 @@ stored_rows ()
             REQUIRE (a[k] == std::floor (a[k]) && std::fabs (a[k]) >= 1);
       }
    CALL (SCIPreleaseExpr (s, &root));
-   CALL (SCIPreleaseExpr (s, &arg));
    CALL (SCIPreleaseExpr (s, &xe));
    CALL (SCIPfree (&s));
 
@@ -443,7 +441,9 @@ main (int argc, char **argv)
    std::cout << "scalar domain" << std::endl;
    scalar (false);
    std::cout << "scalar cancellation" << std::endl;
-   scalar (true);
+   scalar (1);
+   std::cout << "scalar unsafe graph scale" << std::endl;
+   scalar (2);
    std::cout << "product" << std::endl;
    products (false);
    std::cout << "quotient" << std::endl;
