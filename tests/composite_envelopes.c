@@ -16,6 +16,7 @@ static void arithmetic(void)
   CHECK((long double)v.lo<=logl((long double)x));CHECK(logl((long double)x)<=(long double)v.hi);
   v=csqrtpt(x);CHECK((long double)v.lo<=sqrtl((long double)x));CHECK(sqrtl((long double)x)<=(long double)v.hi);
  }
+ v=cw(ci(-2,-1),100);CHECK(!finiteci(v));
  v=cw(ci(-2,3),2);CHECK(v.lo<=0&&v.hi>=9);
  v=cl(ci(-1,2));CHECK(isinf(v.lo)&&v.lo<0&&v.hi>=log(2.0));
  v=cw(ci(0,4),.5);CHECK(v.lo<=0&&v.hi>=2);

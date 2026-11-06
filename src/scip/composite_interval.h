@@ -97,6 +97,7 @@ static CI cw(CI a,double p)
  CI l,u,v;int n;
  if(a.lo>a.hi)return a;
  if(p==0)return cp(1);
+ if(p==floor(p)&&fabs(p)>64)return whole();
  if(p==floor(p)&&fabs(p)<=64)
  {
   n=(int)fabs(p);l=cintpt(a.lo,n);u=cintpt(a.hi,n);

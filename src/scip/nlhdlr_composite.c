@@ -108,7 +108,7 @@ static int compile(SCIP_EXPR* e,const AFF* base,TAPE* t,int* left)
   {
    if(!strcmp(s,"sum")){o.op=2;o.a=cp(SCIPgetConstantExprSum(e));}
    else if(!strcmp(s,"prod")){o.op=3;o.a=cp(SCIPgetCoefExprProduct(e));}
-   else if(!strcmp(s,"pow")){o.op=4;o.p=SCIPgetExponentExprPow(e);t->nl++;}
+   else if(!strcmp(s,"pow")){o.op=4;o.p=SCIPgetExponentExprPow(e);if(!isfinite(o.p)||(o.p==floor(o.p)&&fabs(o.p)>64))return -1;t->nl++;}
    else if(!strcmp(s,"exp")){o.op=5;t->nl++;}
    else if(!strcmp(s,"log")){o.op=6;t->nl++;}
    else return -1;
@@ -197,9 +197,12 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* data;int i,j,n,left,used,idx,nn;
  SCIP_EXPR** children;SCIP_Bool sum;double started;
- if(DBL_MANT_DIG!=53||SCIPgetSubscipDepth(scip)>0||d->visits>=VISITS||d->seconds>=10)return SCIP_OKAY;
+ if(FLT_RADIX!=2||DBL_MANT_DIG!=53||DBL_MAX_EXP!=1024||DBL_MIN_EXP!=-1021||SCIPgetSubscipDepth(scip)>0||d->visits>=VISITS||d->seconds>=10)return SCIP_OKAY;
  if(SCIPgetStage(scip)==SCIP_STAGE_SOLVING&&SCIPgetDepth(scip)>0)return SCIP_OKAY;
  if(!d->applicable&&SCIPgetNRuns(scip)>1)return SCIP_OKAY;
+#if defined(__FAST_MATH__)
+ return SCIP_OKAY;
+#endif
  started=ticks();d->entered=started;sum=SCIPisExprSum(scip,expr);n=sum?SCIPexprGetNChildren(expr):1;
  if(n>VISITS-d->visits){d->visits=VISITS;d->seconds+=ticks()-started;return SCIP_OKAY;}
  SCIP_CALL( SCIPallocBlockMemory(scip,&data) );memset(data,0,sizeof(*data));data->sum=sum;data->nchildren=n;
