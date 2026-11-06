@@ -7,29 +7,114 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#define CALL(x) do{if((x)!=SCIP_OKAY){std::fprintf(stderr,"API failure line %d\n",__LINE__);std::exit(2);}}while(0)
-#define CHECK(x) do{if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);std::exit(3);}}while(0)
-SCIP* load(const std::string& path){SCIP* s=nullptr;CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPsetIntParam(s,"display/verblevel",0));CALL(SCIPsetRealParam(s,"limits/time",30));CALL(SCIPsetRealParam(s,"limits/memory",4096));CALL(SCIPreadProb(s,path.c_str(),nullptr));return s;}
-SCIP_VAR* match(SCIP* s,bool expected){SCIP_VAR* v=nullptr;double cap=0;CALL(SCIPnuclearRecognize(s,&v,&cap));CHECK(bool(v)==expected);if(v)CHECK(cap>=1.2&&cap<1.3);return v;}
-int main(int argc,char** argv){
- CHECK(argc==2);using namespace nuclear;
- CHECK(number(0.)==0&&number(-0.)==0&&number(1.)==1);
- CHECK(number(std::numeric_limits<double>::denorm_min())==Q(1)/(Int(1)<<1074));
- CHECK(up(Q(1)/3)>=Q(1)/3&&down(Q(1)/3)<=Q(1)/3);
- CHECK(spacing(Vec{Q(3)/5,Q(9)/20,Q(1)})==Q(1)/20);
- Data d;d.n=2;d.weights={Vec{Q(1),Q(1)}};d.matrix={{{0,Q(2)}},{{1,Q(1)}}};Work work;
- Certificate cert(d,work);cert.lo={Q(0),Q(0)};cert.hi={Q(1),Q(1)};cert.nlo=cert.nhi=cert.fuel=1;cert.e=cert.s=Vec(2,Q(0));
- CHECK(cert.vectorBound(Vec{Q(1),Q(1)})==2);bool refused=false;try{cert.vectorBound(Vec(2,Q(0)));}catch(const Refuse&){refused=true;}CHECK(refused);
- for(int kind=1;kind<=3;kind++){
-  std::string path=std::string(argv[1])+"/f"+std::to_string(kind)+".cip";SCIP* s=load(path);CHECK(!SCIPnuclearEnabled(s));SCIP_VAR* v=match(s,true);
-  CALL(SCIPcaptureVar(s,v));CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));
-  for(int t=0;t<2;t++){CALL(SCIPpresolve(s));SCIP_VAR* tr=nullptr;CALL(SCIPgetTransformedVar(s,v,&tr));CHECK(SCIPvarGetUbGlobal(tr)<1.3);CALL(SCIPfreeTransform(s));CHECK(SCIPisInfinity(s,SCIPvarGetUbOriginal(v)));}
-  CALL(SCIPchgVarObj(s,v,-.5));match(s,false);CALL(SCIPreleaseVar(s,&v));CALL(SCIPfree(&s));
-  s=load(path);CALL(std::fesetround(FE_DOWNWARD)==0?SCIP_OKAY:SCIP_ERROR);match(s,false);CHECK(std::fegetround()==FE_DOWNWARD);CHECK(std::fesetround(FE_TONEAREST)==0);CALL(SCIPfree(&s));
-  s=load(path);CALL(SCIPtransformProb(s));match(s,false);CALL(SCIPsetBoolParam(s,"presolving/nuclear/enabled",TRUE));CALL(SCIPpresolve(s));CALL(SCIPfree(&s));
- }
- for(const char* file:{"f3-duplicate","f1-scaled","f2-zero-loss","f2-late"}){
-  SCIP* s=load(std::string(argv[1])+"/"+file+".cip");match(s,std::string(file)=="f2-late");CALL(SCIPfree(&s));
- }
- std::puts("nuclear native regressions passed");return 0;
+#define CALL(x)                                                                                              \
+   do                                                                                                        \
+   {                                                                                                         \
+      if ((x) != SCIP_OKAY)                                                                                  \
+      {                                                                                                      \
+         std::fprintf(stderr, "API failure line %d\n", __LINE__);                                            \
+         std::exit(2);                                                                                       \
+      }                                                                                                      \
+   } while (0)
+#define CHECK(x)                                                                                             \
+   do                                                                                                        \
+   {                                                                                                         \
+      if (!(x))                                                                                              \
+      {                                                                                                      \
+         std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x);                                           \
+         std::exit(3);                                                                                       \
+      }                                                                                                      \
+   } while (0)
+SCIP *load(const std::string &path)
+{
+   SCIP *s = nullptr;
+   CALL(SCIPcreate(&s));
+   CALL(SCIPincludeDefaultPlugins(s));
+   CALL(SCIPsetIntParam(s, "display/verblevel", 0));
+   CALL(SCIPsetRealParam(s, "limits/time", 30));
+   CALL(SCIPsetRealParam(s, "limits/memory", 4096));
+   CALL(SCIPreadProb(s, path.c_str(), nullptr));
+   return s;
+}
+SCIP_VAR *match(SCIP *s, bool expected)
+{
+   SCIP_VAR *v = nullptr;
+   double cap = 0;
+   CALL(SCIPnuclearRecognize(s, &v, &cap));
+   CHECK(bool(v) == expected);
+   if (v)
+      CHECK(cap >= 1.2 && cap < 1.3);
+   return v;
+}
+int main(int argc, char **argv)
+{
+   CHECK(argc == 2);
+   using namespace nuclear;
+   CHECK(number(0.) == 0 && number(-0.) == 0 && number(1.) == 1);
+   CHECK(number(std::numeric_limits<double>::denorm_min()) == Q(1) / (Int(1) << 1074));
+   CHECK(up(Q(1) / 3) >= Q(1) / 3 && down(Q(1) / 3) <= Q(1) / 3);
+   CHECK(spacing(Vec{Q(3) / 5, Q(9) / 20, Q(1)}) == Q(1) / 20);
+   Data d;
+   d.n = 2;
+   d.weights = {Vec{Q(1), Q(1)}};
+   d.matrix = {{{0, Q(2)}}, {{1, Q(1)}}};
+   Work work;
+   Certificate cert(d, work);
+   cert.lo = {Q(0), Q(0)};
+   cert.hi = {Q(1), Q(1)};
+   cert.nlo = cert.nhi = cert.fuel = 1;
+   cert.e = cert.s = Vec(2, Q(0));
+   CHECK(cert.vectorBound(Vec{Q(1), Q(1)}) == 2);
+   bool refused = false;
+   try
+   {
+      cert.vectorBound(Vec(2, Q(0)));
+   }
+   catch (const Refuse &)
+   {
+      refused = true;
+   }
+   CHECK(refused);
+   for (int kind = 1; kind <= 3; kind++)
+   {
+      std::string path = std::string(argv[1]) + "/f" + std::to_string(kind) + ".cip";
+      SCIP *s = load(path);
+      CHECK(!SCIPnuclearEnabled(s));
+      SCIP_VAR *v = match(s, true);
+      CALL(SCIPcaptureVar(s, v));
+      CALL(SCIPsetBoolParam(s, "presolving/nuclear/enabled", TRUE));
+      for (int t = 0; t < 2; t++)
+      {
+         CALL(SCIPpresolve(s));
+         SCIP_VAR *tr = nullptr;
+         CALL(SCIPgetTransformedVar(s, v, &tr));
+         CHECK(SCIPvarGetUbGlobal(tr) < 1.3);
+         CALL(SCIPfreeTransform(s));
+         CHECK(SCIPisInfinity(s, SCIPvarGetUbOriginal(v)));
+      }
+      CALL(SCIPchgVarObj(s, v, -.5));
+      match(s, false);
+      CALL(SCIPreleaseVar(s, &v));
+      CALL(SCIPfree(&s));
+      s = load(path);
+      CALL(std::fesetround(FE_DOWNWARD) == 0 ? SCIP_OKAY : SCIP_ERROR);
+      match(s, false);
+      CHECK(std::fegetround() == FE_DOWNWARD);
+      CHECK(std::fesetround(FE_TONEAREST) == 0);
+      CALL(SCIPfree(&s));
+      s = load(path);
+      CALL(SCIPtransformProb(s));
+      match(s, false);
+      CALL(SCIPsetBoolParam(s, "presolving/nuclear/enabled", TRUE));
+      CALL(SCIPpresolve(s));
+      CALL(SCIPfree(&s));
+   }
+   for (const char *file : {"f3-duplicate", "f1-scaled", "f2-zero-loss", "f2-late"})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/" + file + ".cip");
+      match(s, std::string(file) == "f2-late");
+      CALL(SCIPfree(&s));
+   }
+   std::puts("nuclear native regressions passed");
+   return 0;
 }
