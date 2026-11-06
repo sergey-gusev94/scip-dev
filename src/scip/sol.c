@@ -44,6 +44,7 @@
 #include "scip/relax.h"
 #include "scip/set.h"
 #include "scip/sol.h"
+#include "scip/presol_logspace.h"
 #include "scip/stat.h"
 #include "scip/struct_lp.h"
 #include "scip/struct_lpexact.h"
@@ -2408,6 +2409,8 @@ SCIP_RETCODE solCheckExact(
 
    SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &solval) );
 
+   SCIP_CALL( SCIPcompleteSolLogspace(set->scip, sol) );
+
    /* check whether the solution respects the global bounds of the variables */
    {
       int v;
@@ -2720,6 +2723,8 @@ SCIP_RETCODE SCIPsolCheck(
 
    if( !printreason )
       completely = FALSE;
+
+   SCIP_CALL( SCIPcompleteSolLogspace(set->scip, sol) );
 
    /* check whether the solution respects the global bounds of the variables */
    if( checkbounds || sol->hasinfval )

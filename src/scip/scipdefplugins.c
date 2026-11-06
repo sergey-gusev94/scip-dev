@@ -115,6 +115,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #endif
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
+   SCIP_CALL( SCIPincludePresolLogspace(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
    SCIP_CALL( SCIPincludePresolConvertinttobin(scip) );
    SCIP_CALL( SCIPincludePresolGateextraction(scip) );
