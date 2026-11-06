@@ -15,6 +15,7 @@
 #include "scip/expr_pow.h"
 #include "scip/expr_var.h"
 #include "scip/intervalarith.h"
+#include "scip/scip_exact.h"
 #include "scip/pub_nlhdlr.h"
 #include <math.h>
 #include <string.h>
@@ -301,7 +302,7 @@ static SCIP_DECL_NLHDLRDETECT(ssDetect)
    SCIP_SEPA* sepa = SCIPfindSepa(scip, "sharedscalar");
    SCIP_SEPADATA* d = SCIPsepaGetData(sepa);
    int i;
-   if( !d->enabled || SCIPgetSubscipDepth(scip) != 0
+   if( !d->enabled || SCIPisExact(scip) || SCIPgetSubscipDepth(scip) != 0
       || SCIPgetStage(scip) < SCIP_STAGE_INITSOLVE || cons == NULL )
       return SCIP_OKAY;
    SCIP_CALL( SCIPstartClock(scip, d->detectionclock) );
@@ -357,7 +358,8 @@ static SCIP_RETCODE ssRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_VAR* vars[3],
    SCIP_Real maxcoef = 0.0;
    int j;
    *output = NULL;
-   if( !ssPolynomial(e, a, b, upper, c) )
+   /* Exact solving performs an additional, unsupported row conversion later. */
+   if( SCIPisExact(scip) || !ssPolynomial(e, a, b, upper, c) )
       return SCIP_OKAY;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, &row, sepa, "sharedscalar", 0.0, SCIPinfinity(scip), FALSE, FALSE, TRUE) );
    SCIP_CALL( SCIPcacheRowExtensions(scip, row) );
@@ -492,7 +494,7 @@ static SCIP_DECL_SEPAEXECLP(sepaExeclpSharedscalar)
    int ncandidates = 0;
    int i;
    *result = SCIP_DIDNOTRUN;
-   if( !d->enabled || !d->submit || d->stopped || d->nblocks == 0 || SCIPgetDepth(scip) != 0
+   if( !d->enabled || SCIPisExact(scip) || !d->submit || d->stopped || d->nblocks == 0 || SCIPgetDepth(scip) != 0
       || SCIPgetSubscipDepth(scip) != 0 || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL
       || SCIPgetNCuts(scip) != 0 || SCIPisStopped(scip) )
       return SCIP_OKAY;
