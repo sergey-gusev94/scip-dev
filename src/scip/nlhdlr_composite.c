@@ -61,6 +61,7 @@ static int affine(SCIP_EXPR* e,AFF* a)
 /* Equality of products of binary64 numbers is tested with exact 106-bit mantissas. */
 static int sameproduct(double a,double b,double c,double d)
 {
+#if defined(__SIZEOF_INT128__)
  int ea,eb,ec,ed;uint64_t ma,mb,mc,md;__uint128_t p,q;
  if((a==0||b==0)||(c==0||d==0))return (a==0||b==0)&&(c==0||d==0);
  if((signbit(a)!=signbit(b))!=(signbit(c)!=signbit(d)))return 0;
@@ -69,6 +70,10 @@ static int sameproduct(double a,double b,double c,double d)
  p=(__uint128_t)ma*mb;q=(__uint128_t)mc*md;ea+=eb;ec+=ed;
  while((p&1)==0){p>>=1;ea++;}while((q&1)==0){q>>=1;ec++;}
  return p==q&&ea==ec;
+#else
+ /* A portable exact sufficient test; undecided proportionalities refuse. */
+ return (a==c&&b==d)||(a==d&&b==c)||((a==0||b==0)&&(c==0||d==0));
+#endif
 }
 static int proportional(const AFF* a,const AFF* b)
 {
@@ -111,7 +116,7 @@ static int compile(SCIP_EXPR* e,const AFF* base,TAPE* t,int* left)
    for(i=0;i<n;i++){kids[i]=compile(SCIPexprGetChildren(e)[i],base,t,left);if(kids[i]<0)return -1;}
    if(t->ne+n>MAXN*2)return -1;
    o.edge=t->ne;o.n=n;
-   for(i=0;i<n;i++){t->edges[t->ne]=kids[i];t->weights[t->ne++]=o.op==2?SCIPgetCoefsExprSum(e)[i]:1;}
+   for(i=0;i<n;i++){double w=o.op==2?SCIPgetCoefsExprSum(e)[i]:1;if(!isfinite(w))return -1;t->edges[t->ne]=kids[i];t->weights[t->ne++]=w;}
   }
  }
  if(!isfinite(o.a.lo)||!isfinite(o.a.hi)||!isfinite(o.b.lo)||!isfinite(o.b.hi)||!isfinite(o.p))return -1;
@@ -336,8 +341,28 @@ static SCIP_DECL_NLHDLRESTIMATE(estimateComposite)
 
 static SCIP_DECL_NLHDLREVALAUX(evalauxComposite)
 {
- /* A proposal value only; rows below are independently certified. */
- SCIP_CALL( SCIPevalExpr(scip,expr,sol,0) );*auxvalue=SCIPexprGetEvalValue(expr);return SCIP_OKAY;
+ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;
+ SCIP_VAR* own=SCIPgetExprAuxVarNonlinear(expr);double started=ticks(),value=x->sum?SCIPgetConstantExprSum(expr):0;
+ long left=16384;int j,i;d->entered=started;
+ *auxvalue=own?SCIPgetSolVal(scip,sol,own):SCIP_INVALID;
+ if(d->seconds>=10)return SCIP_OKAY;
+ /* Evaluate scalar groups on the carrier, but the remainder on its native
+  * columns. A midpoint is a separation proposal only, never a certificate. */
+ for(j=0;j<x->ng;j++)if(x->groups[j].tape)
+ {
+  GROUP* g=&x->groups[j];double t=g->carrier.b;CI v;
+  for(i=0;i<g->carrier.n;i++)t+=g->carrier.a[i]*SCIPgetSolVal(scip,sol,g->carrier.vars[i]);
+  v=eval(g->tape,cp(t),d,&left);if(!finiteci(v))goto DONE;
+  value+=v.lo*.5+v.hi*.5;
+ }
+ for(i=0;i<x->nchildren;i++)if(x->membership[i]<0||!x->groups[x->membership[i]].tape)
+ {
+  SCIP_VAR* var=SCIPgetExprAuxVarNonlinear(SCIPexprGetChildren(expr)[i]);if(!var)goto DONE;
+  value+=SCIPgetCoefsExprSum(expr)[i]*SCIPgetSolVal(scip,sol,var);
+ }
+ if(isfinite(value))*auxvalue=value;
+DONE:
+ d->seconds+=ticks()-started;return SCIP_OKAY;
 }
 static SCIP_DECL_NLHDLREXIT(exitComposite)
 {
@@ -350,7 +375,11 @@ static SCIP_DECL_NLHDLREXIT(exitComposite)
 static SCIP_DECL_NLHDLRINIT(initComposite)
 { SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_Bool enabled;SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(enabled)memset(d,0,sizeof(*d));return SCIP_OKAY; }
 static SCIP_DECL_NLHDLRFREEHDLRDATA(freeComposite)
-{ SCIPfreeBlockMemory(scip,nlhdlrdata);return SCIP_OKAY; }
+{
+ SCIP_NLHDLRDATA* d=*nlhdlrdata;
+ while(d->templates){TEMPLATE* c=d->templates;d->templates=c->next;SCIPfreeBlockMemory(scip,&c);}
+ SCIPfreeBlockMemory(scip,nlhdlrdata);return SCIP_OKAY;
+}
 static SCIP_DECL_NLHDLRCOPYHDLR(copyComposite){return SCIPincludeNlhdlrComposite(targetscip);}
 SCIP_RETCODE SCIPincludeNlhdlrComposite(SCIP* scip)
 {

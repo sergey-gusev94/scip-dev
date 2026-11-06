@@ -797,6 +797,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/iisfinder_greedy.o \
 			scip/message_default.o \
 			scip/nlhdlr_bilinear.o \
+			scip/nlhdlr_composite.o \
 			scip/nlhdlr_convex.o \
 			scip/nlhdlr_default.o \
 			scip/nlhdlr_perspective.o \
