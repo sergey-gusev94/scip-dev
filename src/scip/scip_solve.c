@@ -43,6 +43,7 @@
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "blockmemshell/memory.h"
+#include "scip/presol_nuclear.h"
 #include "scip/branch.h"
 #include "scip/certificate.h"
 #include "scip/clock.h"
@@ -2447,8 +2448,19 @@ SCIP_RETCODE SCIPpresolve(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
-      /* initialize solving data structures and transform problem */
-      SCIP_CALL( SCIPtransformProb(scip) );
+      {
+         SCIP_VAR* nuclearvar = NULL;
+         SCIP_Real nuclearcap = 0.0;
+         if( SCIPnuclearEnabled(scip) )
+         {
+            SCIP_CALL( SCIPnuclearRecognize(scip, &nuclearvar, &nuclearcap) );
+         }
+         SCIP_CALL( SCIPtransformProb(scip) );
+         if( nuclearvar != NULL )
+         {
+            SCIP_CALL( SCIPnuclearArm(scip, nuclearvar, nuclearcap) );
+         }
+      }
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
       /*lint -fallthrough*/
 

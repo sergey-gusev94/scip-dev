@@ -32,12 +32,14 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/presol_nuclear.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_CALL( SCIPincludePresolNuclear(scip) );
    /* default dialogs must be before since other plugins require the root dialog */
    SCIP_CALL( SCIPincludeDialogDefaultBasic(scip) );
    /* nonlinear constraint handler must be before linear due to constraint upgrading */

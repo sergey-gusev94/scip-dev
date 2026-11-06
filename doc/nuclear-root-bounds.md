@@ -1,0 +1,47 @@
+# Original-row nuclear peaking bound
+
+`presolving/nuclear/enabled = TRUE` enables the feature; the default is FALSE.
+It starts at `baseline` and contains the whole nuclear bound, including typed
+reloads (F1), donor copies (F2), and discretionary amounts (F3). Recognition uses
+stored original coefficients and variable pointers. Model names, incumbent
+solutions, reference bounds and calibration values are never inputs.
+
+The feature certifies a containing upper bound on the terminal eigenvalue whose
+negative is minimized. It retains every original row and tightens only the
+transformed carrier with a checked unit-scale, zero-offset original mapping.
+It preserves points accepted by the original checker with containing allowances;
+it does not change SCIP's ordinary transformed-space solution checker. Already
+transformed entry does not capture a certificate. No additional rows are added.
+Depletion is not published in this version.
+
+The complete proof and acceptance allowances are in minlp-bench's
+`report/topics/nuclear-root-bounds/method.tex`. The implementation captures sums
+of scalar monomials of degree at most two, including explicit selector copies.
+Unsupported handlers, ambiguous roles, unsafe tolerance contractions, nonpositive
+fuel floors or denominator reserves, nonfinite arithmetic, unsupported rounding
+platforms and exhausted budgets refuse without changing the problem. Arithmetic
+uses exact rationals and upward/downward binary64 enclosures. A fixed multiplier
+is solved by exact knapsack/Dinkelbach steps. Power iteration and optional native
+LPs only propose multipliers; the final rational inequality alone authorizes a
+bound. LP proposals use one thread, at most 32 solves, 10000 iterations per solve,
+and a shared one-second allowance within the solve deadline.
+
+The deterministic limits are 32768 variables and rows, 1024 terms or children per
+expression, depth 512, one million visits, 500000 captured terms, 4096 structural
+rational bits and 200 million work units. The gate is class C: native full-model
+capture can cost seconds on large models. Disabled mode performs no capture.
+
+Generate independent fixtures, then compile and run the focused standalone test:
+
+```sh
+python3 tests/nuclear/fixtures.py /scratch/nuclear-fixtures
+c++ -std=c++17 -I src -I "$BUILD" tests/nuclear/native.cpp \
+  -L "$BUILD/lib" -Wl,-rpath,"$BUILD/lib" -lscip -o /scratch/nuclear-native
+~/agent-tools/solver.sh 120 /scratch/nuclear-native /scratch/nuclear-fixtures
+```
+
+The build directory must contain the candidate `libscip`, not a baseline library.
+The tests cover all reload grammars, F3 selector ownership, directed conversion,
+fixed-vector optimization, lattice spacing, unsupported rounding, repeated
+transformation and original-bound preservation. Native MINLPLib activation and
+switch-off comparisons are separate measurements recorded in the topic memo.
