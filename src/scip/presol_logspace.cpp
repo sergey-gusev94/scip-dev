@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <set>
@@ -199,6 +200,10 @@ std::pair<double, double> logq(SCIP *scip, const Q &q) {
   SCIPintervalLog(SCIPinfinity(scip), &b, a);
   if (!std::isfinite(b.inf) || !std::isfinite(b.sup))
     throw Refuse();
+  for (int i = 0; i < 4; ++i) {
+    b.inf = std::nextafter(b.inf, -INFINITY);
+    b.sup = std::nextafter(b.sup, INFINITY);
+  }
   return {b.inf, b.sup};
 }
 double expdown(SCIP *scip, double x) {
@@ -207,6 +212,8 @@ double expdown(SCIP *scip, double x) {
   SCIPintervalExp(SCIPinfinity(scip), &b, a);
   if (b.inf <= 0 || !std::isfinite(b.inf))
     throw Refuse();
+  for (int i = 0; i < 4; ++i)
+    b.inf = std::nextafter(b.inf, 0.0);
   return b.inf;
 }
 Q boxlog(Plan &p, const Key &k, Q c) {
@@ -369,10 +376,17 @@ void read(Plan &p) {
         code.weights.push_back(a);
         sum += abs(a);
       }
-      Q radius =
-          Q(p.tol) / (1 - Q(p.tol)) * std::max(Q(1), Q(abs(code.offset * cj)));
-      radius = radius / abs(cj) + Q(p.tol) * sum;
-      code.radius = up(radius + Q(256) * DBL_EPSILON);
+      // Decoder acceptance includes coefficient-weighted evaluation error.
+      // Solve its unknown |count| contribution before building log tubes.
+      SCIP_Bool relative = FALSE;
+      SCIP_CALL_ABORT(SCIPgetBoolParam(
+          p.scip, "constraints/linear/checkrelmaxabs", &relative));
+      Q beta = Q(128) * DBL_EPSILON + (relative ? Q(p.tol) : Q(0));
+      Q scale = abs(code.offset) + (1 + Q(p.tol)) * sum;
+      Q T = Q(p.tol) / (1 - Q(p.tol)) *
+            std::max(Q(1), Q(abs(code.offset * cj))) / abs(cj);
+      Q radius = (T + 2 * beta * scale) / (1 - beta) + Q(p.tol) * sum;
+      code.radius = up(radius);
       for (int mask = 0; mask < (1 << bits.size()); ++mask) {
         p.tick(int(bits.size()));
         Q value = code.offset;
@@ -484,7 +498,8 @@ void read(Plan &p) {
   if (!p.monotone)
     for (int j : p.logged)
       if (SCIPvarGetType(p.vars[j]) == SCIP_VARTYPE_INTEGER) {
-        if (!std::isfinite(p.high[j]) || p.high[j] - p.low[j] > 255)
+        if (!std::isfinite(p.high[j]) || p.high[j] > INT_MAX - 1 ||
+            p.low[j] < 1 || p.high[j] - p.low[j] > 255)
           throw Refuse();
         entries += int(std::floor(p.high[j] + p.tol) -
                        std::ceil(p.low[j] - p.tol) + 1);
@@ -542,8 +557,14 @@ Affine affine(Plan &p, const Key &k, Q c, bool lower) {
   auto lc = logq(p.scip, c);
   Q constant(lower ? lc.first : lc.second), err = 0;
   Affine a;
+  Q gamma = Q(32 + 4 * k.size()) * DBL_EPSILON;
   for (auto &e : k) {
     double v = e.second.convert_to<double>();
+    Q width = std::max(Q(1), Q(abs(Q(p.ulo[e.first]))));
+    width = std::max(width, std::isfinite(p.uhi[e.first])
+                                ? Q(abs(Q(p.uhi[e.first])))
+                                : Q(745));
+    err += gamma * abs(Q(v)) * width;
     Q error = abs(Q(v) - e.second);
     if (error != 0) {
       if (!std::isfinite(p.ulo[e.first]) || !std::isfinite(p.uhi[e.first]))
@@ -648,19 +669,15 @@ std::vector<RowPlan> prepare(Plan &p) {
       Q eval = p.epsilon;
       double eta;
       if (row.linear) {
-        bool maxabs = FALSE;
-        SCIP_Bool setting;
+        SCIP_Bool relative = FALSE;
         SCIP_CALL_ABORT(SCIPgetBoolParam(
-            p.scip, "constraints/linear/checkrelmaxabs", &setting));
-        maxabs = setting;
+            p.scip, "constraints/linear/checkrelmaxabs", &relative));
+        Q beta = eval + (relative ? Q(p.tol) : Q(0));
         Q T = Q(p.tol) / (1 - Q(p.tol)) * std::max(Q(1), Q(abs(Q(row.side))));
-        if (mb <= 0)
+        if (mb <= 0 || beta >= Q(1) / 2)
           throw Refuse();
-        Q ratio = (1 + eval) / (1 - eval) + T / ((1 - eval) * Q(mb));
-        eta = logq(p.scip, ratio).second;
-        if (maxabs)
-          eta =
-              std::max(eta, logq(p.scip, Q(1) / (1 - Q(p.tol) - eval)).second);
+        eta = logq(p.scip, (1 + beta) / (1 - beta) + T / ((1 - beta) * Q(mb)))
+                  .second;
       } else {
         double d =
             std::max(mb, down(((1 - eval) * Q(pb) - Q(p.tol)) / (1 + eval)));
@@ -768,7 +785,8 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
     SCIP_EXPR *e = nullptr;
     LS_CALL(SCIPcreateExprExp(s, &e, a, nullptr, nullptr));
     LS_CALL(SCIPreleaseExpr(s, &a));
-    SCIP_EXPR *x = linexpr(s, {d->physical[j]}, {-1}, 0);
+    SCIP_EXPR *x =
+        linexpr(s, {d->physical[j]}, {-(1 + 32768 * DBL_EPSILON)}, 0);
     SCIP_EXPR *children[] = {e, x};
     double coeff[] = {1, 1};
     SCIP_EXPR *root = nullptr;
@@ -904,7 +922,7 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
 static SCIP_DECL_PRESOLEXEC(exec) {
   auto d = SCIPpresolGetData(presol);
   *result = SCIP_DIDNOTRUN;
-  if (!d->enabled || d->done)
+  if (!d->enabled || d->done || SCIPisExact(scip))
     return SCIP_OKAY;
   d->done = true;
   double start = SCIPgetSolvingTime(scip);
@@ -922,10 +940,11 @@ static SCIP_DECL_PRESOLEXEC(exec) {
           SCIPvarGetStatus(t) != SCIP_VARSTATUS_COLUMN)
         throw Refuse();
     }
+    int before = SCIPgetNConss(scip);
     emit(p, rows, d);
     acted = true;
     *result = SCIP_SUCCESS;
-    *naddconss += int(rows.size() + p.logged.size());
+    *naddconss += SCIPgetNConss(scip) - before;
   } catch (Refuse &) {
   } catch (SCIP_RETCODE rc) {
     return rc;
@@ -966,6 +985,16 @@ extern "C" SCIP_RETCODE SCIPincludePresolLogspace(SCIP *scip) {
                              FALSE, FALSE, nullptr, nullptr));
   return SCIP_OKAY;
 }
+static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
+                             double value) {
+  // Presolve can dual-fix a redundant log column. Preserve that value and
+  // never let auxiliary bounds reject an otherwise original-checked point.
+  if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED)
+    return SCIP_OKAY;
+  value = std::max(SCIPvarGetLbGlobal(var),
+                   std::min(SCIPvarGetUbGlobal(var), value));
+  return SCIPsetSolVal(scip, sol, var, value);
+}
 extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   auto presol = SCIPfindPresol(scip, "logspace");
   if (!presol)
@@ -984,7 +1013,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
       if (x <= 0 || !std::isfinite(x) || x == SCIP_UNKNOWN)
         return SCIP_OKAY;
       double u = std::log(x);
-      SCIP_CALL(SCIPsetSolVal(scip, sol, d->logs[j], u));
+      SCIP_CALL(setOwned(scip, sol, d->logs[j], u));
     }
   for (auto &t : d->tables) {
     int mask = 0;
@@ -993,13 +1022,12 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
         int bit = int(
             std::round(SCIPgetSolVal(scip, sol, d->physical[t.sourcebits[h]])));
         mask |= (bit != 0) << h;
-        SCIP_CALL(SCIPsetSolVal(scip, sol, t.bits[h], bit));
+        SCIP_CALL(setOwned(scip, sol, t.bits[h], bit));
       }
     } else
       mask = int(std::round(SCIPgetSolVal(scip, sol, d->physical[t.target])));
     for (unsigned h = 0; h < t.weights.size(); ++h)
-      SCIP_CALL(
-          SCIPsetSolVal(scip, sol, t.weights[h], t.masks[h] == mask ? 1 : 0));
+      SCIP_CALL(setOwned(scip, sol, t.weights[h], t.masks[h] == mask ? 1 : 0));
   }
   return SCIP_OKAY;
 }

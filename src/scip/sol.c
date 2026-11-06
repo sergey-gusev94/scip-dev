@@ -2409,8 +2409,6 @@ SCIP_RETCODE solCheckExact(
 
    SCIP_CALL( SCIPrationalCreateBuffer(set->buffer, &solval) );
 
-   SCIP_CALL( SCIPcompleteSolLogspace(set->scip, sol) );
-
    /* check whether the solution respects the global bounds of the variables */
    {
       int v;

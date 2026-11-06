@@ -124,3 +124,29 @@ def test_transformed_candidate_auxiliary_completion(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("acted=1") == 2  # freeTransform permits a fresh block
+
+
+def test_accepted_premises_have_containing_log_allowances(tmp_path):
+    harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
+    if not harness:
+        pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=0, ub=3e-6)
+    y = m.addVar("y", lb=0, ub=3e-6)
+    z = m.addVar("z", lb=1, ub=2)
+    m.addCons(z <= 1e6 * x)
+    m.addCons(z <= 1e6 * y)
+    m.addCons(y <= x)
+    m.addCons(x * y >= 1e-13)
+    m.setObjective(x + y + z)
+    path = tmp_path / "allowance.cip"
+    m.writeProblem(str(path))
+    result = subprocess.run(
+        [WRAPPER, "30", harness, str(path), "tolerance"],
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("acted=1") == 2
