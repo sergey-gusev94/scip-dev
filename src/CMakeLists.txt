@@ -173,6 +173,7 @@ set(scipsources
     scip/message_default.c
     scip/network.c
     scip/nlhdlr_bilinear.c
+    scip/nlhdlr_composite.c
     scip/nlhdlr_convex.c
     scip/nlhdlr_default.c
     scip/nlhdlr_perspective.c
@@ -710,6 +711,7 @@ set(scipheaders
     scip/multiprecision.hpp
     scip/misc.h
     scip/nlhdlr_bilinear.h
+    scip/nlhdlr_composite.h
     scip/nlhdlr_convex.h
     scip/nlhdlr_default.h
     scip/nlhdlr_perspective.h

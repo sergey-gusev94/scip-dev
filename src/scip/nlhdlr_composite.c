@@ -1,0 +1,277 @@
+/* Apache-2.0. Whole scalar expression ranges, preserving native handlers. */
+#include "scip/nlhdlr_composite.h"
+#include "scip/nlhdlr.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr.h"
+#include "scip/intervalarith.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_product.h"
+#include "scip/expr_pow.h"
+#include "scip/expr_var.h"
+#include "scip/expr_value.h"
+#include "scip/pub_misc.h"
+#include "scip/composite_interval.h"
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+
+#define NAME "composite"
+#define MAXN 512
+#define MAXV 8
+#define MAXCELLS 512
+#define VISITS 200000
+#define WORK 10000000
+
+typedef struct { SCIP_EXPR* expr; int n; SCIP_VAR* vars[MAXV]; double a[MAXV]; double b; } AFF;
+typedef struct { int op,n,edge; double p; CI a,b; } OP;
+typedef struct { OP ops[MAXN]; int edges[MAXN*2]; double weights[MAXN*2]; int n,ne,nl; } TAPE;
+typedef struct { AFF carrier; TAPE* tape; int* children; int nt; double lo,hi; CI range; SCIP_Bool cached; } GROUP;
+struct SCIP_NlhdlrExprData { GROUP* groups; int ng; int nchildren; int* membership; SCIP_Bool sum; };
+struct SCIP_NlhdlrData { long visits,work; SCIP_Bool applicable,acted; double seconds; };
+static double ticks(void) { return (double)clock()/CLOCKS_PER_SEC; }
+static int usable(double x) { return isfinite(x)&&fabs(x)<1e19; }
+
+/* Direct stored affine leaves only: no rounded re-expansion or normalization. */
+static int affine(SCIP_EXPR* e,AFF* a)
+{
+ int i,j,n;const char* s=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+ memset(a,0,sizeof(*a));a->expr=e;
+ if(!strcmp(s,"var")){a->n=1;a->vars[0]=SCIPgetVarExprVar(e);a->a[0]=1;return 1;}
+ if(!strcmp(s,"sum"))
+ {
+  n=SCIPexprGetNChildren(e);if(n>MAXV)return 0;a->b=SCIPgetConstantExprSum(e);
+  for(i=0;i<n;i++)
+  {
+   SCIP_EXPR* c=SCIPexprGetChildren(e)[i];double v=SCIPgetCoefsExprSum(e)[i];
+   if(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(c)),"var"))return 0;
+   if(v==0)continue;
+   a->vars[a->n]=SCIPgetVarExprVar(c);a->a[a->n++]=v;
+  }
+  for(i=0;i<a->n;i++)for(j=i+1;j<a->n;j++)if(SCIPvarGetIndex(a->vars[j])<SCIPvarGetIndex(a->vars[i]))
+  {SCIP_VAR* v=a->vars[i];double c=a->a[i];a->vars[i]=a->vars[j];a->a[i]=a->a[j];a->vars[j]=v;a->a[j]=c;}
+  return a->n>0;
+ }
+ return 0;
+}
+/* Equality of products of binary64 numbers is tested with exact 106-bit mantissas. */
+static int sameproduct(double a,double b,double c,double d)
+{
+ int ea,eb,ec,ed;uint64_t ma,mb,mc,md;__uint128_t p,q;
+ if((a==0||b==0)||(c==0||d==0))return (a==0||b==0)&&(c==0||d==0);
+ if((signbit(a)!=signbit(b))!=(signbit(c)!=signbit(d)))return 0;
+ ma=(uint64_t)ldexp(frexp(fabs(a),&ea),53);mb=(uint64_t)ldexp(frexp(fabs(b),&eb),53);
+ mc=(uint64_t)ldexp(frexp(fabs(c),&ec),53);md=(uint64_t)ldexp(frexp(fabs(d),&ed),53);
+ p=(__uint128_t)ma*mb;q=(__uint128_t)mc*md;ea+=eb;ec+=ed;
+ while((p&1)==0){p>>=1;ea++;}while((q&1)==0){q>>=1;ec++;}
+ return p==q&&ea==ec;
+}
+static int proportional(const AFF* a,const AFF* b)
+{
+ int i;if(a->n!=b->n||!a->n)return 0;
+ for(i=0;i<a->n;i++)if(a->vars[i]!=b->vars[i]||!sameproduct(a->a[i],b->a[0],b->a[i],a->a[0]))return 0;
+ return 1;
+}
+static int carrier(SCIP_EXPR* e,AFF* a,int* left)
+{
+ int i;if(--*left<0)return 0;
+ if(affine(e,a))return 1;
+ for(i=0;i<SCIPexprGetNChildren(e);i++)if(carrier(SCIPexprGetChildren(e)[i],a,left))return 1;
+ return 0;
+}
+static int compile(SCIP_EXPR* e,const AFF* base,TAPE* t,int* left)
+{
+ OP o;AFF a;int i,idx,n=SCIPexprGetNChildren(e),kids[MAXN];const char* s;
+ if(--*left<0||t->n>=MAXN-1||n>=MAXN)return -1;
+ memset(&o,0,sizeof(o));
+ if(affine(e,&a))
+ {
+  if(!proportional(&a,base))return -1;
+  o.op=1;o.a=cd(cp(a.a[0]),cp(base->a[0]));o.b=cs(cp(a.b),cm(o.a,cp(base->b)));
+ }
+ else
+ {
+  s=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+  if(!strcmp(s,"val")){o.op=0;o.a=cp(SCIPgetValueExprValue(e));}
+  else
+  {
+   if(!strcmp(s,"sum")){o.op=2;o.a=cp(SCIPgetConstantExprSum(e));}
+   else if(!strcmp(s,"prod")){o.op=3;o.a=cp(SCIPgetCoefExprProduct(e));}
+   else if(!strcmp(s,"pow")){o.op=4;o.p=SCIPgetExponentExprPow(e);t->nl++;}
+   else if(!strcmp(s,"exp")){o.op=5;t->nl++;}
+   else if(!strcmp(s,"log")){o.op=6;t->nl++;}
+   else return -1;
+   if(o.op==3&&n>=2)t->nl++;
+   for(i=0;i<n;i++){kids[i]=compile(SCIPexprGetChildren(e)[i],base,t,left);if(kids[i]<0)return -1;}
+   if(t->ne+n>MAXN*2)return -1;
+   o.edge=t->ne;o.n=n;
+   for(i=0;i<n;i++){t->edges[t->ne]=kids[i];t->weights[t->ne++]=o.op==2?SCIPgetCoefsExprSum(e)[i]:1;}
+  }
+ }
+ idx=t->n;t->ops[t->n++]=o;return idx;
+}
+static CI eval(const TAPE* t,CI x,SCIP_NLHDLRDATA* d,long* local)
+{
+ CI values[MAXN];int i,j;
+ if(d->work+t->n>WORK||*local<t->n)return whole();
+ d->work+=t->n;*local-=t->n;
+ for(i=0;i<t->n;i++)
+ {
+  const OP* o=&t->ops[i];CI v=o->a;
+  if(o->op==1)v=ca(cm(o->a,x),o->b);
+  else if(o->op==2||o->op==3)for(j=0;j<o->n;j++)
+  {CI c=values[t->edges[o->edge+j]];v=o->op==2?ca(v,cm(cp(t->weights[o->edge+j]),c)):cm(v,c);}
+  else if(o->op==4)v=cw(values[t->edges[o->edge]],o->p);
+  else if(o->op==5)v=ce(values[t->edges[o->edge]]);
+  else if(o->op==6)v=cl(values[t->edges[o->edge]]);
+  values[i]=v;
+ }
+ return values[t->n-1];
+}
+/* A complete cover is retained at every iteration. Point values only steer refinement. */
+static CI range(SCIP* scip,GROUP* g,SCIP_NLHDLRDATA* d,SCIP_INTERVAL box)
+{
+ double ls[MAXCELLS],us[MAXCELLS],mn=INFINITY,mx=-INFINITY;CI vs[MAXCELLS],v;
+ long left=g->cached?16384:100000;int n=1,i,k;double low,high,gap,best,a,b,m,tol;
+ if(!usable(box.inf)||!usable(box.sup)||box.inf>box.sup)return whole();
+ if(g->cached&&g->lo==box.inf&&g->hi==box.sup)return g->range;
+ ls[0]=box.inf;us[0]=box.sup;vs[0]=eval(g->tape,ci(ls[0],us[0]),d,&left);
+ v=eval(g->tape,cp(ls[0]),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
+ v=eval(g->tape,cp(us[0]),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
+ while(n<MAXCELLS&&left>=3*g->tape->n&&d->work+3*g->tape->n<=WORK&&!SCIPisStopped(scip))
+ {
+  best=-1;k=0;low=INFINITY;high=-INFINITY;
+  for(i=0;i<n;i++)
+  {
+   low=fmin(low,vs[i].lo);high=fmax(high,vs[i].hi);
+   gap=fmax(mn-vs[i].lo,vs[i].hi-mx);if(gap>best){best=gap;k=i;}
+  }
+  tol=1e-3*fmax(1e-3,fmax(fabs(mn),fabs(mx)));
+  if(isfinite(best)&&best<=tol)break;
+  a=ls[k];b=us[k];m=a+(b-a)*.5;if(!(a<m&&m<b))break;
+  v=eval(g->tape,cp(m),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
+  vs[n]=eval(g->tape,ci(m,b),d,&left);ls[n]=m;us[n]=b;
+  vs[k]=eval(g->tape,ci(a,m),d,&left);us[k]=m;n++;
+ }
+ low=INFINITY;high=-INFINITY;for(i=0;i<n;i++){low=fmin(low,vs[i].lo);high=fmax(high,vs[i].hi);}
+ v=ci(low,high);
+ if(g->cached&&box.inf>=g->lo&&box.sup<=g->hi){v.lo=fmax(v.lo,g->range.lo);v.hi=fmin(v.hi,g->range.hi);}
+ g->cached=TRUE;g->lo=box.inf;g->hi=box.sup;g->range=v;
+ return v;
+}
+static SCIP_INTERVAL convert(CI v)
+{
+ SCIP_INTERVAL r;r.inf=fmax(-SCIP_INTERVAL_INFINITY,v.lo);r.sup=fmin(SCIP_INTERVAL_INFINITY,v.hi);return r;
+}
+static CI native(SCIP_INTERVAL v){return ci(v.inf<=-SCIP_INTERVAL_INFINITY?-INFINITY:v.inf,v.sup>=SCIP_INTERVAL_INFINITY?INFINITY:v.sup);}
+
+static SCIP_DECL_NLHDLRDETECT(detectComposite)
+{
+ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* data;int i,j,n,left,used,idx,nn;
+ SCIP_EXPR** children;SCIP_Bool sum;double started;
+ if(DBL_MANT_DIG!=53||d->visits>=VISITS)return SCIP_OKAY;
+ started=ticks();sum=SCIPisExprSum(scip,expr);n=sum?SCIPexprGetNChildren(expr):1;
+ if(n>VISITS-d->visits){d->visits=VISITS;d->seconds+=ticks()-started;return SCIP_OKAY;}
+ SCIP_CALL( SCIPallocBlockMemory(scip,&data) );memset(data,0,sizeof(*data));data->sum=sum;data->nchildren=n;
+ SCIP_CALL( SCIPallocBlockMemoryArray(scip,&data->groups,n) );
+ SCIP_CALL( SCIPallocBlockMemoryArray(scip,&data->membership,n) );for(i=0;i<n;i++)data->membership[i]=-1;
+ children=sum?SCIPexprGetChildren(expr):&expr;
+ for(i=0;i<n&&d->visits<VISITS;i++)
+ {
+  AFF a;TAPE probe;left=(int)(VISITS-d->visits);used=left;
+  if(!carrier(children[i],&a,&left)){d->visits+=used-left;continue;}
+  d->visits+=used-left;memset(&probe,0,sizeof(probe));left=256;idx=compile(children[i],&a,&probe,&left);d->visits+=256-left;
+  if(idx<0||probe.nl==0)continue;
+  for(j=0;j<data->ng;j++)if(proportional(&a,&data->groups[j].carrier))break;
+  if(j==data->ng){memset(&data->groups[j],0,sizeof(GROUP));data->groups[j].carrier=a;data->ng++;}
+  data->membership[i]=j;
+ }
+ /* Compile each complete same-carrier group with its actual sum coefficients. */
+ for(j=0;j<data->ng;j++)
+ {
+  GROUP* g=&data->groups[j];TAPE* t;OP root;int kids[MAXN];double coefs[MAXN];
+  SCIP_CALL( SCIPallocBlockMemory(scip,&t) );memset(t,0,sizeof(*t));nn=0;left=256;
+  SCIP_CALL( SCIPallocBlockMemoryArray(scip,&g->children,n) );
+  for(i=0;i<n;i++)if(data->membership[i]==j)
+  {
+   idx=compile(children[i],&g->carrier,t,&left);if(idx<0||nn>=MAXN-1){left=-1;break;}
+   kids[nn]=idx;coefs[nn]=sum?SCIPgetCoefsExprSum(expr)[i]:1;g->children[nn++]=i;
+  }
+  g->nt=nn;
+  if(left<0||t->nl<2||t->n>=MAXN||t->ne+nn>MAXN*2)
+  {SCIPfreeBlockMemory(scip,&t);continue;}
+  memset(&root,0,sizeof(root));root.op=2;root.a=cp(0);root.n=nn;root.edge=t->ne;
+  for(i=0;i<nn;i++){t->edges[t->ne]=kids[i];t->weights[t->ne++]=coefs[i];}t->ops[t->n++]=root;g->tape=t;
+  SCIPcaptureExpr(g->carrier.expr);
+  /* Activity usage only: default handlers supply any auxiliary columns. */
+  SCIP_CALL( SCIPregisterExprUsageNonlinear(scip,g->carrier.expr,FALSE,TRUE,FALSE,FALSE) );
+  d->applicable=TRUE;
+ }
+ nn=0;for(j=0;j<data->ng;j++)if(data->groups[j].tape)nn++;
+ if(nn){*nlhdlrexprdata=data;*participating=SCIP_NLHDLR_METHOD_ACTIVITY;}
+ else
+ {
+  for(j=0;j<data->ng;j++)if(data->groups[j].children)SCIPfreeBlockMemoryArray(scip,&data->groups[j].children,n);
+  SCIPfreeBlockMemoryArray(scip,&data->membership,n);SCIPfreeBlockMemoryArray(scip,&data->groups,n);SCIPfreeBlockMemory(scip,&data);
+ }
+ d->seconds+=ticks()-started;return SCIP_OKAY;
+}
+static SCIP_DECL_NLHDLRFREEEXPRDATA(freeCompositeExpr)
+{
+ SCIP_NLHDLREXPRDATA* x=*nlhdlrexprdata;int j;
+ for(j=0;j<x->ng;j++)
+ {
+  GROUP* g=&x->groups[j];if(g->tape){SCIP_CALL( SCIPreleaseExpr(scip,&g->carrier.expr) );SCIPfreeBlockMemory(scip,&g->tape);}
+  if(g->children)SCIPfreeBlockMemoryArray(scip,&g->children,x->nchildren);
+ }
+ SCIPfreeBlockMemoryArray(scip,&x->membership,x->nchildren);SCIPfreeBlockMemoryArray(scip,&x->groups,x->nchildren);SCIPfreeBlockMemory(scip,nlhdlrexprdata);return SCIP_OKAY;
+}
+static SCIP_DECL_NLHDLRINTEVAL(intevalComposite)
+{
+ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;CI r=cp(x->sum?SCIPgetConstantExprSum(expr):0);int i,j;double started=ticks();
+ for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,SCIPexprGetActivity(x->groups[j].carrier.expr)));
+ for(i=0;i<x->nchildren;i++)if(x->membership[i]<0||!x->groups[x->membership[i]].tape)
+  r=ca(r,cm(cp(x->sum?SCIPgetCoefsExprSum(expr)[i]:1),native(SCIPexprGetActivity(x->sum?SCIPexprGetChildren(expr)[i]:expr))));
+ if(!isnan(r.lo)&&!isnan(r.hi))
+ {SCIP_INTERVAL v=convert(r);if(v.inf>interval->inf||v.sup<interval->sup)d->acted=TRUE;*interval=v;}
+ d->seconds+=ticks()-started;return SCIP_OKAY;
+}
+static SCIP_DECL_NLHDLRREVERSEPROP(reverseComposite)
+{
+ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;int i,j,k;double started=ticks();
+ if(!x->sum)return SCIP_OKAY;
+ for(i=0;i<x->nchildren&&!*infeasible;i++)if(x->membership[i]<0&&SCIPisExprVar(scip,SCIPexprGetChildren(expr)[i]))
+ {
+  CI r=cp(SCIPgetConstantExprSum(expr));double a=SCIPgetCoefsExprSum(expr)[i];int before=*nreductions;if(a==0)continue;
+  for(j=0;j<x->ng;j++)if(x->groups[j].tape)r=ca(r,range(scip,&x->groups[j],d,SCIPexprGetActivity(x->groups[j].carrier.expr)));
+  for(k=0;k<x->nchildren;k++)if(k!=i&&(x->membership[k]<0||!x->groups[x->membership[k]].tape))
+   r=ca(r,cm(cp(SCIPgetCoefsExprSum(expr)[k]),native(SCIPgetExprBoundsNonlinear(scip,SCIPexprGetChildren(expr)[k]))));
+  r=cd(cs(native(bounds),r),cp(a));
+  if(r.lo<=r.hi){SCIP_CALL( SCIPtightenExprIntervalNonlinear(scip,SCIPexprGetChildren(expr)[i],convert(r),infeasible,nreductions) );}
+  if(*nreductions>before||*infeasible)d->acted=TRUE;
+ }
+ d->seconds+=ticks()-started;return SCIP_OKAY;
+}
+static SCIP_DECL_NLHDLREVALAUX(evalauxComposite){*auxvalue=SCIPexprGetEvalValue(expr);return SCIP_OKAY;}
+static SCIP_DECL_NLHDLREXIT(exitComposite)
+{
+ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_Bool enabled;
+ SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(!enabled)return SCIP_OKAY;
+ SCIPinfoMessage(scip,NULL,"[feature] name=composite applicable=%d acted=%d seconds=%.9f\n",d->applicable,d->acted,d->seconds);
+ return SCIP_OKAY;
+}
+static SCIP_DECL_NLHDLRINIT(initComposite)
+{ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_Bool enabled;SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(enabled)memset(d,0,sizeof(*d));return SCIP_OKAY; }
+static SCIP_DECL_NLHDLRFREEHDLRDATA(freeComposite)
+{ SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIPfreeBlockMemory(scip,&d);return SCIP_OKAY; }
+static SCIP_DECL_NLHDLRCOPYHDLR(copyComposite){return SCIPincludeNlhdlrComposite(targetscip);}
+SCIP_RETCODE SCIPincludeNlhdlrComposite(SCIP* scip)
+{
+ SCIP_NLHDLR* h;SCIP_NLHDLRDATA* d;
+ SCIP_CALL( SCIPallocBlockMemory(scip,&d) );memset(d,0,sizeof(*d));
+ SCIP_CALL( SCIPincludeNlhdlrNonlinear(scip,&h,NAME,"certified whole scalar ranges",5,5,detectComposite,evalauxComposite,d) );
+ SCIPnlhdlrSetCopyHdlr(h,copyComposite);SCIPnlhdlrSetFreeHdlrData(h,freeComposite);SCIPnlhdlrSetFreeExprData(h,freeCompositeExpr);
+ SCIPnlhdlrSetInitExit(h,initComposite,exitComposite);SCIPnlhdlrSetProp(h,intevalComposite,reverseComposite);
+ /* The framework's enabled switch skips the callbacks entirely when off. */
+ SCIP_CALL( SCIPsetBoolParam(scip,"nlhdlr/composite/enabled",FALSE) );
+ return SCIP_OKAY;
+}

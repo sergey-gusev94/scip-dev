@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/nlhdlr_composite.h"
 #include "scip/debug.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -43,6 +44,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    /* nonlinear constraint handler must be before linear due to constraint upgrading */
    SCIP_CALL( SCIPincludeConshdlrNonlinear(scip) );
    SCIP_CALL( SCIPincludeNlhdlrDefault(scip) );
+   SCIP_CALL( SCIPincludeNlhdlrComposite(scip) );
    SCIP_CALL( SCIPincludeNlhdlrConvex(scip) );
    SCIP_CALL( SCIPincludeNlhdlrConcave(scip) );
    SCIP_CALL( SCIPincludeNlhdlrBilinear(scip) );
