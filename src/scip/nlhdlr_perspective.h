@@ -49,6 +49,11 @@ SCIP_RETCODE SCIPincludeNlhdlrPerspective(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
+/** Supplemental separation, called before the ordinary nonlinear-violation gates. */
+SCIP_EXPORT
+SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
+   SCIP_CONS** conss, int nconss, SCIP_SOL* sol, SCIP_RESULT* result);
+
 /**@addtogroup NLHDLRS
  * @{
  *
