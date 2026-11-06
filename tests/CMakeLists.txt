@@ -202,3 +202,8 @@ target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/
 target_link_libraries(sharedservice-row-test PRIVATE libscip)
 add_test(NAME sharedservice-row-test COMMAND sharedservice-row-test)
 set_tests_properties(sharedservice-row-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservice-tolerance-test src/sepa/sharedservice_tolerance.cpp)
+target_link_libraries(sharedservice-tolerance-test PRIVATE libscip)
+add_test(NAME sharedservice-tolerance-test COMMAND sharedservice-tolerance-test)
+set_tests_properties(sharedservice-tolerance-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
