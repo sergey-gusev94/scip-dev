@@ -65,6 +65,7 @@ struct Context {
    Q c=out.p.empty()?Q(0):out.p.begin()->second;
    scalar(c);require(number(c.convert_to<double>())==c,"inexact constant program");
   }
+  for(auto& term:out.major)require(term.second==0||term.second>=Q(1)/(Int(1)<<500),"tiny scalar monomial");
   require(out.amp<=Q(1e20),"scalar amplification");return out;
  }
  template<class T> static T unique(const std::vector<T>& v){require(v.size()==1,"ambiguous/missing witness");return v.front();}
