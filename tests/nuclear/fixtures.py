@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
-for kind,duplicate,variant in [(1,False,""),(2,False,""),(3,False,""),(3,True,"-duplicate"),(1,False,"-scaled"),(2,False,"-zero-loss"),(2,False,"-late")]:
+for kind,duplicate,variant in [(1,False,""),(2,False,""),(3,False,""),(3,True,"-duplicate"),(1,False,"-scaled"),(2,False,"-zero-loss"),(2,False,"-late"),(3,False,"-near")]:
  vs=[];rs=[]
  def var(name,lb=0,ub='+inf',obj=0,typ='continuous'):
   vs.append(f'  [{typ}] <{name}>: obj={obj}, original bounds=[{lb},{ub}]')
@@ -19,7 +19,9 @@ for kind,duplicate,variant in [(1,False,""),(2,False,""),(3,False,""),(3,True,"-
   for i in range(2):
    row(f'e{i}{t}',f'<lambda>*<p{i}{t}>-0.5*<p0{t}>*<k0{t}>-0.5*<p1{t}>*<k1{t}>')
    row(f'peak{i}{t}',f'<p{i}{t}>*<k{i}{t}>','<= 0.6')
-   if t<2:row(f'b{i}{t}',f'<k{i}{t+1}>-<k{i}{t}>+0.125*<p{i}{t}>*<k{i}{t}>')
+   if t<2:
+    rate='0.000000000931322574615478515625' if variant=='-near' else '0.125'
+    row(f'b{i}{t}',f'<k{i}{t+1}>-<k{i}{t}>+{rate}*<p{i}{t}>*<k{i}{t}>')
   row(f'n{t}',f'<p0{t}>*<k0{t}>+<p1{t}>*<k1{t}>','== 1')
  if kind==1:var('average',-10,10)
  for i in range(2):

@@ -115,6 +115,37 @@ int main(int argc, char **argv)
       match(s, std::string(file) == "f2-late");
       CALL(SCIPfree(&s));
    }
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f3-near.cip");
+      SCIP_SOL *sol = nullptr;
+      CALL(SCIPcreateOrigSol(s, &sol, nullptr));
+      const double rate = std::ldexp(1., -30), terminal = 1.2 + 5e-7 - rate;
+      for (int i = 0; i < SCIPgetNOrigVars(s); i++)
+      {
+         SCIP_VAR *v = SCIPgetOrigVars(s)[i];
+         const char *name = SCIPvarGetName(v);
+         double value = 0;
+         if (name[0] == 'k' || name[0] == 'p')
+         {
+            double fuel = 1.2 + 5e-7 - (name[2] - '0') * rate * .5;
+            value = name[0] == 'k' ? fuel : .5 / fuel;
+         }
+         else if (name[0] == 'f')
+            value = 1.;
+         else if (std::string(name) == "lambda")
+            value = terminal;
+         CALL(SCIPsetSolVal(s, sol, v, value));
+      }
+      SCIP_Bool feasible = FALSE;
+      CALL(SCIPcheckSolOrig(s, sol, &feasible, TRUE, TRUE));
+      CHECK(feasible);
+      SCIP_VAR *target = nullptr;
+      double cap = 0;
+      CALL(SCIPnuclearRecognize(s, &target, &cap));
+      CHECK(target && terminal > 1.2 && cap >= terminal);
+      CALL(SCIPfreeSol(s, &sol));
+      CALL(SCIPfree(&s));
+   }
    std::puts("nuclear native regressions passed");
    return 0;
 }
