@@ -27,6 +27,7 @@
 #define VISITS 200000
 #define WORK 2500000
 #define PUBLISHWORK 50000
+#define INITIALWORK 250000
 
 typedef struct
 {
@@ -59,6 +60,7 @@ typedef struct
    CI baseline;
    int first, last, nextgroup;
    SCIP_Bool cached;
+   SCIP_Bool activecache;
 } GROUP;
 struct SCIP_NlhdlrExprData
 {
@@ -76,6 +78,11 @@ struct SCIP_NlhdlrData
    SCIP_Bool applicable, acted;
    SCIP_Real seconds, entered;
 };
+static long
+workLimit (const SCIP_NLHDLRDATA* data)
+{
+   return data->acted ? WORK : INITIALWORK;
+}
 static SCIP_Real
 ticks (void)
 {
@@ -302,7 +309,7 @@ eval (const TAPE* t, CI x, SCIP_NLHDLRDATA* d, long* local)
 {
    CI values[MAXN];
    int i, j;
-   if (d->work + t->n > WORK - PUBLISHWORK || *local < t->n)
+   if (d->work + t->n > workLimit (d) - PUBLISHWORK || *local < t->n)
       return whole ();
    d->work += t->n;
    *local -= t->n;
@@ -339,13 +346,19 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool re
    SCIP_Real low, high, gap, best, a, b, m, tol;
    if (!usable (box.inf) || !usable (box.sup) || box.inf > box.sup)
       return whole ();
-   if (g->cached && g->lo == box.inf && g->hi == box.sup)
-      return g->range;
+
    if (g->cached && g->lo <= box.inf && box.sup <= g->hi)
       inherited = intersect (inherited, g->range);
    if (g->cached)
-      return inherited; /* Retain the first enclosing proof across sibling subtrees. */
-   if (!refine || d->work >= WORK - PUBLISHWORK)
+   {
+      if (!finiteci (inherited) || g->activecache || !d->acted)
+         return inherited;
+      /* Upgrade a bootstrap proof once, on its original box. Never replace it
+       * by a sibling-local certificate with a different scope. */
+      box.inf = g->lo;
+      box.sup = g->hi;
+   }
+   if (!refine || d->work >= workLimit (d) - PUBLISHWORK)
       return inherited;
    ls[0] = box.inf;
    us[0] = box.sup;
@@ -362,7 +375,7 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool re
       mn = fmin (mn, v.hi);
       mx = fmax (mx, v.lo);
    }
-   while (n < MAXCELLS && left >= 3 * g->tape->n && d->work + 3 * g->tape->n <= WORK - PUBLISHWORK
+   while (n < MAXCELLS && left >= 3 * g->tape->n && d->work + 3 * g->tape->n <= workLimit (d) - PUBLISHWORK
           && !SCIPisStopped (scip))
    {
       best = -1;
@@ -421,6 +434,7 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool re
    }
    {
       g->cached = TRUE;
+      g->activecache = d->acted;
       g->lo = box.inf;
       g->hi = box.sup;
       g->range = v;
@@ -697,7 +711,7 @@ remainderRange (SCIP* scip, SCIP_EXPR* expr, SCIP_NLHDLRDATA* d,
    const char* name;
    CI v;
    int i, n = SCIPexprGetNChildren (expr);
-   if (depth > 64 || --*left < 0 || n > *left || d->work + n + 1 >= WORK)
+   if (depth > 64 || --*left < 0 || n > *left || d->work + n + 1 >= workLimit (d))
       return whole ();
    d->work += n + 1;
    if (SCIPisExprVar (scip, expr))
@@ -742,11 +756,11 @@ static SCIP_DECL_NLHDLRINTEVAL (intevalComposite)
    int i, j;
    SCIP_Real started;
    SCIP_Bool improved = FALSE;
-   if (d->work >= WORK || SCIPexprGetNUses (expr) > 1)
+   if (d->work >= workLimit (d) || SCIPexprGetNUses (expr) > 1)
       return SCIP_OKAY;
-   if (d->work + 4 * x->nchildren + 8 * x->ng > WORK)
+   if (d->work + 4 * x->nchildren + 8 * x->ng > workLimit (d))
    {
-      d->work = WORK;
+      d->work = workLimit (d);
       return SCIP_OKAY;
    }
    started = ticks ();
@@ -815,11 +829,11 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
    int i, j;
    SCIP_Real started;
    SCIP_Bool improved = FALSE;
-   if (d->work >= WORK || SCIPexprGetNUses (expr) > 1)
+   if (d->work >= workLimit (d) || SCIPexprGetNUses (expr) > 1)
       return SCIP_OKAY;
-   if (d->work + 16 * x->nchildren + 8 * x->ng > WORK)
+   if (d->work + 16 * x->nchildren + 8 * x->ng > workLimit (d))
    {
-      d->work = WORK;
+      d->work = workLimit (d);
       return SCIP_OKAY;
    }
    started = ticks ();
