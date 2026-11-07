@@ -94,7 +94,7 @@ Test(onehot, varbound_triple_requires_nonnegative_resultant)
    CALL( SCIPreleaseVar(scip,&y) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
 }
 
-Test(onehot, accepted_and_errors_keep_outward_lower_row)
+Test(onehot, accepted_and_errors_keep_outward_rows)
 {
    SCIP* scip; SCIP_VAR* x[3]; SCIP_VAR* y[3]; SCIP_VAR* j;
    SCIP_CONS* ands[3]; SCIP_CONS* pack; OH_PRODUCT* products; OH_GROUP group;
@@ -110,6 +110,7 @@ Test(onehot, accepted_and_errors_keep_outward_lower_row)
       SCIPsnprintf(name,sizeof(name),"and%d",i);
       CALL( SCIPcreateConsBasicAnd(scip,&ands[i],name,y[i],2,operands) ); CALL( SCIPaddCons(scip,ands[i]) );
    }
+   CALL( SCIPchgVarObj(scip,y[0],1e9) );
    CALL( SCIPcreateConsBasicLinear(scip,&pack,"pack",3,x,vals,-SCIPinfinity(scip),1.) ); CALL( SCIPaddCons(scip,pack) );
    CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) ); CALL( SCIPconstructLP(scip,&infeasible) ); cr_assert(!infeasible);
    for(i=0;i<3;++i) tx[i]=transformed(scip,x[i]);
@@ -127,6 +128,19 @@ Test(onehot, accepted_and_errors_keep_outward_lower_row)
    }
    cr_assert(SCIPgetRowSolActivity(scip,row,sol) <= SCIProwGetRhs(row));
    cr_assert(SCIPgetRowSolActivity(scip,row,sol) > 1. + 2.6*SCIPfeastol(scip));
+   CALL( SCIPreleaseRow(scip,&row) );
+   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,FALSE,&row) ); cr_assert(row != NULL);
+   for(i=0;i<3;++i)
+   {
+      SCIP_CONS* tcons;
+      SCIP_Real value = (i==0 ? 1. : 0.)+0.9*SCIPfeastol(scip);
+      CALL( SCIPsetSolVal(scip,sol,transformed(scip,y[i]),value) );
+      cr_assert(SCIPisFeasGE(scip,value,0.) && SCIPisFeasLE(scip,value,1.));
+      CALL( SCIPgetTransformedCons(scip,ands[i],&tcons) );
+      CALL( SCIPcheckCons(scip,tcons,sol,FALSE,TRUE,FALSE,&result) ); cr_assert_eq(result,SCIP_FEASIBLE);
+   }
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol) > 2.6*SCIPfeastol(scip));
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol) <= SCIProwGetRhs(row));
    CALL( SCIPfreeSol(scip,&sol) ); CALL( SCIPreleaseRow(scip,&row) ); SCIPfreeBufferArray(scip,&products);
    CALL( SCIPreleaseCons(scip,&pack) );
    for(i=0;i<3;++i) { CALL( SCIPreleaseCons(scip,&ands[i]) ); CALL( SCIPreleaseVar(scip,&y[i]) ); CALL( SCIPreleaseVar(scip,&x[i]) ); }
@@ -261,7 +275,7 @@ int main(void)
 {
    test_active_and_then_unproved_native_merge();
    test_varbound_triple_requires_nonnegative_resultant();
-   test_accepted_and_errors_keep_outward_lower_row();
+   test_accepted_and_errors_keep_outward_rows();
    test_complemented_clique_product_formulas();
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();

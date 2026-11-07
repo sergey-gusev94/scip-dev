@@ -287,9 +287,9 @@ static void ohSourcePairs(SCIP* scip, SCIP_EXPR* expr, OH_PRODUCT* pairs, int* n
       ohSourcePairs(scip, SCIPexprGetChildren(expr)[i], pairs, np, seen, work, depth + 1);
 }
 
-/* A conservative pure Potts zero test: disjoint partitions, equal sizes >=2,
- * no other constraints except an objective carrier, nonnegative equal-label
- * penalties only. More general zero-transport discovery is not needed here. */
+/* Whole-model zero witness: disjoint partitions of sizes >=2, no other
+ * constraints except an objective carrier, and nonnegative pair costs.
+ * Each interacting block must route uniform marginals through zero entries. */
 static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
    OH_GROUP* groups, int ng, SCIP_VAR* carrier, SCIP_Real* carriercoef, OH_COST* costs, int* ncost, int* work, int depth)
 {
