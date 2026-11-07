@@ -2373,7 +2373,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConvex(
 
    SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/convex/termwise",
       "enable exact joint rational-log and entropy certificates with checked supports",
-      &nlhdlrdata->termwise, FALSE, FALSE, NULL, NULL) );
+      &nlhdlrdata->termwise, FALSE, TRUE, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/" CONVEX_NLHDLR_NAME "/detectsum",
       "whether to run convexity detection when the root of an expression is a non-quadratic sum",
