@@ -411,6 +411,26 @@ stored_rows ()
    CALL (SCIPreleaseExpr (s, &ue));
    CALL (SCIPfree (&s));
 }
+// Continuous implied-integral variables are not checked as explicit integers.
+// Their fractional source points cannot use a one-integer-tolerance image.
+static void
+implied_integrality ()
+{
+   SCIP *s = solver ();
+   auto x = variable (s, "x", 0, 1), h = variable (s, "h", 0, 2, false, 1);
+   SCIP_Bool infeasible;
+   CALL (SCIPchgVarImplType (s, x, SCIP_IMPLINTTYPE_WEAK, &infeasible));
+   REQUIRE (!infeasible);
+   auto xe = atom (s, x);
+   auto arg = sum (s, { xe }, { 1 }, 1);
+   auto root = power (s, arg, .5);
+   graph (s, root, h);
+   check_source_and_lift (s, { { x, .5 }, { h, std::sqrt (1.5) } }, false);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &xe));
+   CALL (SCIPfree (&s));
+}
 // Probing must not replace a scaled output by near-fixed conditional
 // bounds. Such an aggregation amplifies a native tolerance by the graph scale.
 static void
@@ -537,6 +557,7 @@ main (int argc, char **argv)
    cancelling_factor ();
    scaled_reciprocal ();
    scaled_reciprocal_solve ();
+   implied_integrality ();
    std::cout << "stored rows" << std::endl;
    stored_rows ();
    if (argc == 2)

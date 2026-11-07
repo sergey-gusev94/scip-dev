@@ -473,7 +473,7 @@ class Plan
       if (old != binarycache.end ())
          return old->second;
       bool ok = false;
-      if (SCIPvarIsIntegral (original[j]))
+      if (SCIPvarIsNonimpliedIntegral (original[j]))
          try
             {
                auto b = bounds (j);
@@ -717,7 +717,7 @@ class Plan
                candidates.push_back (im);
             bool ints = !a.terms.empty ();
             for (auto &t : a.terms)
-               if (!SCIPvarIsIntegral (original[t.first]))
+               if (!SCIPvarIsNonimpliedIntegral (original[t.first]))
                   ints = false;
             if (ints)
                {
