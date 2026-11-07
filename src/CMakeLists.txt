@@ -748,6 +748,7 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_logspace.h
     scip/presol_qpkktref.h
     scip/presol_redvub.h
     scip/presol_sparsify.h

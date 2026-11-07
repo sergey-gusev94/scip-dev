@@ -614,8 +614,6 @@ std::vector<RowPlan> prepare(Plan &p) {
     for (auto &q : dirs) {
       std::vector<std::pair<Key, Q>> pos, neg;
       std::map<int, double> physical;
-      Q constant = 0;
-      bool hybrid = true;
       for (auto &t : q) {
         bool in = true;
         for (auto &e : t.first)
