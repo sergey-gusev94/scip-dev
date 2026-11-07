@@ -1091,7 +1091,7 @@ class Plan
          return false;
       std::vector<Rat> ra, rb;
       Rat ea = 0, eb = 0;
-      auto roots = [] (Image &im, std::vector<Rat> &rs, Rat &err)
+      auto roots = [this] (Image &im, std::vector<Rat> &rs, Rat &err)
          {
             for (auto &v : im.values)
                {
@@ -1102,8 +1102,8 @@ class Plan
                      return false;
                   Rat r (n, d);
                   rs.push_back (r);
-                  err = std::max (
-                      err, std::max (r - sqrtq (v - im.radius, false), sqrtq (v + im.radius, true) - r));
+                  auto band = function ("sqrt", v - im.radius, v + im.radius);
+                  err = std::max (err, std::max (r - band.first, band.second - r));
                }
             return true;
          };
@@ -1131,12 +1131,11 @@ class Plan
       equal (tr, 0);
       auto zs = partition (pa, t, tl, tu);
       Rat error = (am * eb + bm * ea + ea * eb) / (A * B);
-      Rat lo = sqrtq ((*std::min_element (a->values.begin (), a->values.end ()) - a->radius)
+      auto output = function ("sqrt", (*std::min_element (a->values.begin (), a->values.end ()) - a->radius)
                           * (*std::min_element (b->values.begin (), b->values.end ()) - b->radius),
-                      false);
-      Rat hi = sqrtq ((*std::max_element (a->values.begin (), a->values.end ()) + a->radius)
-                          * (*std::max_element (b->values.begin (), b->values.end ()) + b->radius),
-                      true);
+                     (*std::max_element (a->values.begin (), a->values.end ()) + a->radius)
+                          * (*std::max_element (b->values.begin (), b->values.end ()) + b->radius));
+      Rat lo = output.first, hi = output.second;
       int h = graph (e, lo, hi, A * B);
       std::map<int, Rat> out{ { h, 1 } };
       for (size_t k = 0; k < zs.size (); ++k)
