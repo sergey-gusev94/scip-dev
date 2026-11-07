@@ -488,6 +488,11 @@ struct RowLess {
 };
 static thread_local SCIP* activeMain=nullptr;
 
+/** A completed SCIP may remain allocated while an independent solve starts. */
+static bool mainAvailable(SCIP* scip) {
+   return activeMain==nullptr || activeMain==scip || SCIPgetStage(activeMain)==SCIP_STAGE_SOLVED;
+}
+
 struct SCIP_SepaData {
    bool main=false;
    bool replay=false;
@@ -513,7 +518,7 @@ static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
 
 static SCIP_DECL_SEPAINITSOL(initsolSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   if(!d->main && d->enabled && SCIPgetSubscipDepth(scip)==0 && activeMain==nullptr) {
+   if(!d->main && d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip)) {
       d->main=true;activeMain=scip;
    }
    if(d->main) d->replay=!d->saved.empty();
@@ -521,7 +526,7 @@ static SCIP_DECL_SEPAINITSOL(initsolSharedservice) {
 }
 static SCIP_DECL_SEPAINIT(initSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && (activeMain==nullptr || activeMain==scip);
+   d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip);
    if(d->main) activeMain=scip;
    SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
