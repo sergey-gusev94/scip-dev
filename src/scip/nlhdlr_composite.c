@@ -25,7 +25,8 @@
 #define MAXV 8
 #define MAXCELLS 512
 #define VISITS 200000
-#define WORK 500000
+#define WORK 2500000
+#define PUBLISHWORK 50000
 
 typedef struct
 {
@@ -54,6 +55,8 @@ typedef struct
    TAPE* tape;
    SCIP_Real lo, hi;
    CI range;
+   CI current;
+   int first, last, nextgroup;
    SCIP_Bool cached;
 } GROUP;
 struct SCIP_NlhdlrExprData
@@ -297,7 +300,7 @@ eval (const TAPE* t, CI x, SCIP_NLHDLRDATA* d, long* local)
 {
    CI values[MAXN];
    int i, j;
-   if (d->work + t->n > WORK || *local < t->n)
+   if (d->work + t->n > WORK - PUBLISHWORK || *local < t->n)
       return whole ();
    d->work += t->n;
    *local -= t->n;
@@ -340,7 +343,7 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box)
       inherited = intersect (inherited, g->range);
    if (g->cached && g->lo <= box.inf && box.sup <= g->hi)
       return inherited;
-   if (d->work >= WORK)
+   if (d->work >= WORK - PUBLISHWORK)
       return inherited;
    ls[0] = box.inf;
    us[0] = box.sup;
@@ -357,7 +360,8 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box)
       mn = fmin (mn, v.hi);
       mx = fmax (mx, v.lo);
    }
-   while (n < MAXCELLS && left >= 3 * g->tape->n && d->work + 3 * g->tape->n <= WORK && !SCIPisStopped (scip))
+   while (n < MAXCELLS && left >= 3 * g->tape->n && d->work + 3 * g->tape->n <= WORK - PUBLISHWORK
+          && !SCIPisStopped (scip))
    {
       best = -1;
       k = 0;
@@ -469,6 +473,8 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
    SCIP_NLHDLRDATA* d = SCIPnlhdlrGetData (nlhdlr);
    SCIP_NLHDLREXPRDATA* data;
    int i, j, n, left, used, idx, nn;
+   int* buckets;
+   int* nextchild;
    SCIP_EXPR** children;
    SCIP_Bool sum;
    SCIP_Real started;
@@ -504,10 +510,15 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
    SCIP_CALL (SCIPallocBlockMemoryArray (scip, &data->membership, n));
    for (i = 0; i < n; i++)
       data->membership[i] = -1;
+   SCIP_CALL (SCIPallocBufferArray (scip, &buckets, n));
+   SCIP_CALL (SCIPallocBufferArray (scip, &nextchild, n));
+   for (i = 0; i < n; ++i)
+      buckets[i] = nextchild[i] = -1;
    children = sum ? SCIPexprGetChildren (expr) : &expr;
    for (i = 0; i < n && d->visits < VISITS; i++)
    {
       AFF a;
+      unsigned int bucket;
       OP ops[MAXN];
       int edges[MAXN * 2];
       SCIP_Real weights[MAXN * 2];
@@ -530,7 +541,10 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
       d->visits += used - left;
       if (idx < 0 || probe.nl == 0)
          continue;
-      for (j = 0; j < data->ng; j++)
+      /* Proportional carriers have the same first variable. Hash that exact
+       * index, then retain the exact proportionality test within the bucket. */
+      bucket = ((unsigned int)SCIPvarGetIndex (a.vars[0]) * 2654435761u) % (unsigned int)n;
+      for (j = buckets[bucket]; j >= 0; j = data->groups[j].nextgroup)
       {
          if (++d->visits >= VISITS)
             break;
@@ -539,13 +553,21 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
       }
       if (d->visits >= VISITS)
          break;
-      if (j == data->ng)
+      if (j < 0)
       {
+         j = data->ng++;
          memset (&data->groups[j], 0, sizeof (GROUP));
          data->groups[j].carrier = a;
-         data->ng++;
+         data->groups[j].first = data->groups[j].last = -1;
+         data->groups[j].nextgroup = buckets[bucket];
+         buckets[bucket] = j;
       }
       data->membership[i] = j;
+      if (data->groups[j].last >= 0)
+         nextchild[data->groups[j].last] = i;
+      else
+         data->groups[j].first = i;
+      data->groups[j].last = i;
    }
    /* Compile each complete same-carrier group with its actual sum coefficients. */
    for (j = 0; j < data->ng && d->visits < VISITS; j++)
@@ -563,15 +585,10 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
       nn = 0;
       left = (int)fmin (256, VISITS - d->visits);
       used = left;
-      for (i = 0; i < n; i++)
+      for (i = g->first; i >= 0; i = nextchild[i])
       {
-         if (++d->visits >= VISITS)
-         {
-            left = -1;
+         if (--left < 0)
             break;
-         }
-         if (data->membership[i] != j)
-            continue;
          idx = compile (children[i], &g->carrier, t, &left);
          if (idx < 0 || nn >= MAXN - 1)
          {
@@ -614,11 +631,12 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
          nn++;
    if (nn)
    {
+      /* Any group can fall back on interruption, so all read children need
+       * native activity usage, including those with a private tape. */
       for (i = 0; i < n; i++)
-         if (data->membership[i] < 0 || !data->groups[data->membership[i]].tape)
-         {
-            SCIP_CALL (SCIPregisterExprUsageNonlinear (scip, children[i], FALSE, TRUE, FALSE, FALSE));
-         }
+      {
+         SCIP_CALL (SCIPregisterExprUsageNonlinear (scip, children[i], FALSE, TRUE, FALSE, FALSE));
+      }
       *nlhdlrexprdata = data;
       *participating = SCIP_NLHDLR_METHOD_ACTIVITY;
    }
@@ -628,6 +646,8 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
       SCIPfreeBlockMemoryArray (scip, &data->groups, n);
       SCIPfreeBlockMemory (scip, &data);
    }
+   SCIPfreeBufferArray (scip, &nextchild);
+   SCIPfreeBufferArray (scip, &buckets);
    d->seconds += ticks () - started;
    return SCIP_OKAY;
 }
@@ -682,10 +702,15 @@ static SCIP_DECL_NLHDLRINTEVAL (intevalComposite)
    SCIP_CALL (SCIPcallExprInteval (scip, expr, &baseline, intevalvar, intevalvardata));
    for (j = 0; j < x->ng; j++)
       if (x->groups[j].tape)
-         r = ca (r, range (scip, &x->groups[j], d,
-                           carrierbox (scip, &x->groups[j].carrier, intevalvar, intevalvardata)));
+      {
+         GROUP* g = &x->groups[j];
+         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, intevalvar, intevalvardata));
+         if (finiteci (g->current))
+            r = ca (r, g->current);
+      }
    for (i = 0; i < x->nchildren; i++)
-      if (x->membership[i] < 0 || !x->groups[x->membership[i]].tape)
+      if (x->membership[i] < 0 || !x->groups[x->membership[i]].tape
+          || !finiteci (x->groups[x->membership[i]].current))
          r = ca (r, cm (cp (SCIPgetCoefsExprSum (expr)[i]),
                         native (SCIPexprGetActivity (SCIPexprGetChildren (expr)[i]))));
    r = rowAllowance (scip, r);
@@ -723,7 +748,12 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
    d->work += 16 * x->nchildren + 8 * x->ng;
    for (j = 0; j < x->ng; j++)
       if (x->groups[j].tape)
-         group = ca (group, range (scip, &x->groups[j], d, carrierbox (scip, &x->groups[j].carrier, NULL, NULL)));
+      {
+         GROUP* g = &x->groups[j];
+         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, NULL, NULL));
+         if (finiteci (g->current))
+            group = ca (group, g->current);
+      }
    SCIP_CALL (SCIPallocBufferArray (scip, &prefix, x->nchildren + 1));
    SCIP_CALL (SCIPallocBufferArray (scip, &suffix, x->nchildren + 1));
    prefix[0] = cp (0);
@@ -731,10 +761,12 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
    for (i = 0; i < x->nchildren; i++)
    {
       CI v = cp (0);
-      if (x->membership[i] >= 0 && x->groups[x->membership[i]].tape)
+      if (x->membership[i] >= 0 && x->groups[x->membership[i]].tape
+          && finiteci (x->groups[x->membership[i]].current))
          natural = ca (natural, cm (cp (SCIPgetCoefsExprSum (expr)[i]),
                                     native (SCIPgetExprBoundsNonlinear (scip, SCIPexprGetChildren (expr)[i]))));
-      if (x->membership[i] < 0 || !x->groups[x->membership[i]].tape)
+      if (x->membership[i] < 0 || !x->groups[x->membership[i]].tape
+          || !finiteci (x->groups[x->membership[i]].current))
          v = cm (cp (SCIPgetCoefsExprSum (expr)[i]),
                  native (SCIPgetExprBoundsNonlinear (scip, SCIPexprGetChildren (expr)[i])));
       prefix[i + 1] = ca (prefix[i], v);
