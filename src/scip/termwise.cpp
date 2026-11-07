@@ -69,6 +69,7 @@ struct ProducerBudget
 {
    double seconds = 0.0;
    long operations = 0;
+   bool exhausted = false;
 };
 struct Work
 {
@@ -81,14 +82,25 @@ struct Work
    Clock::time_point runstart = Clock::now();
    bool running = false;
    std::shared_ptr<ProducerBudget> producer;
-   std::shared_ptr<ProducerBudget> totalproducer = std::make_shared<ProducerBudget>();
+   std::shared_ptr<ProducerBudget> totalproducer;
+   explicit Work(std::shared_ptr<ProducerBudget> active = nullptr) : producer(std::move(active))
+   {
+      if (!producer)
+         totalproducer = std::make_shared<ProducerBudget>();
+   }
    void charge(long n = 1)
    {
       if (producer)
       {
-         producer->operations += n;
-         if (producer->operations > 20000000 || producer->seconds + std::chrono::duration<double>(Clock::now()-runstart).count() > 10.0)
+         if (producer->exhausted)
             throw Refuse();
+         if (n > 10000000 - producer->operations ||
+             producer->seconds + std::chrono::duration<double>(Clock::now() - runstart).count() > 10.0)
+         {
+            producer->exhausted = true;
+            throw Refuse();
+         }
+         producer->operations += n;
          return;
       }
       operations += n;
@@ -814,8 +826,16 @@ double up(const Rat &x) { return -down(-x); }
 struct ProducerRun
 {
    Work work;
-   explicit ProducerRun(std::shared_ptr<ProducerBudget> p) { work.producer=p; work.runstart=Clock::now(); }
-   ~ProducerRun() { work.producer->seconds += std::chrono::duration<double>(Clock::now()-work.runstart).count(); }
+   explicit ProducerRun(std::shared_ptr<ProducerBudget> p) : work(std::move(p))
+   {
+      work.runstart = Clock::now();
+   }
+   ~ProducerRun()
+   {
+      work.producer->seconds += std::chrono::duration<double>(Clock::now() - work.runstart).count();
+      if (work.producer->seconds >= 10.0 || work.producer->operations >= 10000000)
+         work.producer->exhausted = true;
+   }
 };
 bool currentbox(SCIP *scip, const Certificate &c, Work &work)
 {
@@ -849,8 +869,9 @@ extern "C" void SCIPtermwiseWorkFree(SCIP *scip, void **raw)
    if (!raw || !*raw)
       return;
    Work *w = static_cast<Work *>(*raw);
-   SCIPinfoMessage(scip, NULL, "[feature] name=termwiseconvexity applicable=%d acted=%d seconds=%.6f\n",
-                   w->applicable, w->acted, w->seconds+w->totalproducer->seconds);
+   SCIPinfoMessage(scip, NULL, "[feature] name=termwiseconvexity applicable=%d acted=%d seconds=%.6f producer_units=%ld producer_exhausted=%d\n",
+                   w->applicable, w->acted, w->seconds + w->totalproducer->seconds,
+                   w->totalproducer->operations, int(w->totalproducer->exhausted));
    delete w;
    *raw = NULL;
 }
@@ -937,6 +958,8 @@ extern "C" SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *raw, SCIP_SOL *so
    *success = FALSE;
    Certificate &c = *static_cast<Certificate *>(raw);
    c.hasplane = false;
+   if (c.producer->exhausted)
+      return SCIP_OKAY;
    try
    {
       ProducerRun run(c.producer);
@@ -1043,7 +1066,9 @@ bool validateplane(Certificate &c, SCIP_VAR* auxvar, const std::vector<SCIP_VAR*
 }
 extern "C" SCIP_Bool SCIPtermwiseValidate(void* raw, SCIP_VAR* auxvar, SCIP_ROWPREP* rowprep)
 {
-   Certificate &c=*static_cast<Certificate*>(raw);
+   Certificate &c = *static_cast<Certificate *>(raw);
+   if (c.producer->exhausted)
+      return FALSE;
    try {
       ProducerRun run(c.producer); run.work.charge();
       if(!c.hasplane || !currentbox(c.owner,c,run.work) || SCIProwprepGetSidetype(rowprep)!=(c.curvature==SCIP_EXPRCURV_CONVEX?SCIP_SIDETYPE_RIGHT:SCIP_SIDETYPE_LEFT)) return FALSE;
@@ -1054,7 +1079,9 @@ extern "C" SCIP_Bool SCIPtermwiseValidate(void* raw, SCIP_VAR* auxvar, SCIP_ROWP
 }
 extern "C" SCIP_Bool SCIPtermwiseValidateRow(void* raw, SCIP_VAR* auxvar, SCIP_ROW* row)
 {
-   Certificate &c=*static_cast<Certificate*>(raw);
+   Certificate &c = *static_cast<Certificate *>(raw);
+   if (c.producer->exhausted)
+      return FALSE;
    try {
       ProducerRun run(c.producer); run.work.charge();
       if(!c.hasplane || !currentbox(c.owner,c,run.work)) return FALSE;

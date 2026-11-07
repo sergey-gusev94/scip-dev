@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #define CHECK(c)                                                                                             \
    do                                                                                                        \
    {                                                                                                         \
@@ -73,6 +74,83 @@ static void integrated_regression(void)
    CHECK(SCIPgetDualbound(s)>-0.82 && SCIPgetDualbound(s)<=-log(2.25)+1e-6);
    CALL(SCIPreleaseExpr(s,&e)); CALL(SCIPreleaseCons(s,&c)); CALL(SCIPreleaseCons(s,&line));
    CALL(SCIPreleaseVar(s,&x)); CALL(SCIPreleaseVar(s,&t)); CALL(SCIPreleaseVar(s,&z)); CALL(SCIPfree(&s));
+}
+
+/* Exhaustion must affect every proof and consumer, without allocating or
+ * throwing again on repeated calls. CPU time avoids shared-machine scheduling
+ * noise; the one-second threshold is deliberately much looser than the fast path. */
+static void producer_budget_regression(void)
+{
+   SCIP *s = NULL;
+   SCIP_VAR *t = NULL, *x = NULL, *z = NULL;
+   SCIP_EXPR *e = NULL;
+   SCIP_SOL *sol = NULL;
+   SCIP_ROWPREP *row = NULL;
+   SCIP_EXPRCURV curvature;
+   SCIP_Bool ok = TRUE;
+   void *work = SCIPtermwiseWorkCreate(), *proof = NULL, *second = NULL;
+   clock_t begin, end;
+   int attempts = 0;
+   double cpu;
+
+   CALL(SCIPcreate(&s));
+   CALL(SCIPincludeDefaultPlugins(s));
+   CALL(SCIPcreateProbBasic(s, "producer budget"));
+   CALL(SCIPcreateVarBasic(s, &t, "t", 0.1, 0.9, 0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, t));
+   CALL(SCIPcreateVarBasic(s, &x, "x", 1, 2, 0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, x));
+   CALL(SCIPcreateVarBasic(s, &z, "z", -100, 100, 0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, z));
+   CALL(SCIPparseExpr(s, &e, "log(1-<t>+(10+0.5*<t>)*<x>*(0.2+<x>)^(-1))", NULL, NULL, NULL));
+   proof = SCIPtermwiseCertify(s, e, work, &curvature);
+   second = SCIPtermwiseCertify(s, e, work, &curvature);
+   CHECK(proof != NULL && second != NULL);
+   CALL(SCIPcreateSol(s, &sol, NULL));
+   CALL(SCIPsetSolVal(s, sol, t, 0.5));
+   CALL(SCIPsetSolVal(s, sol, x, 1.5));
+   while( ok && attempts < 200000 )
+   {
+      CALL(SCIPcreateRowprep(s, &row, SCIP_SIDETYPE_LEFT, FALSE));
+      CALL(SCIPtermwiseEstimate(s, proof, sol, row, &ok));
+      if( ok )
+      {
+         CALL(SCIPaddRowprepTerm(s, row, z, -1));
+         ok = SCIPtermwiseValidate(proof, z, row);
+      }
+      SCIPfreeRowprep(s, &row);
+      ++attempts;
+   }
+   CHECK(!ok && attempts > 1 && attempts < 200000);
+   /* NULL rows pin the early return before inspecting arguments or constructing
+    * producer work; the unused proof shares the same exhaustion latch. */
+   CALL(SCIPtermwiseEstimate(s, second, sol, NULL, &ok));
+   CHECK(!ok);
+   CHECK(!SCIPtermwiseValidate(proof, z, NULL));
+   CHECK(!SCIPtermwiseValidateRow(proof, z, NULL));
+   begin = clock();
+   CHECK(begin != (clock_t)-1);
+   for( int k = 0; k < 1000000; ++k )
+   {
+      CALL(SCIPtermwiseEstimate(s, second, sol, NULL, &ok));
+      CHECK(!ok);
+      CHECK(!SCIPtermwiseValidate(proof, z, NULL));
+      CHECK(!SCIPtermwiseValidateRow(proof, z, NULL));
+   }
+   end = clock();
+   CHECK(end != (clock_t)-1);
+   cpu = (double)(end - begin) / CLOCKS_PER_SEC;
+   printf("exhausted producer: 3 million refusals in %.6f CPU seconds\n", cpu);
+   CHECK(cpu < 1.0);
+   SCIPtermwiseFree(&proof);
+   SCIPtermwiseFree(&second);
+   SCIPtermwiseWorkFree(s, &work);
+   CALL(SCIPfreeSol(s, &sol));
+   CALL(SCIPreleaseExpr(s, &e));
+   CALL(SCIPreleaseVar(s, &t));
+   CALL(SCIPreleaseVar(s, &x));
+   CALL(SCIPreleaseVar(s, &z));
+   CALL(SCIPfree(&s));
 }
 
 int main(void)
@@ -222,6 +300,7 @@ int main(void)
    CALL(SCIPreleaseVar(scip, &t));
    CALL(SCIPreleaseVar(scip, &aux));
    CALL(SCIPfree(&scip));
+   producer_budget_regression();
    conversion_regression();
    integrated_regression();
    puts("termwise exact certificates and checked rows: passed");

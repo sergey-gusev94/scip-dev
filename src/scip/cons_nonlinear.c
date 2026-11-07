@@ -13556,7 +13556,18 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
 
       if( !SCIPvalidateTermwiseStoredRowConvex(nlhdlr, expr, auxvar, row) )
       {
-         /* Conversion may substitute nearly fixed variables. Refuse the actual stored row. */
+         SCIP_Real violscore;
+
+         ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    converted termwise row failed validation\n"); )
+#ifdef BRSCORE_ABSVIOL
+         violscore = getExprAbsAuxViolation(scip, expr, auxvalue, sol, NULL, NULL);
+#else
+         SCIP_CALL( SCIPgetExprRelAuxViolationNonlinear(scip, expr, auxvalue, sol, &violscore, NULL, NULL) );
+#endif
+         SCIP_CALL( addExprViolScoresAuxVars(scip, expr, violscore, SCIProwprepGetVars(rowprep),
+               SCIProwprepGetNVars(rowprep), sol, &branchscoresuccess) );
+         if( branchscoresuccess )
+            *result = SCIP_BRANCHED;
       }
       else if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
       {

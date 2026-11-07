@@ -96,6 +96,8 @@ SCIP_EXPORT
 SCIP_Bool SCIPallowTermwiseDomainZeroConvex(SCIP* scip, SCIP_NLHDLR* nlhdlr,
    SCIP_EXPR* expr, SCIP_NLHDLR_METHOD enforcing);
 
+/** validates the converted stored row against the exact termwise support, if any */
+SCIP_EXPORT
 SCIP_Bool SCIPvalidateTermwiseStoredRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr, SCIP_VAR* auxvar, SCIP_ROW* row);
 #ifdef __cplusplus
 }
