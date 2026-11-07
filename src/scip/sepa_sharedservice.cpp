@@ -201,8 +201,14 @@ struct Premise { Poly p; };
 Q lowerMargin(SCIP_VAR* v,const Q& eps) {
    Q lb(SCIPvarGetLbGlobal(v));return std::max(Q(0),Q(-lb+eps/(1-eps)*std::max(Q(1),Q(abs(lb)))));
 }
+/** EPSFLOOR adds feastol before floor; its rounding near binary one also
+ *  belongs to the accepted integrality set. Enclose that absolute ulp error. */
+Q acceptanceTolerance(SCIP* scip) {
+   return Q(SCIPfeastol(scip))+8*unit+8*subnormal;
+}
+
 void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack,int& work) {
-   Q eps=Q(SCIPfeastol(scip))*(1+unit)*(1+unit)*(1+unit)*(1+unit)+4*subnormal;if(eps<=0 || eps>=Q(1)/100) throw Decline();
+   Q eps=acceptanceTolerance(scip);if(eps<=0 || eps>=Q(1)/100) throw Decline();
    Box box;Q ds=lowerMargin(group[0].s,eps),dy=eps;
    auto bounds=[&](SCIP_VAR* v) {
       double upper=SCIPvarGetUbGlobal(v),lower=SCIPvarGetLbGlobal(v);
