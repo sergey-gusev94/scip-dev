@@ -181,7 +181,26 @@ int main(int argc, char **argv)
       CALL(SCIPcheckSolOrig(s, sol, &feasible, TRUE, TRUE));
       CHECK(feasible);
       SCIP_VAR *target = nullptr; double cap = 0;
+      std::string logfile = std::string(argv[1]) + "/copy-certificate.log";
+      if (std::string(file) == "edge-copy")
+      {
+         CALL(SCIPsetIntParam(s, "display/verblevel", 5));
+         SCIPsetMessagehdlrLogfile(s, logfile.c_str());
+      }
       CALL(SCIPnuclearRecognize(s, &target, &cap));
+      if (std::string(file) == "edge-copy")
+      {
+         SCIPsetMessagehdlrLogfile(s, nullptr);
+         std::ifstream log(logfile);
+         std::string line; double fuel = 0;
+         while (std::getline(log, line))
+         {
+            size_t pos = line.find(" fuel=");
+            if (pos != std::string::npos) fuel = std::stod(line.substr(pos + 6));
+         }
+         CHECK(fuel >= SCIPgetSolVal(s, sol, SCIPfindVar(s, "k00")));
+         CHECK(fuel >= SCIPgetSolVal(s, sol, SCIPfindVar(s, "k10")));
+      }
       bool expected = std::string(file) == "edge-eigen" || std::string(file) == "edge-copy";
       CHECK(bool(target) == expected);
       if (target) CHECK(cap >= SCIPgetSolVal(s, sol, target));
