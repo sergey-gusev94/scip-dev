@@ -203,3 +203,18 @@ def test_submitting_nothing_keeps_nodes_and_lp_iterations_identical(tmp_path):
         )
 
     assert measured(on) == measured(off)
+
+
+def test_changed_stored_linear_row_is_omitted(tmp_path):
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=1, ub=10)
+    y = m.addVar("y", lb=0.5, ub=2)
+    m.addCons(x**1e-10 * y >= 1)
+    m.setObjective(y)
+    path = tmp_path / "small_slope.cip"
+    m.writeProblem(str(path))
+    on = run(path)
+    off = run(path, False)
+    assert "omitted changed stored row <logspace_row_0>" in on
+    assert value(on) == pytest.approx(value(off), rel=1e-5)
