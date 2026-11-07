@@ -126,12 +126,14 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          vals = SCIPgetValsLinear(scip, cons);
          if( n < 2 || n > 512 ) continue;
          common = vals[0];
-         if( common == 0.0 ) continue;
-         eq = lhs == common && rhs == common;
+         if( !isfinite(common) || common == 0.0 || SCIPisInfinity(scip,fabs(common)) ) continue;
+         /* Infinite equal sides are not an equality under SCIP's checks. */
+         eq = !SCIPisInfinity(scip,fabs(lhs)) && !SCIPisInfinity(scip,fabs(rhs))
+            && lhs == common && rhs == common;
          if( !eq && !((common > 0.0 && rhs == common)
             || (common < 0.0 && lhs == common)) ) continue;
-         if( lhs > -SCIPinfinity(scip) && lhs < SCIPinfinity(scip) ) sidescale=MAX(sidescale,fabs(lhs));
-         if( rhs > -SCIPinfinity(scip) && rhs < SCIPinfinity(scip) ) sidescale=MAX(sidescale,fabs(rhs));
+         if( !SCIPisInfinity(scip,fabs(lhs)) ) sidescale=MAX(sidescale,fabs(lhs));
+         if( !SCIPisInfinity(scip,fabs(rhs)) ) sidescale=MAX(sidescale,fabs(rhs));
       }
       if( n < 2 || n > 512 ) continue;
       /* Do not infer a finite count from infinity-scale activity or from a

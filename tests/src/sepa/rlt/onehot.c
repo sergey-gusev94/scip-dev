@@ -233,7 +233,7 @@ Test(onehot, active_shared_row_zero_without_clique_storage)
 Test(onehot, unsafe_premise_forms_are_refused)
 {
    int mode;
-   for( mode=0; mode<7; ++mode )
+   for( mode=0; mode<9; ++mode )
    {
       SCIP* scip; SCIP_VAR *x,*z; SCIP_VAR* vars[4]; SCIP_CONS* cons; OH_GROUP* groups;
       SCIP_Real vals[4]={1.,1.,1.,1.}; SCIP_Real lhs=1.,rhs=1.; int n, work=0, nvars=2;
@@ -249,6 +249,12 @@ Test(onehot, unsafe_premise_forms_are_refused)
       if( mode==5 ) lhs=-1e12;  /* uncertified row scale: refuse */
       if( mode==6 )
       { vals[0]=vals[1]=0.75*SCIPinfinity(scip); lhs=-SCIPinfinity(scip); rhs=vals[0]; }
+      if( mode==7 || mode==8 )
+      {
+         /* Both signs exceed SCIP's infinity threshold despite finite doubles. */
+         vals[0]=vals[1]=(mode==7 ? 10. : -10.)*SCIPinfinity(scip);
+         lhs=rhs=vals[0];
+      }
       CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",nvars,vars,vals,lhs,rhs) );
       cr_assert_eq(SCIPgetNVarsLinear(scip,cons),nvars);
       CALL( SCIPsetConsModifiable(scip,cons,(SCIP_Bool)(mode==1)) );
