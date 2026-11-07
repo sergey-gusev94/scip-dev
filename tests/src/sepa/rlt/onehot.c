@@ -233,10 +233,10 @@ Test(onehot, active_shared_row_zero_without_clique_storage)
 Test(onehot, unsafe_premise_forms_are_refused)
 {
    int mode;
-   for( mode=0; mode<4; ++mode )
+   for( mode=0; mode<7; ++mode )
    {
       SCIP* scip; SCIP_VAR *x,*z; SCIP_VAR* vars[4]; SCIP_CONS* cons; OH_GROUP* groups;
-      SCIP_Real vals[4]={1.,1.,1.,1.}; int n, work=0, nvars=2;
+      SCIP_Real vals[4]={1.,1.,1.,1.}; SCIP_Real lhs=1.,rhs=1.; int n, work=0, nvars=2;
       create(&scip); x=variable(scip,"x",TRUE); z=variable(scip,"z",TRUE);
       vars[0]=x; vars[1]=z;
       if( mode==2 ) { nvars=3; vars[1]=x; vars[2]=z; }
@@ -245,12 +245,16 @@ Test(onehot, unsafe_premise_forms_are_refused)
          nvars=4; vars[1]=x; vars[2]=x; vars[3]=z;
          vals[0]=0x1p60; vals[2]=-0x1p60;
       }
-      CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",nvars,vars,vals,1.,1.) );
+      if( mode==4 ) lhs=0.;  /* boxed packing row, not an equality */
+      if( mode==5 ) lhs=-1e12;  /* uncertified row scale: refuse */
+      if( mode==6 )
+      { vals[0]=vals[1]=0.75*SCIPinfinity(scip); lhs=-SCIPinfinity(scip); rhs=vals[0]; }
+      CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",nvars,vars,vals,lhs,rhs) );
       cr_assert_eq(SCIPgetNVarsLinear(scip,cons),nvars);
       CALL( SCIPsetConsModifiable(scip,cons,(SCIP_Bool)(mode==1)) );
       CALL( SCIPaddCons(scip,cons) ); CALL( SCIPtransformProb(scip) );
       CALL( ohGroups(scip,&groups,&n,&work,FALSE) );
-      cr_assert_eq(n,mode==0 ? 1 : 0);
+      cr_assert_eq(n,mode==0 || mode==4 ? 1 : 0);
       ohFreeGroups(scip,&groups,n);
       CALL( SCIPreleaseCons(scip,&cons) ); CALL( SCIPreleaseVar(scip,&z) );
       CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
@@ -299,10 +303,10 @@ Test(onehot, weak_operand_is_not_a_product_identity)
 Test(onehot, pure_potts_gate_and_negative_cost)
 {
    int signedcost;
-   for(signedcost=0;signedcost<2;++signedcost)
+   for(signedcost=0;signedcost<3;++signedcost)
    {
       SCIP* scip; SCIP_VAR* x[4]; SCIP_VAR* carrier; SCIP_CONS* cons; SCIP_Real ones[2]={1.,1.};
-      SCIP_EXPR* children[3]; SCIP_EXPR* expr; SCIP_Real coefs[3]={1.,1.,-1.}; int i;
+      SCIP_EXPR* children[4]; SCIP_EXPR* expr; SCIP_Real coefs[4]={1.,1.,-1.,1.}; int i;
       OH_STATE state = {0};
       create(&scip);
       for(i=0;i<4;++i) { char name[8]; SCIPsnprintf(name,sizeof(name),"x%d",i); x[i]=variable(scip,name,TRUE); }
@@ -328,17 +332,25 @@ Test(onehot, pure_potts_gate_and_negative_cost)
          CALL( SCIPreleaseExpr(scip,&factors[1]) ); CALL( SCIPreleaseExpr(scip,&factors[0]) );
       }
       CALL( SCIPcreateExprVar(scip,&children[2],carrier,NULL,NULL) );
-      if(signedcost) coefs[0] = -1.;
-      CALL( SCIPcreateExprSum(scip,&expr,3,children,coefs,0.,NULL,NULL) );
+      {
+         SCIP_EXPR* factors[2];
+         CALL( SCIPcreateExprVar(scip,&factors[0],x[0],NULL,NULL) );
+         CALL( SCIPcreateExprVar(scip,&factors[1],x[1],NULL,NULL) );
+         CALL( SCIPcreateExprProduct(scip,&children[3],2,factors,1.,NULL,NULL) );
+         CALL( SCIPreleaseExpr(scip,&factors[1]) ); CALL( SCIPreleaseExpr(scip,&factors[0]) );
+      }
+      if(signedcost==1) coefs[0] = -1.;
+      if(signedcost==2) coefs[3] = -1.;
+      CALL( SCIPcreateExprSum(scip,&expr,4,children,coefs,0.,NULL,NULL) );
       {
          OH_PRODUCT pairs[3]; int np=0,work=0; SCIP_HASHMAP* seen;
          CALL( SCIPhashmapCreate(&seen,SCIPblkmem(scip),3) );
          ohSourcePairs(scip,expr,pairs,&np,seen,&work,0);
-         cr_assert_eq(np,2); SCIPhashmapFree(&seen);
+         cr_assert_eq(np,3); SCIPhashmapFree(&seen);
       }
       CALL( SCIPcreateConsBasicNonlinear(scip,&cons,"objective link",expr,-SCIPinfinity(scip),0.) );
       CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) ); CALL( SCIPreleaseExpr(scip,&expr) );
-      for(i=0;i<3;++i) { CALL( SCIPreleaseExpr(scip,&children[i]) ); }
+      for(i=0;i<4;++i) { CALL( SCIPreleaseExpr(scip,&children[i]) ); }
       CALL( SCIPtransformProb(scip) ); state.enabled=TRUE; CALL( ohInit(scip,&state) );
       {
          OH_GROUP* groups; int ng, work=0;

@@ -96,6 +96,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
    SCIP_CONS** conss = SCIPgetConss(scip);
    int nc = SCIPgetNConss(scip);
    int c;
+   SCIP_Real tau=SCIPfeastol(scip), eta=2.0*tau/(1.0-tau);
    *groups = NULL; *ngroups = 0;
    SCIP_CALL( SCIPallocBufferArray(scip, groups, OH_CANDIDATES + 1) );
    for( c = 0; c < nc; ++c )
@@ -104,6 +105,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
       SCIP_VAR** vars = NULL;
       SCIP_Real* vals = NULL;
       SCIP_Real common = 1.0;
+      SCIP_Real sidescale = 1.0;
       SCIP_Bool eq = FALSE;
       const char* name;
       int n = 0;
@@ -126,12 +128,20 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          common = vals[0];
          if( common == 0.0 ) continue;
          eq = lhs == common && rhs == common;
-         if( !eq && !((common > 0.0 && rhs == common && lhs <= -SCIPinfinity(scip))
-            || (common < 0.0 && lhs == common && rhs >= SCIPinfinity(scip))) ) continue;
+         if( !eq && !((common > 0.0 && rhs == common)
+            || (common < 0.0 && lhs == common)) ) continue;
+         if( lhs > -SCIPinfinity(scip) && lhs < SCIPinfinity(scip) ) sidescale=MAX(sidescale,fabs(lhs));
+         if( rhs > -SCIPinfinity(scip) && rhs < SCIPinfinity(scip) ) sidescale=MAX(sidescale,fabs(rhs));
       }
       if( n < 2 || n > 512 ) continue;
-      if( fabs(common) * (1.0 - n * 2.0 * SCIPfeastol(scip)) <= SCIPfeastol(scip)
-         * MAX(1.0, n * fabs(common) * (1.0 + 2.0 * SCIPfeastol(scip))) ) continue;
+      /* Do not infer a finite count from infinity-scale activity or from a
+       * comparison whose acceptance allowance can hide a wrong rounded count. */
+      {
+         SCIP_Real activity=n*fabs(common)*(1.0+eta)*(1.0+8.0*DBL_EPSILON);
+         SCIP_Real allowance=(tau+16.0*DBL_EPSILON*(n+1))*MAX(sidescale,activity);
+         if( !isfinite(common) || !isfinite(activity) || activity>=SCIPinfinity(scip)
+            || fabs(common)*(1.0-n*eta)<=allowance ) continue;
+      }
       *work += n;
       if( *work > OH_WORK || *ngroups == OH_CANDIDATES ) break;
       for( i = 0; i < n; ++i )
@@ -339,7 +349,6 @@ static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
          if( groups[i].vars[j] == b ) { gb = i; lb = j; }
       }
       if( ga < 0 || gb < 0 || (ga == gb && la == lb) ) return FALSE;
-      if( ga == gb ) return TRUE;
       if( *ncost == OH_PAIRS ) { *work = OH_WORK + 1; return FALSE; }
       if( ga > gb ) { int tmp = ga; ga = gb; gb = tmp; tmp = la; la = lb; lb = tmp; }
       costs[*ncost].ga = ga; costs[*ncost].gb = gb; costs[*ncost].la = la; costs[*ncost].lb = lb;
@@ -402,6 +411,7 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
       int* parent;
       int* queue;
       int total = 0;
+      if( costs[i].ga == costs[i].gb ) continue;
       for( j = 0; j < i; ++j )
       {
          if( ++*work > OH_WORK ) { valid = FALSE; break; }
@@ -794,7 +804,14 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
    SCIP_CALL( SCIPflushRowExtensions(scip, *row) );
    {
       SCIP_Real rhs = SCIProwGetRhs(*row) - constant;
-      SCIP_Real guard = 32.0 * DBL_EPSILON * (1.0 + fabs(rhs) + fabs(constant) + g->n);
+      SCIP_Real sumabs=0.0, gamma, guard;
+      int n=SCIProwGetNNonz(*row), t;
+      for( t=0; t<n; ++t ) sumabs+=fabs(SCIProwGetVals(*row)[t]);
+      gamma=(2.0*n+8.0)*DBL_EPSILON;
+      gamma/=1.0-gamma;
+      /* Covers premise-side and final dot-product roundoff as well as RHS
+       * assembly. Coefficient sums are exact small integers. */
+      guard=2.0*gamma*(1.0+fabs(rhs)+fabs(constant)+(1.0+eta)*sumabs);
       SCIP_CALL( SCIPchgRowRhs(scip,*row,nextafter(rhs+guard,INFINITY)) );
    }
    SCIP_CALL( ohScaleRow(scip,sepa,row) );
