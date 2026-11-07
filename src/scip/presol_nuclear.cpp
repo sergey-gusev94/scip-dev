@@ -889,107 +889,111 @@ Q proposedBound(Context &ctx, Certificate &cert)
       return best;
    try
    {
-   // Optional LP supports signed lower endpoints and both normalization sides.
-   SCIP_LPI *lpi = nullptr;
-   require(SCIPlpiCreate(&lpi, SCIPgetMessagehdlr(ctx.scip), "nuclear multiplier proposal",
-                         SCIP_OBJSEN_MINIMIZE) == SCIP_OKAY,
-           "LPI allocation");
-   struct FreeLpi
-   {
-      SCIP_LPI **p;
-      ~FreeLpi()
+      // Optional LP supports signed lower endpoints and both normalization sides.
+      SCIP_LPI *lpi = nullptr;
+      require(SCIPlpiCreate(&lpi, SCIPgetMessagehdlr(ctx.scip), "nuclear multiplier proposal",
+                            SCIP_OBJSEN_MINIMIZE) == SCIP_OKAY,
+              "LPI allocation");
+      struct FreeLpi
       {
-         if (*p)
-            SCIPlpiFree(p);
-      }
-   } cleanup{&lpi};
-   double stop = ctx.work.deadline, left = 0,
-          right = best.convert_to<double>();
-   int nv = 2 * n + 2, nr = n + 4;
-   double inf = SCIPlpiInfinity(lpi);
-   for (int step = 0; step < 32 && SCIPgetSolvingTime(ctx.scip) < stop; step++)
-   {
-      ctx.work.charge(n * n);
-      double trial = (left + right) / 2;
-      std::vector<double> obj(nv, 0), lb(nv, 0), ub(nv, inf), lhs(nr, -inf), rhs(nr, 0);
-      lb[n] = lb[nv - 1] = -inf;
-      for (int j = 0; j < n; j++)
-         lb[j] = 1e-9;
-      std::vector<std::vector<double>> a(nr, std::vector<double>(nv, 0));
-      double base = dot(ctx.data.weights.back(), cert.lo).convert_to<double>();
-      for (int j = 0; j < n; j++)
+         SCIP_LPI **p;
+         ~FreeLpi()
+         {
+            if (*p)
+               SCIPlpiFree(p);
+         }
+      } cleanup{&lpi};
+      double stop = ctx.work.deadline, left = 0,
+             right = best.convert_to<double>();
+      int nv = 2 * n + 2, nr = n + 4;
+      double inf = SCIPlpiInfinity(lpi);
+      for (int step = 0; step < 32 && SCIPgetSolvingTime(ctx.scip) < stop; step++)
       {
+         ctx.work.charge(n * n);
+         double trial = (left + right) / 2;
+         std::vector<double> obj(nv, 0), lb(nv, 0), ub(nv, inf), lhs(nr, -inf), rhs(nr, 0);
+         lb[n] = lb[nv - 1] = -inf;
+         for (int j = 0; j < n; j++)
+            lb[j] = 1e-9;
+         std::vector<std::vector<double>> a(nr, std::vector<double>(nv, 0));
+         double base = dot(ctx.data.weights.back(), cert.lo).convert_to<double>();
+         for (int j = 0; j < n; j++)
+         {
+            for (int i = 0; i < n; i++)
+            {
+               auto g = ctx.data.matrix[i].find(j);
+               a[j][i] = (g == ctx.data.matrix[i].end()
+                              ? 0
+                              : cert.fuel.convert_to<double>() * g->second.convert_to<double>()) -
+                         (i == j ? trial : 0);
+            }
+            a[j][n] = -ctx.data.weights.back()[j].convert_to<double>();
+            a[j][n + 1 + j] = -1;
+            a[n + 2][n + 1 + j] = (cert.hi[j] - cert.lo[j]).convert_to<double>();
+            a[n + 3][j] = 1;
+         }
+         a[n][n] = cert.nlo.convert_to<double>() - base;
+         a[n][nv - 1] = -1;
+         a[n + 1][n] = cert.nhi.convert_to<double>() - base;
+         a[n + 1][nv - 1] = -1;
+         a[n + 2][nv - 1] = 1;
          for (int i = 0; i < n; i++)
          {
-            auto g = ctx.data.matrix[i].find(j);
-            a[j][i] = (g == ctx.data.matrix[i].end()
-                           ? 0
-                           : cert.fuel.convert_to<double>() * g->second.convert_to<double>()) -
-                      (i == j ? trial : 0);
+            double c = cert.fuel.convert_to<double>() * cert.e[i].convert_to<double>() +
+                       trial * cert.s[i].convert_to<double>();
+            for (int j = 0; j < n; j++)
+               c += a[j][i] * cert.lo[j].convert_to<double>();
+            a[n + 2][i] = c;
          }
-         a[j][n] = -ctx.data.weights.back()[j].convert_to<double>();
-         a[j][n + 1 + j] = -1;
-         a[n + 2][n + 1 + j] = (cert.hi[j] - cert.lo[j]).convert_to<double>();
-         a[n + 3][j] = 1;
-      }
-      a[n][n] = cert.nlo.convert_to<double>() - base;
-      a[n][nv - 1] = -1;
-      a[n + 1][n] = cert.nhi.convert_to<double>() - base;
-      a[n + 1][nv - 1] = -1;
-      a[n + 2][nv - 1] = 1;
-      for (int i = 0; i < n; i++)
-      {
-         double c = cert.fuel.convert_to<double>() * cert.e[i].convert_to<double>() +
-                    trial * cert.s[i].convert_to<double>();
-         for (int j = 0; j < n; j++)
-            c += a[j][i] * cert.lo[j].convert_to<double>();
-         a[n + 2][i] = c;
-      }
-      lhs[n + 3] = rhs[n + 3] = 1;
-      std::vector<int> beg(nv), ind;
-      std::vector<double> val;
-      for (int j = 0; j < nv; j++)
-      {
-         beg[j] = int(ind.size());
-         for (int i = 0; i < nr; i++)
-            if (a[i][j] != 0)
-            {
-               ind.push_back(i);
-               val.push_back(a[i][j]);
-            }
-      }
-      if (SCIPlpiLoadColLP(lpi, SCIP_OBJSEN_MINIMIZE, nv, obj.data(), lb.data(), ub.data(), nullptr, nr,
-                           lhs.data(), rhs.data(), nullptr, int(ind.size()), beg.data(), ind.data(),
-                           val.data()) != SCIP_OKAY)
-         break;
-      SCIPlpiSetIntpar(lpi, SCIP_LPPAR_THREADS, 1);
-      SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPITLIM, 10000);
-      SCIPlpiSetRealpar(lpi, SCIP_LPPAR_LPTILIM, std::max(.001, stop - SCIPgetSolvingTime(ctx.scip)));
-      if (SCIPlpiSolveDual(lpi) != SCIP_OKAY || !SCIPlpiIsPrimalFeasible(lpi))
-      {
-         left = trial;
-         continue;
-      }
-      std::vector<double> solution(nv);
-      if (SCIPlpiGetSol(lpi, nullptr, solution.data(), nullptr, nullptr, nullptr) != SCIP_OKAY)
-         break;
-      try
-      {
-         Vec proposal;
-         for (int j = 0; j < n; j++)
-            proposal.push_back(number(solution[j]));
-         Q bound = cert.vectorBound(proposal);
-         best = minq(best, bound);
-         right = std::min(trial, bound.convert_to<double>());
-      }
-      catch (const Refuse &)
-      {
-         left = trial;
+         lhs[n + 3] = rhs[n + 3] = 1;
+         std::vector<int> beg(nv), ind;
+         std::vector<double> val;
+         for (int j = 0; j < nv; j++)
+         {
+            beg[j] = int(ind.size());
+            for (int i = 0; i < nr; i++)
+               if (a[i][j] != 0)
+               {
+                  ind.push_back(i);
+                  val.push_back(a[i][j]);
+               }
+         }
+         if (SCIPlpiLoadColLP(lpi, SCIP_OBJSEN_MINIMIZE, nv, obj.data(), lb.data(), ub.data(), nullptr, nr,
+                              lhs.data(), rhs.data(), nullptr, int(ind.size()), beg.data(), ind.data(),
+                              val.data()) != SCIP_OKAY)
+            break;
+         SCIPlpiSetIntpar(lpi, SCIP_LPPAR_THREADS, 1);
+         SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPITLIM, 10000);
+         SCIPlpiSetRealpar(lpi, SCIP_LPPAR_LPTILIM, std::max(.001, stop - SCIPgetSolvingTime(ctx.scip)));
+         if (SCIPlpiSolveDual(lpi) != SCIP_OKAY || !SCIPlpiIsPrimalFeasible(lpi))
+         {
+            left = trial;
+            continue;
+         }
+         std::vector<double> solution(nv);
+         if (SCIPlpiGetSol(lpi, nullptr, solution.data(), nullptr, nullptr, nullptr) != SCIP_OKAY)
+            break;
+         try
+         {
+            Vec proposal;
+            for (int j = 0; j < n; j++)
+               proposal.push_back(number(solution[j]));
+            Q bound = cert.vectorBound(proposal);
+            best = minq(best, bound);
+            right = std::min(trial, bound.convert_to<double>());
+         }
+         catch (const Refuse &)
+         {
+            left = trial;
+         }
       }
    }
+   catch (const Refuse &)
+   {
    }
-   catch (const Refuse &) {}
-   catch (const std::bad_alloc &) {}
+   catch (const std::bad_alloc &)
+   {
+   }
    return best;
 }
 } // namespace

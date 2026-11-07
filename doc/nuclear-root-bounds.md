@@ -11,7 +11,12 @@ negative is minimized. It retains every original row and tightens only the
 transformed carrier with a checked unit-scale, zero-offset original mapping.
 It preserves points accepted by the original checker with containing allowances;
 it does not change SCIP's ordinary transformed-space solution checker. Already
-transformed entry does not capture a certificate. No additional rows are added.
+transformed entry and sub-SCIPs do not capture a certificate.
+Selector aliases in physical or average roles refuse. Every F3 node requires
+exactly one fresh selector, including fresh-only nodes. No additional rows are added.
+Publication uses only variable-bound tightening, not the presolve
+`SCIPupdateLocalDualbound` API affected by scipopt/scip#279. An interrupted
+presolve can retain the variable cap without reporting a finite objective bound.
 Depletion is not published in this version.
 
 The complete proof and acceptance allowances are in minlp-bench's
@@ -24,7 +29,8 @@ uses exact rationals and upward/downward binary64 enclosures. A fixed multiplier
 is solved by exact knapsack/Dinkelbach steps. Power iteration and optional native
 LPs only propose multipliers; the final rational inequality alone authorizes a
 bound. LP proposals use one thread, at most 32 solves, 10000 iterations per solve,
-and a shared one-second allowance within the solve deadline.
+and the caller's solve deadline. There is no component wall-clock slice.
+A failed optional proposal keeps an already-certified bound.
 
 The deterministic limits are 32768 variables and rows, 1024 terms or children per
 expression, depth 512, one million visits, 500000 captured terms, 4096 structural
