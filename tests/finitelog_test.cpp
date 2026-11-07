@@ -484,6 +484,36 @@ scaled_reciprocal_solve ()
    CALL (SCIPfree (&s));
 }
 static void
+changed_bounds_after_free_transform ()
+{
+   SCIP *s = solver ();
+   auto x = variable (s, "x", 1, 2), h = variable (s, "h", 0, 10, false, 1);
+   SCIP_Bool infeasible;
+   CALL (SCIPchgVarType (s, x, SCIP_VARTYPE_INTEGER, &infeasible));
+   REQUIRE (!infeasible);
+   auto xe = atom (s, x), root = power (s, xe, .5);
+   graph (s, root, h);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &xe));
+   int nv = SCIPgetNOrigVars (s), nc = SCIPgetNOrigConss (s);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPsetRealParam (s, "limits/time", 10));
+   CALL (SCIPsolve (s));
+   REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
+   CALL (SCIPfreeTransform (s));
+   REQUIRE (SCIPgetNOrigVars (s) == nv);
+   REQUIRE (SCIPgetNOrigConss (s) == nc);
+   CALL (SCIPchgVarUb (s, x, 4));
+   CALL (SCIPchgVarLb (s, x, 3));
+   CALL (SCIPsolve (s));
+   REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
+   REQUIRE (std::abs (SCIPgetPrimalbound (s) - std::sqrt (3.)) < 1e-5);
+   SCIP_Bool feasible;
+   CALL (SCIPcheckSolOrig (s, SCIPgetBestSol (s), &feasible, TRUE, TRUE));
+   REQUIRE (feasible);
+   CALL (SCIPfree (&s));
+}
+static void
 supplied_solution (bool partial)
 {
    SCIP *s = solver ();
@@ -581,10 +611,12 @@ root_sharing (const char *path)
    REQUIRE (SCIPgetDualbound (s) > 5);
    REQUIRE (SCIPgetDualbound (s) <= 8.3 + 1e-6);
    std::cout << "tls4 shared root auxiliaries=" << shared << " bound=" << SCIPgetDualbound (s) << "\n";
+   int augmented = SCIPgetNOrigVars (s);
    CALL (SCIPfreeTransform (s));
    int nv = SCIPgetNOrigVars (s);
+   REQUIRE (nv < augmented);
    CALL (SCIPpresolveFinitelogOriginal (s));
-   REQUIRE (SCIPgetNOrigVars (s) == nv);
+   REQUIRE (SCIPgetNOrigVars (s) == augmented);
    CALL (SCIPfreeProb (s));
    CALL (SCIPcreateProbBasic (s, "next_problem"));
    auto b = variable (s, "b", 0, 1, true), u = variable (s, "u", 1, 4), h = variable (s, "h", 0, 3);
@@ -629,6 +661,7 @@ main (int argc, char **argv)
    scaled_reciprocal_solve ();
    supplied_solution (false);
    supplied_solution (true);
+   changed_bounds_after_free_transform ();
    root_product_point ();
    implied_integrality ();
    std::cout << "stored rows" << std::endl;

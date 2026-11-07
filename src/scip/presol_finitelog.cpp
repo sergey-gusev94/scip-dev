@@ -344,6 +344,8 @@ class Plan
    std::vector<Graph> outputlifts;
    std::vector<ProductLift> productlifts;
    std::vector<LinearLift> linearlifts;
+   std::vector<SCIP_VAR *> installedvars;
+   std::vector<SCIP_CONS *> installedconss;
    int work = 0, entries = 0, blocks = 0, nbinary = 0, depth = 0;
    size_t memory = 0;
    Rat eta, tol;
@@ -1644,6 +1646,7 @@ class Plan
             SCIP_CALL (SCIPmarkDoNotAggrVar (scip, x));
             SCIP_CALL (SCIPmarkDoNotMultaggrVar (scip, x));
             vs.push_back (x);
+            installedvars.push_back (x);
             SCIP_CALL (SCIPreleaseVar (scip, &x));
          }
       int count = 0;
@@ -1689,6 +1692,7 @@ class Plan
             if (SCIPgetLhsLinear (scip, c) > lower || SCIPgetRhsLinear (scip, c) < upper)
                return SCIP_INVALIDDATA;
             SCIP_CALL (SCIPaddCons (scip, c));
+            installedconss.push_back (c);
             SCIP_CALL (SCIPreleaseCons (scip, &c));
          }
       for (auto &g : graphs)
@@ -1730,6 +1734,7 @@ class Plan
             if (SCIPgetLhsNonlinear (c) > -upward (pad) || SCIPgetRhsNonlinear (c) < upward (pad))
                return SCIP_INVALIDDATA;
             SCIP_CALL (SCIPaddCons (scip, c));
+            installedconss.push_back (c);
             SCIP_CALL (SCIPreleaseCons (scip, &c));
             SCIP_CALL (SCIPreleaseExpr (scip, &sum));
             SCIP_CALL (SCIPreleaseExpr (scip, &v));
@@ -1743,13 +1748,9 @@ struct SCIP_PresolData
 {
    SCIP_Bool enabled = FALSE;
    bool installed = false;
+   std::vector<SCIP_VAR *> vars;
+   std::vector<SCIP_CONS *> conss;
 };
-static SCIP_DECL_VARDELORIG (finitelogMarkerDeleted)
-{
-   reinterpret_cast<SCIP_PRESOLDATA *> (*vardata)->installed = false;
-   *vardata = nullptr;
-   return SCIP_OKAY;
-}
 static SCIP_DECL_PRESOLEXEC (presolExecFinitelog)
 {
    *result = SCIP_DIDNOTRUN;
@@ -1774,6 +1775,44 @@ SCIPincludePresolFinitelog (SCIP *scip)
                                 "enable bounded additive finite-image graph strengthening", &d->enabled,
                                 FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
+}
+SCIP_RETCODE
+SCIPfreeFinitelogOriginal (SCIP *scip)
+{
+   if (SCIPgetStage (scip) != SCIP_STAGE_PROBLEM)
+      return SCIP_OKAY;
+   auto p = SCIPfindPresol (scip, "finitelog");
+   if (!p)
+      return SCIP_OKAY;
+   auto d = SCIPpresolGetData (p);
+   if (!d->installed)
+      return SCIP_OKAY;
+   // Original objects stay alive in the original problem until this boundary.
+   // Do not capture them across freeProb; delete rows before their columns.
+   std::set<SCIP_CONS *> liveconss (SCIPgetOrigConss (scip),
+                                    SCIPgetOrigConss (scip) + SCIPgetNOrigConss (scip));
+   for (auto c : d->conss)
+      if (liveconss.count (c))
+         SCIP_CALL (SCIPdelCons (scip, c));
+   std::set<SCIP_VAR *> livevars (SCIPgetOrigVars (scip), SCIPgetOrigVars (scip) + SCIPgetNOrigVars (scip));
+   for (auto v : d->vars)
+      if (livevars.count (v))
+         {
+            SCIP_Bool deleted;
+            SCIP_CALL (SCIPdelVar (scip, v, &deleted));
+            if (!deleted)
+               return SCIP_INVALIDDATA;
+         }
+   d->conss.clear ();
+   d->vars.clear ();
+   d->installed = false;
+   return SCIP_OKAY;
+}
+SCIP_Bool
+SCIPfinitelogHasOriginal (SCIP *scip)
+{
+   auto p = SCIPfindPresol (scip, "finitelog");
+   return p && SCIPpresolGetData (p)->installed;
 }
 SCIP_RETCODE
 SCIPpresolveFinitelogOriginal (SCIP *scip)
@@ -1815,12 +1854,8 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
                   {
                      plan.reserveSolutionLifts ();
                      SCIP_CALL (plan.install ());
-                     SCIP_VAR *marker;
-                     SCIP_CALL (SCIPcreateVar (scip, &marker, nullptr, 0, 0, 0, SCIP_VARTYPE_CONTINUOUS,
-                                               FALSE, FALSE, finitelogMarkerDeleted, nullptr, nullptr,
-                                               nullptr, reinterpret_cast<SCIP_VARDATA *> (d)));
-                     SCIP_CALL (SCIPaddVar (scip, marker));
-                     SCIP_CALL (SCIPreleaseVar (scip, &marker));
+                     d->vars.swap (plan.installedvars);
+                     d->conss.swap (plan.installedconss);
                      d->installed = true;
                      acted = true;
                   }
