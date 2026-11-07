@@ -166,6 +166,15 @@ Test(onehot, complemented_clique_product_formulas)
       if(mode==1) cr_assert(expr.n==1 && expr.vars[0]==tx && expr.constant==0.);
       if(mode==2) cr_assert(expr.n==1 && expr.vars[0]==tj && expr.constant==0.);
       if(mode==3) cr_assert(expr.n==2 && expr.constant == -1.);
+      {
+         OH_SETS sets={0}; OH_EXPR bounded; int work=0;
+         sets.work=&work;
+         cr_assert(ohProduct(tx,tj,&dummy,0,&bounded,&sets));
+         cr_assert_eq(bounded.n,expr.n); cr_assert(bounded.constant==expr.constant);
+         if( bounded.n>0 ) cr_assert(bounded.vars[0]==expr.vars[0]);
+         work=OH_WORK;
+         cr_assert(!ohProduct(tx,tj,&dummy,0,&bounded,&sets) && work>OH_WORK);
+      }
       CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
    }
 }
