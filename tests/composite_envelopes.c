@@ -66,6 +66,22 @@ arithmetic (void)
    CHECK (v.lo <= 0 && v.hi >= 2);
 }
 static void
+interval_boundary (void)
+{
+   SCIP_INTERVAL lower = { 1e21, SCIP_INTERVAL_INFINITY };
+   SCIP_INTERVAL upper = { -SCIP_INTERVAL_INFINITY, -1e21 };
+   SCIP_INTERVAL r = convert (ci (2 * SCIP_INTERVAL_INFINITY, 3 * SCIP_INTERVAL_INFINITY));
+   CHECK (r.inf == -SCIP_INTERVAL_INFINITY && r.sup == SCIP_INTERVAL_INFINITY);
+   CHECK (!SCIPintervalAreDisjointEps (1e-9, r, lower));
+   r = convert (ci (-3 * SCIP_INTERVAL_INFINITY, -2 * SCIP_INTERVAL_INFINITY));
+   CHECK (r.inf == -SCIP_INTERVAL_INFINITY && r.sup == SCIP_INTERVAL_INFINITY);
+   CHECK (!SCIPintervalAreDisjointEps (1e-9, r, upper));
+   r = convert (ci (1, INFINITY));
+   CHECK (r.inf == 1 && r.sup == SCIP_INTERVAL_INFINITY);
+   r = convert (ci (-INFINITY, -1));
+   CHECK (r.inf == -SCIP_INTERVAL_INFINITY && r.sup == -1);
+}
+static void
 propagation (void)
 {
    SCIP* s = NULL;
@@ -307,6 +323,7 @@ main (void)
    tolerance (0, 1000);
    callback_scope ();
    arithmetic ();
+   interval_boundary ();
    propagation ();
    refusal_identity (FALSE);
    refusal_identity (TRUE);

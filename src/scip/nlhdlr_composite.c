@@ -420,14 +420,6 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box)
    }
    return v;
 }
-static SCIP_INTERVAL
-convert (CI v)
-{
-   SCIP_INTERVAL r;
-   r.inf = fmax (-SCIP_INTERVAL_INFINITY, v.lo);
-   r.sup = fmin (SCIP_INTERVAL_INFINITY, v.hi);
-   return r;
-}
 static CI
 native (SCIP_INTERVAL v)
 {
@@ -720,11 +712,12 @@ static SCIP_DECL_NLHDLRINTEVAL (intevalComposite)
          r = ca (r, cm (cp (SCIPgetCoefsExprSum (expr)[i]),
                         native (SCIPexprGetActivity (SCIPexprGetChildren (expr)[i]))));
    r = rowAllowance (scip, r);
-   if (!isnan (r.lo) && !isnan (r.hi))
+   if (representableci (r))
    {
       SCIP_INTERVAL v = convert (r);
       /* Do not preempt a native bound with an equally strong or weaker one. */
-      if (SCIPisGT (scip, v.inf, baseline.inf) || SCIPisLT (scip, v.sup, baseline.sup))
+      if ((v.inf > -SCIP_INTERVAL_INFINITY && SCIPisGT (scip, v.inf, baseline.inf))
+          || (v.sup < SCIP_INTERVAL_INFINITY && SCIPisLT (scip, v.sup, baseline.sup)))
       {
          *interval = v;
          d->acted = TRUE;
@@ -793,7 +786,7 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
          r = cd (cs (rowAllowance (scip, native (bounds)), r), cp (a));
          if (!SCIPisGT (scip, r.lo, nativerange.lo) && !SCIPisLT (scip, r.hi, nativerange.hi))
             continue;
-         if (r.lo <= r.hi)
+         if (r.lo <= r.hi && representableci (r))
          {
             SCIP_CALL (SCIPtightenExprIntervalNonlinear (scip, SCIPexprGetChildren (expr)[i], convert (r),
                                                          infeasible, nreductions));

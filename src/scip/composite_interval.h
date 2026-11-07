@@ -1,6 +1,7 @@
 /* Certified elementary enclosures for the composite handler. Apache-2.0. */
 #ifndef SCIP_COMPOSITE_INTERVAL_H
 #define SCIP_COMPOSITE_INTERVAL_H
+#include "scip/intervalarith.h"
 #include <float.h>
 #include <math.h>
 
@@ -248,5 +249,26 @@ cw (CI a, double p)
       u = a.lo == 0 ? ci (INFINITY, INFINITY) : ce (cm (cp (p), clogpt (a.lo)));
    }
    return ci (l.lo, u.hi);
+}
+static int
+representableci (CI v)
+{
+   return !isnan (v.lo) && !isnan (v.hi) && v.lo < SCIP_INTERVAL_INFINITY
+          && v.hi > -SCIP_INTERVAL_INFINITY;
+}
+static SCIP_INTERVAL
+convert (CI v)
+{
+   SCIP_INTERVAL r;
+   /* A finite endpoint beyond the interval sentinel is not representable by
+    * native interval routines. Refuse rather than return reversed endpoints. */
+   if (!representableci (v))
+   {
+      SCIPintervalSetEntire (SCIP_INTERVAL_INFINITY, &r);
+      return r;
+   }
+   r.inf = fmax (-SCIP_INTERVAL_INFINITY, v.lo);
+   r.sup = fmin (SCIP_INTERVAL_INFINITY, v.hi);
+   return r;
 }
 #endif
