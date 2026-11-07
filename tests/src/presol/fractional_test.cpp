@@ -201,6 +201,25 @@ static int observed;
 static double sent;
 static bool checkscale;
 static bool restartcheck = false;
+static bool weakcheck = false, crosscheck = false;
+static double nativebound;
+static SCIP_DECL_EVENTEXEC(seedNativeBound)
+{
+   SCIP_CALL(SCIPupdateLocalDualbound(scip, nativebound));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(seedStart)
+{
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, SCIPfindEventhdlr(scip, "native-bound"), nullptr,
+                            nullptr));
+   return startEvents(scip, eventhdlr);
+}
+static SCIP_DECL_EVENTEXITSOL(seedStop)
+{
+   SCIP_CALL(
+       SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, SCIPfindEventhdlr(scip, "native-bound"), nullptr, -1));
+   return stopEvents(scip, eventhdlr);
+}
 static int initialvisits;
 static int restartPreparations;
 static SCIP_DECL_PRESOLINITPRE(restartPrepare)
@@ -219,6 +238,14 @@ static SCIP_DECL_EVENTEXEC(observe)
       return SCIP_OKAY;
    require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING, "solving-stage root only");
    require(d->published, "real publisher ran before observer");
+   if (weakcheck || crosscheck)
+   {
+      require(!d->acted, "weak or crossing certificate does not act");
+      if (weakcheck)
+         require(std::abs(SCIPgetLocalDualbound(scip) - nativebound) < 1e-7, "stronger native bound retained");
+      ++observed;
+      return SCIP_OKAY;
+   }
    if (restartcheck)
    {
       require(d->attempted && d->visits == initialvisits, "restart does not repeat recognition");
@@ -258,7 +285,7 @@ static SCIP_DECL_EVENTEXITSOL(observeStop)
    ok(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
-static void publication(bool maximize, int cutoff, bool restart = false)
+static void publication(bool maximize, int cutoff, bool restart = false, bool weak = false, bool cross = false)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "publication"));
@@ -318,7 +345,19 @@ static void publication(bool maximize, int cutoff, bool restart = false)
    d->visits = initialvisits = 17;
    restartcheck = restart;
    sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
-   d->bound = sent;
+   d->bound = sent + (cross ? (maximize ? -1 : 1) : 0);
+   weakcheck = weak;
+   crosscheck = cross;
+   if (weak)
+   {
+      nativebound = sent + (maximize ? -1 : 1);
+      SCIP_EVENTHDLR *seed;
+      ok(SCIPincludeEventhdlrBasic(s, &seed, "native-bound", "native bound before feature", seedNativeBound,
+                                   nullptr));
+      auto *feature = SCIPfindEventhdlr(s, "fractional-root");
+      ok(SCIPsetEventhdlrInitsol(s, feature, seedStart));
+      ok(SCIPsetEventhdlrExitsol(s, feature, seedStop));
+   }
    // This test owns the independently supplied bound; recognition tests above
    // exercise the certificate. Do not recompute it in presolve here.
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
@@ -335,6 +374,7 @@ static void publication(bool maximize, int cutoff, bool restart = false)
    if (restart)
       require(restartPreparations == 2, "production preparation guard reached on restart");
    restartcheck = false;
+   weakcheck = crosscheck = false;
    if (cutoff)
       require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
               "at/beyond cutoff closes through SCIP");
@@ -418,6 +458,10 @@ int main()
       cancellation();
       sharedProductionCoordinate();
       fixedObjectiveConstantImport();
+      publication(false, 0, false, true);
+      publication(true, 0, false, true);
+      publication(false, 1, false, false, true);
+      publication(true, 1, false, false, true);
       publication(false, 0, true);
       publication(true, 0, true);
       resetBetweenProblems();

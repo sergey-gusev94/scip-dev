@@ -944,7 +944,7 @@ Q bound(Packet &p)
 struct Data
 {
    SCIP_Bool enabled = FALSE;
-   bool ready = false, published = false, caught = false, attempted = false;
+   bool ready = false, published = false, caught = false, attempted = false, acted = false;
    double bound = 0, seconds = 0;
    long visits = 0;
 };
@@ -959,6 +959,7 @@ static SCIP_DECL_PRESOLINIT(reset)
    // A new transformed problem must discard the old certificate even when off.
    d->ready = false;
    d->published = false;
+   d->acted = false;
    d->caught = false;
    d->attempted = false;
    return SCIP_OKAY;
@@ -1006,10 +1007,24 @@ static SCIP_DECL_EVENTEXEC(publish)
       return SCIP_OKAY;
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
-   SCIP_CALL(SCIPupdateLocalDualbound(scip, d->bound));
-   SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld\n", d->bound, d->visits);
+   bool minimize = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE;
+   double current = SCIPgetLocalDualbound(scip), incumbent = SCIPgetPrimalbound(scip);
+   bool crossing = SCIPgetBestSol(scip) != nullptr &&
+                   (minimize ? SCIPisGT(scip, d->bound, incumbent) : SCIPisLT(scip, d->bound, incumbent));
+   if (crossing)
+      SCIPinfoMessage(scip, nullptr,
+                      "fractional bound refused: original-unit bound %.17g crosses native incumbent %.17g\n",
+                      d->bound, incumbent);
+   else if (minimize ? SCIPisGT(scip, d->bound, current) : SCIPisLT(scip, d->bound, current))
+   {
+      SCIP_CALL(SCIPupdateLocalDualbound(scip, d->bound));
+      d->acted = true;
+   }
+   SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
+                   d->visits, d->acted ? 1 : 0);
    SCIPinfoMessage(scip, nullptr,
-                   "[feature] name=fractional-homogenization applicable=1 acted=1 seconds=0.000000\n");
+                   "[feature] name=fractional-homogenization applicable=1 acted=%d seconds=0.000000\n",
+                   d->acted ? 1 : 0);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(startEvents)
