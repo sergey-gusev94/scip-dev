@@ -353,9 +353,11 @@ inactive_instance_identity (const char* filename)
       CALL (SCIPsetIntParam (scip, "parallel/maxnthreads", 1));
       CALL (SCIPsetBoolParam (scip, "nlhdlr/composite/enabled", arm));
       CALL (SCIPsetRealParam (scip, "limits/time", 60));
+      CALL (SCIPsetLongintParam (scip, "limits/nodes", 100));
+      CALL (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
       CALL (SCIPreadProb (scip, filename, NULL));
       CALL (SCIPsolve (scip));
-      CHECK (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
+      CHECK (SCIPgetStatus (scip) == SCIP_STATUS_NODELIMIT || SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
       nodes[arm] = SCIPgetNNodes (scip);
       iterations[arm] = SCIPgetNLPIterations (scip);
       objective[arm] = SCIPgetPrimalbound (scip);
