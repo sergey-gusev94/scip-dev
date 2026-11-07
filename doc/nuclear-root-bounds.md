@@ -37,11 +37,20 @@ expression, depth 512, one million visits, 500000 captured terms, 4096 structura
 rational bits and 200 million work units. The gate is class C: native full-model
 capture can cost seconds on large models. Disabled mode performs no capture.
 Before rational row capture, a pointer-only screen requires a possible bilinear
-equality, as every supported burn/eigen formulation requires.
-Its separate limit is 65536 row/expression visits and pending nodes, and 1024 children per node.
-Models with only affine equalities and nonlinear inequalities refuse here
-without expanding quadratic coefficients.
-Screen visits do not change the acceptance allowances or certificate.
+equality. It marks expressions on enqueue, so repeated children do not fill the
+queue. Its independent limit covers the full capture's one million visits plus
+32768 rows; at most one million distinct nodes can be pending. Each inspected
+reference would require a full uncached capture visit, so the one-million
+reference limit cannot exclude a model full capture can admit. The screen never
+reduces the full recognizer's work allowance or its acceptance expression counts.
+Absence refuses only after a complete search. A candidate product still needs
+the complete recognizer and numerical certificate.
+
+Polynomial and majorant expansion has a separate 32-million-unit allowance,
+charged per expression reference, generated term, merge insertion and validation
+scan. The existing total work and caller deadline remain; a plausible rejected
+model can consume the remaining caller deadline (60 seconds in the benchmark).
+This is class C, without a subsecond claim for successful or plausible recognition.
 
 Generate independent fixtures, then compile and run the focused standalone test:
 

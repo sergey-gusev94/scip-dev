@@ -92,8 +92,14 @@ int main(int argc, char **argv)
       CALL(SCIPfree(&s));
       s = load(std::string(argv[1]) + "/f2.cip");
       repeatedPadding(s, 1001); // more than the full capture's one million references
+      std::string log = std::string(argv[1]) + "/screen-limit.log";
+      CALL(SCIPsetIntParam(s, "display/verblevel", 5));
+      SCIPsetMessagehdlrLogfile(s, log.c_str());
       match(s, false);
       CALL(SCIPfree(&s));
+      std::ifstream input(log);
+      std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+      CHECK(text.find("bilinear screen references") != std::string::npos);
    }
    for (const char *file : {"pad-under.cip", "pad-over.cip"})
    {
