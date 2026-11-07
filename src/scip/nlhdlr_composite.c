@@ -27,15 +27,15 @@
 #define VISITS 200000
 #define WORK 500000
 
-typedef struct { SCIP_EXPR* expr; int n; SCIP_VAR* vars[MAXV]; double a[MAXV]; double b; } AFF;
-typedef struct { int op,n,edge; double p; CI a,b; } OP;
+typedef struct { SCIP_EXPR* expr; int n; SCIP_VAR* vars[MAXV]; SCIP_Real a[MAXV]; SCIP_Real b; } AFF;
+typedef struct { int op,n,edge; SCIP_Real p; CI a,b; } OP;
 typedef struct { OP* ops; int* edges; SCIP_Real* weights; int n,ne,nl; } TAPE;
-typedef struct { AFF carrier; TAPE* tape; double lo,hi; CI range; SCIP_Bool cached; } GROUP;
+typedef struct { AFF carrier; TAPE* tape; SCIP_Real lo,hi; CI range; SCIP_Bool cached; } GROUP;
 struct SCIP_NlhdlrExprData { GROUP* groups; int ng; int nchildren; int* membership; SCIP_Bool sum; };
 
-struct SCIP_NlhdlrData { long visits,work; SCIP_Bool applicable,acted; double seconds,entered; };
-static double ticks(void) { return (double)clock()/CLOCKS_PER_SEC; }
-static int usable(double x) { return isfinite(x)&&fabs(x)<1e19; }
+struct SCIP_NlhdlrData { long visits,work; SCIP_Bool applicable,acted; SCIP_Real seconds,entered; };
+static SCIP_Real ticks(void) { return (SCIP_Real)clock()/CLOCKS_PER_SEC; }
+static int usable(SCIP_Real x) { return isfinite(x)&&fabs(x)<1e19; }
 static CI intersect(CI a,CI b) { return ci(fmax(a.lo,b.lo),fmin(a.hi,b.hi)); }
 
 /* Direct stored affine leaves only: no rounded re-expansion or normalization. */
@@ -49,20 +49,20 @@ static int affine(SCIP_EXPR* e,AFF* a)
   n=SCIPexprGetNChildren(e);if(n>MAXV)return 0;a->b=SCIPgetConstantExprSum(e);if(!isfinite(a->b))return 0;
   for(i=0;i<n;i++)
   {
-   SCIP_EXPR* c=SCIPexprGetChildren(e)[i];double v=SCIPgetCoefsExprSum(e)[i];
+   SCIP_EXPR* c=SCIPexprGetChildren(e)[i];SCIP_Real v=SCIPgetCoefsExprSum(e)[i];
    if(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(c)),"var"))return 0;
    if(!isfinite(v))return 0;
    if(v==0)continue;
    a->vars[a->n]=SCIPgetVarExprVar(c);a->a[a->n++]=v;
   }
   for(i=0;i<a->n;i++)for(j=i+1;j<a->n;j++)if(SCIPvarGetIndex(a->vars[j])<SCIPvarGetIndex(a->vars[i]))
-  {SCIP_VAR* v=a->vars[i];double c=a->a[i];a->vars[i]=a->vars[j];a->a[i]=a->a[j];a->vars[j]=v;a->a[j]=c;}
+  {SCIP_VAR* v=a->vars[i];SCIP_Real c=a->a[i];a->vars[i]=a->vars[j];a->a[i]=a->a[j];a->vars[j]=v;a->a[j]=c;}
   return a->n>0;
  }
  return 0;
 }
 /* Equality of products of binary64 numbers is tested with exact 106-bit mantissas. */
-static int sameproduct(double a,double b,double c,double d)
+static int sameproduct(SCIP_Real a,SCIP_Real b,SCIP_Real c,SCIP_Real d)
 {
 #if defined(__SIZEOF_INT128__)
  int ea,eb,ec,ed;uint64_t ma,mb,mc,md;__uint128_t p,q;
@@ -119,7 +119,7 @@ static int compile(SCIP_EXPR* e,const AFF* base,TAPE* t,int* left)
    for(i=0;i<n;i++){kids[i]=compile(SCIPexprGetChildren(e)[i],base,t,left);if(kids[i]<0)return -1;}
    if(t->ne+n>MAXN*2)return -1;
    o.edge=t->ne;o.n=n;
-   for(i=0;i<n;i++){double w=o.op==2?SCIPgetCoefsExprSum(e)[i]:1;if(!isfinite(w))return -1;t->edges[t->ne]=kids[i];t->weights[t->ne++]=w;}
+   for(i=0;i<n;i++){SCIP_Real w=o.op==2?SCIPgetCoefsExprSum(e)[i]:1;if(!isfinite(w))return -1;t->edges[t->ne]=kids[i];t->weights[t->ne++]=w;}
   }
  }
  if(!isfinite(o.a.lo)||!isfinite(o.a.hi)||!isfinite(o.b.lo)||!isfinite(o.b.hi)||!isfinite(o.p))return -1;
@@ -146,8 +146,8 @@ static CI eval(const TAPE* t,CI x,SCIP_NLHDLRDATA* d,long* local)
 /* A complete cover is retained at every iteration. Point values only steer refinement. */
 static CI range(SCIP* scip,GROUP* g,SCIP_NLHDLRDATA* d,SCIP_INTERVAL box)
 {
- double ls[MAXCELLS],us[MAXCELLS],mn=INFINITY,mx=-INFINITY;CI vs[MAXCELLS],v,inherited=whole();
- long left=4096;int n=1,i,k;double low,high,gap,best,a,b,m,tol;
+ SCIP_Real ls[MAXCELLS],us[MAXCELLS],mn=INFINITY,mx=-INFINITY;CI vs[MAXCELLS],v,inherited=whole();
+ long left=4096;int n=1,i,k;SCIP_Real low,high,gap,best,a,b,m,tol;
  if(!usable(box.inf)||!usable(box.sup)||box.inf>box.sup)return whole();
  if(g->cached&&g->lo==box.inf&&g->hi==box.sup)return g->range;
  if(g->cached&&g->lo<=box.inf&&box.sup<=g->hi)inherited=intersect(inherited,g->range);
@@ -191,7 +191,7 @@ static CI native(SCIP_INTERVAL v){return ci(v.inf<=-SCIP_INTERVAL_INFINITY?-INFI
 static CI variablebox(SCIP* scip,SCIP_VAR* v, SCIP_DECL_EXPR_INTEVALVAR((*callback)), void* callbackdata)
 {
  SCIP_INTERVAL supplied;
- double l,u,f=SCIPfeastol(scip);CI ratio;
+ SCIP_Real l,u,f=SCIPfeastol(scip);CI ratio;
  if(callback != NULL) supplied=callback(scip,v,callbackdata);
  else { supplied.inf=SCIPvarGetLbLocal(v); supplied.sup=SCIPvarGetUbLocal(v); }
  l=supplied.inf;u=supplied.sup;
@@ -209,7 +209,7 @@ static SCIP_INTERVAL carrierbox(SCIP* scip,const AFF* a, SCIP_DECL_EXPR_INTEVALV
 static SCIP_DECL_NLHDLRDETECT(detectComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_NLHDLREXPRDATA* data;int i,j,n,left,used,idx,nn;
- SCIP_EXPR** children;SCIP_Bool sum;double started;
+ SCIP_EXPR** children;SCIP_Bool sum;SCIP_Real started;
  if(FLT_RADIX!=2||DBL_MANT_DIG!=53||DBL_MAX_EXP!=1024||DBL_MIN_EXP!=-1021||SCIPgetSubscipDepth(scip)>0||d->visits>=VISITS)return SCIP_OKAY;
  /* Only exclusive constraint roots have a certified absolute row allowance.
   * A shared subexpression may be scaled by an unrelated user row: refuse it. */
@@ -243,7 +243,7 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
  /* Compile each complete same-carrier group with its actual sum coefficients. */
  for(j=0;j<data->ng&&d->visits<VISITS;j++)
  {
-  GROUP* g=&data->groups[j];TAPE temporary;TAPE* t=&temporary;OP ops[MAXN],root;int edges[MAXN*2],kids[MAXN];double weights[MAXN*2],coefs[MAXN];
+  GROUP* g=&data->groups[j];TAPE temporary;TAPE* t=&temporary;OP ops[MAXN],root;int edges[MAXN*2],kids[MAXN];SCIP_Real weights[MAXN*2],coefs[MAXN];
   memset(t,0,sizeof(*t));t->ops=ops;t->edges=edges;t->weights=weights;nn=0;left=(int)fmin(256,VISITS-d->visits);used=left;
   for(i=0;i<n;i++)
   {
@@ -300,7 +300,7 @@ static SCIP_DECL_NLHDLRINTEVAL(intevalComposite)
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);
  SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;
  CI r=cp(SCIPgetConstantExprSum(expr));SCIP_INTERVAL baseline;int i,j;
- double started=ticks();
+ SCIP_Real started=ticks();
  if(d->work>=WORK)return SCIP_OKAY;
  if(d->work+4*x->nchildren+8*x->ng>WORK){d->work=WORK;return SCIP_OKAY;}
  d->work+=4*x->nchildren+8*x->ng;
@@ -323,11 +323,11 @@ static SCIP_DECL_NLHDLRREVERSEPROP(reverseComposite)
 {
  SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);
  SCIP_NLHDLREXPRDATA* x=nlhdlrexprdata;
- CI group=cp(SCIPgetConstantExprSum(expr));CI* prefix;CI* suffix;int i,j;
- double started=ticks();
+ CI group=cp(SCIPgetConstantExprSum(expr));CI natural=group;CI* prefix;CI* suffix;int i,j;
+ SCIP_Real started=ticks();
  if(d->work>=WORK)return SCIP_OKAY;
- if(d->work+8*x->nchildren+8*x->ng>WORK){d->work=WORK;return SCIP_OKAY;}
- d->work+=8*x->nchildren+8*x->ng;
+ if(d->work+16*x->nchildren+8*x->ng>WORK){d->work=WORK;return SCIP_OKAY;}
+ d->work+=16*x->nchildren+8*x->ng;
  for(j=0;j<x->ng;j++)if(x->groups[j].tape)
   group=ca(group,range(scip,&x->groups[j],d,carrierbox(scip,&x->groups[j].carrier,NULL,NULL)));
  SCIP_CALL( SCIPallocBufferArray(scip,&prefix,x->nchildren+1) );
@@ -336,6 +336,8 @@ static SCIP_DECL_NLHDLRREVERSEPROP(reverseComposite)
  for(i=0;i<x->nchildren;i++)
  {
   CI v=cp(0);
+  if(x->membership[i]>=0&&x->groups[x->membership[i]].tape)
+   natural=ca(natural,cm(cp(SCIPgetCoefsExprSum(expr)[i]),native(SCIPgetExprBoundsNonlinear(scip,SCIPexprGetChildren(expr)[i]))));
   if(x->membership[i]<0||!x->groups[x->membership[i]].tape)
    v=cm(cp(SCIPgetCoefsExprSum(expr)[i]),native(SCIPgetExprBoundsNonlinear(scip,SCIPexprGetChildren(expr)[i])));
   prefix[i+1]=ca(prefix[i],v);suffix[i]=v;
@@ -343,10 +345,12 @@ static SCIP_DECL_NLHDLRREVERSEPROP(reverseComposite)
  for(i=x->nchildren-1;i>=0;i--)suffix[i]=ca(suffix[i],suffix[i+1]);
  for(i=0;i<x->nchildren&&!*infeasible;i++)if(x->membership[i]<0&&SCIPisExprVar(scip,SCIPexprGetChildren(expr)[i]))
  {
-  double a=SCIPgetCoefsExprSum(expr)[i];CI r;int before=*nreductions;
+  SCIP_Real a=SCIPgetCoefsExprSum(expr)[i];CI r,nativerange;int before=*nreductions;
   if(a==0)continue;
   r=ca(group,ca(prefix[i],suffix[i+1]));
+  nativerange=cd(cs(native(bounds),ca(natural,ca(prefix[i],suffix[i+1]))),cp(a));
   r=cd(cs(rowAllowance(scip,native(bounds)),r),cp(a));
+  if(!SCIPisGT(scip,r.lo,nativerange.lo)&&!SCIPisLT(scip,r.hi,nativerange.hi))continue;
   if(r.lo<=r.hi){SCIP_CALL( SCIPtightenExprIntervalNonlinear(scip,SCIPexprGetChildren(expr)[i],convert(r),infeasible,nreductions) );}
   if(*nreductions>before||*infeasible)d->acted=TRUE;
  }
@@ -369,7 +373,6 @@ static SCIP_DECL_NLHDLRINIT(initComposite)
 { SCIP_NLHDLRDATA* d=SCIPnlhdlrGetData(nlhdlr);SCIP_Bool enabled;SCIP_CALL( SCIPgetBoolParam(scip,"nlhdlr/composite/enabled",&enabled) );if(enabled)memset(d,0,sizeof(*d));return SCIP_OKAY; }
 static SCIP_DECL_NLHDLRFREEHDLRDATA(freeComposite)
 {
- SCIP_NLHDLRDATA* d=*nlhdlrdata;
 
  SCIPfreeBlockMemory(scip,nlhdlrdata);return SCIP_OKAY;
 }

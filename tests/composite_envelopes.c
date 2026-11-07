@@ -30,6 +30,8 @@ static void propagation(void)
 {
  SCIP* s=NULL;SCIP_VAR *x,*z,*w,*y;SCIP_CONS* c=NULL;SCIP_Bool ok,stored;SCIP_VAR* ty;SCIP_VAR* tw;SCIP_SOL* initial=NULL;
  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"two-groups"));
+ CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPresetParam(s,"nlhdlr/composite/enabled"));
+ {SCIP_Bool enabled;CALL(SCIPgetBoolParam(s,"nlhdlr/composite/enabled",&enabled));CHECK(!enabled);}
  CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPsetIntParam(s,"display/verblevel",0));
  CALL(SCIPsetIntParam(s,"presolving/maxrounds",2));CALL(SCIPsetIntParam(s,"presolving/maxrestarts",0));
  CALL(SCIPcreateVarBasic(s,&x,"x",0,12,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,x));
@@ -72,13 +74,13 @@ static void refusal_identity(void)
  CHECK(nodes[0]==nodes[1]);CHECK(iterations[0]==iterations[1]);CHECK(bounds[0]==bounds[1]);CHECK(status[0]==status[1]);
 }
 
-static void tolerance(void){
+static void tolerance(SCIP_Real lower, SCIP_Real upper){
  SCIP* s=NULL;SCIP_VAR *x,*y,*ty;SCIP_CONS* c=NULL;SCIP_SOL* sol=NULL;SCIP_Bool ok,feasible;
  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"tol"));
  CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPsetIntParam(s,"display/verblevel",0));
  CALL(SCIPsetIntParam(s,"presolving/maxrounds",2));CALL(SCIPsetIntParam(s,"presolving/maxrestarts",0));
  CALL(SCIPcreateVarBasic(s,&x,"x",0,12,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,x));
- CALL(SCIPcreateVarBasic(s,&y,"y",368.878,368.879,-1,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,y));
+ CALL(SCIPcreateVarBasic(s,&y,"y",lower,upper,-1,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,y));
  CALL(SCIPmarkDoNotAggrVar(s,y));CALL(SCIPmarkDoNotMultaggrVar(s,y));
  CALL(SCIPparseCons(s,&c,"[nonlinear] <profile>: 0.001*<x>*exp(-<x>) - 0.000001*<y> == 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));
  CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));
@@ -91,7 +93,7 @@ static void tolerance(void){
 static int cb_calls;
 static SCIP_DECL_EXPR_INTEVALVAR(widebox){SCIP_INTERVAL r;cb_calls++;r.inf=SCIPvarGetLbGlobal(var);r.sup=SCIPvarGetUbGlobal(var);return r;}
 
-static void callback_scope(void){SCIP* s=NULL;SCIP_VAR *v[4];SCIP_CONS *c,*tc;SCIP_Bool ok;int i,n;const char* names[]={"x","z","w","y"};
+static void callback_scope(void){SCIP* s=NULL;SCIP_VAR *v[4];SCIP_CONS *c,*tc;SCIP_Bool ok;int i;const char* names[]={"x","z","w","y"};
  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"activity"));CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPsetIntParam(s,"display/verblevel",0));CALL(SCIPsetIntParam(s,"presolving/maxrounds",2));CALL(SCIPsetIntParam(s,"presolving/maxrestarts",0));
  for(i=0;i<4;i++){CALL(SCIPcreateVarBasic(s,&v[i],names[i],i==3?-100:0,i==3?100:(i==0?4:2),i==3?-1:0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,v[i]));CALL(SCIPmarkDoNotAggrVar(s,v[i]));CALL(SCIPmarkDoNotMultaggrVar(s,v[i]));}
  CALL(SCIPparseCons(s,&c,"[nonlinear] <profile>: <x>*exp(-<x>) + <z>^2 + <z>*<w> - <y> == 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));CALL(SCIPaddCons(s,c));CALL(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));CALL(SCIPsetLongintParam(s,"limits/nodes",1));CALL(SCIPsetRealParam(s,"limits/time",10));CALL(SCIPsolve(s));CALL(SCIPgetTransformedCons(s,c,&tc));
@@ -103,4 +105,4 @@ static void callback_scope(void){SCIP* s=NULL;SCIP_VAR *v[4];SCIP_CONS *c,*tc;SC
  CHECK(cb_calls>0);CHECK(r.inf<=8+exp(-1.)&&r.sup>=8+exp(-1.));
  CALL(SCIPendProbing(s));CALL(SCIPreleaseCons(s,&c));for(i=0;i<4;i++)CALL(SCIPreleaseVar(s,&v[i]));CALL(SCIPfree(&s));}
 
-int main(void){tolerance();callback_scope();arithmetic();propagation();refusal_identity();puts("composite interval and internal-column propagation tests passed");return 0;}
+int main(void){tolerance(368.878,368.879);tolerance(0,1000);callback_scope();arithmetic();propagation();refusal_identity();puts("composite interval and internal-column propagation tests passed");return 0;}
