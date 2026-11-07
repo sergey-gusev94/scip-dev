@@ -2,6 +2,10 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_exp.h"
+#include "scip/expr_log.h"
+#include <random>
+#include <boost/multiprecision/cpp_int.hpp>
+#include <boost/rational.hpp>
 #include "scip/expr_pow.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -115,6 +119,18 @@ graph (SCIP *s, SCIP_EXPR *e, SCIP_VAR *h)
    CALL (SCIPreleaseExpr (s, &he));
    return r;
 }
+using ExactInt = boost::multiprecision::cpp_int;
+using Exact = boost::rational<ExactInt>;
+static Exact
+exact (double x)
+{
+   if (x == 0) return Exact (0);
+   int exponent;
+   double mantissa = std::frexp (x, &exponent);
+   ExactInt n = static_cast<int64_t> (std::ldexp (mantissa, 53));
+   exponent -= 53;
+   return exponent >= 0 ? Exact (n << exponent) : Exact (n, ExactInt (1) << -exponent);
+}
 static void
 check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool expectaction)
 {
@@ -143,6 +159,19 @@ check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool 
       REQUIRE (SCIPgetSolVal (s, SCIPgetSols (s)[0], p.first) == p.second);
    auto cs = SCIPgetOrigConss (s);
    int nc = SCIPgetNOrigConss (s);
+   for (int i = 0; i < nc; ++i)
+      if (std::string (SCIPconsGetName (cs[i])).find ("finitelog_r") == 0)
+         {
+            Exact value (0);
+            auto xs = SCIPgetVarsLinear (s, cs[i]);
+            auto as = SCIPgetValsLinear (s, cs[i]);
+            for (int j = 0; j < SCIPgetNVarsLinear (s, cs[i]); ++j)
+               value += exact (as[j]) * exact (SCIPgetSolVal (s, SCIPgetSols (s)[0], xs[j]));
+            double lo = SCIPgetLhsLinear (s, cs[i]), hi = SCIPgetRhsLinear (s, cs[i]);
+            REQUIRE (SCIPisInfinity (s, -lo) || value >= exact (lo));
+            REQUIRE (SCIPisInfinity (s, hi) || value <= exact (hi));
+         }
+
    for (auto c : oldcs)
       {
          REQUIRE (bool (SCIPconsIsChecked (c)) == flags[c].first);
@@ -302,7 +331,7 @@ products (bool quotient)
       }
    auto expression = product (s, factor, te);
    graph (s, expression, h);
-   double bv = 1e-7, tv = quotient ? 2 : -5e-7,
+   double bv = std::nextafter (SCIPfeastol (s), 0.), tv = quotient ? 2 : -std::nextafter (SCIPfeastol (s), 0.),
           hv = quotient ? tv / (.001 + .999 * bv) : std::sqrt (1 + 3 * bv) * tv;
    std::map<SCIP_VAR *, double> point{ { b, bv }, { t, tv }, { h, hv } };
    if (u)
@@ -397,7 +426,7 @@ stored_rows ()
          REQUIRE (SCIPconsIsModifiable (c));
          auto a = SCIPgetValsLinear (s, c);
          for (int k = 0; k < SCIPgetNVarsLinear (s, c); ++k)
-            REQUIRE (a[k] == std::floor (a[k]) && std::fabs (a[k]) >= 1);
+            REQUIRE (std::fabs (a[k]) <= 1 && std::ldexp (a[k], 24) == std::floor (std::ldexp (a[k], 24)));
       }
    CALL (SCIPreleaseExpr (s, &root));
    CALL (SCIPreleaseExpr (s, &xe));
@@ -629,6 +658,74 @@ root_sharing (const char *path)
    CALL (SCIPreleaseExpr (s, &ue));
    CALL (SCIPfree (&s));
 }
+// Full solves catch LP reasoning failures that a valid-row lift cannot detect.
+static double
+quotient_optimum (bool enabled, double cy, double ch)
+{
+   SCIP *s = solver ();
+   auto n = variable (s, "n", 1, 4);
+   SCIP_Bool infeasible;
+   CALL (SCIPchgVarType (s, n, SCIP_VARTYPE_INTEGER, &infeasible));
+   REQUIRE (!infeasible);
+   auto y = variable (s, "y", -3, 5, false, cy);
+   auto h = variable (s, "h", -100, 100, false, ch);
+   auto ne = atom (s, n), ye = atom (s, y);
+   auto den = sum (s, { ne }, { 2 }, .5);
+   auto inv = power (s, den, -1), ratio = product (s, ye, inv);
+   graph (s, ratio, h);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", enabled));
+   CALL (SCIPsolve (s));
+   REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
+   double result = SCIPgetPrimalbound (s);
+   double expected = 1e100;
+   for (int k = 1; k <= 4; ++k)
+      for (double v : { -3., 5. })
+         expected = std::min (expected, cy * v + ch * v / (.5 + 2 * k));
+   REQUIRE (std::fabs (result - expected) < 2e-4);
+   for (auto e : { ratio, inv, den, ye, ne }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+   return result;
+}
+static void
+quotient_full_solves ()
+{
+   std::mt19937 rng (31);
+   for (int k = 0; k < 40; ++k)
+      {
+         double cy = k == 0 ? -.5 : (int)(rng () % 41) - 20;
+         double ch = k == 0 ? 1 : (int)(rng () % 41) - 20;
+         REQUIRE (std::fabs (quotient_optimum (false, cy, ch)
+                             - quotient_optimum (true, cy, ch)) < 2e-4);
+      }
+}
+static void
+budget_refusal ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true);
+   auto be = atom (s, b);
+   auto arg = sum (s, { be }, { 1 }, 1);
+   std::vector<SCIP_EXPR *> logs;
+   for (int i = 0; i < 1600; ++i)
+      {
+         auto v = variable (s, ("z" + std::to_string (i)).c_str (), 1, 2);
+         auto ve = atom (s, v);
+         SCIP_EXPR *le;
+         CALL (SCIPcreateExprLog (s, &le, ve, nullptr, nullptr));
+         logs.push_back (le);
+         CALL (SCIPreleaseExpr (s, &ve));
+      }
+   auto ls = sum (s, logs, std::vector<double> (logs.size (), 1));
+   auto out = product (s, arg, ls);
+   graph (s, out, variable (s, "out", -1e6, 1e6));
+   int nv = SCIPgetNOrigVars (s), nc = SCIPgetNOrigConss (s);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE (SCIPgetNOrigVars (s) == nv && SCIPgetNOrigConss (s) == nc);
+   for (auto e : logs) CALL (SCIPreleaseExpr (s, &e));
+   for (auto e : { out, ls, arg, be }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 int
 main (int argc, char **argv)
 {
@@ -642,6 +739,8 @@ main (int argc, char **argv)
          return 0;
       }
    std::cout << "packing upper" << std::endl;
+   quotient_full_solves ();
+   budget_refusal ();
    packing (false);
    std::cout << "packing lower" << std::endl;
    packing (true);

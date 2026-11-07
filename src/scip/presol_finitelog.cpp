@@ -167,7 +167,15 @@ logpoint (Rat x)
          Rat tail = 2 * power / (49 * (1 - z * z));
          return std::make_pair (sum, sum + tail);
       };
-   auto r = series ((x - 1) / (x + 1)), two = series (Rat (1, 3));
+   // Enclose the series argument on a fixed dyadic grid. Odd input
+   // denominators otherwise grow at every power in the exact series.
+   Rat z = (x - 1) / (x + 1);
+   Int grid = Int (1) << 64;
+   Rat lower (z.numerator () * grid / z.denominator (), grid);
+   auto r = series (lower);
+   // d[2 atanh(z)]/dz <= 9/4 on [0,1/3].
+   r.second += Rat (3, grid);
+   static const auto two = series (Rat (1, 3));
    if (k >= 0)
       return { r.first + k * two.first, r.second + k * two.second };
    return { r.first + k * two.second, r.second + k * two.first };
@@ -247,7 +255,7 @@ functionexact (const std::string &name, Rat l, Rat u)
    throw Decline ();
 }
 std::pair<Rat, Rat>
-function (const std::string &name, Rat l, Rat u)
+evaluateFunction (const std::string &name, Rat l, Rat u)
 {
    auto interval = functionexact (name, l, u);
    return { qdouble (downward (interval.first)), qdouble (upward (interval.second)) };
@@ -264,6 +272,8 @@ add (Affine &a, const Affine &b, const Rat &c)
 {
    a.constant += c * b.constant;
    a.magnitude += absq (c) * b.magnitude;
+   if (b.ops >= WORK || a.ops >= WORK - b.ops)
+      throw Decline ();
    a.ops += b.ops + 1;
    for (auto &t : b.terms)
       {
@@ -365,6 +375,13 @@ class Plan
       if (n < 0 || n > WORK - work)
          throw Decline ();
       work += n;
+   }
+   std::pair<Rat, Rat>
+   function (const std::string &name, Rat l, Rat u)
+   {
+      // Charge every endpoint evaluation, including interval/product discovery.
+      tick (name == "log" || name == "exp" ? 200 : 1);
+      return evaluateFunction (name, l, u);
    }
    void
    charge (size_t bytes)
@@ -512,7 +529,7 @@ class Plan
    Rat
    kappa (const Affine &a)
    {
-      int n = std::min (WORK, 2 * a.ops + (int)a.terms.size () + 2);
+      int n = 2 * a.ops + (int)a.terms.size () + 2;
       Rat g = n * eps () / (1 - n * eps ());
       return 2 * tol + 4 * g;
    }
@@ -761,7 +778,11 @@ class Plan
                               std::set<Rat> next;
                               for (auto &v : vals)
                                  for (long long k = l; k <= u; ++k)
-                                    next.insert (v + t.second * k);
+                                    {
+                                       next.insert (v + t.second * k);
+                                       if (next.size () > ENTRIES)
+                                          throw Decline ();
+                                    }
                               if (next.size () > ENTRIES)
                                  {
                                     done = false;
@@ -939,6 +960,16 @@ class Plan
       r.hi = u / R * rowfactor + error;
       guard (r.lo);
       guard (r.hi);
+      // Exact binary rescaling preserves the certificate while avoiding large
+      // LP coefficients. Modifiable rows bypass SCIP's own normalization.
+      Rat largest = 1;
+      for (auto &t : r.terms)
+         largest = std::max (largest, absq (t.second));
+      Rat divisor = scale (largest);
+      for (auto &t : r.terms)
+         t.second /= divisor;
+      r.lo /= divisor;
+      r.hi /= divisor;
       rows.push_back (std::move (r));
    }
    void
@@ -1084,7 +1115,7 @@ class Plan
             std::swap (ea, eb);
          }
       Rat am = *std::max_element (ra.begin (), ra.end ()), bm = *std::max_element (rb.begin (), rb.end ());
-      Rat A = scale (am), B = scale (bm, eta / tol);
+      Rat A = scale (am), B = scale (bm);
       auto pa = choices (*a), pb = choices (*b);
       Rat tl = *std::min_element (rb.begin (), rb.end ()) / B, tu = bm / B;
       int t = newvar (tl, tu);
@@ -1146,8 +1177,6 @@ class Plan
             if ((kind == "sqrt" && l < 0) || (kind == "log" && l <= 0)
                 || (kind == "reciprocal" && l <= 0 && u >= 0))
                return false;
-            if (kind == "log" || kind == "exp")
-               tick (200);
             try
                {
                   f = function (kind, l, u);
@@ -1316,7 +1345,7 @@ class Plan
          }
       Rat l = *std::min_element (vals.begin (), vals.end ()),
           u = *std::max_element (vals.begin (), vals.end ());
-      Rat W = scale (std::max (absq (l), absq (u)), eta / tol), S = 1;
+      Rat W = scale (std::max (absq (l), absq (u))), S = 1;
       for (auto &v : im->values)
          S = std::max (S, absq (v));
       S = scale (S);
@@ -1377,7 +1406,7 @@ class Plan
             if (kind == "identity" && name == "var" && binary (indices.at (SCIPgetVarExprVar (factor))))
                continue;
             Image *im = image (arg);
-            if (!im || im->values.size () < 2)
+            if (!im || im->values.size () < 2 || (kind == "identity" && !im->encoded))
                continue;
             std::vector<std::pair<Rat, Rat>> bands;
             std::pair<Rat, Rat> b, nom;
@@ -1409,7 +1438,7 @@ class Plan
                   width = std::max (width, v.second - v.first);
                }
             Rat A = scale (std::max (absq (fl), absq (fu))),
-                T = scale (std::max (absq (b.first), absq (b.second)), eta / tol);
+                T = scale (std::max (absq (b.first), absq (b.second)));
             std::vector<Rat> v{ fl * b.first, fl * b.second, fu * b.first, fu * b.second };
             Rat l = *std::min_element (v.begin (), v.end ()), u = *std::max_element (v.begin (), v.end ());
             auto ps = choices (*im);
@@ -1506,7 +1535,7 @@ class Plan
                   if (univariate (e, cs[0], "reciprocal", direction))
                      return;
                }
-            else if (p != 0 && p != 1 && p == std::floor (p) && std::fabs (p) <= 16)
+            else if (p < 0 && p == std::floor (p) && std::fabs (p) <= 16)
                {
                   if (univariate (e, cs[0], "power" + std::to_string ((int)p), direction))
                      return;
@@ -1630,6 +1659,46 @@ class Plan
    SCIP_RETCODE
    install ()
    {
+      struct Transaction
+      {
+         Plan &p;
+         std::vector<SCIP_VAR *> vars;
+         std::vector<SCIP_CONS *> conss;
+         std::vector<SCIP_EXPR *> exprs;
+         bool committed = false;
+         explicit Transaction (Plan &plan) : p (plan) {}
+         ~Transaction ()
+         {
+            if (!committed)
+               {
+                  for (auto c : p.installedconss)
+                     (void)SCIPdelCons (p.scip, c);
+                  for (auto v : p.installedvars)
+                     {
+                        SCIP_Bool deleted;
+                        (void)SCIPdelVar (p.scip, v, &deleted);
+                     }
+                  p.installedconss.clear ();
+                  p.installedvars.clear ();
+               }
+            for (auto c : conss)
+               (void)SCIPreleaseCons (p.scip, &c);
+            for (auto e : exprs)
+               (void)SCIPreleaseExpr (p.scip, &e);
+            for (auto v : vars)
+               (void)SCIPreleaseVar (p.scip, &v);
+         }
+      } transaction (*this);
+      // Check all planned scalar conversions before making any SCIP mutation.
+      for (auto &v : vars) { (void)downward (v.lo); (void)upward (v.hi); }
+      for (auto &r : rows)
+         {
+            for (auto &t : r.terms) (void)asdouble (t.second);
+            if (r.haslo) (void)downward (r.lo);
+            if (r.hashi) (void)upward (r.hi);
+         }
+      for (auto &g : graphs)
+         { (void)asdouble (Rat (1) / g.factor); (void)upward (g.pad / g.factor); }
       std::vector<SCIP_VAR *> vs = original;
       std::string prefix = "finitelog_";
       for (size_t k = 0; k < vars.size (); ++k)
@@ -1639,15 +1708,16 @@ class Plan
             std::string name = prefix + "v" + std::to_string (k);
             SCIP_CALL (SCIPcreateVarBasic (scip, &x, name.c_str (), downward (v.lo), upward (v.hi), 0,
                                            v.binary ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
+            transaction.vars.push_back (x);
             SCIP_CALL (SCIPaddVar (scip, x));
+            installedvars.push_back (x);
             // Keep scaled graph outputs explicit. Probing may otherwise turn
             // near-fixed conditional bounds into an aggregation, whose source
             // scale amplifies its feasibility-sized displacement.
             SCIP_CALL (SCIPmarkDoNotAggrVar (scip, x));
             SCIP_CALL (SCIPmarkDoNotMultaggrVar (scip, x));
             vs.push_back (x);
-            installedvars.push_back (x);
-            SCIP_CALL (SCIPreleaseVar (scip, &x));
+
          }
       int count = 0;
       for (auto &r : rows)
@@ -1667,6 +1737,7 @@ class Plan
                                              r.haslo ? downward (r.lo) : -SCIPinfinity (scip),
                                              r.hashi ? upward (r.hi) : SCIPinfinity (scip), TRUE, TRUE, TRUE,
                                              TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE));
+            transaction.conss.push_back (c);
             std::map<SCIP_VAR *, Rat> difference;
             for (auto &t : r.terms)
                difference[vs[t.first]] += t.second;
@@ -1679,7 +1750,7 @@ class Plan
                {
                   auto where = std::find (vs.begin (), vs.end (), t.first);
                   if (where == vs.end ())
-                     return SCIP_INVALIDDATA;
+                     throw Decline ();
                   correction += absq (t.second) * mag ((int)(where - vs.begin ()));
                }
             // A changed constructor coefficient is covered before the
@@ -1690,26 +1761,29 @@ class Plan
             SCIP_CALL (SCIPchgLhsLinear (scip, c, lower));
             SCIP_CALL (SCIPchgRhsLinear (scip, c, upper));
             if (SCIPgetLhsLinear (scip, c) > lower || SCIPgetRhsLinear (scip, c) < upper)
-               return SCIP_INVALIDDATA;
+               throw Decline ();
             SCIP_CALL (SCIPaddCons (scip, c));
             installedconss.push_back (c);
-            SCIP_CALL (SCIPreleaseCons (scip, &c));
+
          }
       for (auto &g : graphs)
          {
             SCIP_EXPR *v, *sum;
             SCIP_CALL (SCIPcreateExprVar (scip, &v, vs[g.var], nullptr, nullptr));
+            transaction.exprs.push_back (v);
             SCIP_EXPR *children[2] = { v, g.expr };
             double coefs[2] = { asdouble (Rat (1) / g.factor), -1 };
             SCIP_CALL (SCIPcreateExprSum (scip, &sum, 2, children, coefs, 0, nullptr, nullptr));
+            transaction.exprs.push_back (sum);
             SCIP_CONS *c;
             std::string name = prefix + "graph" + std::to_string (count++);
             SCIP_CALL (SCIPcreateConsBasicNonlinear (scip, &c, name.c_str (), sum, -upward (g.pad / g.factor),
                                                      upward (g.pad / g.factor)));
+            transaction.conss.push_back (c);
             SCIP_EXPR *stored = SCIPgetExprNonlinear (c);
             Rat ah = 0, aH = 0, constant = 0;
             if (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (stored))) != "sum")
-               return SCIP_INVALIDDATA;
+               throw Decline ();
             auto schildren = SCIPexprGetChildren (stored);
             auto scoefs = SCIPgetCoefsExprSum (stored);
             constant = qdouble (SCIPgetConstantExprSum (stored));
@@ -1724,7 +1798,7 @@ class Plan
                   else if (kind == "val")
                      constant += qdouble (scoefs[k]) * qdouble (SCIPgetValueExprValue (child));
                   else
-                     return SCIP_INVALIDDATA;
+                     throw Decline ();
                }
             Rat correction = absq (ah - Rat (1) / g.factor) * mag (g.var)
                              + absq (aH + 1) * mag (g.var) / g.factor + absq (constant);
@@ -1732,14 +1806,14 @@ class Plan
             SCIP_CALL (SCIPchgLhsNonlinear (scip, c, -upward (pad)));
             SCIP_CALL (SCIPchgRhsNonlinear (scip, c, upward (pad)));
             if (SCIPgetLhsNonlinear (c) > -upward (pad) || SCIPgetRhsNonlinear (c) < upward (pad))
-               return SCIP_INVALIDDATA;
+               throw Decline ();
             SCIP_CALL (SCIPaddCons (scip, c));
             installedconss.push_back (c);
-            SCIP_CALL (SCIPreleaseCons (scip, &c));
-            SCIP_CALL (SCIPreleaseExpr (scip, &sum));
-            SCIP_CALL (SCIPreleaseExpr (scip, &v));
+
+
          }
       SCIP_CALL (liftSolutions (vs));
+      transaction.committed = true;
       return SCIP_OKAY;
    }
 };
@@ -1766,6 +1840,8 @@ static SCIP_DECL_PRESOLFREE (presolFreeFinitelog)
 SCIP_RETCODE
 SCIPincludePresolFinitelog (SCIP *scip)
 {
+   // This no-op presolver only owns the switch; the problem-stage hook does
+   // the work. No copy callback: sub-SCIPs do not install the extension.
    SCIP_PRESOL *p;
    auto d = new SCIP_PRESOLDATA;
    SCIP_CALL (SCIPincludePresolBasic (scip, &p, "finitelog", "additive finite-image graphs", 0, 0,
