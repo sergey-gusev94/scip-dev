@@ -252,6 +252,16 @@ static SCIP_Bool onlyCost(SCIP* scip, SCIP_CONS* cons)
    return ncarrier == 1;
 }
 
+/* Only generated expression auxiliaries have a freely chosen natural lift. */
+static SCIP_Bool onlyInternalAux(SCIP_VAR* var)
+{
+   SCIP_VAR* original = var;
+   SCIP_Real scalar = 1.0;
+   SCIP_Real constant = 0.0;
+   if( SCIPvarGetOrigvarSum(&original,&scalar,&constant) != SCIP_OKAY ) return FALSE;
+   return original == NULL;
+}
+
 static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** conss, int nconss)
 {
    SCIP_HASHMAP* links;
@@ -294,7 +304,7 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
          int k;
          if( !SCIPisExprPower(scip,e) ) continue;
          x = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]); w = SCIPgetExprAuxVarNonlinear(e);
-         if( w == NULL || !SCIPvarIsActive(w) || !SCIPhashmapExists(links,x) ) continue;
+         if( w == NULL || !SCIPvarIsActive(w) || !onlyInternalAux(w) || !SCIPhashmapExists(links,x) ) continue;
          k = SCIPhashmapGetImageInt(links,x);
          if( data->nonly == data->onlysize )
          {
@@ -348,6 +358,33 @@ static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_
    return isfinite(*rhs) && !SCIPisInfinity(scip,REALABS(*rhs));
 }
 
+/* From |z-b|<=eps, accepted unit link x-u*z<=0, and x>=0.
+ * Relative maximum-term checking gives off <= tau*(1+u*(1+tau))/(1-tau).
+ * Every operation is enclosed; an unavailable finite allowance refuses the row.
+ */
+static SCIP_Bool onlyAllowance(SCIP* scip, SCIP_Real cap, SCIP_Real* offbound, SCIP_Real* rounding)
+{
+   SCIP_Real tau = nextafter(SCIPfeastol(scip)+64.0*DBL_EPSILON,INFINITY);
+   SCIP_Real off; SCIP_Real upper; SCIP_Real squareerror;
+   SCIP_INTERVAL t; SCIP_INTERVAL v;
+   if( tau >= 0.5 ) return FALSE;
+   /* Conservative source link bound, including relative max-term checking and evaluation. */
+   SCIPintervalSet(&t,cap); SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,nextafter(1.0+tau,INFINITY));
+   SCIPintervalAddScalar(SCIPinfinity(scip),&t,t,1.0);
+   SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,tau);
+   SCIPintervalDivScalar(SCIPinfinity(scip),&t,t,nextafter(1.0-tau,-INFINITY)); off = t.sup;
+   SCIPintervalSet(&v,cap); SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
+   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
+   SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,tau);
+   SCIPintervalDivScalar(SCIPinfinity(scip),&v,v,nextafter(1.0-tau,-INFINITY)); upper = MAX(v.sup,off);
+   SCIPintervalSet(&v,upper); SCIPintervalSquare(SCIPinfinity(scip),&v,v);
+   SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,1.0);
+   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,64.0*DBL_EPSILON); squareerror = v.sup;
+   *offbound = off;
+   *rounding = squareerror;
+   return isfinite(off+upper+squareerror) && !SCIPisInfinity(scip,off+upper+squareerror);
+}
+
 SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
    SCIP_CONS** conss, int nconss, SCIP_SOL* sol, SCIP_RESULT* result)
 {
@@ -382,32 +419,18 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       ONLYCAND* cand = &data->onlycands[data->onlycursor++];
       SCIP_Real xx; SCIP_Real zz; SCIP_Real ww; SCIP_Real r; SCIP_Real rhs;
       SCIP_Real eps = SCIPfeastol(scip);
-      SCIP_Real tau = nextafter(eps+64.0*DBL_EPSILON,INFINITY);
-      SCIP_Real off; SCIP_Real upper; SCIP_Real squareerror;
-      SCIP_INTERVAL t; SCIP_INTERVAL v;
+      SCIP_Real off; SCIP_Real squareerror;
       SCIP_ROW* row;
       SCIP_Bool infeasible = FALSE;
       ++visits; ++data->onlyvisits;
       if( data->onlycursor == data->nonly ) data->onlycursor = 0;
-      if( !SCIPconsIsActive(cand->owner) || !SCIPvarIsActive(cand->x)
-         || !SCIPvarIsActive(cand->z) || !SCIPvarIsActive(cand->w) || tau >= 0.5 ) continue;
+      if( !SCIPconsIsActive(cand->owner) || SCIPvarGetStatus(cand->x) != SCIP_VARSTATUS_COLUMN
+         || SCIPvarGetStatus(cand->z) != SCIP_VARSTATUS_COLUMN || SCIPvarGetStatus(cand->w) != SCIP_VARSTATUS_COLUMN ) continue;
       xx = SCIPgetSolVal(scip,sol,cand->x); zz = SCIPgetSolVal(scip,sol,cand->z); ww = SCIPgetSolVal(scip,sol,cand->w);
       if( !isfinite(xx) || !isfinite(ww) || zz <= eps || zz >= 1.0-eps || ww < xx*xx-eps ) continue;
       r = MAX(0.0,MIN(cand->cap,xx/zz));
       if( !isfinite(r*r) || SCIPisInfinity(scip,r*r) || 2*r*xx-r*r*zz-ww <= eps ) continue;
-      /* Conservative source link bound, including relative max-term checking and evaluation. */
-      SCIPintervalSet(&t,cand->cap); SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,nextafter(1.0+tau,INFINITY));
-      SCIPintervalAddScalar(SCIPinfinity(scip),&t,t,1.0);
-      SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,tau);
-      SCIPintervalDivScalar(SCIPinfinity(scip),&t,t,nextafter(1.0-tau,-INFINITY)); off = t.sup;
-      SCIPintervalSet(&v,cand->cap); SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
-      SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
-      SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,tau);
-      SCIPintervalDivScalar(SCIPinfinity(scip),&v,v,nextafter(1.0-tau,-INFINITY)); upper = MAX(v.sup,off);
-      SCIPintervalSet(&v,upper); SCIPintervalSquare(SCIPinfinity(scip),&v,v);
-      SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,1.0);
-      SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,64.0*DBL_EPSILON); squareerror = v.sup;
-      if( !isfinite(off+upper+squareerror) || SCIPisInfinity(scip,off+upper+squareerror) ) continue;
+      if( !onlyAllowance(scip,cand->cap,&off,&squareerror) ) continue;
       SCIP_CALL( SCIPcreateEmptyRowConshdlr(scip,&row,conshdlr,"allocationprojection",
          -SCIPinfinity(scip),0.0,FALSE,FALSE,TRUE) );
       SCIP_CALL( SCIPcacheRowExtensions(scip,row) );

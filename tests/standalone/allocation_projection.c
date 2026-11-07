@@ -29,11 +29,11 @@ int main(void)
    const SCIP_Real prices[] = {1e-12,1e-5,0.5,1.0,2.0,1024.0};
    CALL(SCIPcreate(&scip)); CALL(SCIPincludeDefaultPlugins(scip)); CALL(SCIPcreateProbBasic(scip,"allocation_projection"));
    CALL(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)); CALL(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE));
-   CALL(SCIPcreateVarBasic(scip,&x,"x",0,2,-0.5,SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPcreateVarBasic(scip,&x,"x",0,1024,-0.5,SCIP_VARTYPE_CONTINUOUS));
    CALL(SCIPcreateVarBasic(scip,&z,"z",0,1,0.1,SCIP_VARTYPE_BINARY));
    CALL(SCIPcreateVarBasic(scip,&w,"w",0,SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS));
    CALL(SCIPaddVar(scip,x)); CALL(SCIPaddVar(scip,z)); CALL(SCIPaddVar(scip,w));
-   { SCIP_VAR* vars[]={x,z}; SCIP_Real vals[]={1,-2};
+   { SCIP_VAR* vars[]={x,z}; SCIP_Real vals[]={1,-1024};
      CALL(SCIPcreateConsBasicLinear(scip,&link,"link",2,vars,vals,-SCIPinfinity(scip),0)); }
    CALL(SCIPaddCons(scip,link));
    { SCIP_Real lin=-1,quad=1;
@@ -41,10 +41,10 @@ int main(void)
      CALL(SCIPaddCons(scip,cost)); CALL(SCIPreleaseCons(scip,&cost)); }
 
    CALL(TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE));
-   CHECK(onlySourceLink(scip,link,&tx,&tz,&cap)); CHECK(cap==2);
+   CHECK(onlySourceLink(scip,link,&tx,&tz,&cap)); CHECK(cap==1024);
    CALL(SCIPgetTransformedVar(scip,w,&tw)); CALL(SCIPgetTransformedCons(scip,link,&translink));
    conshdlr=SCIPfindConshdlr(scip,"nonlinear");
-   cand.x=tx; cand.z=tz; cand.w=tw; cand.cap=2; cand.owner=translink;
+   cand.x=tx; cand.z=tz; cand.w=tw; cand.cap=1024; cand.owner=translink;
    for(k=0;k<6;++k)
    {
       SCIP_ROW* row; SCIP_Real rhs; SCIP_Real a=0,b=0; int i,j;
@@ -87,6 +87,34 @@ int main(void)
    CALL(SCIPsetSolVal(scip,sol,tz,.5)); CALL(SCIPsetSolVal(scip,sol,tw,.25));
    result=SCIP_DIDNOTFIND; CALL(SCIPseparatePerspectiveOnly(scip,conshdlr,NULL,0,sol,&result));
    CHECK(result==SCIP_SEPARATED); CHECK(data->onlyrows==1);
+   /* An original point accepted at both the link and binary tolerances.
+    * The unweakened large-coefficient cut rejects it; the published row must not.
+    */
+   {
+      SCIP_SOL* near;
+      SCIP_ROW* raw;
+      SCIP_ROW* published;
+      SCIP_Bool feasible;
+      SCIP_Real eps=SCIPfeastol(scip);
+      SCIP_Real nearz=0.9*eps;
+      SCIP_Real nearx=1024*nearz+0.9*eps;
+      CALL(SCIPsetSolVal(scip,sol,tx,128)); CALL(SCIPsetSolVal(scip,sol,tz,.5));
+      CALL(SCIPsetSolVal(scip,sol,tw,128*128));
+      result=SCIP_DIDNOTFIND; CALL(SCIPseparatePerspectiveOnly(scip,conshdlr,NULL,0,sol,&result));
+      CHECK(result==SCIP_SEPARATED && data->onlyrows==2);
+      published=SCIPgetCuts(scip)[SCIPgetNCuts(scip)-1];
+      CALL(SCIPcreateSol(scip,&near,NULL));
+      CALL(SCIPsetSolVal(scip,near,tx,nearx)); CALL(SCIPsetSolVal(scip,near,tz,nearz));
+      CALL(SCIPsetSolVal(scip,near,tw,nearx*nearx));
+      CALL(SCIPcheckSolOrig(scip,near,&feasible,TRUE,TRUE)); CHECK(feasible);
+      CALL(SCIPcreateEmptyRowConshdlr(scip,&raw,conshdlr,"unprotected",-SCIPinfinity(scip),0,FALSE,FALSE,TRUE));
+      CALL(SCIPaddVarToRow(scip,raw,tx,512)); CALL(SCIPaddVarToRow(scip,raw,tz,-65536));
+      CALL(SCIPaddVarToRow(scip,raw,tw,-1));
+      CHECK(SCIPgetRowSolFeasibility(scip,raw,near)<-SCIPfeastol(scip));
+      CHECK(SCIPgetRowSolFeasibility(scip,published,near)>=0);
+      CALL(SCIPreleaseRow(scip,&raw)); CALL(SCIPfreeSol(scip,&near));
+   }
+   CHECK(!onlyInternalAux(tw));
    data->onlypasses=ONLY_ROOT_PASSES;
    result=SCIP_DIDNOTFIND; CALL(SCIPseparatePerspectiveOnly(scip,conshdlr,NULL,0,sol,&result));
    CHECK(result==SCIP_DIDNOTFIND && data->onlypasslimit==1);
