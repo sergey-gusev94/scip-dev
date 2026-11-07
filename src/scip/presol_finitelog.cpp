@@ -416,14 +416,14 @@ class Plan
          return found->second;
       // Hashing and comparison walk the source tree; charge those walks too.
       int size = 0;
-      std::set<SCIP_EXPR *> seen;
       std::vector<std::pair<SCIP_EXPR *, int>> pending{ { e, 1 } };
       while (!pending.empty ())
          {
             auto item = pending.back ();
             pending.pop_back ();
             if (item.second > 128) throw Budget ();
-            if (!seen.insert (item.first).second) continue;
+            // Comparisons recurse through repeated children, so charge the
+            // expanded tree rather than only distinct DAG nodes.
             int n = SCIPexprGetNChildren (item.first);
             tick (n + 1);
             size += n + 1;

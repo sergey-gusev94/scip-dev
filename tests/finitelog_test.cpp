@@ -834,6 +834,23 @@ structurally_shared_output ()
    REQUIRE (links == 1);
    CALL (SCIPfree (&s));
 }
+static void
+cancelled_scalar_multiplier ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), x = variable (s, "x", 1, 1);
+   auto h = variable (s, "h", 0, 2);
+   auto be = atom (s, b), xe = atom (s, x);
+   auto plus = sum (s, { xe }, { 1 }, std::ldexp (1., -54));
+   auto cancel = sum (s, { plus, xe }, { 1, -1 });
+   auto scalar = sum (s, { cancel }, { std::ldexp (1., 54) });
+   auto mult = product (s, scalar, be), arg = sum (s, { mult }, { 1 }, 1);
+   auto inv = power (s, arg, -1);
+   graph (s, inv, h);
+   check_source_and_lift (s, { { b, 1 }, { x, 1 }, { h, 1 } }, false);
+   for (auto e : { inv, arg, mult, scalar, cancel, plus, xe, be }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 int
 main (int argc, char **argv)
 {
@@ -848,6 +865,7 @@ main (int argc, char **argv)
       }
    std::cout << "packing upper" << std::endl;
    native_scaled_binary_polynomial ();
+   cancelled_scalar_multiplier ();
    structurally_shared_output ();
    quotient_full_solves ();
    budget_refusal ();
