@@ -1008,14 +1008,17 @@ static SCIP_DECL_EVENTEXEC(publish)
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
    bool minimize = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE;
-   double current = SCIPgetLocalDualbound(scip), incumbent = SCIPgetPrimalbound(scip);
+   // NODEFOCUSED precedes SCIP's copy of the domain (pseudo-objective)
+   // bound into the node. Compare both, in transformed minimization units.
+   double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
+   double incumbent = SCIPgetPrimalbound(scip);
    bool crossing = SCIPgetBestSol(scip) != nullptr &&
                    (minimize ? SCIPisGT(scip, d->bound, incumbent) : SCIPisLT(scip, d->bound, incumbent));
    if (crossing)
       SCIPinfoMessage(scip, nullptr,
                       "fractional bound refused: original-unit bound %.17g crosses native incumbent %.17g\n",
                       d->bound, incumbent);
-   else if (minimize ? SCIPisGT(scip, d->bound, current) : SCIPisLT(scip, d->bound, current))
+   else if (SCIPisGT(scip, SCIPtransformObj(scip, d->bound), current))
    {
       SCIP_CALL(SCIPupdateLocalDualbound(scip, d->bound));
       d->acted = true;

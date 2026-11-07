@@ -201,7 +201,7 @@ static int observed;
 static double sent;
 static bool checkscale;
 static bool restartcheck = false;
-static bool weakcheck = false, crosscheck = false;
+static bool weakcheck = false, crosscheck = false, pseudocheck = false;
 static double nativebound;
 static SCIP_DECL_EVENTEXEC(seedNativeBound)
 {
@@ -238,11 +238,18 @@ static SCIP_DECL_EVENTEXEC(observe)
       return SCIP_OKAY;
    require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING, "solving-stage root only");
    require(d->published, "real publisher ran before observer");
-   if (weakcheck || crosscheck)
+   if (weakcheck || crosscheck || pseudocheck)
    {
       require(!d->acted, "weak or crossing certificate does not act");
       if (weakcheck)
          require(std::abs(SCIPgetLocalDualbound(scip) - nativebound) < 1e-7, "stronger native bound retained");
+      if (pseudocheck)
+      {
+         require(SCIPisGT(scip, SCIPgetPseudoObjval(scip), SCIPgetLocalLowerbound(scip)),
+                 "domain bound has not yet been copied into the node");
+         require(SCIPisGT(scip, SCIPtransformObj(scip, sent), SCIPgetLocalLowerbound(scip)),
+                 "comparing only the node bound would submit the weak certificate");
+      }
       ++observed;
       return SCIP_OKAY;
    }
@@ -285,7 +292,8 @@ static SCIP_DECL_EVENTEXITSOL(observeStop)
    ok(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
-static void publication(bool maximize, int cutoff, bool restart = false, bool weak = false, bool cross = false)
+static void publication(bool maximize, int cutoff, bool restart = false, bool weak = false, bool cross = false,
+                        bool pseudo = false)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "publication"));
@@ -298,18 +306,19 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
       ok(SCIPsetIntParam(s, "presolving/maxrestarts", 1));
    std::vector<SCIP_VAR *> vs;
    std::vector<double> a, b;
-   int n = cutoff ? 3 : 30;
+   bool tiny = cutoff || pseudo;
+   int n = tiny ? 3 : 30;
    for (int j = 0; j < n; ++j)
    {
       std::string name = "b" + std::to_string(j);
-      double aa = cutoff ? 1 : 20 + (7 * j) % 31;
-      double bb = cutoff ? 1 : 18 + (5 * j) % 29;
-      addvar(s, name.c_str(), 0, 1, cutoff ? 1 : 6 * (aa + (11 * j) % 13), SCIP_VARTYPE_BINARY);
+      double aa = tiny ? 1 : 20 + (7 * j) % 31;
+      double bb = tiny ? 1 : 18 + (5 * j) % 29;
+      addvar(s, name.c_str(), 0, 1, tiny ? 1 : 6 * (aa + (11 * j) % 13), SCIP_VARTYPE_BINARY);
       vs.push_back(SCIPfindVar(s, name.c_str()));
       a.push_back(aa);
       b.push_back(bb);
    }
-   if (!cutoff)
+   if (!tiny)
    {
       addvar(s, "fixed", 1, 1, 84, SCIP_VARTYPE_CONTINUOUS);
       ok(SCIPsetBoolParam(s, "misc/allowstrongdualreds", FALSE));
@@ -317,10 +326,10 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    }
    else
       ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
-   for (int i = 0; i < (cutoff ? 1 : 2); ++i)
+   for (int i = 0; i < (tiny ? 1 : 2); ++i)
    {
       SCIP_CONS *c;
-      double edge = cutoff ? 1.5 : i == 0 ? 300.5 : 280.5;
+      double edge = tiny ? 1.5 : i == 0 ? 300.5 : 280.5;
       ok(SCIPcreateConsBasicLinear(s, &c, i ? "b" : "a", n, vs.data(), i ? b.data() : a.data(),
                                    maximize ? -SCIPinfinity(s) : edge, maximize ? edge : SCIPinfinity(s)));
       ok(SCIPaddCons(s, c));
@@ -344,10 +353,14 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    d->attempted = true;
    d->visits = initialvisits = 17;
    restartcheck = restart;
-   sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
+   if (pseudo)
+      sent = maximize ? 510 : 490;
+   else
+      sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
    d->bound = sent + (cross ? (maximize ? -1 : 1) : 0);
    weakcheck = weak;
    crosscheck = cross;
+   pseudocheck = pseudo;
    if (weak)
    {
       nativebound = sent + (maximize ? -1 : 1);
@@ -368,13 +381,13 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    ok(SCIPsetEventhdlrInitsol(s, h, observeStart));
    ok(SCIPsetEventhdlrExitsol(s, h, observeStop));
    observed = 0;
-   checkscale = !cutoff;
+   checkscale = !tiny;
    ok(SCIPsolve(s));
    require(observed == (restart ? 2 : 1) && d->published, "one publication, including restart");
    if (restart)
       require(restartPreparations == 2, "production preparation guard reached on restart");
    restartcheck = false;
-   weakcheck = crosscheck = false;
+   weakcheck = crosscheck = pseudocheck = false;
    if (cutoff)
       require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
               "at/beyond cutoff closes through SCIP");
@@ -460,6 +473,8 @@ int main()
       fixedObjectiveConstantImport();
       publication(false, 0, false, true);
       publication(true, 0, false, true);
+      publication(false, 0, false, false, false, true);
+      publication(true, 0, false, false, false, true);
       publication(false, 1, false, false, true);
       publication(true, 1, false, false, true);
       publication(false, 0, true);
