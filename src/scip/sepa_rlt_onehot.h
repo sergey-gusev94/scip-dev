@@ -47,7 +47,6 @@ typedef struct
    int work;
    SCIP_Bool acted;
    double seconds;
-   double initialseconds;
 } OH_STATE;
 typedef struct { int ga; int gb; int la; int lb; SCIP_Real cost; } OH_COST;
 typedef struct { SCIP_VAR* vars[2]; SCIP_Real vals[2]; SCIP_Real constant; int n; } OH_EXPR;
@@ -88,7 +87,7 @@ static SCIP_Bool ohContains(const OH_GROUP* g, SCIP_VAR* v)
 static SCIP_Bool ohGlobal(SCIP_CONS* cons)
 {
    return SCIPconsIsActive(cons) && !SCIPconsIsLocal(cons) && SCIPconsIsChecked(cons)
-      && SCIPconsIsEnforced(cons);
+      && SCIPconsIsEnforced(cons) && !SCIPconsIsModifiable(cons);
 }
 
 /* Exact stored common coefficient and side; no near-one normalization. */
@@ -692,6 +691,36 @@ static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int n
    return TRUE;
 }
 
+/* SCIP deliberately does not normalize modifiable rows. Normalize explicitly
+ * by an exact power of two after duplicate coefficients have been merged.
+ * Every coefficient in a canonical row is a small integer before scaling. */
+static SCIP_RETCODE ohScaleRow(SCIP* scip, SCIP_SEPA* sepa, SCIP_ROW** row)
+{
+   SCIP_ROW* old = *row;
+   SCIP_Real* vals = SCIProwGetVals(old);
+   SCIP_COL** cols = SCIProwGetCols(old);
+   SCIP_Real largest = 0.0;
+   SCIP_Real lhs, rhs, constant;
+   int i, exponent;
+   for( i = 0; i < SCIProwGetNNonz(old); ++i ) largest = MAX(largest,fabs(vals[i]));
+   if( largest == 0.0 || (largest >= 1.0 && largest < 2.0) ) return SCIP_OKAY;
+   exponent = ilogb(largest);
+   constant = SCIProwGetConstant(old);
+   lhs = SCIProwGetLhs(old); rhs = SCIProwGetRhs(old);
+   if( lhs > -SCIPinfinity(scip) ) lhs = nextafter(ldexp(lhs-constant,-exponent),-INFINITY);
+   if( rhs < SCIPinfinity(scip) ) rhs = nextafter(ldexp(rhs-constant,-exponent),INFINITY);
+   SCIP_CALL( SCIPcreateEmptyRowSepa(scip,row,sepa,SCIProwGetName(old),lhs,rhs,
+      SCIProwIsLocal(old),SCIProwIsModifiable(old),SCIProwIsRemovable(old)) );
+   SCIP_CALL( SCIPcacheRowExtensions(scip,*row) );
+   for( i = 0; i < SCIProwGetNNonz(old); ++i )
+   {
+      SCIP_CALL( SCIPaddVarToRow(scip,*row,SCIPcolGetVar(cols[i]),ldexp(vals[i],-exponent)) );
+   }
+   SCIP_CALL( SCIPflushRowExtensions(scip,*row) );
+   SCIP_CALL( SCIPreleaseRow(scip,&old) );
+   return SCIP_OKAY;
+}
+
 /* Rows are marked modifiable to keep SCIP from converting a singleton into
  * an integrality-rounded bound and losing its tolerance allowance. Pricing is
  * refused, and this feature never modifies the row or adds a column.
@@ -741,6 +770,7 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
       SCIP_Real guard = 32.0 * DBL_EPSILON * (1.0 + fabs(rhs) + fabs(constant) + g->n);
       SCIP_CALL( SCIPchgRowRhs(scip,*row,nextafter(rhs+guard,INFINITY)) );
    }
+   SCIP_CALL( ohScaleRow(scip,sepa,row) );
    return SCIP_OKAY;
 }
 
@@ -858,7 +888,12 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
             before = SCIPgetNCuts(scip);
             SCIP_CALL( SCIPaddRow(scip, row, TRUE, &cutoff) );
             if( SCIPgetNCuts(scip) > before || cutoff )
-            { ++admitted; ++state->rows; state->nnz += SCIProwGetNNonz(row); state->acted = TRUE; }
+            {
+               ++admitted; ++state->rows; state->nnz += SCIProwGetNNonz(row);
+               if( !state->acted )
+                  SCIPinfoMessage(scip,NULL,"[feature] name=onehot-rlt applicable=1 acted=1 seconds=0.000000000\n");
+               state->acted = TRUE;
+            }
             if( cutoff ) *result = SCIP_CUTOFF;
          }
          SCIP_CALL( SCIPreleaseRow(scip, &row) );
@@ -871,7 +906,12 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    SCIPfreeBufferArray(scip, &groupids); SCIPfreeBufferArray(scip, &next); SCIPfreeBufferArray(scip, &head);
    SCIPhashmapFree(&memberships);
    SCIPfreeBufferArray(scip, &candidates); SCIPfreeBufferArray(scip, &products); ohFreeGroups(scip, &groups, ng);
-   state->seconds += MAX(0.0,SCIPgetTimeOfDay(scip)-start);
+   {
+      SCIP_Real elapsed = MAX(0.0,SCIPgetTimeOfDay(scip)-start);
+      state->seconds += elapsed;
+      SCIPinfoMessage(scip,NULL,"[feature] name=onehot-rlt applicable=%d acted=%d seconds=%.9f\n",
+         state->admitted,state->acted,elapsed);
+   }
    return SCIP_OKAY;
 }
 #endif

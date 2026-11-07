@@ -221,6 +221,58 @@ Test(onehot, active_shared_row_zero_without_clique_storage)
    CALL( SCIPfree(&scip) );
 }
 
+Test(onehot, unsafe_premise_forms_are_refused)
+{
+   int mode;
+   for( mode=0; mode<4; ++mode )
+   {
+      SCIP* scip; SCIP_VAR *x,*z; SCIP_VAR* vars[4]; SCIP_CONS* cons; OH_GROUP* groups;
+      SCIP_Real vals[4]={1.,1.,1.,1.}; int n, work=0, nvars=2;
+      create(&scip); x=variable(scip,"x",TRUE); z=variable(scip,"z",TRUE);
+      vars[0]=x; vars[1]=z;
+      if( mode==2 ) { nvars=3; vars[1]=x; vars[2]=z; }
+      if( mode==3 )
+      {
+         nvars=4; vars[1]=x; vars[2]=x; vars[3]=z;
+         vals[0]=0x1p60; vals[2]=-0x1p60;
+      }
+      CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",nvars,vars,vals,1.,1.) );
+      cr_assert_eq(SCIPgetNVarsLinear(scip,cons),nvars);
+      CALL( SCIPsetConsModifiable(scip,cons,(SCIP_Bool)(mode==1)) );
+      CALL( SCIPaddCons(scip,cons) ); CALL( SCIPtransformProb(scip) );
+      CALL( ohGroups(scip,&groups,&n,&work,FALSE) );
+      cr_assert_eq(n,mode==0 ? 1 : 0);
+      ohFreeGroups(scip,&groups,n);
+      CALL( SCIPreleaseCons(scip,&cons) ); CALL( SCIPreleaseVar(scip,&z) );
+      CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
+   }
+}
+
+Test(onehot, exact_power_two_scaling_preserves_outward_rhs)
+{
+   SCIP* scip; SCIP_VAR *x,*z; SCIP_ROW* row; SCIP_SOL* sol;
+   SCIP_Bool infeasible; SCIP_Real oldrhs, expected, largest=0.; int i;
+   create(&scip); x=variable(scip,"x",TRUE); z=variable(scip,"z",TRUE);
+   CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   CALL( SCIPconstructLP(scip,&infeasible) ); cr_assert(!infeasible);
+   oldrhs=nextafter(3.*1048576.+1e-4,INFINITY);
+   CALL( SCIPcreateEmptyRowSepa(scip,&row,SCIPfindSepa(scip,"rlt"),"scale_test",
+      -SCIPinfinity(scip),oldrhs,FALSE,TRUE,TRUE) );
+   CALL( SCIPaddVarToRow(scip,row,transformed(scip,x),3.*1048576.) );
+   CALL( SCIPaddVarToRow(scip,row,transformed(scip,z),-1048576.) );
+   CALL( ohScaleRow(scip,SCIPfindSepa(scip,"rlt"),&row) );
+   for(i=0;i<SCIProwGetNNonz(row);++i) largest=MAX(largest,fabs(SCIProwGetVals(row)[i]));
+   cr_assert(largest>=1. && largest<2. && SCIProwIsModifiable(row));
+   expected=ldexp(oldrhs,-21);
+   cr_assert(SCIProwGetRhs(row)>=expected && SCIProwGetRhs(row)<=nextafter(expected,INFINITY));
+   CALL( SCIPcreateSol(scip,&sol,NULL) );
+   CALL( SCIPsetSolVal(scip,sol,transformed(scip,x),1.) );
+   CALL( SCIPsetSolVal(scip,sol,transformed(scip,z),0.) );
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol)<=SCIProwGetRhs(row));
+   CALL( SCIPfreeSol(scip,&sol) ); CALL( SCIPreleaseRow(scip,&row) );
+   CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
+}
+
 Test(onehot, weak_operand_is_not_a_product_identity)
 {
    SCIP* scip; SCIP_VAR *x, *j, *y; SCIP_VAR* operands[2]; SCIP_CONS* cons;
@@ -329,6 +381,8 @@ int main(void)
    test_accepted_and_errors_keep_outward_rows();
    test_complemented_clique_product_formulas();
    test_active_shared_row_zero_without_clique_storage();
+   test_unsafe_premise_forms_are_refused();
+   test_exact_power_two_scaling_preserves_outward_rhs();
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();
    test_incompatible_existing_column_keeps_outward_allowance();
