@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <time.h>
+#include <float.h>
 
 #define OH_PAIRS 32768
 #define OH_CANDIDATES 32768
@@ -38,13 +39,17 @@ typedef struct
    int work;
    SCIP_Bool acted;
    double seconds;
+   double initialseconds;
 } OH_STATE;
 typedef struct { int ga; int gb; int la; int lb; SCIP_Real cost; } OH_COST;
 typedef struct { SCIP_VAR* vars[2]; SCIP_Real vals[2]; SCIP_Real constant; int n; } OH_EXPR;
 
 static SCIP_Bool ohBinary(SCIP_VAR* var)
 {
-   return SCIPvarIsBinary(var) && SCIPvarGetImplType(var) != SCIP_IMPLINTTYPE_WEAK
+   /* Explicit integrality is checked by cons_integral. Continuous strongly
+    * implied resultants are allowed as products, not as choice coordinates. */
+   return SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS && SCIPvarIsBinary(var)
+      && SCIPvarGetImplType(var) != SCIP_IMPLINTTYPE_WEAK
       && SCIPvarGetLbGlobal(var) >= 0.0 && SCIPvarGetUbGlobal(var) <= 1.0;
 }
 static int ohVarCmp(const void* aa, const void* bb)
@@ -447,9 +452,11 @@ static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
    SCIP_CONS** conss;
    SCIP_HASHMAP* seen;
    int ng, np = 0, work = 0, i, g, unique = 0;
-   clock_t start = clock();
+   SCIP_Real start = SCIPgetTimeOfDay(scip);
    if( !state->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPgetNTotalVars(scip) > OH_WORK || SCIPgetNActivePricers(scip) > 0 || SCIPisExact(scip) ) return SCIP_OKAY;
    state->admitted = FALSE;
+   if( SCIPgetNBinVars(scip)+SCIPgetNIntVars(scip)+SCIPgetNBinImplVars(scip)+SCIPgetNIntImplVars(scip) == 0 )
+      return SCIP_OKAY;
    SCIP_CALL( ohGroups(scip, &groups, &ng, &work, FALSE) );
    SCIP_CALL( SCIPallocBufferArray(scip, &pairs, OH_PAIRS + 1) );
    conss = SCIPgetConss(scip);
@@ -542,7 +549,7 @@ static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
    if( work > OH_WORK ) state->admitted = FALSE;
    SCIPhashmapFree(&seen);
    SCIPfreeBufferArray(scip, &pairs); ohFreeGroups(scip, &groups, ng);
-   state->seconds += (double)(clock() - start) / CLOCKS_PER_SEC;
+   state->seconds += MAX(0.0,SCIPgetTimeOfDay(scip)-start);
    return SCIP_OKAY;
 }
 
@@ -707,7 +714,11 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
       { SCIP_CALL( SCIPaddVarToRow(scip, *row, g->vars[k], 1.0) ); }
    }
    SCIP_CALL( SCIPflushRowExtensions(scip, *row) );
-   SCIP_CALL( SCIPchgRowRhs(scip, *row, nextafter(SCIProwGetRhs(*row) - constant, INFINITY)) );
+   {
+      SCIP_Real rhs = SCIProwGetRhs(*row) - constant;
+      SCIP_Real guard = 32.0 * DBL_EPSILON * (1.0 + fabs(rhs) + fabs(constant) + g->n);
+      SCIP_CALL( SCIPchgRowRhs(scip,*row,nextafter(rhs+guard,INFINITY)) );
+   }
    return SCIP_OKAY;
 }
 
@@ -736,12 +747,16 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    SCIP_Real* scores;
    int* order;
    int ng, np, nc = 0, work = 0, visits = 0, incidences = 0, g, p, t, i, ncols;
+   int offset;
    int admitted = 0;
-   clock_t start = clock();
-   if( !state->enabled || !state->admitted || state->rounds >= 16 || state->rows >= OH_ROWS
+   SCIP_Real start = SCIPgetTimeOfDay(scip);
+   if( !state->enabled || !state->admitted || state->rounds >= 16 || state->rows >= OH_ROWS || state->work >= 16000000
       || SCIPgetDepth(scip) != 0 || SCIPgetSubscipDepth(scip) != 0 || SCIPinProbing(scip)
+      || SCIPgetNActivePricers(scip) > 0 || SCIPisExact(scip) || SCIPgetNTotalVars(scip) > OH_WORK
       || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL ) return SCIP_OKAY;
    ++state->rounds;
+   offset = MAX(0,state->work-14000000);
+   work = offset;
    SCIP_CALL( ohGroups(scip, &groups, &ng, &work, TRUE) );
    SCIP_CALL( ohProducts(scip, &products, &np, &work) );
    SCIP_CALL( SCIPallocBufferArray(scip, &candidates, OH_CANDIDATES + 1) );
@@ -776,9 +791,12 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          }
       }
    }
-   for( p = 0; p < np && nc < OH_CANDIDATES; ++p )
+   for( p = 0; p < np && nc < OH_CANDIDATES && work <= OH_WORK; ++p )
+   {
+      if( ++work > OH_WORK ) break;
       if( SCIPvarsHaveCommonClique(products[p].a, TRUE, products[p].b, TRUE, FALSE) )
       { candidates[nc].group = -p-1; candidates[nc].mult = products[p].a; candidates[nc++].used = 0; }
+   }
    qsort(candidates, (size_t)nc, sizeof(*candidates), ohCandidateCmp);
    t = 0;
    for( i = 0; i < nc; ++i ) if( i == 0 || ohCandidateCmp(&candidates[i-1], &candidates[i]) != 0 ) candidates[t++] = candidates[i];
@@ -790,7 +808,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
       SCIP_ROW* row = NULL;
       scores[i] = 0.0; order[i] = i;
       visits += candidates[i/2].group >= 0 ? groups[candidates[i/2].group].n : 1;
-      work += candidates[i/2].group >= 0 ? 4 * groups[candidates[i/2].group].n : 1;
+      work += candidates[i/2].group >= 0 ? 16 * groups[candidates[i/2].group].n + 32 : 1;
       if( work > OH_WORK || visits > OH_VISITS ) break;
       SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[i/2], groups, products, np, i % 2, &row) );
       if( row != NULL )
@@ -799,7 +817,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          SCIP_CALL( SCIPreleaseRow(scip, &row) );
       }
    }
-   if( work <= OH_WORK && visits <= OH_VISITS && state->work + work <= 16000000 )
+   if( work <= OH_WORK && visits <= OH_VISITS && state->work + work - offset <= 16000000 )
    {
       SCIPsortDownRealInt(scores, order, 2 * nc);
       for( i = 0; i < 2 * nc && scores[i] > 0.0 && admitted < 128 && state->rows < OH_ROWS; ++i )
@@ -821,13 +839,13 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          if( *result == SCIP_CUTOFF ) break;
       }
    }
-   state->work += work;
+   state->work = MIN(16000000,state->work+MAX(0,MIN(OH_WORK,work)-offset));
    if( admitted > 0 && *result != SCIP_CUTOFF ) *result = SCIP_SEPARATED;
    SCIPfreeBufferArray(scip, &order); SCIPfreeBufferArray(scip, &scores);
    SCIPfreeBufferArray(scip, &groupids); SCIPfreeBufferArray(scip, &next); SCIPfreeBufferArray(scip, &head);
    SCIPhashmapFree(&memberships);
    SCIPfreeBufferArray(scip, &candidates); SCIPfreeBufferArray(scip, &products); ohFreeGroups(scip, &groups, ng);
-   state->seconds += (double)(clock() - start) / CLOCKS_PER_SEC;
+   state->seconds += MAX(0.0,SCIPgetTimeOfDay(scip)-start);
    return SCIP_OKAY;
 }
 #endif

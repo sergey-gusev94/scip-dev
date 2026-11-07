@@ -3108,6 +3108,10 @@ SCIP_DECL_SEPAINIT(sepaInitRlt)
       data->onehot.rounds = data->onehot.rows = data->onehot.nnz = data->onehot.work = 0;
       data->onehot.acted = FALSE; data->onehot.seconds = 0.0;
       SCIP_CALL( ohInit(scip, &data->onehot) );
+      data->onehot.initialseconds = data->onehot.seconds;
+      if( SCIPgetSubscipDepth(scip) == 0 )
+         SCIPinfoMessage(scip,NULL,"[feature] name=onehot-rlt applicable=%d acted=0 seconds=%.9f\n",
+            data->onehot.admitted,data->onehot.initialseconds);
    }
    return SCIP_OKAY;
 }
@@ -3130,7 +3134,7 @@ SCIP_DECL_SEPAEXITSOL(sepaExitsolRlt)
    if( sepadata->onehot.enabled && SCIPgetSubscipDepth(scip) == 0 )
    {
       SCIPinfoMessage(scip, NULL, "[feature] name=onehot-rlt applicable=%d acted=%d seconds=%.9f\n",
-         sepadata->onehot.admitted, sepadata->onehot.acted, sepadata->onehot.seconds);
+         sepadata->onehot.admitted, sepadata->onehot.acted, MAX(0.0,sepadata->onehot.seconds-sepadata->onehot.initialseconds));
       SCIPinfoMessage(scip, NULL, "[onehot-rlt] admitted_rows=%d nonzeros=%d scans=%d work=%d extra_product_columns=0\n",
          sepadata->onehot.rows, sepadata->onehot.nnz, sepadata->onehot.rounds, sepadata->onehot.work);
    }
