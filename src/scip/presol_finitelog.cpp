@@ -380,8 +380,9 @@ class Plan
       Block (Plan &plan, SCIP_EXPR *e) : p (plan), previous (plan.current) { p.current = e; }
       ~Block () { p.current = previous; }
    };
-   Plan (SCIP *s, const std::set<SCIP_EXPR *> &r)
-      : scip (s), eta (qdouble (SCIPfeastol (s))), tol (eta), refused (r)
+   // `spent` is the work already charged by earlier rounds of the same attempt.
+   Plan (SCIP *s, const std::set<SCIP_EXPR *> &r, int spent = 0)
+      : scip (s), work (spent), eta (qdouble (SCIPfeastol (s))), tol (eta), refused (r)
    {
       if (eta < Rat (1, Int (1) << 100) || eta > Rat (1, 1000))
          throw Decline ();
@@ -2073,13 +2074,15 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
             {
                // Plan, then refuse every block whose stored rows amplify a graph
                // output by more than the limit and plan again without them.
+               // One work budget covers every round, including discarded plans.
                std::set<SCIP_EXPR *> refused;
                std::unique_ptr<Plan> planned;
+               int spent = 0;
                for (int round = 0;; ++round)
                   {
                      if (round >= 8)
                         throw Decline ();
-                     planned.reset (new Plan (scip, refused));
+                     planned.reset (new Plan (scip, refused, spent));
                      Plan &attempt = *planned;
                      if (attempt.nativequadratic ())
                         throw Decline ();
@@ -2096,7 +2099,9 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
                                  attempt.visit (SCIPgetExprNonlinear (cs[k]), hl == hu ? 0 : hu ? 1 : -1);
                            }
                      std::set<SCIP_EXPR *> offending;
-                     if (!attempt.amplified (offending))
+                     bool amplifying = attempt.amplified (offending);
+                     spent = attempt.work;
+                     if (!amplifying)
                         break;
                      size_t before = refused.size ();
                      offending.erase (nullptr);

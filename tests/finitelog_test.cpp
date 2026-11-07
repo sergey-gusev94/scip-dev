@@ -875,6 +875,45 @@ exp_menu_amplification (double rate, bool expectaction)
    for (auto e : { ex, arg, be }) CALL (SCIPreleaseExpr (s, &e));
    CALL (SCIPfree (&s));
 }
+// Repeated inert constraints make one planning round cost over half the work
+// budget. Alone, the mild exponential menu fits in one round and installs.
+// With a refused steep menu the rebuild continues the same work count, so the
+// attempt exceeds the budget and leaves the model unchanged.
+static bool
+budget_spans_rebuild (int rows, bool refusal)
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), c = variable (s, "c", 0, 1, true);
+   auto h = variable (s, "h", 0, 2000), k = variable (s, "k", 0, 2000);
+   auto be = atom (s, b), ce = atom (s, c);
+   auto mild = sum (s, { be }, { .5 }), steep = sum (s, { ce }, { std::log (1024.) });
+   SCIP_EXPR *e1, *e2;
+   CALL (SCIPcreateExprExp (s, &e1, mild, nullptr, nullptr));
+   CALL (SCIPcreateExprExp (s, &e2, steep, nullptr, nullptr));
+   graph (s, e1, h);
+   if (refusal)
+      graph (s, e2, k);
+   // One shared, inert expression: each constraint is charged a few work
+   // units for its visit but no planned memory.
+   auto x = variable (s, "x", 0, 1);
+   auto xe = atom (s, x);
+   SCIP_EXPR *inert;
+   CALL (SCIPcreateExprExp (s, &inert, xe, nullptr, nullptr));
+   for (int i = 0; i < rows; ++i)
+      {
+         SCIP_CONS *row;
+         CALL (SCIPcreateConsBasicNonlinear (s, &row, "inert", inert, -SCIPinfinity (s), 10));
+         CALL (SCIPaddCons (s, row));
+         CALL (SCIPreleaseCons (s, &row));
+      }
+   int nv = SCIPgetNOrigVars (s);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   bool acted = SCIPgetNOrigVars (s) > nv;
+   for (auto e : { inert, xe, e1, e2, mild, steep, be, ce }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+   return acted;
+}
 static void
 cancelled_scalar_multiplier ()
 {
@@ -911,6 +950,9 @@ main (int argc, char **argv)
    inverse_menu_conditioning ();
    exp_menu_amplification (.5, true);
    exp_menu_amplification (std::log (1024.), false);
+   // 17000 inert constraints cost about 0.75 of the work budget per round.
+   REQUIRE (budget_spans_rebuild (17000, false));
+   REQUIRE (!budget_spans_rebuild (17000, true));
    quotient_full_solves ();
    budget_refusal ();
    selector_search_budget ();
