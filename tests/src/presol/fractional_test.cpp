@@ -202,6 +202,16 @@ static double sent;
 static bool checkscale;
 static bool restartcheck = false;
 static int initialvisits;
+static int restartPreparations;
+static SCIP_DECL_PRESOLINITPRE(restartPrepare)
+{
+   ++restartPreparations;
+   // The test seeds the independent certificate before the first solve. Real
+   // restarted presolve must reach the production attempted-guard afterward.
+   if (restartPreparations > 1)
+      return prepare(scip, presol);
+   return SCIP_OKAY;
+}
 static SCIP_DECL_EVENTEXEC(observe)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "fractional-root")));
@@ -312,7 +322,8 @@ static void publication(bool maximize, int cutoff, bool restart = false)
    // This test owns the independently supplied bound; recognition tests above
    // exercise the certificate. Do not recompute it in presolve here.
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
-   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
+   restartPreparations = 0;
+   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), restart ? restartPrepare : nullptr));
    SCIP_EVENTHDLR *h;
    ok(SCIPincludeEventhdlrBasic(s, &h, "observer", "publication observer", observe, nullptr));
    ok(SCIPsetEventhdlrInitsol(s, h, observeStart));
@@ -321,6 +332,8 @@ static void publication(bool maximize, int cutoff, bool restart = false)
    checkscale = !cutoff;
    ok(SCIPsolve(s));
    require(observed == (restart ? 2 : 1) && d->published, "one publication, including restart");
+   if (restart)
+      require(restartPreparations == 2, "production preparation guard reached on restart");
    restartcheck = false;
    if (cutoff)
       require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
