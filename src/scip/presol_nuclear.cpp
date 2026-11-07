@@ -34,6 +34,7 @@ struct Context
    std::vector<bool> binary;
    std::map<int, int> aliases;
    std::map<int, Row *> alias_rows;
+   std::set<int> alias_roots;
    std::map<int, std::vector<Row *>> linear_in, all_linear_in;
    std::map<Key, std::vector<Row *>> product_in;
    std::map<int, std::set<Key>> products_of;
@@ -195,8 +196,13 @@ struct Context
       }
       return unique(found);
    }
+   void nonselector(int v)
+   {
+      require(!aliases.count(v) && !alias_roots.count(v), "selector alias in nonselector role");
+   }
    void physical(int v)
    {
+      nonselector(v);
       require(v >= 0 && v < int(vars.size()) && std::isfinite(data.lower[v]) && data.lower[v] >= 0 &&
                   !SCIPisInfinity(scip, data.lower[v]),
               "physical domain");
@@ -332,6 +338,7 @@ struct Context
          }
       for (auto &alias : aliases)
       {
+         alias_roots.insert(alias.second);
          Row &r = *alias_rows.at(alias.first);
          auto b = r.band(r.terms.at(linear(alias.first)));
          Q err = up((b.first + 2 * b.second * binary_upper) / (1 - b.second));
@@ -558,6 +565,7 @@ struct Context
          data.matrix.push_back(g);
       }
       std::set<int> kinds, donors;
+      std::vector<size_t> fresh_counts;
       std::vector<std::map<int, int>> assignments;
       for (int i = 0; i < n; i++)
       {
@@ -681,12 +689,16 @@ struct Context
          data.selectors.push_back(selectors);
          data.node_rows.push_back(node_row);
          data.selector_rows.push_back(node_row);
+         fresh_counts.push_back(fresh.size());
          data.fresh_selectors.push_back(fresh.front().first);
          assignments.push_back(own);
          data.amounts.push_back(amounts);
       }
       require(kinds.size() <= 1, "mixed reload grammars");
       data.kind = kinds.empty() ? 3 : *kinds.begin();
+      if (data.kind == 3)
+         for (size_t count : fresh_counts)
+            require(count == 1, "one fresh selector per F3 node");
       data.donors.assign(donors.begin(), donors.end());
       if (data.kind == 1)
       {
@@ -746,6 +758,7 @@ struct Context
             int kappa = roles[h];
             if (kappa < 0)
                continue;
+            nonselector(kappa);
             require(kappas.insert(kappa).second && claimed.insert(kappa).second, "average ownership");
             std::vector<std::pair<Row *, int>> found;
             for (Row *r : linear_in[kappa])
@@ -874,6 +887,8 @@ Q proposedBound(Context &ctx, Certificate &cert)
    Q best = haveP && haveW ? minq(pb, wb) : haveP ? pb : wb;
    if (!haveW || (haveP && wb >= pb))
       return best;
+   try
+   {
    // Optional LP supports signed lower endpoints and both normalization sides.
    SCIP_LPI *lpi = nullptr;
    require(SCIPlpiCreate(&lpi, SCIPgetMessagehdlr(ctx.scip), "nuclear multiplier proposal",
@@ -888,7 +903,7 @@ Q proposedBound(Context &ctx, Certificate &cert)
             SCIPlpiFree(p);
       }
    } cleanup{&lpi};
-   double stop = std::min(ctx.work.deadline, SCIPgetSolvingTime(ctx.scip) + 1.0), left = 0,
+   double stop = ctx.work.deadline, left = 0,
           right = best.convert_to<double>();
    int nv = 2 * n + 2, nr = n + 4;
    double inf = SCIPlpiInfinity(lpi);
@@ -972,6 +987,9 @@ Q proposedBound(Context &ctx, Certificate &cert)
          left = trial;
       }
    }
+   }
+   catch (const Refuse &) {}
+   catch (const std::bad_alloc &) {}
    return best;
 }
 } // namespace
@@ -999,7 +1017,7 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
 {
    *target = nullptr;
    *cap = 0;
-   if (SCIPgetStage(scip) != SCIP_STAGE_PROBLEM)
+   if (SCIPgetStage(scip) != SCIP_STAGE_PROBLEM || SCIPgetSubscipDepth(scip) > 0)
       return SCIP_OKAY;
    double start = SCIPgetSolvingTime(scip);
    bool matched = false;
@@ -1117,14 +1135,6 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
          // Do not infer a cutoff across another bound's acceptance band.
          if (d->cap >= SCIPvarGetLbGlobal(d->trans))
          {
-            // Publish the original-space objective certificate even if ordinary
-            // presolve spends the remaining solve time before creating a node.
-            if (SCIPgetTransObjscale(scip) == 1 && SCIPgetTransObjoffset(scip) == 0)
-            {
-               SCIP_Real previous = SCIPgetDualbound(scip);
-               SCIP_CALL(SCIPupdateLocalDualbound(scip, -d->cap));
-               acted = SCIPgetDualbound(scip) > previous;
-            }
             if (d->cap < SCIPvarGetUbGlobal(d->trans))
             {
                SCIP_CALL(SCIPtightenVarUbGlobal(scip, d->trans, d->cap, FALSE, &infeasible, &tightened));

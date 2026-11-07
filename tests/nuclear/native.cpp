@@ -5,6 +5,7 @@
 #include "scip/nuclear_certificate.hpp"
 #include <cfenv>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <string>
 #define CALL(x)                                                                                              \
@@ -158,7 +159,33 @@ int main(int argc, char **argv)
       CALL(SCIPincludePresolBasic(s, &stop, "stop_after_nuclear", "test presolve interruption", 9000000, -1,
                                   SCIP_PRESOLTIMING_FAST, stopAfterNuclear, nullptr));
       CALL(SCIPpresolve(s));
-      CHECK(SCIPgetDualbound(s) > -1.3);
+      SCIP_VAR *tr = SCIPfindVar(s, "lambda");
+      CHECK(tr && SCIPvarGetUbGlobal(tr) < 1.3);
+      CALL(SCIPfree(&s));
+   }
+   for (const char *file : {"alias-flux", "alias-fuel", "alias-shared", "alias-average", "fresh-only", "fresh-mixed", "edge-eigen", "edge-copy", "edge-copy-refuse"})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/" + file + ".cip");
+      SCIP_SOL *sol = nullptr;
+      CALL(SCIPcreateOrigSol(s, &sol, nullptr));
+      std::ifstream input(std::string(argv[1]) + "/" + file + ".values");
+      CHECK(input.good());
+      std::string name; double value;
+      while (input >> name >> value)
+      {
+         SCIP_VAR *v = SCIPfindVar(s, name.c_str());
+         CHECK(v);
+         CALL(SCIPsetSolVal(s, sol, v, value));
+      }
+      SCIP_Bool feasible = FALSE;
+      CALL(SCIPcheckSolOrig(s, sol, &feasible, TRUE, TRUE));
+      CHECK(feasible);
+      SCIP_VAR *target = nullptr; double cap = 0;
+      CALL(SCIPnuclearRecognize(s, &target, &cap));
+      bool expected = std::string(file) == "edge-eigen" || std::string(file) == "edge-copy";
+      CHECK(bool(target) == expected);
+      if (target) CHECK(cap >= SCIPgetSolVal(s, sol, target));
+      CALL(SCIPfreeSol(s, &sol));
       CALL(SCIPfree(&s));
    }
    std::puts("nuclear native regressions passed");
