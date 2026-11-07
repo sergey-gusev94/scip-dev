@@ -5,10 +5,12 @@
 #include "scip/intervalarith.h"
 #include "scip/nlhdlr.h"
 #include "scip/pub_nlhdlr.h"
+#include "scip/pub_message.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #define CHECK(x)                                                                                                  \
    do                                                                                                             \
    {                                                                                                              \
@@ -19,6 +21,21 @@
       }                                                                                                           \
    } while (0)
 #define CALL(x) CHECK ((x) == SCIP_OKAY)
+static int markerlines;
+static SCIP_DECL_MESSAGEINFO (checkmarker)
+{
+   const char* prefix = "[feature] name=composite ";
+   int applicable, acted, end = -1;
+   SCIP_Real seconds;
+   if (strncmp (msg, prefix, strlen (prefix)) != 0)
+      return;
+   CHECK (sscanf (msg, "[feature] name=composite applicable=%d acted=%d seconds=%lf%n", &applicable,
+                  &acted, &seconds, &end) == 3);
+   CHECK (end >= 0 && msg[end] == '\n' && msg[end + 1] == '\0');
+   CHECK ((applicable == 0 || applicable == 1) && (acted == 0 || acted == 1));
+   CHECK (isfinite (seconds) && seconds >= 0);
+   markerlines++;
+}
 static void
 arithmetic (void)
 {
@@ -52,6 +69,7 @@ static void
 propagation (void)
 {
    SCIP* s = NULL;
+   SCIP_MESSAGEHDLR* messages;
    SCIP_VAR *x, *z, *w, *y;
    SCIP_CONS* c = NULL;
    SCIP_Bool ok, stored;
@@ -59,6 +77,9 @@ propagation (void)
    SCIP_VAR* tw;
    SCIP_SOL* initial = NULL;
    CALL (SCIPcreate (&s));
+   CALL (SCIPmessagehdlrCreate (&messages, TRUE, NULL, FALSE, NULL, NULL, checkmarker, NULL, NULL));
+   CALL (SCIPsetMessagehdlr (s, messages));
+   CALL (SCIPmessagehdlrRelease (&messages));
    CALL (SCIPincludeDefaultPlugins (s));
    CALL (SCIPcreateProbBasic (s, "two-groups"));
    CALL (SCIPsetBoolParam (s, "nlhdlr/composite/enabled", TRUE));
@@ -119,6 +140,7 @@ propagation (void)
    CALL (SCIPreleaseVar (s, &z));
    CALL (SCIPreleaseVar (s, &x));
    CALL (SCIPfree (&s));
+   CHECK (markerlines == 1);
 }
 static void
 refusal_identity (void)
