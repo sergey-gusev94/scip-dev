@@ -88,7 +88,7 @@ int main(void)
       CALL(SCIPaddVarToRow(scip,row,tx,2*prices[k]));
       CALL(SCIPaddVarToRow(scip,row,tz,-prices[k]*prices[k]));
       CALL(SCIPaddVarToRow(scip,row,tw,-1)); CALL(SCIPflushRowExtensions(scip,row));
-      if( !onlyCertifyRow(scip,row,&cand,1e-6,7e-6,1e-6,&rhs) )
+      if( !onlyCertifyRow(scip,row,&cand,1e-6,7e-6,1e-6,1.0,&rhs) )
       { CALL(SCIPprintRow(scip,row,NULL)); CHECK(FALSE); }
       for(i=0;i<SCIProwGetNNonz(row);++i)
       {
@@ -108,7 +108,7 @@ int main(void)
    { SCIP_ROW* row; SCIP_Real rhs;
      CALL(SCIPcreateEmptyRowConshdlr(scip,&row,conshdlr,"changed_carrier",-SCIPinfinity(scip),0,FALSE,FALSE,TRUE));
      CALL(SCIPaddVarToRow(scip,row,tw,-0.75));
-     CHECK(!onlyCertifyRow(scip,row,&cand,1e-6,7e-6,1e-6,&rhs));
+     CHECK(!onlyCertifyRow(scip,row,&cand,1e-6,7e-6,1e-6,1.0,&rhs));
      CALL(SCIPreleaseRow(scip,&row)); }
    /* Directly exercise the missed violation at an ordinary-square-feasible point. */
    data=SCIPnlhdlrGetData(SCIPfindNlhdlrNonlinear(conshdlr,"perspective"));
@@ -138,6 +138,8 @@ int main(void)
       result=SCIP_DIDNOTFIND; CALL(SCIPseparatePerspectiveOnly(scip,conshdlr,NULL,0,sol,&result));
       CHECK(result==SCIP_SEPARATED && data->onlyrows==2);
       published=SCIPgetCuts(scip)[SCIPgetNCuts(scip)-1];
+      for( k=0; k<SCIProwGetNNonz(published); ++k )
+         CHECK(REALABS(SCIProwGetVals(published)[k]) <= 2.0);
       CALL(SCIPcreateSol(scip,&near,NULL));
       CALL(SCIPsetSolVal(scip,near,tx,nearx)); CALL(SCIPsetSolVal(scip,near,tz,nearz));
       CALL(SCIPsetSolVal(scip,near,tw,nearx*nearx));
@@ -158,6 +160,7 @@ int main(void)
       CALL(SCIPclearPerspectiveOnly(scip,conshdlr));
       CHECK(data->nonly == 0 && SCIPvarGetNUses(tw) == uses-1);
    }
+   CALL(SCIPclearCuts(scip));
    CALL(SCIPfreeSol(scip,&sol)); CALL(SCIPreleaseCons(scip,&link));
    CALL(SCIPreleaseVar(scip,&x)); CALL(SCIPreleaseVar(scip,&z)); CALL(SCIPreleaseVar(scip,&w));
    CALL(SCIPfree(&scip));

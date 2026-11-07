@@ -25,7 +25,7 @@ binary = out / "allocation_projection"
 cc = next(
     line.split("=", 1)[1]
     for line in (base / "CMakeCache.txt").read_text().splitlines()
-    if line.startswith("CMAKE_C_COMPILER:FILEPATH=")
+    if line.startswith("CMAKE_C_COMPILER:")
 )
 cmd = (
     [cc]
@@ -42,7 +42,7 @@ for arg in link:
         continue
     if arg.startswith("-Wl,--dependency-file="):
         new.append("-Wl,--dependency-file=" + str(out / "allocation_projection.d"))
-    elif arg.startswith("CMakeFiles/"):
+    elif arg.startswith(("CMakeFiles/", "../lib/")):
         new.append(str(base / "src" / arg))
     elif arg == "../bin/scip":
         new.append(str(binary))

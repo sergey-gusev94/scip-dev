@@ -510,7 +510,7 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
  * at label 0 use |x|<=off. No upper bound on w is used.
  */
 static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_Real eps,
-   SCIP_Real off, SCIP_Real squareerror, SCIP_Real* rhs)
+   SCIP_Real off, SCIP_Real squareerror, SCIP_Real scale, SCIP_Real* rhs)
 {
    SCIP_INTERVAL a; SCIP_INTERVAL b; SCIP_INTERVAL tmp; SCIP_INTERVAL on; SCIP_INTERVAL zero;
    SCIP_Real av = 0.0; SCIP_Real bv = 0.0; SCIP_Real wv = 0.0;
@@ -524,7 +524,11 @@ static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_
       else if( var == cand->w ) wv = SCIProwGetVals(row)[i];
       else return FALSE;
    }
-   if( wv != -1.0 || !isfinite(av) || !isfinite(bv) ) return FALSE;
+   if( wv != -scale || scale <= 0.0 || !isfinite(av) || !isfinite(bv) ) return FALSE;
+   /* scale is an exact power of two. Certify in unit-carrier coordinates,
+    * including any coefficient lost by the scaled row storage. */
+   av /= scale; bv /= scale;
+   if( !isfinite(av) || !isfinite(bv) ) return FALSE;
    SCIPintervalSet(&a,av); SCIPintervalSet(&b,bv);
    SCIPintervalSquare(infinity,&on,a); SCIPintervalMulScalar(infinity,&on,on,0.25);
    SCIPintervalAdd(infinity,&on,on,b);
@@ -534,6 +538,8 @@ static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_
    SCIPintervalAdd(infinity,&zero,zero,tmp);
    SCIPintervalSet(&tmp,MAX(on.sup,zero.sup));
    SCIPintervalAddScalar(infinity,&tmp,tmp,squareerror);
+   if( !isfinite(tmp.sup) || SCIPisInfinity(scip,REALABS(tmp.sup)) ) return FALSE;
+   SCIPintervalMulScalar(infinity,&tmp,tmp,scale);
    SCIPintervalAddScalar(infinity,&tmp,tmp,SCIProwGetConstant(row));
    *rhs = tmp.sup;
    return isfinite(*rhs) && !SCIPisInfinity(scip,REALABS(*rhs));
@@ -600,7 +606,7 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       ONLYCAND* cand = &data->onlycands[data->onlycursor++];
       SCIP_Real xx; SCIP_Real zz; SCIP_Real ww; SCIP_Real r; SCIP_Real rhs;
       SCIP_Real eps = SCIPfeastol(scip);
-      SCIP_Real off; SCIP_Real squareerror; SCIP_Real indicatorcoef;
+      SCIP_Real off; SCIP_Real squareerror; SCIP_Real indicatorcoef; SCIP_Real scale = 1.0;
       SCIP_ROW* row;
       SCIP_Bool infeasible = FALSE;
       ++visits; ++data->onlyvisits;
@@ -617,14 +623,22 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
        */
       indicatorcoef = -r*r + 2.0*r*off;
       if( !isfinite(indicatorcoef) || SCIPisInfinity(scip,REALABS(indicatorcoef)) ) continue;
+      /* Nonmodifiable rows with coefficients of order one avoid a badly
+       * scaled LP. Keep already small rows unchanged. */
+      if( MAX(2.0*r,REALABS(indicatorcoef)) > 2.0 )
+      {
+         int exponent;
+         (void)frexp(MAX(2.0*r,REALABS(indicatorcoef)),&exponent);
+         scale = ldexp(1.0,-exponent);
+      }
       SCIP_CALL( SCIPcreateEmptyRowConshdlr(scip,&row,conshdlr,"allocationprojection",
          -SCIPinfinity(scip),0.0,FALSE,FALSE,TRUE) );
       SCIP_CALL( SCIPcacheRowExtensions(scip,row) );
-      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->x,2.0*r) );
-      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->z,indicatorcoef) );
-      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->w,-1.0) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->x,scale*(2.0*r)) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->z,scale*indicatorcoef) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->w,-scale) );
       SCIP_CALL( SCIPflushRowExtensions(scip,row) );
-      if( onlyCertifyRow(scip,row,cand,eps,off,squareerror,&rhs) )
+      if( onlyCertifyRow(scip,row,cand,eps,off,squareerror,scale,&rhs) )
       {
          SCIP_CALL( SCIPchgRowRhs(scip,row,rhs) );
          if( SCIProwGetRhs(row) >= rhs && SCIPisCutEfficacious(scip,sol,row) )
