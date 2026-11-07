@@ -1,0 +1,17 @@
+STATISTICS
+  Problem name     : m3
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [binary] <z>: obj=1, original bounds=[0,1]
+  [continuous] <xi>: obj=0, original bounds=[0.9,1.1]
+  [continuous] <xj>: obj=0, original bounds=[-1,1.2]
+  [continuous] <t1>: obj=0, original bounds=[-3,3]
+  [continuous] <t2>: obj=0, original bounds=[-3,3]
+  [continuous] <w1>: obj=-1, original bounds=[-100,100]
+  [continuous] <w2>: obj=-1, original bounds=[-100,100]
+CONSTRAINTS
+  [nonlinear] <c1>: <z>*<xi>*<xj>*cos(<t1>-<t2>) + 2*<z>*<xi>*<xj>*sin(<t1>-<t2>) + <z>*<xi>^2 - 0.5*<z>*<xj>^2 - <w1> == 0;
+  [nonlinear] <c2>: <z>*<xi>*<xj>*cos(<t2>-<t1>) - <z>*<xi>*<xj>*sin(<t2>-<t1>) - <z>*<xi>^2 + <z>*<xj>^2 - <w2> == 0;
+  [linear] <l1>: <w1> + <w2> <= 50;
+END

@@ -1045,6 +1045,15 @@ if(BUILD_TESTING)
     # add unit tests as a single target. Including tests will add the unit tests as single executables
     #
     add_custom_target(unittests)
+    # Model-driven stored-row checks need executable/shared-library interposition.
+    if(UNIX AND SHARED)
+        add_executable(polarpair_test EXCLUDE_FROM_ALL tests/polarpair.c)
+        target_link_libraries(polarpair_test PRIVATE libscip m)
+        add_dependencies(unittests polarpair_test)
+        add_test(NAME polarpair COMMAND polarpair_test)
+        set_tests_properties(polarpair PROPERTIES
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+    endif()
     add_subdirectory(tests EXCLUDE_FROM_ALL)
 
     #
