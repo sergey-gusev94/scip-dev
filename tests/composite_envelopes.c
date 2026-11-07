@@ -143,7 +143,7 @@ propagation (void)
    CHECK (markerlines == 1);
 }
 static void
-refusal_identity (void)
+refusal_identity (SCIP_Bool polynomial)
 {
    SCIP_Longint nodes[2], iterations[2];
    double bounds[2];
@@ -151,7 +151,7 @@ refusal_identity (void)
    for (arm = 0; arm < 2; arm++)
    {
       SCIP* s = NULL;
-      SCIP_VAR *x, *y;
+      SCIP_VAR *x, *y, *z = NULL;
       SCIP_CONS* c = NULL;
       SCIP_Bool ok;
       CALL (SCIPcreate (&s));
@@ -164,9 +164,19 @@ refusal_identity (void)
       CALL (SCIPsetRealParam (s, "limits/time", 20));
       CALL (SCIPcreateVarBasic (s, &x, "x", -SCIPinfinity (s), SCIPinfinity (s), 0, SCIP_VARTYPE_CONTINUOUS));
       CALL (SCIPaddVar (s, x));
-      CALL (SCIPcreateVarBasic (s, &y, "y", 0, 1, 1, SCIP_VARTYPE_CONTINUOUS));
+      CALL (SCIPcreateVarBasic (s, &y, "y", polynomial ? -SCIPinfinity (s) : 0,
+                                 polynomial ? SCIPinfinity (s) : 1, polynomial ? 0 : 1,
+                                 SCIP_VARTYPE_CONTINUOUS));
       CALL (SCIPaddVar (s, y));
-      CALL (SCIPparseCons (s, &c, "[nonlinear] <profile>: exp(-<x>^2)-<y> <= 0", TRUE, TRUE, TRUE, TRUE, TRUE,
+      if (polynomial)
+      {
+         CALL (SCIPcreateVarBasic (s, &z, "z", -SCIPinfinity (s), SCIPinfinity (s), 1,
+                                    SCIP_VARTYPE_CONTINUOUS));
+         CALL (SCIPaddVar (s, z));
+      }
+      CALL (SCIPparseCons (s, &c, polynomial
+          ? "[nonlinear] <profile>: <x>^6 - 3*<x>^4 + <x>^2 + <x>*<y> + <y>^4 - <y>^2 - <z> <= 0"
+          : "[nonlinear] <profile>: exp(-<x>^2)-<y> <= 0", TRUE, TRUE, TRUE, TRUE, TRUE,
                            FALSE, FALSE, FALSE, FALSE, FALSE, &ok));
       CHECK (ok);
       CALL (SCIPaddCons (s, c));
@@ -178,6 +188,8 @@ refusal_identity (void)
       status[arm] = SCIPgetStatus (s);
       CALL (SCIPreleaseVar (s, &x));
       CALL (SCIPreleaseVar (s, &y));
+      if (z != NULL)
+         CALL (SCIPreleaseVar (s, &z));
       CALL (SCIPfree (&s));
    }
    CHECK (nodes[0] == nodes[1]);
@@ -296,7 +308,8 @@ main (void)
    callback_scope ();
    arithmetic ();
    propagation ();
-   refusal_identity ();
+   refusal_identity (FALSE);
+   refusal_identity (TRUE);
    puts ("composite interval and internal-column propagation tests passed");
    return 0;
 }

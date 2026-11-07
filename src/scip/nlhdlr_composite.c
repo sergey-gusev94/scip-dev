@@ -573,11 +573,17 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
    for (j = 0; j < data->ng && d->visits < VISITS; j++)
    {
       GROUP* g = &data->groups[j];
+      SCIP_INTERVAL domain = carrierbox (scip, &g->carrier, NULL, NULL);
       TAPE temporary;
       TAPE* t = &temporary;
       OP ops[MAXN], root;
       int edges[MAXN * 2], kids[MAXN];
       SCIP_Real weights[MAXN * 2], coefs[MAXN];
+      /* Activity registration can change native handler selection even when
+       * our callbacks publish nothing. Decline unusable carriers before any
+       * registration, rather than waiting for a later finite node box. */
+      if (!usable (domain.inf) || !usable (domain.sup) || domain.inf > domain.sup)
+         continue;
       memset (t, 0, sizeof (*t));
       t->ops = ops;
       t->edges = edges;
