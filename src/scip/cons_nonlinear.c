@@ -11464,6 +11464,8 @@ SCIP_DECL_CONSEXITSOL(consExitsolNonlinear)
 {  /*lint --e{715}*/
    SCIP_CONSHDLRDATA* conshdlrdata;
 
+   SCIP_CALL( SCIPclearPerspectiveOnly(scip,conshdlr) );
+
    SCIP_CALL( deinitSolve(scip, conshdlr, conss, nconss) );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);

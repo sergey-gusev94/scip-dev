@@ -118,9 +118,9 @@ typedef struct
 #define ONLY_SCAN_LIMIT 2000000
 #define ONLY_CALL_VISITS 4096
 #define ONLY_PASS_ROWS 512
-#define ONLY_ROOT_PASSES 64
+#define ONLY_ROOT_PASSES 8
 #define ONLY_NODE_PASSES 2
-#define ONLY_ROOT_ATTEMPTS 256
+#define ONLY_ROOT_ATTEMPTS 32
 #define ONLY_NODE_ATTEMPTS 4
 #define ONLY_TOTAL_ROWS 200000
 
@@ -155,7 +155,6 @@ struct SCIP_NlhdlrData
    SCIP_Longint          onlyattemptlimit;
    SCIP_Real             onlyseconds;
    SCIP_Bool             separateonly;
-   SCIP_Bool             onlyroot;
 
    /* parameters */
    int                   maxproprounds;      /**< maximal number of propagation rounds in probing */
@@ -233,6 +232,14 @@ static SCIP_RETCODE onlyClear(SCIP* scip, SCIP_NLHDLRDATA* data)
    SCIPfreeBlockMemoryArrayNull(scip,&data->onlycands,data->onlysize);
    data->nonly = 0; data->onlysize = 0; data->onlycursor = 0;
    return SCIP_OKAY;
+}
+
+/* Release relaxation-only auxiliaries before SCIPprobExitSolve, also on restart. */
+SCIP_RETCODE SCIPclearPerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr)
+{
+   SCIP_NLHDLR* handler = SCIPfindNlhdlrNonlinear(conshdlr,NLHDLR_NAME);
+   if( handler == NULL ) return SCIP_OKAY;
+   return onlyClear(scip,SCIPnlhdlrGetData(handler));
 }
 
 /* The owned row is a convex diagonal cost epigraph, with one objective carrier.
@@ -578,7 +585,7 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       SCIP_CALL( onlyClear(scip,data) ); data->onlyrun = SCIPgetNRuns(scip); data->onlynode = -1; data->onlylogged = 0;
       SCIP_CALL( onlyBuild(scip,data,conss,nconss) );
    }
-   if( data->nonly == 0 || (data->onlyroot && SCIPgetDepth(scip) != 0) ) goto DONE;
+   if( data->nonly == 0 ) goto DONE;
    node = SCIPnodeGetNumber(SCIPgetCurrentNode(scip));
    if( node != data->onlynode ) { data->onlynode = node; data->onlypasses = 0; data->onlyattempts = 0; }
    if( data->onlyrows >= ONLY_TOTAL_ROWS ) { onlyLimit(scip,data,"rows",2u,&data->onlyrowlimit); goto DONE; }
@@ -2588,11 +2595,8 @@ SCIP_RETCODE SCIPincludeNlhdlrPerspective(
            &nlhdlrdata->adjrefpoint, FALSE, DEFAULT_ADJREFPOINT, NULL, NULL) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/perspective/separateonly",
-      "separate linked square perspective violations even when the ordinary square is feasible",
+      "enable an independent supplemental pass, also when perspective/enabled is FALSE",
       &nlhdlrdata->separateonly,FALSE,FALSE,NULL,NULL) );
-   SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/perspective/onlyroot",
-      "restrict supplemental perspective separation to the root of each restart",
-      &nlhdlrdata->onlyroot,FALSE,FALSE,NULL,NULL) );
 
    SCIPnlhdlrSetCopyHdlr(nlhdlr, nlhdlrCopyhdlrPerspective);
    SCIPnlhdlrSetFreeHdlrData(nlhdlr, nlhdlrFreehdlrdataPerspective);

@@ -153,6 +153,11 @@ int main(void)
    data->onlypasses=ONLY_ROOT_PASSES;
    result=SCIP_DIDNOTFIND; CALL(SCIPseparatePerspectiveOnly(scip,conshdlr,NULL,0,sol,&result));
    CHECK(result==SCIP_DIDNOTFIND && data->onlypasslimit==1);
+   {
+      int uses = SCIPvarGetNUses(tw);
+      CALL(SCIPclearPerspectiveOnly(scip,conshdlr));
+      CHECK(data->nonly == 0 && SCIPvarGetNUses(tw) == uses-1);
+   }
    CALL(SCIPfreeSol(scip,&sol)); CALL(SCIPreleaseCons(scip,&link));
    CALL(SCIPreleaseVar(scip,&x)); CALL(SCIPreleaseVar(scip,&z)); CALL(SCIPreleaseVar(scip,&w));
    CALL(SCIPfree(&scip));
