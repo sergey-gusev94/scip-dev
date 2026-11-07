@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <new>
 #include <set>
 #include <string>
@@ -33,6 +34,9 @@ namespace
 {
 const int WORK = 1 << 18;
 const int ENTRIES = 4096;
+// Largest admitted ratio of another stored coefficient to a graph output's
+// coefficient in one row (see Plan::amplified).
+const int AMPLIFICATION = 2;
 struct Decline
 {
 };
@@ -307,6 +311,7 @@ struct Row
    std::map<int, Rat> terms;
    Rat lo = 0, hi = 0;
    bool haslo = false, hashi = false;
+   SCIP_EXPR *block = nullptr; // root expression of the block that planned this row
 };
 struct Var
 {
@@ -366,7 +371,17 @@ class Plan
    int work = 0, entries = 0, blocks = 0, nbinary = 0, depth = 0;
    size_t memory = 0;
    Rat eta, tol;
-   explicit Plan (SCIP *s) : scip (s), eta (qdouble (SCIPfeastol (s))), tol (eta)
+   const std::set<SCIP_EXPR *> &refused;
+   SCIP_EXPR *current = nullptr;
+   struct Block
+   {
+      Plan &p;
+      SCIP_EXPR *previous;
+      Block (Plan &plan, SCIP_EXPR *e) : p (plan), previous (plan.current) { p.current = e; }
+      ~Block () { p.current = previous; }
+   };
+   Plan (SCIP *s, const std::set<SCIP_EXPR *> &r)
+      : scip (s), eta (qdouble (SCIPfeastol (s))), tol (eta), refused (r)
    {
       if (eta < Rat (1, Int (1) << 100) || eta > Rat (1, 1000))
          throw Decline ();
@@ -1009,6 +1024,7 @@ class Plan
       guard (error);
       charge (2048 * (prepared.size () + 1));
       Row r;
+      r.block = current;
       r.terms = std::move (prepared);
       r.haslo = hl;
       r.hashi = hu;
@@ -1141,6 +1157,7 @@ class Plan
    bool
    rootproduct (SCIP_EXPR *e, SCIP_EXPR *arg)
    {
+      Block owner (*this, e);
       if (std::string (SCIPexprhdlrGetName (SCIPexprGetHdlr (arg))) != "prod"
           || SCIPexprGetNChildren (arg) != 2 || SCIPgetCoefExprProduct (arg) != 1)
          return false;
@@ -1208,6 +1225,7 @@ class Plan
    bool
    univariate (SCIP_EXPR *e, SCIP_EXPR *arg, const std::string &kind, int direction = 0)
    {
+      Block owner (*this, e);
       Image *im = image (arg);
       if (!im || im->values.size () < 2)
          return false;
@@ -1259,13 +1277,6 @@ class Plan
                }
             bands.push_back (f);
          }
-      // A source-unit inverse graph cannot rescale away a large choice jump.
-      // Keep its integrality-sized physical movement within the graph's row
-      // tolerance. This conservative hygiene screen avoids fragile native
-      // presolve/cut reasoning; it is not needed by the lifting proof.
-      if ((kind == "reciprocal" || kind.compare (0, 5, "power") == 0)
-          && eta * (hi - lo) > tol)
-         return false;
       Rat S = scale (std::max (absq (lo), absq (hi)));
       bool useful = false;
       for (auto &b : bands)
@@ -1425,6 +1436,7 @@ class Plan
    bool
    quotient (SCIP_EXPR *e, SCIP_EXPR *numerator, SCIP_EXPR *denominator)
    {
+      Block owner (*this, e);
       Image *im = image (denominator);
       if (!im || im->values.size () < 2)
          return false;
@@ -1471,6 +1483,7 @@ class Plan
    bool
    product (SCIP_EXPR *e)
    {
+      Block owner (*this, e);
       if (SCIPexprGetNChildren (e) != 2 || SCIPgetCoefExprProduct (e) != 1)
          return false;
       auto cs = SCIPexprGetChildren (e);
@@ -1595,6 +1608,12 @@ class Plan
       std::string name = SCIPexprhdlrGetName (SCIPexprGetHdlr (e));
       auto cs = SCIPexprGetChildren (e);
       int n = SCIPexprGetNChildren (e);
+      if (refused.count (e))
+         {
+            for (int k = 0; k < n; ++k)
+               visit (cs[k]);
+            return;
+         }
       if (name == "sum")
          {
             auto as = SCIPgetCoefsExprSum (e);
@@ -1656,6 +1675,34 @@ class Plan
          }
       for (int k = 0; k < n; ++k)
          visit (cs[k]);
+   }
+   // Amplification of a graph output h on the stored rows: the largest other
+   // coefficient magnitude relative to h's coefficient. Native propagation
+   // and cuts may move an activity by about epsilon, which moves h by up to
+   // this factor times epsilon, while the graph row admits only epsilon plus
+   // its sub-epsilon pad. Collect the blocks of rows that exceed the limit.
+   bool
+   amplified (std::set<SCIP_EXPR *> &offending)
+   {
+      std::set<int> outs;
+      for (auto &g : outputlifts)
+         outs.insert (g.var);
+      for (auto &r : rows)
+         {
+            tick ((int)r.terms.size ());
+            for (auto &t : r.terms)
+               {
+                  if (!outs.count (t.first))
+                     continue;
+                  Rat other = 0;
+                  for (auto &u : r.terms)
+                     if (u.first != t.first)
+                        other = std::max (other, absq (u.second));
+                  if (other > AMPLIFICATION * absq (t.second))
+                     offending.insert (r.block);
+               }
+         }
+      return !offending.empty ();
    }
    void
    reserveSolutionLifts ()
@@ -2024,21 +2071,40 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
       {
          try
             {
-               Plan plan (scip);
-               if (plan.nativequadratic ())
-                  throw Decline ();
-               plan.index ();
-               auto cs = SCIPgetOrigConss (scip);
-               int n = SCIPgetNOrigConss (scip);
-               for (int k = 0; k < n; ++k)
-                  if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear"
-                      && SCIPconsIsChecked (cs[k]) && SCIPconsIsEnforced (cs[k]) && !SCIPconsIsLocal (cs[k]))
-                     {
-                        double lo = SCIPgetLhsNonlinear (cs[k]), hi = SCIPgetRhsNonlinear (cs[k]);
-                        bool hl = !SCIPisInfinity (scip, -lo), hu = !SCIPisInfinity (scip, hi);
-                        if (hl || hu)
-                           plan.visit (SCIPgetExprNonlinear (cs[k]), hl == hu ? 0 : hu ? 1 : -1);
-                     }
+               // Plan, then refuse every block whose stored rows amplify a graph
+               // output by more than the limit and plan again without them.
+               std::set<SCIP_EXPR *> refused;
+               std::unique_ptr<Plan> planned;
+               for (int round = 0;; ++round)
+                  {
+                     if (round >= 8)
+                        throw Decline ();
+                     planned.reset (new Plan (scip, refused));
+                     Plan &attempt = *planned;
+                     if (attempt.nativequadratic ())
+                        throw Decline ();
+                     attempt.index ();
+                     auto cs = SCIPgetOrigConss (scip);
+                     int n = SCIPgetNOrigConss (scip);
+                     for (int k = 0; k < n; ++k)
+                        if (std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (cs[k]))) == "nonlinear"
+                            && SCIPconsIsChecked (cs[k]) && SCIPconsIsEnforced (cs[k]) && !SCIPconsIsLocal (cs[k]))
+                           {
+                              double lo = SCIPgetLhsNonlinear (cs[k]), hi = SCIPgetRhsNonlinear (cs[k]);
+                              bool hl = !SCIPisInfinity (scip, -lo), hu = !SCIPisInfinity (scip, hi);
+                              if (hl || hu)
+                                 attempt.visit (SCIPgetExprNonlinear (cs[k]), hl == hu ? 0 : hu ? 1 : -1);
+                           }
+                     std::set<SCIP_EXPR *> offending;
+                     if (!attempt.amplified (offending))
+                        break;
+                     size_t before = refused.size ();
+                     offending.erase (nullptr);
+                     refused.insert (offending.begin (), offending.end ());
+                     if (refused.size () == before)
+                        throw Decline ();
+                  }
+               Plan &plan = *planned;
                applicable = plan.blocks > 0;
                if (applicable)
                   {

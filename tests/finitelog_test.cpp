@@ -300,7 +300,11 @@ scalar (int mode)
       }
    auto root = power (s, arg, .5);
    graph (s, root, h);
-   check_source_and_lift (s, values, mode == 1);
+   // The cancelled square-root menu spans about 1000 in source units, so its
+   // band rows carry selector coefficients about 500 times the output's: the
+   // amplification screen leaves it native. The tolerance-edge point must
+   // still check and keep its values.
+   check_source_and_lift (s, values, false);
    CALL (SCIPreleaseExpr (s, &root));
    CALL (SCIPreleaseExpr (s, &arg));
    CALL (SCIPreleaseExpr (s, &ae));
@@ -854,6 +858,23 @@ inverse_menu_conditioning ()
    for (auto e : { inv, arg, be }) CALL (SCIPreleaseExpr (s, &e));
    CALL (SCIPfree (&s));
 }
+// The amplification screen applies to every image type. An exponential menu
+// on one bit is admitted when its jump is at most the output coefficient, and
+// left native when its band rows carry a selector coefficient over 1000 times
+// the output's.
+static void
+exp_menu_amplification (double rate, bool expectaction)
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 2000);
+   auto be = atom (s, b), arg = sum (s, { be }, { rate });
+   SCIP_EXPR *ex;
+   CALL (SCIPcreateExprExp (s, &ex, arg, nullptr, nullptr));
+   graph (s, ex, h);
+   check_source_and_lift (s, { { b, 1 }, { h, std::exp (rate) } }, expectaction);
+   for (auto e : { ex, arg, be }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 static void
 cancelled_scalar_multiplier ()
 {
@@ -888,6 +909,8 @@ main (int argc, char **argv)
    cancelled_scalar_multiplier ();
    structurally_shared_output ();
    inverse_menu_conditioning ();
+   exp_menu_amplification (.5, true);
+   exp_menu_amplification (std::log (1024.), false);
    quotient_full_solves ();
    budget_refusal ();
    selector_search_budget ();
