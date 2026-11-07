@@ -34,6 +34,7 @@ typedef struct TemplateCache { TAPE tape; double lo,hi; CI range; struct Templat
 struct SCIP_NlhdlrData { long visits,work; SCIP_Bool applicable,acted; double seconds,entered; TEMPLATE* templates; int ntemplates; };
 static double ticks(void) { return (double)clock()/CLOCKS_PER_SEC; }
 static int usable(double x) { return isfinite(x)&&fabs(x)<1e19; }
+static CI intersect(CI a,CI b) { return ci(fmax(a.lo,b.lo),fmin(a.hi,b.hi)); }
 
 /* Direct stored affine leaves only: no rounded re-expansion or normalization. */
 static int affine(SCIP_EXPR* e,AFF* a)
@@ -143,17 +144,22 @@ static CI eval(const TAPE* t,CI x,SCIP_NLHDLRDATA* d,long* local)
 /* A complete cover is retained at every iteration. Point values only steer refinement. */
 static CI range(SCIP* scip,GROUP* g,SCIP_NLHDLRDATA* d,SCIP_INTERVAL box)
 {
- double ls[MAXCELLS],us[MAXCELLS],mn=INFINITY,mx=-INFINITY;CI vs[MAXCELLS],v;
+ double ls[MAXCELLS],us[MAXCELLS],mn=INFINITY,mx=-INFINITY;CI vs[MAXCELLS],v,inherited=whole();
  long left=g->cached?16384:100000;int n=1,i,k;double low,high,gap,best,a,b,m,tol;
  if(!usable(box.inf)||!usable(box.sup)||box.inf>box.sup)return whole();
  if(g->cached&&g->lo==box.inf&&g->hi==box.sup)return g->range;
  {
   TEMPLATE* c;
   for(c=d->templates;c;c=c->next)if(c->lo<=box.inf&&box.sup<=c->hi&&memcmp(&c->tape,g->tape,sizeof(TAPE))==0)
-  {g->cached=TRUE;g->lo=box.inf;g->hi=box.sup;g->range=c->range;return c->range;}
+  {
+   inherited=intersect(inherited,c->range);
+   if(c->lo==box.inf&&c->hi==box.sup)
+   {g->cached=TRUE;g->lo=box.inf;g->hi=box.sup;g->range=c->range;return c->range;}
+  }
  }
- if(d->seconds+ticks()-d->entered>=10)return whole();
- ls[0]=box.inf;us[0]=box.sup;vs[0]=eval(g->tape,ci(ls[0],us[0]),d,&left);
+ if(g->cached&&g->lo<=box.inf&&box.sup<=g->hi)inherited=intersect(inherited,g->range);
+ if(d->seconds+ticks()-d->entered>=10)return inherited;
+ ls[0]=box.inf;us[0]=box.sup;vs[0]=intersect(eval(g->tape,ci(ls[0],us[0]),d,&left),inherited);
  v=eval(g->tape,cp(ls[0]),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
  v=eval(g->tape,cp(us[0]),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
  while(n<MAXCELLS&&left>=3*g->tape->n&&d->work+3*g->tape->n<=WORK&&!SCIPisStopped(scip)&&d->seconds+ticks()-d->entered<10)
@@ -168,8 +174,8 @@ static CI range(SCIP* scip,GROUP* g,SCIP_NLHDLRDATA* d,SCIP_INTERVAL box)
   if(isfinite(best)&&best<=tol)break;
   a=ls[k];b=us[k];m=a+(b-a)*.5;if(!(a<m&&m<b))break;
   v=eval(g->tape,cp(m),d,&left);if(finiteci(v)){mn=fmin(mn,v.hi);mx=fmax(mx,v.lo);}
-  vs[n]=eval(g->tape,ci(m,b),d,&left);ls[n]=m;us[n]=b;
-  vs[k]=eval(g->tape,ci(a,m),d,&left);us[k]=m;n++;
+  vs[n]=intersect(eval(g->tape,ci(m,b),d,&left),inherited);ls[n]=m;us[n]=b;
+  vs[k]=intersect(eval(g->tape,ci(a,m),d,&left),inherited);us[k]=m;n++;
  }
  low=INFINITY;high=-INFINITY;for(i=0;i<n;i++){low=fmin(low,vs[i].lo);high=fmax(high,vs[i].hi);}
  v=ci(low,high);
