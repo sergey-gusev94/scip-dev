@@ -252,8 +252,7 @@ Test(onehot, unsafe_premise_forms_are_refused)
       if( mode==7 || mode==8 )
       {
          /* Both signs exceed SCIP's infinity threshold despite finite doubles. */
-         vals[0]=vals[1]=(mode==7 ? 10. : -10.)*SCIPinfinity(scip);
-         lhs=rhs=vals[0];
+         lhs=rhs=(mode==7 ? 10. : -10.)*SCIPinfinity(scip);
       }
       CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",nvars,vars,vals,lhs,rhs) );
       cr_assert_eq(SCIPgetNVarsLinear(scip,cons),nvars);
