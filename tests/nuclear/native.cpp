@@ -46,6 +46,11 @@ SCIP_VAR *match(SCIP *s, bool expected)
       CHECK(cap >= 1.2 && cap < 1.3);
    return v;
 }
+static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
+{
+   *result = SCIP_DIDNOTRUN;
+   return SCIPinterruptSolve(scip);
+}
 int main(int argc, char **argv)
 {
    CHECK(argc == 2);
@@ -144,6 +149,16 @@ int main(int argc, char **argv)
       CALL(SCIPnuclearRecognize(s, &target, &cap));
       CHECK(target && terminal > 1.2 && cap >= terminal);
       CALL(SCIPfreeSol(s, &sol));
+      CALL(SCIPfree(&s));
+   }
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f2.cip");
+      CALL(SCIPsetBoolParam(s, "presolving/nuclear/enabled", TRUE));
+      SCIP_PRESOL *stop = nullptr;
+      CALL(SCIPincludePresolBasic(s, &stop, "stop_after_nuclear", "test presolve interruption", 9000000, -1,
+                                  SCIP_PRESOLTIMING_FAST, stopAfterNuclear, nullptr));
+      CALL(SCIPpresolve(s));
+      CHECK(SCIPgetDualbound(s) > -1.3);
       CALL(SCIPfree(&s));
    }
    std::puts("nuclear native regressions passed");

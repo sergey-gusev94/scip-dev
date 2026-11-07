@@ -1114,15 +1114,21 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
       {
          *result = SCIP_DIDNOTFIND;
          SCIP_Bool infeasible = FALSE, tightened = FALSE;
-         if (d->cap < SCIPvarGetUbGlobal(d->trans))
+         // Do not infer a cutoff across another bound's acceptance band.
+         if (d->cap >= SCIPvarGetLbGlobal(d->trans))
          {
-            SCIP_Real lb = SCIPvarGetLbGlobal(d->trans);
-            // Do not turn an upper-bound certificate into a cutoff against another
-            // bound's acceptance band. Ordinary presolve owns such conflicts.
-            if (d->cap >= lb)
+            // Publish the original-space objective certificate even if ordinary
+            // presolve spends the remaining solve time before creating a node.
+            if (SCIPgetTransObjscale(scip) == 1 && SCIPgetTransObjoffset(scip) == 0)
+            {
+               SCIP_Real previous = SCIPgetDualbound(scip);
+               SCIP_CALL(SCIPupdateLocalDualbound(scip, -d->cap));
+               acted = SCIPgetDualbound(scip) > previous;
+            }
+            if (d->cap < SCIPvarGetUbGlobal(d->trans))
             {
                SCIP_CALL(SCIPtightenVarUbGlobal(scip, d->trans, d->cap, FALSE, &infeasible, &tightened));
-               acted = tightened || infeasible;
+               acted = acted || tightened || infeasible;
                if (infeasible)
                   *result = SCIP_CUTOFF;
                else if (tightened)
