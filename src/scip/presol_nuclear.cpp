@@ -232,7 +232,7 @@ struct Context
          }
       }
       require(data.target >= 0, "objective carrier");
-      // Only objectives with potential eigenvalue products reach the full capture.
+      // Capture every original row after the objective and dimension screens.
       SCIP_CONS **constraints = SCIPgetOrigConss(scip);
       for (int i = 0; i < nr; i++)
       {
