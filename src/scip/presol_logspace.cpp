@@ -659,7 +659,8 @@ std::vector<RowPlan> prepare(Plan &p) {
         }
         for (auto &t : physical)
           if (t.second < 0 && p.low[t.first] <= 0) {
-            if (SCIPvarGetObj(p.vars[t.first]) <= 0 || lower <= Q(p.tol))
+            if (SCIPvarGetObj(p.vars[t.first]) <= 0 ||
+                (1 - eps) * lower <= Q(p.tol))
               throw Refuse();
           } else if (p.low[t.first] < 0)
             throw Refuse();
