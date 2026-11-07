@@ -105,6 +105,7 @@ inline Q checked(const Q &x)
 struct Work
 {
    uint64_t used = 0, visits = 0;
+   uint64_t expansionused = 0;
    double (*clock)(void *) = nullptr;
    void *owner = nullptr;
    double deadline = 0;
@@ -114,9 +115,16 @@ struct Work
       used += n;
       require(!clock || clock(owner) < deadline, "deadline");
    }
+   void expansion(uint64_t n = 1)
+   {
+      require(n <= 32000000 - expansionused, "expansion work limit");
+      expansionused += n;
+      charge(n);
+   }
 };
 inline void add(Poly &p, Key k, const Q &value, Work &work)
 {
+   work.expansion();
    work.charge();
    if (value == 0)
       return;
@@ -134,7 +142,10 @@ inline void add(Poly &p, Key k, const Q &value, Work &work)
 inline void merge(Poly &out, const Poly &in, const Q &scale, Work &work)
 {
    for (auto &t : in)
+   {
+      work.expansion();
       add(out, t.first, t.second * scale, work);
+   }
 }
 inline Poly multiply(const Poly &a, const Poly &b, Work &work)
 {
@@ -142,6 +153,7 @@ inline Poly multiply(const Poly &a, const Poly &b, Work &work)
    for (auto &x : a)
       for (auto &y : b)
       {
+         work.expansion();
          work.charge();
          std::vector<int> v;
          for (Key k : {x.first, y.first})

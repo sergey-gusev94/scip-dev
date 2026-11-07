@@ -114,3 +114,14 @@ generate(out)
     + "+".join(f"<x{i}>*<x{j}>" for i in range(12) for j in range(12))
     + "-<carrier> <= 0;\nEND\n"
 )
+
+# Equivalent small-core versions of the review's pad-under/pad-over fixtures.
+base = (out / "f2.cip").read_text()
+for name, count in [("pad-under", 50), ("pad-over", 70)]:
+    variables = "\n".join(
+        f"  [continuous] <pad{i}>: obj=0, original bounds=[0,+inf]" for i in range(1000)
+    )
+    body = "+".join(f"<pad{i}>" for i in range(1000))
+    rows = "\n".join(f"  [nonlinear] <padrow{j}>: {body} == 1;" for j in range(count))
+    text = base.replace("CONSTRAINTS\n", variables + "\nCONSTRAINTS\n")
+    (out / (name + ".cip")).write_text(text.replace("\nEND\n", "\n" + rows + "\nEND\n"))

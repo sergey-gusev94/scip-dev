@@ -17,7 +17,8 @@ using namespace nuclear;
 namespace
 {
 constexpr int MAXV = 32768, MAXR = 32768;
-constexpr int MAXSCREENWORK = 65536;
+constexpr int MAXCAPTUREVISITS = 1000000;
+constexpr int MAXSCREENWORK = MAXCAPTUREVISITS + MAXR;
 struct Expansion
 {
    Poly p, major;
@@ -78,7 +79,8 @@ struct Context
    Expansion expand(SCIP_EXPR *expr, int depth = 0)
    {
       work.charge();
-      require(depth <= 512 && ++work.visits <= 1000000, "expression depth/visits");
+      work.expansion();
+      require(depth <= 512 && ++work.visits <= MAXCAPTUREVISITS, "expression depth/visits");
       Expansion out;
       const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
       int n = SCIPexprGetNChildren(expr);
@@ -88,6 +90,7 @@ struct Context
       {
          int v = varid(SCIPgetVarExprVar(expr));
          out.p[linear(v)] = 1;
+         work.expansion(2);
          out.major = out.p;
       }
       else if (!std::strcmp(name, "val"))
@@ -96,6 +99,7 @@ struct Context
          scalar(value);
          if (value != 0)
          {
+            work.expansion(2);
             out.p[{-1, -1}] = value;
             out.major[{-1, -1}] = absq(value);
          }
@@ -110,6 +114,7 @@ struct Context
          for (int i = 0; i < n; i++)
          {
             Expansion child = expand(children[i], depth + 1);
+            work.expansion(2); // scalar conversion and amplification update
             Q coef = number(SCIPgetCoefsExprSum(expr)[i]);
             scalar(coef);
             merge(out.p, child.p, coef, work);
@@ -122,6 +127,7 @@ struct Context
       {
          Q coefficient = number(SCIPgetCoefExprProduct(expr));
          scalar(coefficient);
+         work.expansion(2);
          out.p[{-1, -1}] = coefficient;
          out.major[{-1, -1}] = absq(coefficient);
          out.amp = maxq(1, absq(coefficient));
@@ -150,8 +156,10 @@ struct Context
          scalar(c);
          require(number(c.convert_to<double>()) == c, "inexact constant program");
       }
+      work.expansion(out.p.size() + out.major.size());
+      static const Q minimum = Q(1) / (Int(1) << 500);
       for (auto &term : out.major)
-         require(term.second == 0 || term.second >= Q(1) / (Int(1) << 500), "tiny scalar monomial");
+         require(term.second == 0 || term.second >= minimum, "tiny scalar monomial");
       require(out.amp <= Q(1e20), "scalar amplification");
       return out;
    }
@@ -213,14 +221,26 @@ struct Context
    {
       // Every supported formulation needs bilinear burn/eigen equalities.
       // Reject affine-equality epigraph models before exact row expansion.
-      // Pointer visits have their own small budget and do not affect the
-      // expression count used to derive native acceptance allowances.
+      // Independent limits cover the full capture's visit allowance; they
+      // debit neither its work allowance nor its acceptance expression count.
       int remaining = MAXSCREENWORK;
       std::set<SCIP_EXPR *> seen;
       std::deque<SCIP_EXPR *> pending;
+      int references = 0;
+      auto push = [&](SCIP_EXPR *expr)
+      {
+         // Every inspected reference would cause an uncached expand() call.
+         require(++references <= MAXCAPTUREVISITS, "bilinear screen references");
+         if (references % 1024 == 0 && work.clock)
+            require(work.clock(work.owner) < work.deadline, "deadline");
+         if (seen.insert(expr).second)
+         {
+            require(seen.size() <= MAXCAPTUREVISITS, "bilinear screen visits");
+            pending.push_back(expr);
+         }
+      };
       for (int i = 0; i < nr; ++i)
       {
-         work.charge();
          require(--remaining >= 0, "bilinear screen budget");
          SCIP_CONS *cons = constraints[i];
          if (std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear"))
@@ -228,27 +248,24 @@ struct Context
          double lhs = SCIPgetLhsNonlinear(cons), rhs = SCIPgetRhsNonlinear(cons);
          if (lhs != rhs || !std::isfinite(lhs) || SCIPisInfinity(scip, std::fabs(lhs)))
             continue;
-         pending.push_back(SCIPgetExprNonlinear(cons));
+         push(SCIPgetExprNonlinear(cons));
       }
-      // Breadth first across rows: unrelated deep rows do not starve an
-      // bilinear row that appears later in the stored model.
+      // Breadth first across rows: unrelated deep rows do not starve a
+      // bilinear row that appears later in the stored model. Distinct queued
+      // nodes are a subset of the full capture's expression visits.
       while (!pending.empty())
       {
-         work.charge();
          require(--remaining >= 0, "bilinear screen budget");
          SCIP_EXPR *expr = pending.front();
          pending.pop_front();
          if (!std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "prod") &&
              SCIPexprGetNChildren(expr) >= 2)
             return;
-         if (!seen.insert(expr).second)
-            continue;
          int n = SCIPexprGetNChildren(expr);
          require(n >= 0 && n <= 1024, "bilinear screen arity");
          SCIP_EXPR **children = SCIPexprGetChildren(expr);
-         if (n)
-            pending.insert(pending.end(), children, children + n);
-         require(pending.size() <= MAXSCREENWORK, "bilinear screen budget");
+         for (int j = 0; j < n; ++j)
+            push(children[j]);
       }
       throw Refuse("no bilinear equality");
    }
@@ -351,6 +368,7 @@ struct Context
             row.rhs = -row.rhs;
          }
          add(ex.major, {-1, -1}, absq(number(side)), work);
+         work.expansion(ex.major.size());
          profile.allowance(row, ex.major, number(side));
          terms += row.terms.size() + ex.major.size();
          require(terms <= 500000 && terms * 256 + uint64_t(nv) * 512 <= 128 * 1024 * 1024, "capture memory");
@@ -1100,10 +1118,11 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
       matched = true;
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr,
                       "nuclear source MATCH: formulation=F%d nodes=%d times=%d cap=%.17g fuel=%.17g "
-                      "floor=%.17g condition=%.17g work=%llu\n",
+                      "floor=%.17g condition=%.17g work=%llu expansion=%llu\n",
                       ctx.data.kind, ctx.data.n, ctx.data.nt, *cap, result.fuel.convert_to<double>(),
                       result.floor.convert_to<double>(), result.condition.convert_to<double>(),
-                      static_cast<unsigned long long>(ctx.work.used));
+                      static_cast<unsigned long long>(ctx.work.used),
+                      static_cast<unsigned long long>(ctx.work.expansionused));
    }
    catch (const Refuse &e)
    {

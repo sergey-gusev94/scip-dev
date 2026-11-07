@@ -3,6 +3,9 @@
 #include "scip/scipdefplugins.h"
 #include "scip/presol_nuclear.h"
 #include "scip/nuclear_certificate.hpp"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_var.h"
+#include "scip/expr_sum.h"
 #include <cfenv>
 #include <cstdio>
 #include <fstream>
@@ -52,9 +55,52 @@ static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
    *result = SCIP_DIDNOTRUN;
    return SCIPinterruptSolve(scip);
 }
+void repeatedPadding(SCIP *s, int rows)
+{
+   SCIP_VAR *z = nullptr;
+   CALL(SCIPcreateVarBasic(s, &z, "unused-padding", 0., SCIPinfinity(s), 0., SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, z));
+   SCIP_EXPR *leaf = nullptr;
+   CALL(SCIPcreateExprVar(s, &leaf, z, nullptr, nullptr));
+   std::vector<SCIP_EXPR *> children(1024, leaf);
+   for (int i = 0; i < rows; ++i)
+   {
+      SCIP_EXPR *sum = nullptr;
+      CALL(SCIPcreateExprSum(s, &sum, 1024, children.data(), nullptr, 0., nullptr, nullptr));
+      SCIP_CONS *cons = nullptr;
+      std::string name = "padding-" + std::to_string(i);
+      CALL(SCIPcreateConsBasicNonlinear(s, &cons, name.c_str(), sum, 0., 0.));
+      CALL(SCIPaddCons(s, cons));
+      CALL(SCIPreleaseCons(s, &cons));
+      CALL(SCIPreleaseExpr(s, &sum));
+   }
+   CALL(SCIPreleaseExpr(s, &leaf));
+   CALL(SCIPreleaseVar(s, &z));
+}
 int main(int argc, char **argv)
 {
    CHECK(argc == 2);
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f2.cip");
+      SCIP_VAR *target = nullptr;
+      double before = 0, after = 0;
+      CALL(SCIPnuclearRecognize(s, &target, &before));
+      CHECK(target != nullptr);
+      repeatedPadding(s, 100);
+      CALL(SCIPnuclearRecognize(s, &target, &after));
+      CHECK(target != nullptr && after == before);
+      CALL(SCIPfree(&s));
+      s = load(std::string(argv[1]) + "/f2.cip");
+      repeatedPadding(s, 1001); // more than the full capture's one million references
+      match(s, false);
+      CALL(SCIPfree(&s));
+   }
+   for (const char *file : {"pad-under.cip", "pad-over.cip"})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/" + file);
+      match(s, true);
+      CALL(SCIPfree(&s));
+   }
    {
       std::string log = std::string(argv[1]) + "/epigraph.log";
       SCIP *s = load(std::string(argv[1]) + "/epigraph.cip");
@@ -76,6 +122,15 @@ int main(int argc, char **argv)
    d.weights = {Vec{Q(1), Q(1)}};
    d.matrix = {{{0, Q(2)}}, {{1, Q(1)}}};
    Work work;
+   {
+      Work limited;
+      limited.expansionused = 32000000;
+      Poly p;
+      bool stopped = false;
+      try { add(p, linear(0), Q(1), limited); }
+      catch (const Refuse &) { stopped = true; }
+      CHECK(stopped && p.empty());
+   }
    Certificate cert(d, work);
    cert.lo = {Q(0), Q(0)};
    cert.hi = {Q(1), Q(1)};
