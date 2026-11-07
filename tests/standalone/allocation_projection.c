@@ -79,7 +79,7 @@ int main(void)
    CHECK(onlySourceLink(scip,link,&tx,&tz,&cap)); CHECK(cap==1024);
    CALL(SCIPgetTransformedVar(scip,w,&tw)); CALL(SCIPgetTransformedCons(scip,link,&translink));
    conshdlr=SCIPfindConshdlr(scip,"nonlinear");
-   cand.x=tx; cand.z=tz; cand.w=tw; cand.cap=1024; cand.owner=translink;
+   cand.sourceops=1; cand.x=tx; cand.z=tz; cand.w=tw; cand.cap=1024; cand.owner=translink;
    for(k=0;k<6;++k)
    {
       SCIP_ROW* row; SCIP_Real rhs; SCIP_Real a=0,b=0; int i,j;

@@ -112,6 +112,7 @@ typedef struct
    SCIP_VAR* w;
    SCIP_CONS* owner;
    SCIP_Real cap;
+   int sourceops;
 } ONLYCAND;
 
 #define ONLY_SCAN_LIMIT 2000000
@@ -344,21 +345,25 @@ static SCIP_Bool onlySourceVisit(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
       original = SCIPgetVarExprVar(expr);
       if( scale != -1.0 || source->seencarrier || SCIPvarGetObj(original) <= 0.0
          || !SCIPvarIsOriginal(original) ) return FALSE;
-      if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY
+      if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY || transformed == NULL
          || !SCIPvarIsActive(transformed) || transformed != source->carrier ) return FALSE;
       source->seencarrier = TRUE;
       return TRUE;
    }
    if( !onlySourceTerm(scip,expr,scale,&original,&q,work) || !SCIPvarIsOriginal(original) ) return FALSE;
-   if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY || !SCIPvarIsActive(transformed)
-      || !SCIPhashmapExists(source->indices,transformed) ) return FALSE;
+   if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY ) return FALSE;
+   /* Unmatched positive source costs can be dropped without using a fixing
+    * or aggregation premise. Every current term still needs its own match.
+    */
+   if( transformed == NULL || !SCIPvarIsActive(transformed)
+      || !SCIPhashmapExists(source->indices,transformed) ) return TRUE;
    i = SCIPhashmapGetImageInt(source->indices,transformed);
-   if( source->seen[i] || q != source->coefs[i] ) return FALSE;
+   if( source->seen[i] || q < source->coefs[i] ) return FALSE;
    source->seen[i] = TRUE; ++source->nseen;
    return TRUE;
 }
 
-/* The complete original cost must map to the current cost without substitutions.
+/* Every current cost term needs a dominating original square without substitutions.
  * A square created by y=x, for example, would otherwise use an uncertified
  * tolerated premise. The generated auxiliary is not an ownership certificate.
  */
@@ -436,13 +441,14 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
          if( current != NULL && strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(current)),"nonlinear") == 0
             && !SCIPhashmapExists(costs,current) )
          {
+            int before = work;
             int n = SCIPexprGetNChildren(SCIPgetExprNonlinear(current));
             if( n > ONLY_SCAN_LIMIT-work ) { work = ONLY_SCAN_LIMIT; break; }
             work += n;
             if( onlyCost(scip,current) )
             {
                SCIP_CALL( onlySourceCostMatch(scip,original,current,&work,&valid) );
-               if( valid ) { SCIP_CALL( SCIPhashmapInsert(costs,current,current) ); }
+               if( valid ) { SCIP_CALL( SCIPhashmapInsertInt(costs,current,MAX(1,work-before)) ); }
             }
          }
       }
@@ -479,6 +485,7 @@ static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** con
          }
          cand = &data->onlycands[data->nonly++];
          cand->x = x; cand->z = zs[k]; cand->w = w; cand->cap = caps[k]; cand->owner = conss[c];
+         cand->sourceops = SCIPhashmapGetImageInt(costs,conss[c]);
          SCIP_CALL( SCIPcaptureVar(scip,cand->x) ); SCIP_CALL( SCIPcaptureVar(scip,cand->z) );
          SCIP_CALL( SCIPcaptureVar(scip,cand->w) ); SCIP_CALL( SCIPcaptureCons(scip,cand->owner) );
       }
@@ -529,7 +536,7 @@ static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_
  * Relative maximum-term checking gives off <= tau*(1+u*(1+tau))/(1-tau).
  * Every operation is enclosed; an unavailable finite allowance refuses the row.
  */
-static SCIP_Bool onlyAllowance(SCIP* scip, SCIP_Real cap, SCIP_Real* offbound, SCIP_Real* rounding)
+static SCIP_Bool onlyAllowance(SCIP* scip, SCIP_Real cap, int sourceops, SCIP_Real* offbound, SCIP_Real* rounding)
 {
    SCIP_Real tau = nextafter(SCIPfeastol(scip)+64.0*DBL_EPSILON,INFINITY);
    SCIP_Real off; SCIP_Real upper; SCIP_Real squareerror;
@@ -546,7 +553,7 @@ static SCIP_Bool onlyAllowance(SCIP* scip, SCIP_Real cap, SCIP_Real* offbound, S
    SCIPintervalDivScalar(SCIPinfinity(scip),&v,v,nextafter(1.0-tau,-INFINITY)); upper = MAX(v.sup,off);
    SCIPintervalSet(&v,upper); SCIPintervalSquare(SCIPinfinity(scip),&v,v);
    SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,1.0);
-   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,64.0*DBL_EPSILON); squareerror = v.sup;
+   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,64.0*(MAX(1,sourceops)+1)*DBL_EPSILON); squareerror = v.sup;
    *offbound = off;
    *rounding = squareerror;
    return isfinite(off+upper+squareerror) && !SCIPisInfinity(scip,off+upper+squareerror);
@@ -597,7 +604,7 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       if( !isfinite(xx) || !isfinite(ww) || zz <= eps || zz >= 1.0-eps || ww < xx*xx-eps ) continue;
       r = MAX(0.0,MIN(cand->cap,xx/zz));
       if( !isfinite(r*r) || SCIPisInfinity(scip,r*r) || 2*r*xx-r*r*zz-ww <= eps ) continue;
-      if( !onlyAllowance(scip,cand->cap,&off,&squareerror) ) continue;
+      if( !onlyAllowance(scip,cand->cap,cand->sourceops,&off,&squareerror) ) continue;
       /* Pay the off-flow allowance at the closed label. The stored-row
        * certificate below still encloses all coefficient rounding.
        */
