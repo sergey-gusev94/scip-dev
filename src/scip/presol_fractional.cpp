@@ -445,6 +445,21 @@ struct Packet
       offset = sign * q(SCIPgetOrigObjoffset(scip));
       SCIP_VAR **vv = SCIPgetOrigVars(scip);
       int nv = SCIPgetNOrigVars(scip);
+      SCIP_CONS **cc = SCIPgetOrigConss(scip);
+      int nc = SCIPgetNOrigConss(scip);
+      if (nv > NONZEROS / 4)
+         throw Refuse(__LINE__);
+      work.tick(static_cast<long>(nv) + nc);
+      bool hasnonlinear = false;
+      for (int i = 0; i < nc; ++i)
+         if (std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cc[i]))) == "nonlinear")
+         {
+            hasnonlinear = true;
+            break;
+         }
+      if (!hasnonlinear)
+         throw Refuse(__LINE__);
+      long packetnonzeros = 0;
       for (int j = 0; j < nv; ++j)
       {
          index[vv[j]] = j;
@@ -469,8 +484,6 @@ struct Packet
          hi.push_back(hashi.back() ? Q(q(u) + bt * mx(1, ab(q(u)))) : Q(0));
       }
       SCIP_CONS *carriercons = nullptr;
-      SCIP_CONS **cc = SCIPgetOrigConss(scip);
-      int nc = SCIPgetNOrigConss(scip);
       for (int i = 0; i < nc; ++i)
       {
          SCIP_CONS *con = cc[i];
@@ -582,6 +595,7 @@ struct Packet
          if (h == "linear")
          {
             int n = SCIPgetNVarsLinear(scip, con);
+            work.tick(n);
             SCIP_VAR **vs = SCIPgetVarsLinear(scip, con);
             double *co = SCIPgetValsLinear(scip, con);
             a.ops = 8 * n + 8;
@@ -624,6 +638,9 @@ struct Packet
             Aff ar;
             ar.add(a, sense);
             Q tolerance = nonlinear ? eps : Q(bt * mx(1, ab(q(b))));
+            packetnonzeros += ar.a.size();
+            if (packetnonzeros > NONZEROS)
+               throw Refuse(__LINE__);
             rows.push_back({ar, q(b) - ar.c, tolerance});
          }
       }
@@ -692,6 +709,7 @@ struct LP
    std::vector<Q> cost;
    std::vector<std::map<int, double>> rows;
    std::vector<double> lhs, rhs;
+   long nonzeros = 0;
    int var(Q l, Q u, Q c = 0)
    {
       lo.push_back(down(l));
@@ -701,6 +719,10 @@ struct LP
    }
    void row(const std::map<int, Q> &a, Q l, Q u, bool hasl, bool hasu)
    {
+      work.tick(a.size() + 1);
+      nonzeros += a.size();
+      if (nonzeros > NONZEROS)
+         throw Refuse(__LINE__);
       Q err = 0;
       std::map<int, double> b;
       for (const auto &v : a)
@@ -721,8 +743,11 @@ struct LP
       int n = lo.size(), m = rows.size();
       std::vector<std::vector<std::pair<int, double>>> cols(n);
       for (int i = 0; i < m; ++i)
+      {
+         work.tick(rows[i].size());
          for (const auto &v : rows[i])
             cols[v.first].push_back({i, v.second});
+      }
       std::vector<int> beg, ind;
       std::vector<double> val, c(n), pi(m);
       for (int j = 0; j < n; ++j)
