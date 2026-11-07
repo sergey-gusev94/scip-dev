@@ -297,7 +297,11 @@ std::vector<Group> discover(SCIP* scip) {
             if(sign==-1) for(auto& t:p) t.second=-t.second;
             for(auto it=p.begin();it!=p.end();) {if(it->second==0) it=p.erase(it);else ++it;}
             bool linear=true; for(const auto& t:p) if(t.first.size()>1) linear=false;
-            if(linear && rf.d.size()==1 && get(rf.d,{})==1) affine.push_back({p});
+            // Affine-handler rows are evaluated from their stored coefficient
+            // table. A nonlinear expression may cancel to this polynomial but
+            // have a very different floating evaluation: it is not a premise.
+            if(linear && strcmp(name,"nonlinear")!=0 && rf.d.size()==1 && get(rf.d,{})==1)
+               affine.push_back({p});
             else if(!linear && p.size()<=4) nonlinear.push_back({p,rf.d,SCIPgetExprNonlinear(cons),bound,Q(0)});
          }
       } catch(const Decline&) { continue; }
