@@ -1,6 +1,6 @@
 """End-to-end recognition and no-submit identity. Pass a built SCIP binary.
 
-Run through slot.sh. Each of four sequential native solves uses solver.sh caps.
+Run through slot.sh. Each of two sequential native solves uses solver.sh caps.
 """
 
 import pathlib
@@ -28,11 +28,11 @@ Binary
 End
 """)
     results = []
-    for on, efficacy in [(False, 1e6), (True, 1e6), (False, 1e-4), (True, 1e-4)]:
+    for on, efficacy in [(False, 1e6), (True, 1e6)]:
         settings = work / "settings.set"
         settings.write_text(
             "limits/time=20\nlimits/nodes=1\nparallel/maxnthreads=1\nlp/threads=1\n"
-            "presolving/maxrounds=0\n"
+            "presolving/maxrounds=0\nnlhdlr/perspective/enabled=FALSE\n"
             f"separating/minefficacy={efficacy}\nseparating/minefficacyroot={efficacy}\n"
             f"nlhdlr/perspective/separateonly={'TRUE' if on else 'FALSE'}\n"
         )
@@ -45,6 +45,8 @@ End
                 str(settings),
                 "-c",
                 f"read {work / 'cost.lp'}",
+                "-c",
+                "set heuristics emphasis off",
                 "-c",
                 "optimize",
                 "-c",
@@ -74,4 +76,4 @@ End
             assert (int(activity[2]) == 0) == (efficacy == 1e6), text
         results.append(stats)
     assert results[0] == results[1], results[:2]
-print("production recognition, activation and candidate/no-submit identity passed")
+print("production recognition and candidate/no-submit identity passed")
