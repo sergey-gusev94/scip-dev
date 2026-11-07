@@ -274,6 +274,8 @@ void read(Plan &p) {
   }
   for (int r = 0; r < nr; ++r) {
     auto cons = SCIPgetOrigConss(p.scip)[r];
+    if (!SCIPconsIsChecked(cons) || SCIPconsIsModifiable(cons))
+      throw Refuse();
     std::string kind = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
     Poly poly;
     double lo, hi;

@@ -12,7 +12,7 @@
 static double physicalValue(SCIP_VAR* var, const char* mode)
 {
    const char* name = SCIPvarGetName(var);
-   if( mode == NULL || strcmp(mode, "repeated") == 0 ) return 2.0;
+   if( mode == NULL || strcmp(mode, "repeated") == 0 || strcmp(mode, "unchecked") == 0 || strcmp(mode, "modifiable") == 0 ) return 2.0;
    if( strcmp(mode, "linear") == 0 ) return strcmp(name, "t") == 0 ? 1000000.5 : 1.0;
    return strcmp(name, "x") == 0 ? 1.5e-6 : strcmp(name, "y") == 0 ? 2e-6 : 1.0;
 }
@@ -21,6 +21,7 @@ int main(int argc, char** argv)
    SCIP* scip = NULL;
    SCIP_SOL* sol = NULL;
    SCIP_Bool feasible = FALSE;
+   SCIP_Bool unsupported = FALSE;
    int i;
    CHECK(argc == 2 || argc == 3);
    CALL( SCIPcreate(&scip) );
@@ -38,6 +39,21 @@ int main(int argc, char** argv)
    CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
    CALL( SCIPreadProb(scip, argv[1], NULL) );
+   if( argc == 3 && (strcmp(argv[2], "unchecked") == 0 || strcmp(argv[2], "modifiable") == 0) )
+   {
+      SCIP_CONS* cons = NULL;
+      SCIP_VAR* vars[2] = {SCIPgetOrigVars(scip)[0], SCIPgetOrigVars(scip)[1]};
+      SCIP_Real coefs[2] = {1.0, -1.0};
+      SCIP_Bool modifiable = strcmp(argv[2], "modifiable") == 0;
+      /* The physical point (2,2) violates this row, which the original-space
+       * checker skips. It cannot be a premise for checking added log rows. */
+      CALL( SCIPcreateConsLinear(scip, &cons, "unsupported-premise", 2, vars, coefs,
+         -SCIPinfinity(scip), -1.0, modifiable, modifiable, modifiable, modifiable,
+         modifiable, FALSE, modifiable, FALSE, FALSE, FALSE) );
+      CALL( SCIPaddCons(scip, cons) );
+      CALL( SCIPreleaseCons(scip, &cons) );
+      unsupported = TRUE;
+   }
    if( argc == 3 && strcmp(argv[2], "repeated") == 0 )
    {
       SCIP_CONS* cons = NULL;
@@ -65,6 +81,12 @@ int main(int argc, char** argv)
    CHECK(feasible);
    CALL( SCIPfreeSol(scip, &sol) );
    CALL( SCIPpresolve(scip) );
+   if( unsupported )
+   {
+      CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
    CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) > 0);
    for( i = 0; i < SCIPgetNConss(scip); ++i )
    {
