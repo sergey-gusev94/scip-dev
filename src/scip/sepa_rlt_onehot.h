@@ -28,7 +28,7 @@
 
 typedef struct { SCIP_VAR** vars; int n; SCIP_Bool eq; } OH_GROUP;
 typedef struct { SCIP_VAR* a; SCIP_VAR* b; SCIP_VAR* y; } OH_PRODUCT;
-typedef struct { int group; SCIP_VAR* mult; unsigned int used; } OH_CANDIDATE;
+typedef struct { int group; SCIP_VAR* mult; } OH_CANDIDATE;
 typedef struct
 {
    SCIP_Bool enabled;
@@ -787,7 +787,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
             if( SCIPhashmapExists(memberships, (void*)key) ) continue;
             if( nc == OH_CANDIDATES ) { work = OH_WORK + 1; break; }
             SCIP_CALL( SCIPhashmapInsertInt(memberships, (void*)key, nc) );
-            candidates[nc].group = g; candidates[nc].mult = b; candidates[nc++].used = 0;
+            candidates[nc].group = g; candidates[nc].mult = b; ++nc;
          }
       }
    }
@@ -795,7 +795,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    {
       if( ++work > OH_WORK ) break;
       if( SCIPvarsHaveCommonClique(products[p].a, TRUE, products[p].b, TRUE, FALSE) )
-      { candidates[nc].group = -p-1; candidates[nc].mult = products[p].a; candidates[nc++].used = 0; }
+      { candidates[nc].group = -p-1; candidates[nc].mult = products[p].a; ++nc; }
    }
    qsort(candidates, (size_t)nc, sizeof(*candidates), ohCandidateCmp);
    t = 0;

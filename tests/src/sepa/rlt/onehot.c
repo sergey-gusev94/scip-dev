@@ -240,7 +240,7 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    vars[0]=transformed(scip,x); vars[1]=transformed(scip,j); vars[2]=transformed(scip,z);
    CALL( SCIPaddClique(scip,vars,NULL,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
    product.a=vars[0]; product.b=vars[1]; product.y=transformed(scip,y);
-   candidate.group=-1; candidate.mult=vars[0]; candidate.used=0;
+   candidate.group=-1; candidate.mult=vars[0];
    CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,FALSE,&row) );
    cr_assert(SCIProwIsModifiable(row)); /* no integer-rounded singleton bound */
    CALL( SCIPcreateSol(scip,&sol,NULL) );
