@@ -17,7 +17,8 @@ static SCIP_RETCODE verifyWitness(SCIP* scip,bool stored) {
    const double regular[]={127.0-0.0001,127.0/128.0,0.0,1.0,0.0};
    const double off[]={0.0,0.6,0.0,0.0,0.0};
    const double packing[]={1.0,0.5,0.5,1.0,1.0};
-   const double* values=cancellation==1?off:cancellation==2?packing:regular;
+   const double* values=(cancellation==1 || cancellation==3)?off:
+      (cancellation==2 || cancellation==4)?packing:regular;
    for(int i=0;i<5;++i) {SCIP_CALL(SCIPsetSolVal(scip,sol,vars[i],values[i]));}
    SCIP_Bool feasible=FALSE;SCIP_CALL(SCIPcheckSolOrig(scip,sol,&feasible,TRUE,TRUE));
    std::printf("ORIGINAL_FEASIBLE=%d FEASTOL=%.17g\n",feasible,SCIPfeastol(scip));
@@ -50,7 +51,8 @@ int check() {
    SCIP* scip=nullptr;SCIP_CALL(SCIPcreate(&scip));SCIP_CALL(SCIPincludeDefaultPlugins(scip));SCIP_CALL(SCIPcreateProbBasic(scip,"tolerance"));
    const char* names[]={"s","t0","t1","y0","y1"};
    for(int i=0;i<5;++i) {
-      SCIP_CALL(SCIPcreateVarBasic(scip,&vars[i],names[i],0.0,i==0?SCIPinfinity(scip):1.0,i==0?1.0:0.0,i<3?SCIP_VARTYPE_CONTINUOUS:SCIP_VARTYPE_BINARY));
+      SCIP_CALL(SCIPcreateVarBasic(scip,&vars[i],names[i],0.0,i==0?SCIPinfinity(scip):1.0,
+         i==0?1.0:((cancellation==3 && i>=3)?-1.0:0.0),i<3?SCIP_VARTYPE_CONTINUOUS:SCIP_VARTYPE_BINARY));
       SCIP_CALL(SCIPaddVar(scip,vars[i]));
    }
    for(int i=0;i<2;++i) {
@@ -61,9 +63,13 @@ int check() {
          SCIP_EXPR* expr=nullptr;SCIP_CALL(SCIPparseExpr(scip,&expr,formula,nullptr,nullptr,nullptr));
          SCIP_CALL(SCIPcreateConsBasicNonlinear(scip,&cons,"off-cancel",expr,-SCIPinfinity(scip),0));
          SCIP_CALL(SCIPreleaseExpr(scip,&expr));
+      } else if(cancellation==3) {
+         SCIP_VAR* repeated[]={vars[1+i],vars[1+i],vars[1+i],vars[3+i]};
+         SCIP_Real coefficients[]={0x1p60,1.0,-0x1p60,-1.0};
+         SCIP_CALL(SCIPcreateConsBasicLinear(scip,&cons,"off-duplicate",4,repeated,coefficients,-SCIPinfinity(scip),0));
       } else {SCIP_CALL(SCIPcreateConsBasicLinear(scip,&cons,"off",2,vs,co,-SCIPinfinity(scip),0));}
       SCIP_CALL(SCIPaddCons(scip,cons));SCIP_CALL(SCIPreleaseCons(scip,&cons));
-      const char* formula=cancellation==1?
+      const char* formula=(cancellation==1 || cancellation==3)?
          (i==0?"<s>*<t0>+<t0>*<y0>-<s>*<y0>":"<s>*<t1>+<t1>*<y1>-<s>*<y1>"):
          (i==0?"<s>*<t0>+<t0>-<s>":"<s>*<t1>+<t1>-<s>");
       SCIP_EXPR* e=nullptr;SCIP_CALL(SCIPparseExpr(scip,&e,formula,nullptr,nullptr,nullptr));
@@ -77,6 +83,10 @@ int check() {
          SCIP_CALL(SCIPparseExpr(scip,&expr,"1152921504606846976*(1+8.6736173798840355e-19*(<y0>+<y1>))-1152921504606846976",nullptr,nullptr,nullptr));
          SCIP_CALL(SCIPcreateConsBasicNonlinear(scip,&cons,"packing-cancel",expr,-SCIPinfinity(scip),1));
          SCIP_CALL(SCIPreleaseExpr(scip,&expr));
+      } else if(cancellation==4) {
+         SCIP_VAR* repeated[]={vars[3],vars[3],vars[4],vars[3]};
+         SCIP_Real coefficients[]={0x1p60,1.0,1.0,-0x1p60};
+         SCIP_CALL(SCIPcreateConsBasicLinear(scip,&cons,"packing-duplicate",4,repeated,coefficients,-SCIPinfinity(scip),1));
       } else {SCIP_CALL(SCIPcreateConsBasicLinear(scip,&cons,"packing",2,vs,co,-SCIPinfinity(scip),1));}
       SCIP_CALL(SCIPaddCons(scip,cons));SCIP_CALL(SCIPreleaseCons(scip,&cons));
       SCIP_VAR* ts[]={vars[1],vars[2]};
@@ -94,6 +104,6 @@ int check() {
 
 int main() {
    check();checked=FALSE;scale=0.001;check();
-   for(cancellation=1;cancellation<=2;++cancellation) {checked=FALSE;scale=1;check();}
+   for(cancellation=1;cancellation<=4;++cancellation) {checked=FALSE;scale=1;check();}
    return 0;
 }
