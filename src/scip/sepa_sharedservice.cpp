@@ -445,6 +445,11 @@ SCIP_RETCODE addCertifiedRow(SCIP* scip,SCIP_SEPA* sepa,const Row& coeffs,
       if((SCIPvarGetStatus(x.first)!=SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(x.first)!=SCIP_VARSTATUS_LOOSE) || SCIPvarGetLbGlobal(x.first)<0.0)
          return SCIP_OKAY;
    SCIP_ROW* row=nullptr;
+   struct RowOwner {
+      SCIP* scip;
+      SCIP_ROW*& row;
+      ~RowOwner() { if(row!=nullptr) (void)SCIPreleaseRow(scip,&row); }
+   } owner{scip,row};
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&row,sepa,"sharedservice",-SCIPinfinity(scip),side,FALSE,FALSE,FALSE) );
    for(const auto& x:coeffs) {SCIP_CALL( SCIPaddVarToRow(scip,row,x.first,x.second) );}
    if(storedRowIsValid(scip,row,coeffs,service,side) && (force || SCIPisCutEfficacious(scip,nullptr,row))) {
