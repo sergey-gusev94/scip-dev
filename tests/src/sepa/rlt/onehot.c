@@ -214,6 +214,36 @@ Test(onehot, pure_potts_gate_and_negative_cost)
    }
 }
 
+Test(onehot, incompatible_existing_column_keeps_outward_allowance)
+{
+   SCIP* scip; SCIP_VAR *x,*j,*z,*y; SCIP_VAR* vars[3]; SCIP_CONS* cons; SCIP_CONS* tcons;
+   OH_PRODUCT product; OH_CANDIDATE candidate; SCIP_ROW* row; SCIP_SOL* sol;
+   SCIP_RESULT result; SCIP_Bool infeasible; int changes=0;
+   create(&scip); x=variable(scip,"x",TRUE); j=variable(scip,"j",TRUE);
+   z=variable(scip,"z",TRUE); y=variable(scip,"y",FALSE);
+   vars[0]=x; vars[1]=j;
+   CALL( SCIPcreateConsBasicAnd(scip,&cons,"and",y,2,vars) ); CALL( SCIPaddCons(scip,cons) );
+   CALL( SCIPsetRealParam(scip,"presolving/clqtablefac",SCIPinfinity(scip)) );
+   CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   vars[0]=transformed(scip,x); vars[1]=transformed(scip,j); vars[2]=transformed(scip,z);
+   CALL( SCIPaddClique(scip,vars,NULL,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
+   product.a=vars[0]; product.b=vars[1]; product.y=transformed(scip,y);
+   candidate.group=-1; candidate.mult=vars[0]; candidate.used=0;
+   CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,FALSE,&row) );
+   cr_assert(SCIProwIsModifiable(row)); /* no integer-rounded singleton bound */
+   CALL( SCIPcreateSol(scip,&sol,NULL) );
+   CALL( SCIPsetSolVal(scip,sol,vars[0],0.9*SCIPfeastol(scip)) );
+   CALL( SCIPsetSolVal(scip,sol,vars[1],1.-0.9*SCIPfeastol(scip)) );
+   CALL( SCIPsetSolVal(scip,sol,vars[2],0.) );
+   CALL( SCIPsetSolVal(scip,sol,product.y,1.8*SCIPfeastol(scip)) );
+   CALL( SCIPgetTransformedCons(scip,cons,&tcons) );
+   CALL( SCIPcheckCons(scip,tcons,sol,FALSE,TRUE,FALSE,&result) ); cr_assert_eq(result,SCIP_FEASIBLE);
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol) <= SCIProwGetRhs(row));
+   CALL( SCIPfreeSol(scip,&sol) ); CALL( SCIPreleaseRow(scip,&row) ); CALL( SCIPreleaseCons(scip,&cons) );
+   CALL( SCIPreleaseVar(scip,&y) ); CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) );
+   CALL( SCIPfree(&scip) );
+}
+
 #ifdef ONEHOT_STANDALONE
 int main(void)
 {
@@ -223,6 +253,7 @@ int main(void)
    test_complemented_clique_product_formulas();
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();
+   test_incompatible_existing_column_keeps_outward_allowance();
    puts("onehot native identity and acceptance tests passed");
    return 0;
 }

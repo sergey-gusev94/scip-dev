@@ -587,7 +587,10 @@ static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int n
    return TRUE;
 }
 
-/* Assemble a canonical side using current global premises, with an outward
+/* Rows are marked modifiable to keep SCIP from converting a singleton into
+ * an integrality-rounded bound and losing its tolerance allowance. Pricing is
+ * refused, and this feature never modifies the row or adds a column.
+ * Assemble a canonical side using current global premises, with an outward
  * allowance for accepted binary coordinates and checked AND sides/bounds. */
 static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_VAR* j,
    OH_PRODUCT* products, int np, SCIP_Bool lower, SCIP_ROW** row)
@@ -613,7 +616,7 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
    margin = eta + nknown * error;
    if( lower && !(g->eq && complete) ) margin += nh * eta;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, row, sepa, "onehot_rlt", -SCIPinfinity(scip),
-      (lower && !(g->eq && complete) ? 1.0 : 0.0) + margin, FALSE, FALSE, TRUE) );
+      (lower && !(g->eq && complete) ? 1.0 : 0.0) + margin, FALSE, TRUE, TRUE) );
    SCIP_CALL( SCIPcacheRowExtensions(scip, *row) );
    SCIP_CALL( SCIPaddVarToRow(scip, *row, j, lower ? 1.0 : -1.0) );
    for( k = 0; k < g->n; ++k ) if( known[k] )
@@ -640,7 +643,7 @@ static SCIP_RETCODE ohCandidateRow(SCIP* scip, SCIP_SEPA* sepa, const OH_CANDIDA
    *row = NULL;
    if( lower ) return SCIP_OKAY;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, row, sepa, "onehot_zero", -SCIPinfinity(scip),
-      nextafter(12.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip)), INFINITY), FALSE, FALSE, TRUE) );
+      nextafter(12.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip)), INFINITY), FALSE, TRUE, TRUE) );
    SCIP_CALL( SCIPaddVarToRow(scip, *row, products[-candidate->group-1].y, 1.0) );
    return SCIP_OKAY;
 }
