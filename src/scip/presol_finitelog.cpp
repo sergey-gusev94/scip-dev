@@ -1259,6 +1259,13 @@ class Plan
                }
             bands.push_back (f);
          }
+      // A source-unit inverse graph cannot rescale away a large choice jump.
+      // Keep its integrality-sized physical movement within the graph's row
+      // tolerance. This conservative hygiene screen avoids fragile native
+      // presolve/cut reasoning; it is not needed by the lifting proof.
+      if ((kind == "reciprocal" || kind.compare (0, 5, "power") == 0)
+          && eta * (hi - lo) > tol)
+         return false;
       Rat S = scale (std::max (absq (lo), absq (hi)));
       bool useful = false;
       for (auto &b : bands)

@@ -490,10 +490,10 @@ implied_integrality ()
    CALL (SCIPreleaseExpr (s, &xe));
    CALL (SCIPfree (&s));
 }
-// Probing must not replace a scaled output by near-fixed conditional
-// bounds. Such an aggregation amplifies a native tolerance by the graph scale.
+// A steep inverse menu is left native before installation; the cold solve
+// must retain its analytic optimum as well as the supplied-point refusal.
 static void
-scaled_reciprocal_solve ()
+inverse_menu_refused_solve ()
 {
    SCIP *s = solver ();
    auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 1001, false, 1);
@@ -505,6 +505,9 @@ scaled_reciprocal_solve ()
    CALL (SCIPreleaseExpr (s, &arg));
    CALL (SCIPreleaseExpr (s, &be));
    CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   int nv = SCIPgetNOrigVars (s);
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE (SCIPgetNOrigVars (s) == nv);
    CALL (SCIPsetRealParam (s, "limits/time", 15));
    CALL (SCIPsolve (s));
    REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
@@ -548,7 +551,7 @@ supplied_solution (bool partial)
    SCIP *s = solver ();
    auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 1001, false, 1);
    auto be = atom (s, b);
-   auto arg = sum (s, { be }, { .999 }, .001);
+   auto arg = sum (s, { be }, { -1 }, 2);
    auto inverse = power (s, arg, -1);
    graph (s, inverse, h);
    CALL (SCIPreleaseExpr (s, &inverse));
@@ -840,6 +843,18 @@ structurally_shared_output ()
    CALL (SCIPfree (&s));
 }
 static void
+inverse_menu_conditioning ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 2000);
+   auto be = atom (s, b), arg = sum (s, { be }, { .999 }, .001);
+   auto inv = power (s, arg, -1);
+   graph (s, inv, h);
+   check_source_and_lift (s, { { b, 0 }, { h, 1000 } }, false);
+   for (auto e : { inv, arg, be }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
+static void
 cancelled_scalar_multiplier ()
 {
    SCIP *s = solver ();
@@ -872,6 +887,7 @@ main (int argc, char **argv)
    native_scaled_binary_polynomial ();
    cancelled_scalar_multiplier ();
    structurally_shared_output ();
+   inverse_menu_conditioning ();
    quotient_full_solves ();
    budget_refusal ();
    selector_search_budget ();
@@ -894,7 +910,7 @@ main (int argc, char **argv)
    unchecked_definition ();
    cancelling_factor ();
    scaled_reciprocal ();
-   scaled_reciprocal_solve ();
+   inverse_menu_refused_solve ();
    supplied_solution (false);
    supplied_solution (true);
    changed_bounds_after_free_transform ();
