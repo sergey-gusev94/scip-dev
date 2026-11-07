@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#error "Polar regression checks require assertions"
+#endif
 /* Standalone correctness checks linked to SCIP; no Criterion dependency. */
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"

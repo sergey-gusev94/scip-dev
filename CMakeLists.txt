@@ -1049,6 +1049,7 @@ if(BUILD_TESTING)
     if(UNIX AND SHARED)
         add_executable(polarpair_test EXCLUDE_FROM_ALL tests/polarpair.c)
         target_link_libraries(polarpair_test PRIVATE libscip m)
+        target_compile_options(polarpair_test PRIVATE -UNDEBUG)
         add_dependencies(unittests polarpair_test)
         add_test(NAME polarpair COMMAND polarpair_test)
         set_tests_properties(polarpair PROPERTIES
