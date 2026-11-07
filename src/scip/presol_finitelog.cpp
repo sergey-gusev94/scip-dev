@@ -706,14 +706,16 @@ class Plan
          }
       bool found = false, exactly = false;
       size_t size = std::numeric_limits<size_t>::max ();
-      tick (groups.size ());
       for (auto &g : groups)
-         if (std::includes (g.bits.begin (), g.bits.end (), bs.begin (), bs.end ()) && g.bits.size () < size)
-            {
-               found = true;
-               size = g.bits.size ();
-               exactly = g.exactly && g.bits == bs;
-            }
+         {
+            tick (g.bits.size () + bs.size () + 1);
+            if (std::includes (g.bits.begin (), g.bits.end (), bs.begin (), bs.end ()) && g.bits.size () < size)
+               {
+                  found = true;
+                  size = g.bits.size ();
+                  exactly = g.exactly && g.bits == bs;
+               }
+         }
       if (bs.size () == 1 && !found)
          {
             found = true;
