@@ -23,7 +23,7 @@ static void arithmetic(void)
 }
 static void propagation(void)
 {
- SCIP* s=NULL;SCIP_VAR *x,*z,*w,*y;SCIP_CONS* c=NULL;SCIP_Bool ok,stored;SCIP_VAR* ty;SCIP_SOL* initial=NULL;
+ SCIP* s=NULL;SCIP_VAR *x,*z,*w,*y;SCIP_CONS* c=NULL;SCIP_Bool ok,stored;SCIP_VAR* ty;SCIP_VAR* tw;SCIP_SOL* initial=NULL;
  CALL(SCIPcreate(&s));CALL(SCIPincludeDefaultPlugins(s));CALL(SCIPcreateProbBasic(s,"two-groups"));
  CALL(SCIPsetBoolParam(s,"nlhdlr/composite/enabled",TRUE));CALL(SCIPsetIntParam(s,"display/verblevel",0));
  CALL(SCIPsetIntParam(s,"presolving/maxrounds",2));CALL(SCIPsetIntParam(s,"presolving/maxrestarts",0));
@@ -31,6 +31,8 @@ static void propagation(void)
  CALL(SCIPcreateVarBasic(s,&z,"z",0,12,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,z));
  CALL(SCIPcreateVarBasic(s,&w,"w",-100,100,0,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,w));
  CALL(SCIPcreateVarBasic(s,&y,"y",-100,100,-1,SCIP_VARTYPE_CONTINUOUS));CALL(SCIPaddVar(s,y));
+ CALL(SCIPmarkDoNotAggrVar(s,w));CALL(SCIPmarkDoNotMultaggrVar(s,w));
+ CALL(SCIPmarkDoNotAggrVar(s,y));CALL(SCIPmarkDoNotMultaggrVar(s,y));
  CALL(SCIPparseCons(s,&c,"[nonlinear] <profile>: <x>*exp(-<x>) + <z>*exp(-<z>) - <w> == 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));
  CHECK(ok);CALL(SCIPaddCons(s,c));CALL(SCIPreleaseCons(s,&c));
  CALL(SCIPparseCons(s,&c,"[linear] <link>: <w> - <y> == 0",TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));
@@ -38,7 +40,7 @@ static void propagation(void)
  CALL(SCIPcreateSol(s,&initial,NULL));CALL(SCIPsetSolVal(s,initial,x,1));CALL(SCIPsetSolVal(s,initial,z,1));
  CALL(SCIPsetSolVal(s,initial,w,2/exp(1.0)));CALL(SCIPsetSolVal(s,initial,y,2/exp(1.0)));
  CALL(SCIPaddSolFree(s,&initial,&stored));CHECK(stored);
- CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,y,&ty));
+ CALL(SCIPpresolve(s));CALL(SCIPgetTransformedVar(s,y,&ty));CALL(SCIPgetTransformedVar(s,w,&tw));CHECK(ty!=tw);CHECK(SCIPvarIsActive(ty)&&SCIPvarIsActive(tw));
  CHECK(SCIPvarGetUbGlobal(ty)<.75);CHECK(SCIPvarGetUbGlobal(ty)>=2/exp(1.0)-1e-6);
  CALL(SCIPsetRealParam(s,"limits/time",5));CALL(SCIPsetLongintParam(s,"limits/nodes",50));
  CALL(SCIPsolve(s));
