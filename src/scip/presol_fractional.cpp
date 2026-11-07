@@ -901,7 +901,11 @@ Q bound(Packet &p)
       Q el = 1 / expupper(a), eu = 1 / explower(a);
       Q aa = 1 - (1 + a) * el, bb = v.beta * eu;
       Q debt = (eu - el) * v.beta * mx(0, -q(r.lo[v.t]));
-      r.row({{v.h, 1}, {v.n, -aa}, {v.t, -bb}}, 0, debt, false, true);
+      std::map<int, Q> coefficients;
+      coefficients[v.h] += 1;
+      coefficients[v.n] -= aa;
+      coefficients[v.t] -= bb;
+      r.row(coefficients, 0, debt, false, true);
    };
    for (const auto &v : p.rewards)
    {

@@ -200,11 +200,29 @@ static void cancellation()
 static int observed;
 static double sent;
 static bool checkscale;
+static bool restartcheck = false;
+static int initialvisits;
 static SCIP_DECL_EVENTEXEC(observe)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "fractional-root")));
-   require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING && SCIPgetDepth(scip) == 0, "solving-stage root only");
+   if (SCIPgetDepth(scip) != 0)
+      return SCIP_OKAY;
+   require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING, "solving-stage root only");
    require(d->published, "real publisher ran before observer");
+   if (restartcheck)
+   {
+      require(d->attempted && d->visits == initialvisits, "restart does not repeat recognition");
+      if (observed > 0)
+      {
+         require(!d->caught, "restart does not resubscribe or republish");
+         require(SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? SCIPgetLocalDualbound(scip) >= sent - 1e-7
+                                                                 : SCIPgetLocalDualbound(scip) <= sent + 1e-7,
+                 "restart retains original-unit bound");
+         ++observed;
+         return SCIP_OKAY;
+      }
+      ok(SCIPrestartSolve(scip));
+   }
    std::fprintf(stderr, "publication sent=%.17g seen=%.17g cutoff=%.17g\n", sent, SCIPgetLocalDualbound(scip),
                 SCIPgetCutoffbound(scip));
    if (SCIPisInfinity(scip, std::abs(SCIPgetLocalDualbound(scip))))
@@ -230,7 +248,7 @@ static SCIP_DECL_EVENTEXITSOL(observeStop)
    ok(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
-static void publication(bool maximize, int cutoff)
+static void publication(bool maximize, int cutoff, bool restart = false)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "publication"));
@@ -238,7 +256,9 @@ static void publication(bool maximize, int cutoff)
    ok(SCIPaddOrigObjoffset(s, 500));
    ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
-   ok(SCIPsetLongintParam(s, "limits/nodes", 1));
+   ok(SCIPsetLongintParam(s, "limits/nodes", restart ? 100 : 1));
+   if (restart)
+      ok(SCIPsetIntParam(s, "presolving/maxrestarts", 1));
    std::vector<SCIP_VAR *> vs;
    std::vector<double> a, b;
    int n = cutoff ? 3 : 30;
@@ -284,6 +304,9 @@ static void publication(bool maximize, int cutoff)
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
    d->enabled = TRUE;
    d->ready = true;
+   d->attempted = true;
+   d->visits = initialvisits = 17;
+   restartcheck = restart;
    sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
    d->bound = sent;
    // This test owns the independently supplied bound; recognition tests above
@@ -297,7 +320,8 @@ static void publication(bool maximize, int cutoff)
    observed = 0;
    checkscale = !cutoff;
    ok(SCIPsolve(s));
-   require(observed == 1 && d->published, "one publication at first root focus");
+   require(observed == (restart ? 2 : 1) && d->published, "one publication, including restart");
+   restartcheck = false;
    if (cutoff)
       require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
               "at/beyond cutoff closes through SCIP");
@@ -330,6 +354,45 @@ static void resetBetweenProblems()
    require(!d->published && SCIPgetStatus(s) != SCIP_STATUS_INFEASIBLE, "no stale publication");
    ok(SCIPfree(&s));
 }
+static void sharedProductionCoordinate()
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "shared production coordinate"));
+   addvar(s, "n", 1, 2, 0, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "z", -SCIPinfinity(s), SCIPinfinity(s), 1, SCIP_VARTYPE_CONTINUOUS);
+   nonlinear(s, "objective", "(1-<n>*(1-exp(-<n>/<n>)))/(1+<n>)-<z>", -SCIPinfinity(s), 0);
+   Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+   Packet p(s, w);
+   p.read();
+   require(bound(p) <= q((1 - 2 * (1 - std::exp(-1.0))) / 3), "shared t/n tangent is valid");
+   ok(SCIPfree(&s));
+}
+static void fixedObjectiveConstantImport()
+{
+   for (const char *name : {"fractional_carrier_offset_min.nl", "fractional_carrier_offset_max.nl"})
+   {
+      SCIP *s = fresh();
+      std::string path = std::string(FRACTIONAL_TEST_DATA) + "/" + name;
+      ok(SCIPreadProb(s, path.c_str(), nullptr));
+      int objectives = 0;
+      for (int j = 0; j < SCIPgetNOrigVars(s); ++j)
+         objectives += SCIPvarGetObj(SCIPgetOrigVars(s)[j]) != 0;
+      require(objectives == 2, "reader stored objective constant as a fixed variable");
+      Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+      bool refused = false;
+      try
+      {
+         Packet p(s, w);
+         p.read();
+      }
+      catch (const Refuse &)
+      {
+         refused = true;
+      }
+      require(refused, "fixed-variable objective constant import refuses");
+      ok(SCIPfree(&s));
+   }
+}
 int main()
 {
    try
@@ -340,6 +403,10 @@ int main()
       acceptedPremise(false);
       acceptedPremise(true);
       cancellation();
+      sharedProductionCoordinate();
+      fixedObjectiveConstantImport();
+      publication(false, 0, true);
+      publication(true, 0, true);
       resetBetweenProblems();
       for (bool m : {false, true})
          for (int c = 0; c < 3; ++c)
