@@ -6,7 +6,7 @@ candidates with omitted log columns and source-accepted tolerance violations.
 Build check_logspace_solution.c with the same SCIP objects/libraries as the
 executable, replacing main.c.o with this test file, or link it against a shared
 SCIP feature library. For the static CMake executable build, run
-`python tests/standalone/build_logspace_harness.py BUILD_DIRECTORY OUTPUT_EXECUTABLE`.
+`python tests/standalone/link_logspace_harness.py BUILD_DIRECTORY OUTPUT_EXECUTABLE`.
 Then run:
 
     SCIP_BIN=/path/to/scip SCIP_LOGSPACE_HARNESS=/path/to/check_logspace_solution \
