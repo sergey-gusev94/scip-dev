@@ -38,6 +38,48 @@ static SCIP_VAR* transformed(SCIP* scip, SCIP_VAR* var)
    SCIP_VAR* v; CALL( SCIPgetTransformedVar(scip, var, &v) ); return v;
 }
 
+Test(onehot, native_and_source_accepts_both_operand_orders)
+{
+   int reversed;
+   for( reversed = 0; reversed < 2; ++reversed )
+   {
+      SCIP* scip;
+      SCIP_VAR *x[2], *j, *y[2];
+      SCIP_CONS* cons;
+      SCIP_Real vals[2] = { 1., 1. };
+      OH_STATE state = { 0 };
+      int i;
+      create(&scip);
+      x[0] = variable(scip, "x0", TRUE);
+      x[1] = variable(scip, "x1", TRUE);
+      j = variable(scip, "j", TRUE);
+      CALL( SCIPcreateConsBasicLinear(scip, &cons, "packing", 2, x, vals, -SCIPinfinity(scip), 1.) );
+      CALL( SCIPaddCons(scip, cons) );
+      CALL( SCIPreleaseCons(scip, &cons) );
+      for( i = 0; i < 2; ++i )
+      {
+         SCIP_VAR* operands[2];
+         y[i] = variable(scip, i == 0 ? "y0" : "y1", FALSE);
+         operands[reversed] = x[i];
+         operands[1-reversed] = j;
+         CALL( SCIPcreateConsBasicAnd(scip, &cons, "product", y[i], 2, operands) );
+         CALL( SCIPaddCons(scip, cons) );
+         CALL( SCIPreleaseCons(scip, &cons) );
+      }
+      CALL( SCIPtransformProb(scip) );
+      state.enabled = TRUE;
+      CALL( ohInit(scip, &state) );
+      cr_assert(state.admitted);
+      for( i = 0; i < 2; ++i )
+      {
+         CALL( SCIPreleaseVar(scip, &y[i]) );
+         CALL( SCIPreleaseVar(scip, &x[i]) );
+      }
+      CALL( SCIPreleaseVar(scip, &j) );
+      CALL( SCIPfree(&scip) );
+   }
+}
+
 Test(onehot, active_and_then_unproved_native_merge)
 {
    SCIP* scip; SCIP_VAR *x, *j, *y, *tx, *tj, *ty; SCIP_CONS* cons; SCIP_CONS* tcons;
@@ -402,6 +444,7 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
 #ifdef ONEHOT_STANDALONE
 int main(void)
 {
+   test_native_and_source_accepts_both_operand_orders();
    test_active_and_then_unproved_native_merge();
    test_varbound_triple_requires_nonnegative_resultant();
    test_accepted_and_errors_keep_outward_rows();

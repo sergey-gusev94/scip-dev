@@ -395,10 +395,8 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
       if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[i])), "nonlinear") == 0 )
       { if( objective != NULL ) return FALSE; objective = conss[i]; }
    if( objective == NULL ) return FALSE;
-   /* This is only a bounded admission proof. malloc failure refuses the proof
-    * and exhausts the gate; it cannot leave a partial product representation. */
-   costs = (OH_COST*)malloc(OH_PAIRS * sizeof(*costs));
-   if( costs == NULL ) { *work = OH_WORK + 1; return FALSE; }
+   /* An allocation refusal exhausts this bounded admission proof. */
+   if( SCIPallocBufferArray(scip, &costs, OH_PAIRS) != SCIP_OKAY ) { *work = OH_WORK + 1; return FALSE; }
    valid = ohPottsExpr(scip, SCIPgetExprNonlinear(objective), 1.0, groups, ng, carrier, &cc, costs, &ncost, work, 0);
    valid = valid && ((cc < 0.0 && SCIPgetRhsNonlinear(objective) == 0.0)
       || (cc > 0.0 && SCIPgetLhsNonlinear(objective) == 0.0));
@@ -422,10 +420,20 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
       if( !valid || j != i ) continue;
       *work += n * n;
       if( *work > OH_WORK ) { valid = FALSE; break; }
-      cap = (int*)calloc((size_t)n * n, sizeof(int));
-      parent = (int*)malloc((size_t)n * sizeof(int)); queue = (int*)malloc((size_t)n * sizeof(int));
-      if( cap == NULL || parent == NULL || queue == NULL )
-      { free(cap); free(parent); free(queue); *work = OH_WORK + 1; valid = FALSE; break; }
+      cap = NULL;
+      parent = NULL;
+      queue = NULL;
+      if( SCIPallocClearBufferArray(scip, &cap, n*n) != SCIP_OKAY
+         || SCIPallocBufferArray(scip, &parent, n) != SCIP_OKAY
+         || SCIPallocBufferArray(scip, &queue, n) != SCIP_OKAY )
+      {
+         SCIPfreeBufferArrayNull(scip, &queue);
+         SCIPfreeBufferArrayNull(scip, &parent);
+         SCIPfreeBufferArrayNull(scip, &cap);
+         *work = OH_WORK + 1;
+         valid = FALSE;
+         break;
+      }
       for( j = 0; j < nl; ++j )
       {
          cap[source*n+j] = nr;
@@ -458,9 +466,11 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
          { cap[parent[v]*n+v] -= amount; cap[v*n+parent[v]] += amount; }
          total += amount;
       }
-      free(queue); free(parent); free(cap);
+      SCIPfreeBufferArray(scip, &queue);
+      SCIPfreeBufferArray(scip, &parent);
+      SCIPfreeBufferArray(scip, &cap);
    }
-   free(costs);
+   SCIPfreeBufferArray(scip, &costs);
    return valid;
 }
 
@@ -489,7 +499,19 @@ static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
       {
          SCIP_VAR** vs = SCIPgetVarsAnd(scip, conss[i]);
          if( ohBinary(vs[0]) && ohBinary(vs[1]) && vs[0] != vs[1] )
-         { pairs[np].a = vs[0]; pairs[np].b = vs[1]; pairs[np++].y = NULL; }
+         {
+            SCIP_VAR* a = vs[0];
+            SCIP_VAR* b = vs[1];
+            if( SCIPvarGetIndex(a) > SCIPvarGetIndex(b) )
+            {
+               SCIP_VAR* tmp = a;
+               a = b;
+               b = tmp;
+            }
+            pairs[np].a = a;
+            pairs[np].b = b;
+            pairs[np++].y = NULL;
+         }
       }
    }
    if( work <= OH_WORK && np <= OH_PAIRS && !ohPotts(scip, groups, ng, &work) )
