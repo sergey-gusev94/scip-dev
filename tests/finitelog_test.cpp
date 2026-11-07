@@ -717,8 +717,12 @@ budget_refusal ()
 {
    SCIP *s = solver ();
    auto b = variable (s, "b", 0, 1, true);
-   auto be = atom (s, b);
-   auto arg = sum (s, { be }, { 1 }, 1);
+   auto c = variable (s, "c", 0, 1, true);
+   linear (s, { b, c }, { 1, 1 }, -SCIPinfinity (s), 1);
+   auto be = atom (s, b), ce = atom (s, c);
+   // Two choices ensure this reaches interval evaluation rather than the
+   // native single-bit-product refusal.
+   auto arg = sum (s, { be, ce }, { 1, 3 }, 1);
    std::vector<SCIP_EXPR *> logs;
    for (int i = 0; i < 1600; ++i)
       {
@@ -737,7 +741,7 @@ budget_refusal ()
    CALL (SCIPpresolveFinitelogOriginal (s));
    REQUIRE (SCIPgetNOrigVars (s) == nv && SCIPgetNOrigConss (s) == nc);
    for (auto e : logs) CALL (SCIPreleaseExpr (s, &e));
-   for (auto e : { out, ls, arg, be }) CALL (SCIPreleaseExpr (s, &e));
+   for (auto e : { out, ls, arg, ce, be }) CALL (SCIPreleaseExpr (s, &e));
    CALL (SCIPfree (&s));
 }
 int
