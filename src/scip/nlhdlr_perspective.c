@@ -425,7 +425,7 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       ONLYCAND* cand = &data->onlycands[data->onlycursor++];
       SCIP_Real xx; SCIP_Real zz; SCIP_Real ww; SCIP_Real r; SCIP_Real rhs;
       SCIP_Real eps = SCIPfeastol(scip);
-      SCIP_Real off; SCIP_Real squareerror;
+      SCIP_Real off; SCIP_Real squareerror; SCIP_Real indicatorcoef;
       SCIP_ROW* row;
       SCIP_Bool infeasible = FALSE;
       ++visits; ++data->onlyvisits;
@@ -437,11 +437,16 @@ SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
       r = MAX(0.0,MIN(cand->cap,xx/zz));
       if( !isfinite(r*r) || SCIPisInfinity(scip,r*r) || 2*r*xx-r*r*zz-ww <= eps ) continue;
       if( !onlyAllowance(scip,cand->cap,&off,&squareerror) ) continue;
+      /* Pay the off-flow allowance at the closed label. The stored-row
+       * certificate below still encloses all coefficient rounding.
+       */
+      indicatorcoef = -r*r + 2.0*r*off;
+      if( !isfinite(indicatorcoef) || SCIPisInfinity(scip,REALABS(indicatorcoef)) ) continue;
       SCIP_CALL( SCIPcreateEmptyRowConshdlr(scip,&row,conshdlr,"allocationprojection",
          -SCIPinfinity(scip),0.0,FALSE,FALSE,TRUE) );
       SCIP_CALL( SCIPcacheRowExtensions(scip,row) );
       SCIP_CALL( SCIPaddVarToRow(scip,row,cand->x,2.0*r) );
-      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->z,-r*r) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->z,indicatorcoef) );
       SCIP_CALL( SCIPaddVarToRow(scip,row,cand->w,-1.0) );
       SCIP_CALL( SCIPflushRowExtensions(scip,row) );
       if( onlyCertifyRow(scip,row,cand,eps,off,squareerror,&rhs) )
