@@ -245,7 +245,7 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
   SCIP_CALL( SCIPallocBlockMemory(scip,&t) );memset(t,0,sizeof(*t));nn=0;left=(int)fmin(256,VISITS-d->visits);used=left;
   for(i=0;i<n;i++)
   {
-   if(++d->visits>=VISITS){left=-1;break;}
+   if(--left<0)break;
    if(data->membership[i]!=j)continue;
    idx=compile(children[i],&g->carrier,t,&left);if(idx<0||nn>=MAXN-1){left=-1;break;}
    kids[nn]=idx;coefs[nn]=sum?SCIPgetCoefsExprSum(expr)[i]:1;nn++;
