@@ -124,8 +124,8 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-9)
 
 
-@pytest.mark.parametrize("repeated", [False, True])
-def test_transformed_candidate_auxiliary_completion(tmp_path, repeated):
+@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable"])
+def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
         pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
@@ -138,13 +138,13 @@ def test_transformed_candidate_auxiliary_completion(tmp_path, repeated):
     path = tmp_path / "continuous.cip"
     m.writeProblem(str(path))
     args = [WRAPPER, "30", harness, str(path)]
-    if repeated:
-        args.append("repeated")
+    if mode is not None:
+        args.append(mode)
     result = subprocess.run(args, capture_output=True, text=True, timeout=35)
     assert result.returncode == 0, result.stdout + result.stderr
-    # Repeated stored linear columns refuse; otherwise freeTransform permits
-    # a fresh block with the same physical candidate.
-    assert result.stdout.count("acted=1") == (0 if repeated else 2)
+    # Unsupported premises refuse; otherwise freeTransform permits a fresh
+    # block with the same physical candidate.
+    assert result.stdout.count("acted=1") == (0 if mode is not None else 2)
 
 
 def test_accepted_premises_have_containing_log_allowances(tmp_path):
