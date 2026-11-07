@@ -1505,6 +1505,11 @@ class Plan
             SCIP_CALL (SCIPcreateVarBasic (scip, &x, name.c_str (), downward (v.lo), upward (v.hi), 0,
                                            v.binary ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
             SCIP_CALL (SCIPaddVar (scip, x));
+            // Keep scaled graph outputs explicit. Probing may otherwise turn
+            // near-fixed conditional bounds into an aggregation, whose source
+            // scale amplifies its feasibility-sized displacement.
+            SCIP_CALL (SCIPmarkDoNotAggrVar (scip, x));
+            SCIP_CALL (SCIPmarkDoNotMultaggrVar (scip, x));
             vs.push_back (x);
             SCIP_CALL (SCIPreleaseVar (scip, &x));
          }

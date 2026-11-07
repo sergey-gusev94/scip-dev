@@ -411,6 +411,28 @@ stored_rows ()
    CALL (SCIPreleaseExpr (s, &ue));
    CALL (SCIPfree (&s));
 }
+// Probing must not replace a scaled output by near-fixed conditional
+// bounds. Such an aggregation amplifies a native tolerance by the graph scale.
+static void
+scaled_reciprocal_solve ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 1001, false, 1);
+   auto be = atom (s, b);
+   auto arg = sum (s, { be }, { .999 }, .001);
+   auto inverse = power (s, arg, -1);
+   graph (s, inverse, h);
+   CALL (SCIPreleaseExpr (s, &inverse));
+   CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &be));
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPsetRealParam (s, "limits/time", 15));
+   CALL (SCIPsolve (s));
+   REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
+   REQUIRE (std::abs (SCIPgetPrimalbound (s) - 1) < 1e-5);
+   REQUIRE (std::abs (SCIPgetDualbound (s) - 1) < 1e-5);
+   CALL (SCIPfree (&s));
+}
 static void
 collect (SCIP *s, SCIP_EXPR *e, std::set<SCIP_VAR *> &aux)
 {
@@ -514,6 +536,7 @@ main (int argc, char **argv)
    unchecked_definition ();
    cancelling_factor ();
    scaled_reciprocal ();
+   scaled_reciprocal_solve ();
    std::cout << "stored rows" << std::endl;
    stored_rows ();
    if (argc == 2)
