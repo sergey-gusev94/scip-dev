@@ -1,0 +1,229 @@
+/* Native set-row RLT identity and tolerance regressions.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/sepa_rlt.c"
+#ifdef ONEHOT_STANDALONE
+#include <assert.h>
+#define Test(suite, name) static void test_##name(void)
+#define cr_assert(x) assert(x)
+#define cr_assert_eq(x, y) assert((x) == (y))
+#include "include/scip_test.c"
+#else
+#include "include/scip_test.h"
+#endif
+#define CALL(x) do { SCIP_RETCODE ret = (x); cr_assert_eq(ret, SCIP_OKAY); } while(0)
+
+static void create(SCIP** scip)
+{
+   CALL( SCIPcreate(scip) ); CALL( SCIPincludeDefaultPlugins(*scip) );
+   CALL( SCIPcreateProbBasic(*scip, "onehot unit") );
+   CALL( SCIPsetPresolving(*scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   CALL( SCIPsetHeuristics(*scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   CALL( SCIPsetIntParam(*scip, "display/verblevel", 0) );
+}
+static SCIP_VAR* variable(SCIP* scip, const char* name, SCIP_Bool binary)
+{
+   SCIP_VAR* v;
+   if( binary )
+   { CALL( SCIPcreateVarBasic(scip, &v, name, 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) ); }
+   else
+   { CALL( SCIPcreateVarImpl(scip, &v, name, 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS,
+      SCIP_IMPLINTTYPE_STRONG, TRUE, FALSE, NULL, NULL, NULL, NULL, NULL) ); }
+   CALL( SCIPaddVar(scip, v) ); return v;
+}
+static SCIP_VAR* transformed(SCIP* scip, SCIP_VAR* var)
+{
+   SCIP_VAR* v; CALL( SCIPgetTransformedVar(scip, var, &v) ); return v;
+}
+
+Test(onehot, active_and_then_unproved_native_merge)
+{
+   SCIP* scip; SCIP_VAR *x, *j, *y, *tx, *tj, *ty; SCIP_CONS* cons; SCIP_CONS* tcons;
+   OH_PRODUCT* products; OH_EXPR expr; int np, work = 0;
+   SCIP_Bool infeasible, redundant, aggregated;
+   SCIP_Real scalar = 1.0, constant = 0.0;
+   create(&scip); x = variable(scip, "x", TRUE); j = variable(scip, "j", TRUE); y = variable(scip, "y", FALSE);
+   { SCIP_VAR* operands[2] = { x, j }; CALL( SCIPcreateConsBasicAnd(scip, &cons, "product", y, 2, operands) ); }
+   CALL( SCIPaddCons(scip, cons) );
+   /* Stop at a native presolving stage so an actual aggregation is legal. */
+   CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   CALL( TESTscipSetStage(scip, SCIP_STAGE_PRESOLVING, FALSE) );
+   tx = transformed(scip, x); tj = transformed(scip, j); ty = transformed(scip, y);
+   CALL( SCIPgetTransformedCons(scip, cons, &tcons) );
+   CALL( ohProducts(scip, &products, &np, &work) );
+   cr_assert(ohProduct(tx, tj, products, np, &expr)); SCIPfreeBufferArray(scip, &products);
+   /* Test the reader on the transformed snapshot left by an unproved merge.
+    * This deliberately does not claim an equivalent model reduction. */
+   CALL( SCIPdelCons(scip, tcons) );
+   CALL( SCIPaggregateVars(scip, ty, tx, 1.0, -1.0, 0.0, &infeasible, &redundant, &aggregated) );
+   cr_assert(!infeasible && aggregated);
+   cr_assert(SCIPvarIsActive(tj) && SCIPvarGetLbGlobal(tj) == 0.0 && SCIPvarGetUbGlobal(tj) == 1.0);
+   CALL( SCIPgetProbvarSum(scip, &ty, &scalar, &constant) );
+   cr_assert(ty == tx && scalar == 1.0 && constant == 0.0);
+   work = 0; CALL( ohProducts(scip, &products, &np, &work) );
+   cr_assert(!ohProduct(tx, tj, products, np, &expr));
+   SCIPfreeBufferArray(scip, &products);
+   CALL( SCIPreleaseCons(scip, &cons) ); CALL( SCIPreleaseVar(scip, &y) );
+   CALL( SCIPreleaseVar(scip, &j) ); CALL( SCIPreleaseVar(scip, &x) ); CALL( SCIPfree(&scip) );
+}
+
+Test(onehot, varbound_triple_requires_nonnegative_resultant)
+{
+   SCIP* scip; SCIP_VAR *x, *j, *y; SCIP_CONS* cons; OH_PRODUCT* products; OH_EXPR expr;
+   int np, work = 0; SCIP_VAR* vars[3]; SCIP_Real vals[3] = {1., 1., -1.};
+   create(&scip); x = variable(scip, "x", TRUE); j = variable(scip, "j", TRUE); y = variable(scip, "y", FALSE);
+   CALL( SCIPchgVarLb(scip, y, -1.0) );
+   CALL( SCIPcreateConsBasicVarbound(scip, &cons, "upperx", x, y, -1., 0., SCIPinfinity(scip)) );
+   CALL( SCIPaddCons(scip, cons) ); CALL( SCIPreleaseCons(scip, &cons) );
+   CALL( SCIPcreateConsBasicVarbound(scip, &cons, "upperj", j, y, -1., 0., SCIPinfinity(scip)) );
+   CALL( SCIPaddCons(scip, cons) ); CALL( SCIPreleaseCons(scip, &cons) );
+   vars[0]=x; vars[1]=j; vars[2]=y;
+   CALL( SCIPcreateConsBasicLinear(scip, &cons, "lower", 3, vars, vals, -SCIPinfinity(scip), 1.) );
+   CALL( SCIPaddCons(scip, cons) ); CALL( SCIPreleaseCons(scip, &cons) );
+   CALL( SCIPtransformProb(scip) );
+   CALL( ohProducts(scip, &products, &np, &work) );
+   cr_assert(!ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr));
+   SCIPfreeBufferArray(scip, &products);
+   /* Raising a global bound is legal at the transformed stage. */
+   CALL( SCIPchgVarLbGlobal(scip, transformed(scip,y), 0.0) );
+   work=0; CALL( ohProducts(scip, &products, &np, &work) );
+   cr_assert(ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr));
+   SCIPfreeBufferArray(scip, &products);
+   CALL( SCIPreleaseVar(scip,&y) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
+}
+
+Test(onehot, accepted_and_errors_keep_outward_lower_row)
+{
+   SCIP* scip; SCIP_VAR* x[3]; SCIP_VAR* y[3]; SCIP_VAR* j;
+   SCIP_CONS* ands[3]; SCIP_CONS* pack; OH_PRODUCT* products; OH_GROUP group;
+   SCIP_ROW* row; SCIP_SOL* sol; SCIP_RESULT result; SCIP_VAR* tx[3];
+   SCIP_Real vals[3] = {1.,1.,1.}; int np, work=0, i; SCIP_Bool infeasible;
+   create(&scip); j=variable(scip,"j",TRUE);
+   for(i=0;i<3;++i)
+   {
+      char name[20]; SCIP_VAR* operands[2];
+      SCIPsnprintf(name,sizeof(name),"x%d",i); x[i]=variable(scip,name,TRUE);
+      SCIPsnprintf(name,sizeof(name),"y%d",i); y[i]=variable(scip,name,FALSE);
+      operands[0]=x[i]; operands[1]=j;
+      SCIPsnprintf(name,sizeof(name),"and%d",i);
+      CALL( SCIPcreateConsBasicAnd(scip,&ands[i],name,y[i],2,operands) ); CALL( SCIPaddCons(scip,ands[i]) );
+   }
+   CALL( SCIPcreateConsBasicLinear(scip,&pack,"pack",3,x,vals,-SCIPinfinity(scip),1.) ); CALL( SCIPaddCons(scip,pack) );
+   CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) ); CALL( SCIPconstructLP(scip,&infeasible) ); cr_assert(!infeasible);
+   for(i=0;i<3;++i) tx[i]=transformed(scip,x[i]);
+   group.vars=tx; group.n=3; group.eq=FALSE;
+   CALL( ohProducts(scip,&products,&np,&work) );
+   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,TRUE,&row) ); cr_assert(row != NULL);
+   CALL( SCIPcreateSol(scip,&sol,NULL) ); CALL( SCIPsetSolVal(scip,sol,transformed(scip,j),1.) );
+   for(i=0;i<3;++i)
+   {
+      SCIP_CONS* tcons;
+      CALL( SCIPsetSolVal(scip,sol,tx[i],i==0 ? 1. : 0.) );
+      CALL( SCIPsetSolVal(scip,sol,transformed(scip,y[i]),(i==0 ? 1. : 0.)-0.9*SCIPfeastol(scip)) );
+      CALL( SCIPgetTransformedCons(scip,ands[i],&tcons) );
+      CALL( SCIPcheckCons(scip,tcons,sol,FALSE,TRUE,FALSE,&result) ); cr_assert_eq(result,SCIP_FEASIBLE);
+   }
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol) <= SCIProwGetRhs(row));
+   cr_assert(SCIPgetRowSolActivity(scip,row,sol) > 1. + 2.6*SCIPfeastol(scip));
+   CALL( SCIPfreeSol(scip,&sol) ); CALL( SCIPreleaseRow(scip,&row) ); SCIPfreeBufferArray(scip,&products);
+   CALL( SCIPreleaseCons(scip,&pack) );
+   for(i=0;i<3;++i) { CALL( SCIPreleaseCons(scip,&ands[i]) ); CALL( SCIPreleaseVar(scip,&y[i]) ); CALL( SCIPreleaseVar(scip,&x[i]) ); }
+   CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPfree(&scip) );
+}
+
+Test(onehot, complemented_clique_product_formulas)
+{
+   int mode;
+   for( mode = 0; mode < 4; ++mode )
+   {
+      SCIP* scip; SCIP_VAR *x, *j, *z, *tx, *tj; SCIP_VAR* vars[3];
+      SCIP_Bool values[3]; SCIP_Bool infeasible; int changes = 0; OH_EXPR expr; OH_PRODUCT dummy;
+      create(&scip); x = variable(scip,"x",TRUE); j = variable(scip,"j",TRUE); z = variable(scip,"z",TRUE);
+      CALL( SCIPsetIntParam(scip,"presolving/maxrounds",1) );
+      CALL( SCIPsetRealParam(scip,"presolving/clqtablefac",SCIPinfinity(scip)) );
+      CALL( TESTscipSetStage(scip,SCIP_STAGE_PRESOLVING,FALSE) );
+      tx = transformed(scip,x); tj = transformed(scip,j); vars[0]=tx; vars[1]=tj; vars[2]=transformed(scip,z);
+      values[2]=TRUE; values[0] = mode < 2; values[1] = mode == 0 || mode == 2;
+      CALL( SCIPaddClique(scip,vars,values,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
+      cr_assert(ohProduct(tx,tj,&dummy,0,&expr));
+      if(mode==0) cr_assert(expr.n==0 && expr.constant==0.);
+      if(mode==1) cr_assert(expr.n==1 && expr.vars[0]==tx && expr.constant==0.);
+      if(mode==2) cr_assert(expr.n==1 && expr.vars[0]==tj && expr.constant==0.);
+      if(mode==3) cr_assert(expr.n==2 && expr.constant == -1.);
+      CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
+   }
+}
+
+Test(onehot, weak_operand_is_not_a_product_identity)
+{
+   SCIP* scip; SCIP_VAR *x, *j, *y; SCIP_VAR* operands[2]; SCIP_CONS* cons;
+   OH_PRODUCT* products; int np, work=0;
+   create(&scip);
+   CALL( SCIPcreateVarImpl(scip,&x,"weak",0.,1.,0.,SCIP_VARTYPE_CONTINUOUS,
+      SCIP_IMPLINTTYPE_WEAK,TRUE,FALSE,NULL,NULL,NULL,NULL,NULL) ); CALL( SCIPaddVar(scip,x) );
+   j=variable(scip,"j",TRUE); y=variable(scip,"y",FALSE); operands[0]=x; operands[1]=j;
+   CALL( SCIPcreateConsBasicAnd(scip,&cons,"and",y,2,operands) ); CALL( SCIPaddCons(scip,cons) );
+   CALL( SCIPtransformProb(scip) ); CALL( ohProducts(scip,&products,&np,&work) ); cr_assert_eq(np,0);
+   SCIPfreeBufferArray(scip,&products); CALL( SCIPreleaseCons(scip,&cons) );
+   CALL( SCIPreleaseVar(scip,&y) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
+}
+
+Test(onehot, pure_potts_gate_and_negative_cost)
+{
+   int signedcost;
+   for(signedcost=0;signedcost<2;++signedcost)
+   {
+      SCIP* scip; SCIP_VAR* x[4]; SCIP_VAR* carrier; SCIP_CONS* cons; SCIP_Real ones[2]={1.,1.};
+      SCIP_EXPR* children[3]; SCIP_EXPR* expr; SCIP_Real coefs[3]={1.,1.,-1.}; int i;
+      OH_STATE state = {0};
+      create(&scip);
+      for(i=0;i<4;++i) { char name[8]; SCIPsnprintf(name,sizeof(name),"x%d",i); x[i]=variable(scip,name,TRUE); }
+      carrier=variable(scip,"objective",FALSE); CALL( SCIPchgVarUb(scip,carrier,SCIPinfinity(scip)) );
+      CALL( SCIPchgVarObj(scip,carrier,1.) );
+      for(i=0;i<2;++i)
+      {
+         CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",2,x+2*i,ones,1.,1.) );
+         CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) );
+      }
+      for(i=0;i<2;++i)
+      {
+         SCIP_EXPR* factors[2];
+         CALL( SCIPcreateExprVar(scip,&factors[0],x[i],NULL,NULL) );
+         CALL( SCIPcreateExprVar(scip,&factors[1],x[i+2],NULL,NULL) );
+         CALL( SCIPcreateExprProduct(scip,&children[i],2,factors,1.,NULL,NULL) );
+         CALL( SCIPreleaseExpr(scip,&factors[1]) ); CALL( SCIPreleaseExpr(scip,&factors[0]) );
+      }
+      CALL( SCIPcreateExprVar(scip,&children[2],carrier,NULL,NULL) );
+      if(signedcost) coefs[0] = -1.;
+      CALL( SCIPcreateExprSum(scip,&expr,3,children,coefs,0.,NULL,NULL) );
+      CALL( SCIPcreateConsBasicNonlinear(scip,&cons,"objective link",expr,-SCIPinfinity(scip),0.) );
+      CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) ); CALL( SCIPreleaseExpr(scip,&expr) );
+      for(i=0;i<3;++i) { CALL( SCIPreleaseExpr(scip,&children[i]) ); }
+      CALL( SCIPtransformProb(scip) ); state.enabled=TRUE; CALL( ohInit(scip,&state) );
+      {
+         OH_GROUP* groups; int ng, work=0;
+         CALL( ohGroups(scip,&groups,&ng,&work,FALSE) );
+         cr_assert(ohPotts(scip,groups,ng,&work) == (signedcost == 0));
+         ohFreeGroups(scip,&groups,ng);
+      }
+      CALL( SCIPreleaseVar(scip,&carrier) );
+      for(i=0;i<4;++i) { CALL( SCIPreleaseVar(scip,&x[i]) ); }
+      CALL( SCIPfree(&scip) );
+   }
+}
+
+#ifdef ONEHOT_STANDALONE
+int main(void)
+{
+   test_active_and_then_unproved_native_merge();
+   test_varbound_triple_requires_nonnegative_resultant();
+   test_accepted_and_errors_keep_outward_lower_row();
+   test_complemented_clique_product_formulas();
+   test_weak_operand_is_not_a_product_identity();
+   test_pure_potts_gate_and_negative_cost();
+   puts("onehot native identity and acceptance tests passed");
+   return 0;
+}
+#endif

@@ -39,6 +39,7 @@ typedef struct
    SCIP_Bool acted;
    double seconds;
 } OH_STATE;
+typedef struct { int ga; int gb; int la; int lb; SCIP_Real cost; } OH_COST;
 typedef struct { SCIP_VAR* vars[2]; SCIP_Real vals[2]; SCIP_Real constant; int n; } OH_EXPR;
 
 static SCIP_Bool ohBinary(SCIP_VAR* var)
@@ -84,7 +85,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
    int nc = SCIPgetNConss(scip);
    int c;
    *groups = NULL; *ngroups = 0;
-   SCIP_CALL( SCIPallocBufferArray(scip, groups, MIN(nc, OH_CANDIDATES) + 1) );
+   SCIP_CALL( SCIPallocBufferArray(scip, groups, OH_CANDIDATES + 1) );
    for( c = 0; c < nc; ++c )
    {
       SCIP_CONS* cons = conss[c];
@@ -134,6 +135,53 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
       }
       (*groups)[*ngroups].n = n; (*groups)[*ngroups].eq = eq; ++*ngroups;
    }
+   if( live )
+   {
+      SCIP_CLIQUE** cliques = SCIPgetCliques(scip);
+      int q;
+      for( q = 0; q < SCIPgetNCliques(scip) && *work <= OH_WORK; ++q )
+      {
+         SCIP_VAR** vars = SCIPcliqueGetVars(cliques[q]);
+         SCIP_Bool* values = SCIPcliqueGetValues(cliques[q]);
+         int n = SCIPcliqueGetNVars(cliques[q]), i;
+         ++*work;
+         if( n < 2 || n > 512 ) continue;
+         *work += n;
+         if( *ngroups == OH_CANDIDATES || *work > OH_WORK ) { *work = OH_WORK + 1; break; }
+         for( i = 0; i < n; ++i ) if( !values[i] || !ohBinary(vars[i]) || !SCIPvarIsActive(vars[i]) ) break;
+         if( i != n ) continue;
+         SCIP_CALL( SCIPduplicateBufferArray(scip, &(*groups)[*ngroups].vars, vars, n) );
+         qsort((*groups)[*ngroups].vars, (size_t)n, sizeof(*vars), ohVarCmp);
+         (*groups)[*ngroups].n = n; (*groups)[*ngroups].eq = SCIPcliqueIsEquation(cliques[q]);
+         ++*ngroups;
+      }
+   }
+   /* Deduplicate equal supports; a current partition dominates a packing. */
+   {
+      int i = 0;
+      while( i < *ngroups && *work <= OH_WORK )
+      {
+         int j, k;
+         for( j = 0; j < i; ++j )
+         {
+            ++*work;
+            if( (*groups)[j].n != (*groups)[i].n ) continue;
+            for( k = 0; k < (*groups)[i].n; ++k )
+            {
+               if( ++*work > OH_WORK || (*groups)[j].vars[k] != (*groups)[i].vars[k] ) break;
+            }
+            if( k == (*groups)[i].n ) break;
+         }
+         if( j < i )
+         {
+            (*groups)[j].eq = (*groups)[j].eq || (*groups)[i].eq;
+            /* Buffer allocations must be released in reverse order. Keep the
+             * duplicate allocation (n=0) until the normal reverse cleanup. */
+            (*groups)[i].n = 0;
+         }
+         ++i;
+      }
+   }
    return SCIP_OKAY;
 }
 static void ohFreeGroups(SCIP* scip, OH_GROUP** groups, int n)
@@ -143,7 +191,7 @@ static void ohFreeGroups(SCIP* scip, OH_GROUP** groups, int n)
 }
 
 /* Find literal source products, without expanding any missing pair or sum. */
-static void ohSourcePairs(SCIP* scip, SCIP_EXPR* expr, OH_PRODUCT* pairs, int* np, int* work, int depth)
+static void ohSourcePairs(SCIP* scip, SCIP_EXPR* expr, OH_PRODUCT* pairs, int* np, SCIP_HASHMAP* seen, int* work, int depth)
 {
    int i;
    if( ++*work > OH_WORK || *np > OH_PAIRS || depth > 64 ) { *work = OH_WORK + 1; return; }
@@ -157,20 +205,26 @@ static void ohSourcePairs(SCIP* scip, SCIP_EXPR* expr, OH_PRODUCT* pairs, int* n
          {
             OH_PRODUCT p = { a, b, NULL };
             if( SCIPvarGetIndex(a) > SCIPvarGetIndex(b) ) { p.a = b; p.b = a; }
-            pairs[(*np)++] = p;
+            {
+               uintptr_t key = ((uintptr_t)(SCIPvarGetIndex(p.a) + 1) << 32)
+                  | (unsigned int)(SCIPvarGetIndex(p.b) + 1);
+               if( SCIPhashmapExists(seen, (void*)key) ) return;
+               if( SCIPhashmapInsertInt(seen, (void*)key, *np) != SCIP_OKAY ) { *work = OH_WORK + 1; return; }
+               pairs[(*np)++] = p;
+            }
             return;
          }
       }
    }
    for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
-      ohSourcePairs(scip, SCIPexprGetChildren(expr)[i], pairs, np, work, depth + 1);
+      ohSourcePairs(scip, SCIPexprGetChildren(expr)[i], pairs, np, seen, work, depth + 1);
 }
 
 /* A conservative pure Potts zero test: disjoint partitions, equal sizes >=2,
  * no other constraints except an objective carrier, nonnegative equal-label
  * penalties only. More general zero-transport discovery is not needed here. */
 static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
-   OH_GROUP* groups, int ng, SCIP_VAR* carrier, SCIP_Real* carriercoef, int* work, int depth)
+   OH_GROUP* groups, int ng, SCIP_VAR* carrier, SCIP_Real* carriercoef, OH_COST* costs, int* ncost, int* work, int depth)
 {
    int i;
    if( ++*work > OH_WORK || depth > 64 ) return FALSE;
@@ -179,13 +233,13 @@ static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
       if( SCIPgetConstantExprSum(expr) != 0.0 ) return FALSE;
       for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
          if( !ohPottsExpr(scip, SCIPexprGetChildren(expr)[i], scale * SCIPgetCoefsExprSum(expr)[i],
-            groups, ng, carrier, carriercoef, work, depth + 1) ) return FALSE;
+            groups, ng, carrier, carriercoef, costs, ncost, work, depth + 1) ) return FALSE;
       return TRUE;
    }
    if( SCIPisExprValue(scip, expr) ) return SCIPgetValueExprValue(expr) == 0.0;
    if( SCIPisExprVar(scip, expr) && SCIPgetVarExprVar(expr) == carrier )
    { *carriercoef += scale; return TRUE; }
-   if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2 && scale * SCIPgetCoefExprProduct(expr) >= 0.0 )
+   if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2 )
    {
       SCIP_EXPR** ch = SCIPexprGetChildren(expr);
       int ga = -1, gb = -1, la = -1, lb = -1, j;
@@ -196,7 +250,13 @@ static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
          if( groups[i].vars[j] == SCIPgetVarExprVar(ch[0]) ) { ga = i; la = j; }
          if( groups[i].vars[j] == SCIPgetVarExprVar(ch[1]) ) { gb = i; lb = j; }
       }
-      return ga >= 0 && gb >= 0 && (ga == gb || la == lb);
+      if( ga < 0 || gb < 0 || (ga == gb && la == lb) ) return FALSE;
+      if( ga == gb ) return TRUE;
+      if( *ncost == OH_PAIRS ) { *work = OH_WORK + 1; return FALSE; }
+      if( ga > gb ) { int tmp = ga; ga = gb; gb = tmp; tmp = la; la = lb; lb = tmp; }
+      costs[*ncost].ga = ga; costs[*ncost].gb = gb; costs[*ncost].la = la; costs[*ncost].lb = lb;
+      costs[(*ncost)++].cost = scale * SCIPgetCoefExprProduct(expr);
+      return TRUE;
    }
    return FALSE;
 }
@@ -208,12 +268,18 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
    SCIP_CONS* objective = NULL;
    SCIP_Real cc = 0.0;
    int i, j, k, members = 0;
+   OH_COST* costs;
+   int ncost = 0;
+   SCIP_Bool valid;
    if( ng == 0 || groups[0].n < 2 || SCIPgetNConss(scip) != ng + 1
       || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetTransObjoffset(scip) != 0.0 ) return FALSE;
    for( i = 0; i < ng; ++i )
    {
-      if( !groups[i].eq || groups[i].n != groups[0].n ) return FALSE;
+      if( groups[i].n == 0 ) continue;
+      if( !groups[i].eq || groups[i].n < 2 ) return FALSE;
       members += groups[i].n;
+      for( j = 0; j < groups[i].n; ++j )
+         if( SCIPvarGetLbGlobal(groups[i].vars[j]) != 0.0 || SCIPvarGetUbGlobal(groups[i].vars[j]) != 1.0 ) return FALSE;
       for( j = 0; j < groups[i].n; ++j ) for( k = 0; k < i; ++k )
       {
          if( ++*work > OH_WORK || ohContains(&groups[k], groups[i].vars[j]) ) return FALSE;
@@ -229,8 +295,73 @@ static SCIP_Bool ohPotts(SCIP* scip, OH_GROUP* groups, int ng, int* work)
    for( i = 0; i < SCIPgetNConss(scip); ++i )
       if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[i])), "nonlinear") == 0 )
       { if( objective != NULL ) return FALSE; objective = conss[i]; }
-   if( objective == NULL || SCIPgetRhsNonlinear(objective) != 0.0 ) return FALSE;
-   return ohPottsExpr(scip, SCIPgetExprNonlinear(objective), 1.0, groups, ng, carrier, &cc, work, 0) && cc < 0.0;
+   if( objective == NULL ) return FALSE;
+   /* This is only a bounded admission proof. malloc failure refuses the proof
+    * and exhausts the gate; it cannot leave a partial product representation. */
+   costs = (OH_COST*)malloc(OH_PAIRS * sizeof(*costs));
+   if( costs == NULL ) { *work = OH_WORK + 1; return FALSE; }
+   valid = ohPottsExpr(scip, SCIPgetExprNonlinear(objective), 1.0, groups, ng, carrier, &cc, costs, &ncost, work, 0);
+   valid = valid && ((cc < 0.0 && SCIPgetRhsNonlinear(objective) == 0.0)
+      || (cc > 0.0 && SCIPgetLhsNonlinear(objective) == 0.0));
+   for( i = 0; valid && i < ncost; ++i ) if( -costs[i].cost / cc < 0.0 ) valid = FALSE;
+   /* For each interacting block, route uniform marginals through zero entries.
+    * Repeated blocks are skipped using their first occurrence. */
+   for( i = 0; valid && i < ncost; ++i )
+   {
+      int nl = groups[costs[i].ga].n, nr = groups[costs[i].gb].n;
+      int n = nl + nr + 2, source = n - 2, sink = n - 1;
+      int* cap;
+      int* parent;
+      int* queue;
+      int total = 0;
+      for( j = 0; j < i; ++j )
+      {
+         if( ++*work > OH_WORK ) { valid = FALSE; break; }
+         if( costs[j].ga == costs[i].ga && costs[j].gb == costs[i].gb ) break;
+      }
+      if( !valid || j != i ) continue;
+      *work += n * n;
+      if( *work > OH_WORK ) { valid = FALSE; break; }
+      cap = (int*)calloc((size_t)n * n, sizeof(int));
+      parent = (int*)malloc((size_t)n * sizeof(int)); queue = (int*)malloc((size_t)n * sizeof(int));
+      if( cap == NULL || parent == NULL || queue == NULL )
+      { free(cap); free(parent); free(queue); *work = OH_WORK + 1; valid = FALSE; break; }
+      for( j = 0; j < nl; ++j )
+      {
+         cap[source*n+j] = nr;
+         for( k = 0; k < nr; ++k ) cap[j*n+nl+k] = nl*nr;
+      }
+      for( j = 0; j < nr; ++j ) cap[(nl+j)*n+sink] = nl;
+      for( j = i; j < ncost; ++j )
+      {
+         if( ++*work > OH_WORK ) { valid = FALSE; break; }
+         if( costs[j].ga == costs[i].ga && costs[j].gb == costs[i].gb && costs[j].cost != 0.0 )
+            cap[costs[j].la*n+nl+costs[j].lb] = 0;
+      }
+      while( valid && total < nl*nr )
+      {
+         int begin = 0, end = 1, v, amount = nl*nr;
+         for( j = 0; j < n; ++j ) parent[j] = -1;
+         queue[0] = source; parent[source] = source;
+         while( begin < end && parent[sink] == -1 && valid )
+         {
+            v = queue[begin++];
+            for( j = 0; j < n; ++j )
+            {
+               if( ++*work > OH_WORK ) { valid = FALSE; break; }
+               if( cap[v*n+j] > 0 && parent[j] == -1 ) { parent[j] = v; queue[end++] = j; }
+            }
+         }
+         if( !valid || parent[sink] == -1 ) { valid = FALSE; break; }
+         for( v = sink; v != source; v = parent[v] ) amount = MIN(amount, cap[parent[v]*n+v]);
+         for( v = sink; v != source; v = parent[v] )
+         { cap[parent[v]*n+v] -= amount; cap[v*n+parent[v]] += amount; }
+         total += amount;
+      }
+      free(queue); free(parent); free(cap);
+   }
+   free(costs);
+   return valid;
 }
 
 static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
@@ -238,18 +369,20 @@ static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
    OH_GROUP* groups;
    OH_PRODUCT* pairs;
    SCIP_CONS** conss;
+   SCIP_HASHMAP* seen;
    int ng, np = 0, work = 0, i, g, unique = 0;
    clock_t start = clock();
-   if( !state->enabled || SCIPgetSubscipDepth(scip) > 0 ) return SCIP_OKAY;
+   if( !state->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPgetNTotalVars(scip) > OH_WORK || SCIPgetNActivePricers(scip) > 0 || SCIPisExact(scip) ) return SCIP_OKAY;
    state->admitted = FALSE;
    SCIP_CALL( ohGroups(scip, &groups, &ng, &work, FALSE) );
    SCIP_CALL( SCIPallocBufferArray(scip, &pairs, OH_PAIRS + 1) );
    conss = SCIPgetConss(scip);
+   SCIP_CALL( SCIPhashmapCreate(&seen, SCIPblkmem(scip), OH_PAIRS) );
    for( i = 0; i < SCIPgetNConss(scip) && work <= OH_WORK && np <= OH_PAIRS; ++i )
    {
       ++work;
       if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[i])), "nonlinear") == 0 )
-         ohSourcePairs(scip, SCIPgetExprNonlinear(conss[i]), pairs, &np, &work, 0);
+         ohSourcePairs(scip, SCIPgetExprNonlinear(conss[i]), pairs, &np, seen, &work, 0);
       else if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[i])), "and") == 0 && SCIPgetNVarsAnd(scip, conss[i]) == 2 )
       {
          SCIP_VAR** vs = SCIPgetVarsAnd(scip, conss[i]);
@@ -262,14 +395,76 @@ static SCIP_RETCODE ohInit(SCIP* scip, OH_STATE* state)
       qsort(pairs, (size_t)np, sizeof(*pairs), ohProductCmp);
       for( i = 0; i < np; ++i )
          if( i == 0 || ohProductCmp(&pairs[i-1], &pairs[i]) != 0 ) pairs[unique++] = pairs[i];
-      for( i = 0; i < unique && !state->admitted; ++i ) for( g = 0; g < ng; ++g )
+      /* Require a source side beyond one ordinary McCormick envelope. Source
+       * shared-row zeros count here, without being reused as cut premises. */
       {
-         if( ++work > OH_WORK ) break;
-         if( ohContains(&groups[g], pairs[i].a) != ohContains(&groups[g], pairs[i].b) )
-         { state->admitted = TRUE; break; }
+         OH_CANDIDATE* candidates;
+         int* head;
+         int* next;
+         int* groupids;
+         int nc = 0, incidences = 0, nvars = SCIPgetNTotalVars(scip), p, side, t, visits = 0;
+         for( g = 0; g < ng; ++g ) incidences += groups[g].n;
+         SCIP_CALL( SCIPallocBufferArray(scip, &candidates, OH_CANDIDATES + 1) );
+         SCIP_CALL( SCIPallocBufferArray(scip, &head, MAX(1,nvars)) );
+         SCIP_CALL( SCIPallocBufferArray(scip, &next, MAX(1,incidences)) );
+         SCIP_CALL( SCIPallocBufferArray(scip, &groupids, MAX(1,incidences)) );
+         for( i = 0; i < nvars; ++i ) head[i] = -1;
+         t = 0;
+         for( g = 0; g < ng; ++g ) for( i = 0; i < groups[g].n; ++i )
+         {
+            int id = SCIPvarGetIndex(groups[g].vars[i]);
+            next[t] = head[id]; groupids[t] = g; head[id] = t++;
+         }
+         SCIPhashmapRemoveAll(seen);
+         for( p = 0; p < unique && work <= OH_WORK; ++p ) for( side = 0; side < 2; ++side )
+         {
+            SCIP_VAR* a = side ? pairs[p].b : pairs[p].a;
+            SCIP_VAR* b = side ? pairs[p].a : pairs[p].b;
+            for( t = head[SCIPvarGetIndex(a)]; t >= 0; t = next[t] )
+            {
+               uintptr_t key;
+               g = groupids[t];
+               if( ++work > OH_WORK ) break;
+               if( ohContains(&groups[g],b) ) continue;
+               key = ((uintptr_t)(g+1) << 32) | (unsigned int)(SCIPvarGetIndex(b)+1);
+               if( SCIPhashmapExists(seen,(void*)key) ) continue;
+               if( nc == OH_CANDIDATES ) { work=OH_WORK+1; break; }
+               SCIP_CALL( SCIPhashmapInsertInt(seen,(void*)key,nc) );
+               candidates[nc].group=g; candidates[nc++].mult=b;
+            }
+         }
+         for( p = 0; p < nc && work <= OH_WORK && visits <= OH_VISITS; ++p )
+         {
+            SCIP_VAR* j = candidates[p].mult;
+            int known = 0, zero = 0;
+            g = candidates[p].group;
+            for( i = 0; i < groups[g].n; ++i )
+            {
+               SCIP_VAR* k = groups[g].vars[i];
+               OH_PRODUCT key = {k,j,NULL};
+               SCIP_Bool incompatible = FALSE;
+               ++visits; ++work;
+               for( t = head[SCIPvarGetIndex(k)]; t >= 0; t = next[t] )
+               {
+                  if( ++work > OH_WORK ) break;
+                  if( ohContains(&groups[groupids[t]],j) ) { incompatible=TRUE; break; }
+               }
+               if( incompatible ) ++zero;
+               else
+               {
+                  if( SCIPvarGetIndex(k) > SCIPvarGetIndex(j) ) { key.a=j; key.b=k; }
+                  if( bsearch(&key,pairs,(size_t)unique,sizeof(*pairs),ohProductCmp) != NULL ) ++known;
+               }
+            }
+            if( known > 0 && known + zero > 1 ) state->admitted=TRUE;
+         }
+         if( visits > OH_VISITS ) work=OH_WORK+1;
+         SCIPfreeBufferArray(scip,&groupids); SCIPfreeBufferArray(scip,&next);
+         SCIPfreeBufferArray(scip,&head); SCIPfreeBufferArray(scip,&candidates);
       }
    }
    if( work > OH_WORK ) state->admitted = FALSE;
+   SCIPhashmapFree(&seen);
    SCIPfreeBufferArray(scip, &pairs); ohFreeGroups(scip, &groups, ng);
    state->seconds += (double)(clock() - start) / CLOCKS_PER_SEC;
    return SCIP_OKAY;
@@ -300,6 +495,72 @@ static SCIP_RETCODE ohProducts(SCIP* scip, OH_PRODUCT** products, int* np, int* 
       p.a = vars[0]; p.b = vars[1]; p.y = y;
       if( SCIPvarGetIndex(p.a) > SCIPvarGetIndex(p.b) ) { p.a = vars[1]; p.b = vars[0]; }
       (*products)[(*np)++] = p;
+   }
+   /* Native reformbinprodsand=FALSE: register only a current full triple,
+    * including y >= 0. Each upper side is operand - y >= 0. */
+   {
+      SCIP_HASHMAP* uppermap;
+      SCIP_VAR** first;
+      SCIP_VAR** second;
+      int nupper = 0;
+      SCIP_CALL( SCIPhashmapCreate(&uppermap, SCIPblkmem(scip), OH_PAIRS) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &first, OH_PAIRS) );
+      SCIP_CALL( SCIPallocBufferArray(scip, &second, OH_PAIRS) );
+      for( c = 0; c < SCIPgetNConss(scip) && *work <= OH_WORK; ++c )
+      {
+         SCIP_CONS* cons = conss[c];
+         SCIP_VAR* y;
+         SCIP_VAR* operand;
+         int id;
+         ++*work;
+         if( !ohGlobal(cons) || strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "varbound") != 0 ) continue;
+         if( SCIPgetVbdcoefVarbound(scip, cons) != -1.0 || SCIPgetLhsVarbound(scip, cons) != 0.0
+            || SCIPgetRhsVarbound(scip, cons) < SCIPinfinity(scip) ) continue;
+         operand = SCIPgetVarVarbound(scip, cons); y = SCIPgetVbdvarVarbound(scip, cons);
+         if( !ohBinary(operand) || !SCIPvarIsActive(operand) || !SCIPvarIsActive(y)
+            || SCIPvarGetLbGlobal(y) < 0.0 || SCIPvarGetUbGlobal(y) > 1.0 ) continue;
+         if( !SCIPhashmapExists(uppermap, y) )
+         {
+            if( nupper == OH_PAIRS ) { *work = OH_WORK + 1; break; }
+            id = nupper++; first[id] = operand; second[id] = NULL;
+            SCIP_CALL( SCIPhashmapInsertInt(uppermap, y, id) );
+         }
+         else
+         {
+            id = SCIPhashmapGetImageInt(uppermap, y);
+            if( first[id] != operand ) second[id] = operand;
+         }
+      }
+      for( c = 0; c < SCIPgetNConss(scip) && *work <= OH_WORK; ++c )
+      {
+         SCIP_CONS* cons = conss[c];
+         SCIP_VAR** vars;
+         SCIP_Real* vals;
+         SCIP_VAR* y = NULL;
+         SCIP_VAR* a = NULL;
+         SCIP_VAR* b = NULL;
+         int i, id;
+         ++*work;
+         if( !ohGlobal(cons) || strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "linear") != 0
+            || SCIPgetNVarsLinear(scip, cons) != 3 || SCIPgetRhsLinear(scip, cons) != 1.0 ) continue;
+         vars = SCIPgetVarsLinear(scip, cons); vals = SCIPgetValsLinear(scip, cons);
+         for( i = 0; i < 3; ++i )
+         {
+            if( vals[i] == -1.0 && y == NULL ) y = vars[i];
+            else if( vals[i] == 1.0 && a == NULL ) a = vars[i];
+            else if( vals[i] == 1.0 && b == NULL ) b = vars[i];
+            else break;
+         }
+         if( i != 3 || y == NULL || a == NULL || b == NULL || a == b
+            || !ohBinary(a) || !ohBinary(b) || !SCIPvarIsActive(a) || !SCIPvarIsActive(b)
+            || !SCIPhashmapExists(uppermap, y) ) continue;
+         id = SCIPhashmapGetImageInt(uppermap, y);
+         if( !((first[id] == a && second[id] == b) || (first[id] == b && second[id] == a)) ) continue;
+         if( *np == OH_PAIRS ) { *work = OH_WORK + 1; break; }
+         if( SCIPvarGetIndex(a) > SCIPvarGetIndex(b) ) { SCIP_VAR* tmp = a; a = b; b = tmp; }
+         (*products)[*np].a = a; (*products)[*np].b = b; (*products)[(*np)++].y = y;
+      }
+      SCIPfreeBufferArray(scip, &second); SCIPfreeBufferArray(scip, &first); SCIPhashmapFree(&uppermap);
    }
    qsort(*products, (size_t)*np, sizeof(**products), ohProductCmp);
    return SCIP_OKAY;
@@ -371,6 +632,19 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
    return SCIP_OKAY;
 }
 
+static SCIP_RETCODE ohCandidateRow(SCIP* scip, SCIP_SEPA* sepa, const OH_CANDIDATE* candidate,
+   OH_GROUP* groups, OH_PRODUCT* products, int np, SCIP_Bool lower, SCIP_ROW** row)
+{
+   if( candidate->group >= 0 )
+      return ohRow(scip, sepa, &groups[candidate->group], candidate->mult, products, np, lower, row);
+   *row = NULL;
+   if( lower ) return SCIP_OKAY;
+   SCIP_CALL( SCIPcreateEmptyRowSepa(scip, row, sepa, "onehot_zero", -SCIPinfinity(scip),
+      nextafter(12.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip)), INFINITY), FALSE, FALSE, TRUE) );
+   SCIP_CALL( SCIPaddVarToRow(scip, *row, products[-candidate->group-1].y, 1.0) );
+   return SCIP_OKAY;
+}
+
 static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCIP_RESULT* result)
 {
    OH_GROUP* groups;
@@ -423,6 +697,9 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          }
       }
    }
+   for( p = 0; p < np && nc < OH_CANDIDATES; ++p )
+      if( SCIPvarsHaveCommonClique(products[p].a, TRUE, products[p].b, TRUE, FALSE) )
+      { candidates[nc].group = -p-1; candidates[nc].mult = products[p].a; candidates[nc++].used = 0; }
    qsort(candidates, (size_t)nc, sizeof(*candidates), ohCandidateCmp);
    t = 0;
    for( i = 0; i < nc; ++i ) if( i == 0 || ohCandidateCmp(&candidates[i-1], &candidates[i]) != 0 ) candidates[t++] = candidates[i];
@@ -433,10 +710,10 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    {
       SCIP_ROW* row = NULL;
       scores[i] = 0.0; order[i] = i;
-      visits += groups[candidates[i/2].group].n;
-      work += 4 * groups[candidates[i/2].group].n;
+      visits += candidates[i/2].group >= 0 ? groups[candidates[i/2].group].n : 1;
+      work += candidates[i/2].group >= 0 ? 4 * groups[candidates[i/2].group].n : 1;
       if( work > OH_WORK || visits > OH_VISITS ) break;
-      SCIP_CALL( ohRow(scip, sepa, &groups[candidates[i/2].group], candidates[i/2].mult, products, np, i % 2, &row) );
+      SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[i/2], groups, products, np, i % 2, &row) );
       if( row != NULL )
       {
          if( SCIPisCutEfficacious(scip, NULL, row) ) scores[i] = SCIPgetCutEfficacy(scip, NULL, row);
@@ -451,7 +728,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          SCIP_ROW* row = NULL;
          SCIP_Bool cutoff = FALSE;
          int id = order[i], before;
-         SCIP_CALL( ohRow(scip, sepa, &groups[candidates[id/2].group], candidates[id/2].mult, products, np, id % 2, &row) );
+         SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[id/2], groups, products, np, id % 2, &row) );
          if( row == NULL ) continue;
          if( state->nnz + SCIProwGetNNonz(row) <= OH_NNZ && SCIPisCutEfficacious(scip, NULL, row) )
          {
