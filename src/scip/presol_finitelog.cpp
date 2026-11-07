@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <new>
 #include <set>
 #include <string>
 #include <vector>
@@ -129,9 +130,9 @@ guard (const Rat &q)
       throw Decline ();
 }
 Rat
-scale (const Rat &m, const Rat &ratio = Rat (1))
+scale (const Rat &m)
 {
-   Rat v = std::max (Rat (1), absq (m)) * std::max (Rat (1), ratio), s (1);
+   Rat v = std::max (Rat (1), absq (m)), s (1);
    while (s < v)
       s *= 2;
    if (s > Rat (Int (1) << 100))
@@ -1403,8 +1404,13 @@ class Plan
                   kind = name;
                   arg = SCIPexprGetChildren (factor)[0];
                }
-            if (kind == "identity" && name == "var" && binary (indices.at (SCIPgetVarExprVar (factor))))
-               continue;
+            if (kind == "identity")
+               {
+                  auto a = affine (arg);
+                  // A scaled/offset single bit is still a native binary product.
+                  if (a.valid && a.terms.size () == 1 && binary (a.terms.begin ()->first))
+                     continue;
+               }
             Image *im = image (arg);
             if (!im || im->values.size () < 2 || (kind == "identity" && !im->encoded))
                continue;
@@ -1938,6 +1944,10 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
             }
          catch (const Decline &)
             {
+            }
+         catch (const std::bad_alloc &)
+            {
+               return SCIP_NOMEMORY;
             }
       }
    double seconds = std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ();

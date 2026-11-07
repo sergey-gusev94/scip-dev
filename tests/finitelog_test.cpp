@@ -658,6 +658,20 @@ root_sharing (const char *path)
    CALL (SCIPreleaseExpr (s, &ue));
    CALL (SCIPfree (&s));
 }
+static void
+native_scaled_binary_polynomial ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), c = variable (s, "c", 0, 1, true);
+   auto h = variable (s, "h", 0, 10000);
+   auto be = atom (s, b), ce = atom (s, c);
+   auto scaled = sum (s, { be }, { 64 });
+   auto term = product (s, scaled, ce), squared = power (s, term, 2);
+   graph (s, squared, h);
+   check_source_and_lift (s, { { b, 0 }, { c, 1 }, { h, 0 } }, false);
+   for (auto e : { squared, term, scaled, ce, be }) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 // Full solves catch LP reasoning failures that a valid-row lift cannot detect.
 static double
 quotient_optimum (bool enabled, double cy, double ch)
@@ -739,6 +753,7 @@ main (int argc, char **argv)
          return 0;
       }
    std::cout << "packing upper" << std::endl;
+   native_scaled_binary_polynomial ();
    quotient_full_solves ();
    budget_refusal ();
    packing (false);
