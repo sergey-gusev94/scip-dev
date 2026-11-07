@@ -21,7 +21,7 @@
       }                                                                                                           \
    } while (0)
 #define CALL(x) CHECK ((x) == SCIP_OKAY)
-static int markerlines;
+static int markerlines, markerapplicable, markeracted;
 static SCIP_DECL_MESSAGEINFO (checkmarker)
 {
    const char* prefix = "[feature] name=composite ";
@@ -35,6 +35,8 @@ static SCIP_DECL_MESSAGEINFO (checkmarker)
    CHECK ((applicable == 0 || applicable == 1) && (acted == 0 || acted == 1));
    CHECK (isfinite (seconds) && seconds >= 0);
    markerlines++;
+   markerapplicable |= applicable;
+   markeracted |= acted;
 }
 static void
 arithmetic (void)
@@ -217,10 +219,10 @@ refusal_identity (SCIP_Bool polynomial, SCIP_Real infinity)
 }
 
 static void
-tolerance (SCIP_Real lower, SCIP_Real upper)
+tolerance (SCIP_Real lower, SCIP_Real upper, SCIP_Bool remainderterm)
 {
    SCIP* s = NULL;
-   SCIP_VAR *x, *y, *ty;
+   SCIP_VAR *x, *y, *ty, *z = NULL;
    SCIP_CONS* c = NULL;
    SCIP_SOL* sol = NULL;
    SCIP_Bool ok, feasible;
@@ -237,22 +239,35 @@ tolerance (SCIP_Real lower, SCIP_Real upper)
    CALL (SCIPaddVar (s, y));
    CALL (SCIPmarkDoNotAggrVar (s, y));
    CALL (SCIPmarkDoNotMultaggrVar (s, y));
-   CALL (SCIPparseCons (s, &c, "[nonlinear] <profile>: 0.001*<x>*exp(-<x>) - 0.000001*<y> == 0", TRUE, TRUE, TRUE,
+   if (remainderterm)
+   {
+      CALL (SCIPcreateVarBasic (s, &z, "z", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+      CALL (SCIPaddVar (s, z));
+      CALL (SCIPmarkDoNotAggrVar (s, z));
+      CALL (SCIPmarkDoNotMultaggrVar (s, z));
+   }
+   CALL (SCIPparseCons (s, &c, remainderterm
+       ? "[nonlinear] <profile>: 0.001*<x>*exp(-<x>) + 1000*<z> - 1000 - 0.000001*<y> == 0"
+       : "[nonlinear] <profile>: 0.001*<x>*exp(-<x>) - 0.000001*<y> == 0", TRUE, TRUE, TRUE,
                         TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &ok));
    CALL (SCIPaddCons (s, c));
    CALL (SCIPreleaseCons (s, &c));
    CALL (SCIPcreateOrigSol (s, &sol, NULL));
    CALL (SCIPsetSolVal (s, sol, x, 1));
-   CALL (SCIPsetSolVal (s, sol, y, 368.878));
+   CALL (SCIPsetSolVal (s, sol, y, remainderterm ? 1267.8794412 : 368.878));
+   if (z != NULL)
+      CALL (SCIPsetSolVal (s, sol, z, 1.0000009));
    CALL (SCIPcheckSolOrig (s, sol, &feasible, TRUE, TRUE));
    CHECK (feasible);
    CALL (SCIPpresolve (s));
    CALL (SCIPgetTransformedVar (s, y, &ty));
    CHECK (SCIPgetStatus (s) != SCIP_STATUS_INFEASIBLE);
-   CHECK (SCIPvarGetUbGlobal (ty) >= 368.878 - 1e-6);
+   CHECK (SCIPvarGetUbGlobal (ty) >= (remainderterm ? 1267.8794412 : 368.878) - 1e-6);
    CALL (SCIPcheckSolOrig (s, sol, &feasible, TRUE, TRUE));
    CHECK (feasible);
    CALL (SCIPfreeSol (s, &sol));
+   if (z != NULL)
+      CALL (SCIPreleaseVar (s, &z));
    CALL (SCIPreleaseVar (s, &x));
    CALL (SCIPreleaseVar (s, &y));
    CALL (SCIPfree (&s));
@@ -292,7 +307,7 @@ callback_scope (void)
       CALL (SCIPmarkDoNotAggrVar (s, v[i]));
       CALL (SCIPmarkDoNotMultaggrVar (s, v[i]));
    }
-   CALL (SCIPparseCons (s, &c, "[nonlinear] <profile>: <x>*exp(-<x>) + <z>^2 + <z>*<w> - <y> == 0", TRUE, TRUE,
+   CALL (SCIPparseCons (s, &c, "[nonlinear] <profile>: <x>*exp(-<x>) + 4*<z> - <y> == 0", TRUE, TRUE,
                         TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &ok));
    CALL (SCIPaddCons (s, c));
    CALL (SCIPsetHeuristics (s, SCIP_PARAMSETTING_OFF, TRUE));
@@ -318,11 +333,48 @@ callback_scope (void)
    CALL (SCIPfree (&s));
 }
 
-int
-main (void)
+static void
+inactive_instance_identity (const char* filename)
 {
-   tolerance (368.878, 368.879);
-   tolerance (0, 1000);
+   SCIP_Longint nodes[2], iterations[2];
+   SCIP_Real objective[2], bound[2];
+   int arm;
+   for (arm = 0; arm < 2; arm++)
+   {
+      SCIP* scip;
+      SCIP_MESSAGEHDLR* messages;
+      CALL (SCIPcreate (&scip));
+      CALL (SCIPincludeDefaultPlugins (scip));
+      CALL (SCIPmessagehdlrCreate (&messages, FALSE, NULL, FALSE, NULL, NULL, checkmarker, NULL, NULL));
+      CALL (SCIPsetMessagehdlr (scip, messages));
+      CALL (SCIPmessagehdlrRelease (&messages));
+      CALL (SCIPsetIntParam (scip, "display/verblevel", 0));
+      CALL (SCIPsetIntParam (scip, "lp/threads", 1));
+      CALL (SCIPsetIntParam (scip, "parallel/maxnthreads", 1));
+      CALL (SCIPsetBoolParam (scip, "nlhdlr/composite/enabled", arm));
+      CALL (SCIPsetRealParam (scip, "limits/time", 60));
+      CALL (SCIPreadProb (scip, filename, NULL));
+      CALL (SCIPsolve (scip));
+      CHECK (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
+      nodes[arm] = SCIPgetNNodes (scip);
+      iterations[arm] = SCIPgetNLPIterations (scip);
+      objective[arm] = SCIPgetPrimalbound (scip);
+      bound[arm] = SCIPgetDualbound (scip);
+      markerapplicable = markeracted = 0;
+      CALL (SCIPfree (&scip));
+      if (arm)
+         CHECK (markerapplicable && !markeracted);
+   }
+   CHECK (nodes[0] == nodes[1] && iterations[0] == iterations[1]);
+   CHECK (objective[0] == objective[1] && bound[0] == bound[1]);
+}
+
+int
+main (int argc, char** argv)
+{
+   tolerance (368.878, 368.879, FALSE);
+   tolerance (0, 1000, FALSE);
+   tolerance (0, 20000, TRUE);
    callback_scope ();
    arithmetic ();
    interval_boundary ();
@@ -333,6 +385,8 @@ main (void)
    /* Thread-safe SCIP builds require the default numerical infinity. */
    refusal_identity (TRUE, 1e12);
 #endif
+   if (argc > 1)
+      inactive_instance_identity (argv[1]);
    puts ("composite interval and internal-column propagation tests passed");
    return 0;
 }

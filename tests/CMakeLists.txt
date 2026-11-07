@@ -32,7 +32,7 @@ include(CTest)
 add_executable(unittest-composite composite_envelopes.c)
 target_include_directories(unittest-composite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(unittest-composite libscip m)
-add_test(NAME composite-envelopes COMMAND unittest-composite)
+add_test(NAME composite-envelopes COMMAND unittest-composite ${CMAKE_CURRENT_SOURCE_DIR}/instances/composite-ex6_1_4.nl)
 
 #
 # this directory contains unit tests for certain units of SCIP
