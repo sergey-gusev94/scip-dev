@@ -830,7 +830,11 @@ structurally_shared_output ()
    auto conss = SCIPgetOrigConss (s);
    for (int k = 0; k < SCIPgetNOrigConss (s); ++k)
       if (std::string (SCIPconsGetName (conss[k])).find ("finitelog_") == 0
-          && std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (conss[k]))) == "nonlinear") ++links;
+          && std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (conss[k]))) == "nonlinear")
+         {
+            REQUIRE (SCIPgetCoefsExprSum (SCIPgetExprNonlinear (conss[k]))[0] == 1);
+            ++links;
+         }
    REQUIRE (links == 1);
    CALL (SCIPfree (&s));
 }

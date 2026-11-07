@@ -1266,6 +1266,12 @@ class Plan
             useful = true;
       if (!useful)
          return false;
+      // Keep a unary graph in the source atom's units. Scaled links can
+      // destabilize native root cuts even with well-conditioned linear bands.
+      Rat minimum = 32 * qdouble (std::max (SCIPepsilon (scip), SCIPsumepsilon (scip)));
+      if (Rat (1) / S < minimum)
+         return false; // retain the output column through stored-row cleanup
+      S = 1;
       auto ps = choices (*im);
       int h = graph (e, lo, hi, S);
       std::map<int, Rat> lower{ { h, 1 } }, upper{ { h, 1 } };
