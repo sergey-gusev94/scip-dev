@@ -12,6 +12,7 @@ def generate(out):
     values = (source / "physical-alias.values").read_text()
     for role in ["flux", "fuel", "shared", "average"]:
         text = base
+        point_text = values
         if role in ["fuel", "average"]:
             lines = [line for line in text.splitlines() if " <alias" not in line]
             text = "\n".join(lines) + "\n"
@@ -28,8 +29,27 @@ def generate(out):
                 )
                 + "\n"
             )
+        if role == "fuel":
+            text = text.replace(
+                "original bounds=[-100,+inf]", "original bounds=[0,+inf]"
+            )
+            text = text.replace(
+                "<k00>: obj=0, original bounds=[0,+inf]",
+                "<k00>: obj=0, original bounds=[-100,+inf]",
+            )
+            point = {
+                line.split()[0]: float(line.split()[1]) for line in values.splitlines()
+            }
+            fuel = [[1.2, 1.195, 1.190], [1.190, 1.185, 1.180]]
+            power = [[0.5, 0.5, 1.0], [0.5, 0.5, 0.0]]
+            for i in range(2):
+                for t in range(3):
+                    point[f"k{i}{t}"] = fuel[i][t]
+                    point[f"p{i}{t}"] = power[i][t] / fuel[i][t]
+            point["lambda"] = point["average"] = fuel[0][-1]
+            point_text = "".join(f"{name} {value!r}\n" for name, value in point.items())
         (out / f"alias-{role}.cip").write_text(text)
-        (out / f"alias-{role}.values").write_text(values)
+        (out / f"alias-{role}.values").write_text(point_text)
 
     def write(name, variables, rows, point):
         text = "STATISTICS\nOBJECTIVE\n Sense : minimize\nVARIABLES\n"
