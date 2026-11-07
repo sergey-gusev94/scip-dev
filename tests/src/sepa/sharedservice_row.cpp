@@ -36,6 +36,10 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
    for(const auto& x:mixed) {SCIP_CALL( SCIPaddVarToRow(scip,mixedrow,x.first,x.second) );}
    require(storedRowIsValid(scip,mixedrow,mixed,service),"mixed rational support changed during conversion");
    SCIP_CALL( SCIPreleaseRow(scip,&mixedrow) );
+   double nearinteger=1.0-SCIPfeastol(scip);
+   require(SCIPisFeasIntegral(scip,nearinteger),"integrality boundary was not exercised");
+   require(Q(1)-Q(nearinteger)>Q(SCIPfeastol(scip)),"integrality rounding was not exercised");
+   require(Q(1)-Q(nearinteger)<=acceptanceTolerance(scip),"integrality envelope missed an accepted value");
    const double tiny=std::ldexp(1.0,-40);
    Row proposed{{p,std::ldexp(1.0,-19)},{u,-tiny},{v,-(2.0-tiny)},{service,-1.0}};
    // This is a certified rotated-cone support. Its direction has squared norm <1.
