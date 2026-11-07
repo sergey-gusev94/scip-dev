@@ -227,9 +227,14 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
  {
   AFF a;TAPE probe;left=(int)fmin(256,VISITS-d->visits);used=left;
   if(!carrier(children[i],&a,&left)){d->visits+=used-left;continue;}
-  d->visits+=used-left;memset(&probe,0,sizeof(probe));left=256;idx=compile(children[i],&a,&probe,&left);d->visits+=256-left;
+  d->visits+=used-left;memset(&probe,0,sizeof(probe));left=(int)fmin(256,fmax(0,VISITS-d->visits));used=left;idx=compile(children[i],&a,&probe,&left);d->visits+=used-left;
   if(idx<0||probe.nl==0)continue;
-  for(j=0;j<data->ng;j++)if(proportional(&a,&data->groups[j].carrier))break;
+  for(j=0;j<data->ng;j++)
+  {
+   if(++d->visits>=VISITS)break;
+   if(proportional(&a,&data->groups[j].carrier))break;
+  }
+  if(d->visits>=VISITS)break;
   if(j==data->ng){memset(&data->groups[j],0,sizeof(GROUP));data->groups[j].carrier=a;data->ng++;}
   data->membership[i]=j;
  }
@@ -238,8 +243,10 @@ static SCIP_DECL_NLHDLRDETECT(detectComposite)
  {
   GROUP* g=&data->groups[j];TAPE* t;OP root;int kids[MAXN];double coefs[MAXN];
   SCIP_CALL( SCIPallocBlockMemory(scip,&t) );memset(t,0,sizeof(*t));nn=0;left=(int)fmin(256,VISITS-d->visits);used=left;
-  for(i=0;i<n;i++)if(data->membership[i]==j)
+  for(i=0;i<n;i++)
   {
+   if(++d->visits>=VISITS){left=-1;break;}
+   if(data->membership[i]!=j)continue;
    idx=compile(children[i],&g->carrier,t,&left);if(idx<0||nn>=MAXN-1){left=-1;break;}
    kids[nn]=idx;coefs[nn]=sum?SCIPgetCoefsExprSum(expr)[i]:1;nn++;
   }
