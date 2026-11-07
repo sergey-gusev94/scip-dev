@@ -53,7 +53,7 @@ Test(onehot, active_and_then_unproved_native_merge)
    tx = transformed(scip, x); tj = transformed(scip, j); ty = transformed(scip, y);
    CALL( SCIPgetTransformedCons(scip, cons, &tcons) );
    CALL( ohProducts(scip, &products, &np, &work) );
-   cr_assert(ohProduct(tx, tj, products, np, &expr)); SCIPfreeBufferArray(scip, &products);
+   cr_assert(ohProduct(tx, tj, products, np, &expr, NULL)); SCIPfreeBufferArray(scip, &products);
    /* Test the reader on the transformed snapshot left by an unproved merge.
     * This deliberately does not claim an equivalent model reduction. */
    CALL( SCIPdelCons(scip, tcons) );
@@ -63,7 +63,7 @@ Test(onehot, active_and_then_unproved_native_merge)
    CALL( SCIPgetProbvarSum(scip, &ty, &scalar, &constant) );
    cr_assert(ty == tx && scalar == 1.0 && constant == 0.0);
    work = 0; CALL( ohProducts(scip, &products, &np, &work) );
-   cr_assert(!ohProduct(tx, tj, products, np, &expr));
+   cr_assert(!ohProduct(tx, tj, products, np, &expr, NULL));
    SCIPfreeBufferArray(scip, &products);
    CALL( SCIPreleaseCons(scip, &cons) ); CALL( SCIPreleaseVar(scip, &y) );
    CALL( SCIPreleaseVar(scip, &j) ); CALL( SCIPreleaseVar(scip, &x) ); CALL( SCIPfree(&scip) );
@@ -84,12 +84,12 @@ Test(onehot, varbound_triple_requires_nonnegative_resultant)
    CALL( SCIPaddCons(scip, cons) ); CALL( SCIPreleaseCons(scip, &cons) );
    CALL( SCIPtransformProb(scip) );
    CALL( ohProducts(scip, &products, &np, &work) );
-   cr_assert(!ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr));
+   cr_assert(!ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr,NULL));
    SCIPfreeBufferArray(scip, &products);
    /* Raising a global bound is legal at the transformed stage. */
    CALL( SCIPchgVarLbGlobal(scip, transformed(scip,y), 0.0) );
    work=0; CALL( ohProducts(scip, &products, &np, &work) );
-   cr_assert(ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr));
+   cr_assert(ohProduct(transformed(scip,x), transformed(scip,j), products,np,&expr,NULL));
    SCIPfreeBufferArray(scip, &products);
    CALL( SCIPreleaseVar(scip,&y) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
 }
@@ -116,7 +116,7 @@ Test(onehot, accepted_and_errors_keep_outward_rows)
    for(i=0;i<3;++i) tx[i]=transformed(scip,x[i]);
    group.vars=tx; group.n=3; group.eq=FALSE;
    CALL( ohProducts(scip,&products,&np,&work) );
-   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,TRUE,&row) ); cr_assert(row != NULL);
+   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,NULL,TRUE,&row) ); cr_assert(row != NULL);
    CALL( SCIPcreateSol(scip,&sol,NULL) ); CALL( SCIPsetSolVal(scip,sol,transformed(scip,j),1.) );
    for(i=0;i<3;++i)
    {
@@ -129,7 +129,7 @@ Test(onehot, accepted_and_errors_keep_outward_rows)
    cr_assert(SCIPgetRowSolActivity(scip,row,sol) <= SCIProwGetRhs(row));
    cr_assert(SCIPgetRowSolActivity(scip,row,sol) > 1. + 2.6*SCIPfeastol(scip));
    CALL( SCIPreleaseRow(scip,&row) );
-   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,FALSE,&row) ); cr_assert(row != NULL);
+   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&group,transformed(scip,j),products,np,NULL,FALSE,&row) ); cr_assert(row != NULL);
    for(i=0;i<3;++i)
    {
       SCIP_CONS* tcons;
@@ -161,13 +161,64 @@ Test(onehot, complemented_clique_product_formulas)
       tx = transformed(scip,x); tj = transformed(scip,j); vars[0]=tx; vars[1]=tj; vars[2]=transformed(scip,z);
       values[2]=TRUE; values[0] = mode < 2; values[1] = mode == 0 || mode == 2;
       CALL( SCIPaddClique(scip,vars,values,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
-      cr_assert(ohProduct(tx,tj,&dummy,0,&expr));
+      cr_assert(ohProduct(tx,tj,&dummy,0,&expr,NULL));
       if(mode==0) cr_assert(expr.n==0 && expr.constant==0.);
       if(mode==1) cr_assert(expr.n==1 && expr.vars[0]==tx && expr.constant==0.);
       if(mode==2) cr_assert(expr.n==1 && expr.vars[0]==tj && expr.constant==0.);
       if(mode==3) cr_assert(expr.n==2 && expr.constant == -1.);
       CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
    }
+}
+
+Test(onehot, active_shared_row_zero_without_clique_storage)
+{
+   SCIP* scip; SCIP_VAR *x, *z, *j, *y0, *y1, *tx, *tz, *tj;
+   SCIP_VAR* operands[2]; SCIP_VAR* vars[2]; SCIP_Real vals[2]={1.,1.};
+   SCIP_CONS* cons; SCIP_Bool infeasible; SCIP_ROW* row;
+   OH_GROUP groups[2]; SCIP_VAR* g0[2]; SCIP_VAR* g1[2];
+   OH_PRODUCT* products; OH_EXPR expr; OH_SETS sets;
+   int np, work=0, i, g, t=0; int* head; int next[4]; int ids[4];
+   create(&scip);
+   x=variable(scip,"x",TRUE); z=variable(scip,"z",TRUE); j=variable(scip,"j",TRUE);
+   y0=variable(scip,"y0",FALSE); y1=variable(scip,"y1",FALSE);
+   operands[0]=x; operands[1]=j;
+   CALL( SCIPcreateConsBasicAnd(scip,&cons,"product0",y0,2,operands) );
+   CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) );
+   operands[0]=z;
+   CALL( SCIPcreateConsBasicAnd(scip,&cons,"product1",y1,2,operands) );
+   CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) );
+   vars[0]=x; vars[1]=z;
+   CALL( SCIPcreateConsBasicLinear(scip,&cons,"partition",2,vars,vals,1.,1.) );
+   CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) );
+   vars[1]=j;
+   CALL( SCIPcreateConsBasicLinear(scip,&cons,"packing",2,vars,vals,-SCIPinfinity(scip),1.) );
+   CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) );
+   CALL( SCIPsetRealParam(scip,"presolving/clqtablefac",0.) );
+   CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
+   CALL( SCIPconstructLP(scip,&infeasible) ); cr_assert(!infeasible);
+   tx=transformed(scip,x); tz=transformed(scip,z); tj=transformed(scip,j);
+   cr_assert(!SCIPvarsHaveCommonClique(tx,TRUE,tj,TRUE,FALSE));
+   g0[0]=tx; g0[1]=tz; g1[0]=tx; g1[1]=tj;
+   qsort(g0,2,sizeof(*g0),ohVarCmp); qsort(g1,2,sizeof(*g1),ohVarCmp);
+   groups[0].vars=g0; groups[0].n=2; groups[0].eq=TRUE;
+   groups[1].vars=g1; groups[1].n=2; groups[1].eq=FALSE;
+   CALL( SCIPallocBufferArray(scip,&head,SCIPgetNTotalVars(scip)) );
+   for(i=0;i<SCIPgetNTotalVars(scip);++i) head[i]=-1;
+   for(g=0;g<2;++g) for(i=0;i<2;++i)
+   {
+      int id=SCIPvarGetIndex(groups[g].vars[i]);
+      next[t]=head[id]; ids[t]=g; head[id]=t++;
+   }
+   sets.groups=groups; sets.head=head; sets.next=next; sets.groupids=ids; sets.work=&work;
+   CALL( ohProducts(scip,&products,&np,&work) );
+   cr_assert(ohProduct(tx,tj,products,np,&expr,&sets) && expr.n==0);
+   cr_assert(!ohIncompatible(tz,tj,&sets));
+   CALL( ohRow(scip,SCIPfindSepa(scip,"rlt"),&groups[0],tj,products,np,&sets,TRUE,&row) );
+   cr_assert(row != NULL && SCIProwGetNNonz(row)==2 && SCIProwGetRhs(row)<1e-3);
+   CALL( SCIPreleaseRow(scip,&row) ); SCIPfreeBufferArray(scip,&products); SCIPfreeBufferArray(scip,&head);
+   CALL( SCIPreleaseVar(scip,&y1) ); CALL( SCIPreleaseVar(scip,&y0) );
+   CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&x) );
+   CALL( SCIPfree(&scip) );
 }
 
 Test(onehot, weak_operand_is_not_a_product_identity)
@@ -255,7 +306,7 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    CALL( SCIPaddClique(scip,vars,NULL,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
    product.a=vars[0]; product.b=vars[1]; product.y=transformed(scip,y);
    candidate.group=-1; candidate.mult=vars[0];
-   CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,FALSE,&row) );
+   CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,NULL,FALSE,&row) );
    cr_assert(SCIProwIsModifiable(row)); /* no integer-rounded singleton bound */
    CALL( SCIPcreateSol(scip,&sol,NULL) );
    CALL( SCIPsetSolVal(scip,sol,vars[0],0.9*SCIPfeastol(scip)) );
@@ -277,6 +328,7 @@ int main(void)
    test_varbound_triple_requires_nonnegative_resultant();
    test_accepted_and_errors_keep_outward_rows();
    test_complemented_clique_product_formulas();
+   test_active_shared_row_zero_without_clique_storage();
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();
    test_incompatible_existing_column_keeps_outward_allowance();

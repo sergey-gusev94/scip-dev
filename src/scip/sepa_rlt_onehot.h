@@ -28,6 +28,14 @@
 
 typedef struct { SCIP_VAR** vars; int n; SCIP_Bool eq; } OH_GROUP;
 typedef struct { SCIP_VAR* a; SCIP_VAR* b; SCIP_VAR* y; } OH_PRODUCT;
+typedef struct
+{
+   OH_GROUP* groups;
+   int* head;
+   int* next;
+   int* groupids;
+   int* work;
+} OH_SETS;
 typedef struct { int group; SCIP_VAR* mult; } OH_CANDIDATE;
 typedef struct
 {
@@ -648,13 +656,27 @@ static SCIP_RETCODE ohProducts(SCIP* scip, OH_PRODUCT** products, int* np, int* 
    qsort(*products, (size_t)*np, sizeof(**products), ohProductCmp);
    return SCIP_OKAY;
 }
-static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int np, OH_EXPR* expr)
+/* A current checked set row remains a zero-product proof even if SCIP did
+ * not put its clique into the table (for example, at the clique-table budget). */
+static SCIP_Bool ohIncompatible(SCIP_VAR* a, SCIP_VAR* b, OH_SETS* sets)
+{
+   int t;
+   if( SCIPvarsHaveCommonClique(a, TRUE, b, TRUE, FALSE) ) return TRUE;
+   if( sets == NULL ) return FALSE;
+   for( t = sets->head[SCIPvarGetIndex(a)]; t >= 0; t = sets->next[t] )
+   {
+      if( ++*sets->work > OH_WORK ) return FALSE;
+      if( ohContains(&sets->groups[sets->groupids[t]],b) ) return TRUE;
+   }
+   return FALSE;
+}
+static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int np, OH_EXPR* expr, OH_SETS* sets)
 {
    OH_PRODUCT key;
    OH_PRODUCT* hit;
    expr->n = 0; expr->constant = 0.0;
    if( a == b ) { expr->vars[0] = a; expr->vals[0] = 1.0; expr->n = 1; return TRUE; }
-   if( SCIPvarsHaveCommonClique(a, TRUE, b, TRUE, FALSE) ) return TRUE;
+   if( ohIncompatible(a,b,sets) ) return TRUE;
    if( SCIPvarsHaveCommonClique(a, TRUE, b, FALSE, FALSE) )
    { expr->vars[0] = a; expr->vals[0] = 1.0; expr->n = 1; return TRUE; }
    if( SCIPvarsHaveCommonClique(a, FALSE, b, TRUE, FALSE) )
@@ -676,7 +698,7 @@ static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int n
  * Assemble a canonical side using current global premises, with an outward
  * allowance for accepted binary coordinates and checked AND sides/bounds. */
 static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_VAR* j,
-   OH_PRODUCT* products, int np, SCIP_Bool lower, SCIP_ROW** row)
+   OH_PRODUCT* products, int np, OH_SETS* sets, SCIP_Bool lower, SCIP_ROW** row)
 {
    OH_EXPR expressions[512];
    SCIP_Bool known[512];
@@ -690,7 +712,7 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
    if( eta * (g->n + 1) >= 0.25 || ohContains(g, j) ) return SCIP_OKAY;
    for( k = 0; k < g->n; ++k )
    {
-      known[k] = ohProduct(g->vars[k], j, products, np, &expressions[k]);
+      known[k] = ohProduct(g->vars[k], j, products, np, &expressions[k], sets);
       zero[k] = known[k] && expressions[k].n == 0 && expressions[k].constant == 0.0;
       if( known[k] ) { ++nh; if( !zero[k] ) ++nknown; }
       else complete = FALSE;
@@ -723,10 +745,10 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
 }
 
 static SCIP_RETCODE ohCandidateRow(SCIP* scip, SCIP_SEPA* sepa, const OH_CANDIDATE* candidate,
-   OH_GROUP* groups, OH_PRODUCT* products, int np, SCIP_Bool lower, SCIP_ROW** row)
+   OH_GROUP* groups, OH_PRODUCT* products, int np, OH_SETS* sets, SCIP_Bool lower, SCIP_ROW** row)
 {
    if( candidate->group >= 0 )
-      return ohRow(scip, sepa, &groups[candidate->group], candidate->mult, products, np, lower, row);
+      return ohRow(scip, sepa, &groups[candidate->group], candidate->mult, products, np, sets, lower, row);
    *row = NULL;
    if( lower ) return SCIP_OKAY;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, row, sepa, "onehot_zero", -SCIPinfinity(scip),
@@ -740,6 +762,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    OH_GROUP* groups;
    OH_PRODUCT* products;
    OH_CANDIDATE* candidates;
+   OH_SETS sets;
    SCIP_HASHMAP* memberships;
    int* head;
    int* next;
@@ -773,6 +796,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
       int id = SCIPvarGetIndex(groups[g].vars[i]);
       next[t] = head[id]; groupids[t] = g; head[id] = t++;
    }
+   sets.groups=groups; sets.head=head; sets.next=next; sets.groupids=groupids; sets.work=&work;
    for( p = 0; p < np && work <= OH_WORK; ++p ) for( i = 0; i < 2; ++i )
    {
       SCIP_VAR* a = i ? products[p].b : products[p].a;
@@ -794,7 +818,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
    for( p = 0; p < np && nc < OH_CANDIDATES && work <= OH_WORK; ++p )
    {
       if( ++work > OH_WORK ) break;
-      if( SCIPvarsHaveCommonClique(products[p].a, TRUE, products[p].b, TRUE, FALSE) )
+      if( ohIncompatible(products[p].a, products[p].b, &sets) )
       { candidates[nc].group = -p-1; candidates[nc].mult = products[p].a; ++nc; }
    }
    qsort(candidates, (size_t)nc, sizeof(*candidates), ohCandidateCmp);
@@ -810,7 +834,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
       visits += candidates[i/2].group >= 0 ? groups[candidates[i/2].group].n : 1;
       work += candidates[i/2].group >= 0 ? 16 * groups[candidates[i/2].group].n + 32 : 1;
       if( work > OH_WORK || visits > OH_VISITS ) break;
-      SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[i/2], groups, products, np, i % 2, &row) );
+      SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[i/2], groups, products, np, &sets, i % 2, &row) );
       if( row != NULL )
       {
          if( SCIPisCutEfficacious(scip, NULL, row) ) scores[i] = SCIPgetCutEfficacy(scip, NULL, row);
@@ -825,7 +849,9 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
          SCIP_ROW* row = NULL;
          SCIP_Bool cutoff = FALSE;
          int id = order[i], before;
-         SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[id/2], groups, products, np, id % 2, &row) );
+         SCIP_CALL( ohCandidateRow(scip, sepa, &candidates[id/2], groups, products, np, &sets, id % 2, &row) );
+         if( work > OH_WORK )
+         { if( row != NULL ) { SCIP_CALL( SCIPreleaseRow(scip, &row) ); } break; }
          if( row == NULL ) continue;
          if( state->nnz + SCIProwGetNNonz(row) <= OH_NNZ && SCIPisCutEfficacious(scip, NULL, row) )
          {
