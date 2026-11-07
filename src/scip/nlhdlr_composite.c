@@ -433,7 +433,7 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool re
       v.hi = fmin (v.hi, g->range.hi);
    }
    {
-      g->cached = TRUE;
+      g->cached = finiteci (v);
       g->activecache = d->acted;
       g->lo = box.inf;
       g->hi = box.sup;
