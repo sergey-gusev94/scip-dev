@@ -43,6 +43,7 @@
 #include "scip/expr_pow.h"
 #include "scip/nlhdlr_bilinear.h"
 #include "scip/cutsel_hybrid.h"
+#include "scip/sepa_rlt_onehot.h"
 
 
 #define SEPA_NAME              "rlt"
@@ -107,6 +108,7 @@ typedef struct AdjacentVarData ADJACENTVARDATA;
 /** separator data */
 struct SCIP_SepaData
 {
+   OH_STATE onehot; /**< bounded canonical set-row pass; no extra product columns */
    SCIP_CONSHDLR*        conshdlr;           /**< nonlinear constraint handler */
    SCIP_Bool             iscreated;          /**< indicates whether the sepadata has been initialized yet */
    SCIP_Bool             isinitialround;     /**< indicates that this is the first round and original rows are used */
@@ -3095,6 +3097,21 @@ SCIP_DECL_SEPAFREE(sepaFreeRlt)
    return SCIP_OKAY;
 }
 
+/** Capture admission before dual reductions; no captured identity is used in a cut. */
+static
+SCIP_DECL_SEPAINIT(sepaInitRlt)
+{
+   SCIP_SEPADATA* data = SCIPsepaGetData(sepa);
+   if( data->onehot.enabled )
+   {
+      data->onehot.admitted = FALSE;
+      data->onehot.rounds = data->onehot.rows = data->onehot.nnz = data->onehot.work = 0;
+      data->onehot.acted = FALSE; data->onehot.seconds = 0.0;
+      SCIP_CALL( ohInit(scip, &data->onehot) );
+   }
+   return SCIP_OKAY;
+}
+
 /** solving process deinitialization method of separator (called before branch and bound process data is freed) */
 static
 SCIP_DECL_SEPAEXITSOL(sepaExitsolRlt)
@@ -3110,6 +3127,10 @@ SCIP_DECL_SEPAEXITSOL(sepaExitsolRlt)
    {
       SCIP_CALL( freeSepaData(scip, sepadata) );
    }
+   if( sepadata->onehot.enabled )
+      SCIPinfoMessage(scip, NULL, "[feature] name=onehot-rlt applicable=%d acted=%d seconds=%.9f\n",
+         sepadata->onehot.admitted, sepadata->onehot.acted, sepadata->onehot.seconds);
+
 
    return SCIP_OKAY;
 }
@@ -3130,6 +3151,11 @@ SCIP_DECL_SEPAEXECLP(sepaExeclpRlt)
 
    sepadata = SCIPsepaGetData(sepa);
    *result = SCIP_DIDNOTRUN;
+   if( sepadata->onehot.enabled )
+   {
+      SCIP_CALL( ohSeparate(scip, sepa, &sepadata->onehot, result) );
+      if( *result == SCIP_SEPARATED || *result == SCIP_CUTOFF ) return SCIP_OKAY;
+   }
 
    if( sepadata->maxncuts == 0 )
    {
@@ -3312,8 +3338,13 @@ SCIP_RETCODE SCIPincludeSepaRlt(
 
    /* set non fundamental callbacks via setter functions */
    SCIP_CALL( SCIPsetSepaCopy(scip, sepa, sepaCopyRlt) );
+   SCIP_CALL( SCIPsetSepaInit(scip, sepa, sepaInitRlt) );
    SCIP_CALL( SCIPsetSepaFree(scip, sepa, sepaFreeRlt) );
    SCIP_CALL( SCIPsetSepaExitsol(scip, sepa, sepaExitsolRlt) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "separating/rlt/onehot",
+      "force admitted canonical set-row RLT over current pairwise binary products (no new columns)",
+      &sepadata->onehot.enabled, FALSE, FALSE, NULL, NULL) );
 
    /* add RLT separator parameters */
    SCIP_CALL( SCIPaddIntParam(scip,
