@@ -82,7 +82,7 @@ struct Plan {
     return v;
   }
   void add(Poly &p, const Key &k, const Q &c) {
-    tick();
+    tick(1 + int(k.size()));
     if (p.count(k) && p[k] * c < 0)
       throw Refuse();
     p[k] = guard(p[k] + c);
@@ -92,8 +92,15 @@ struct Plan {
       throw Refuse();
   }
   Poly plus(Poly a, const Poly &b, Q scale = 1) {
-    for (auto &t : b)
-      add(a, t.first, guard(t.second * scale));
+    Poly weighted;
+    for (auto &t : b) {
+      Q value = guard(t.second * scale);
+      add(weighted, t.first, value);
+      add(a, t.first, value);
+    }
+    // A sum's scalar weighting is a source multiplication too. Its underflow
+    // can otherwise be amplified by another stored scale higher in the tree.
+    intermediates.push_back(std::move(weighted));
     return a;
   }
   Poly times(const Poly &a, const Poly &b) {
@@ -102,6 +109,7 @@ struct Plan {
     Poly out;
     for (auto &t : a)
       for (auto &u : b) {
+        tick(int(t.first.size() + u.first.size()));
         Key k = t.first;
         for (auto &e : u.first) {
           k[e.first] = guard(k[e.first] + e.second);
@@ -235,6 +243,8 @@ double minimum(Plan &p, const Key &k, Q c) {
   }
 }
 void read(Plan &p) {
+  if (SCIPgetObjsense(p.scip) != SCIP_OBJSENSE_MINIMIZE)
+    throw Refuse();
   int nv = SCIPgetNOrigVars(p.scip), nr = SCIPgetNOrigConss(p.scip);
   if (nv > 4096 || nr > 8192 || nv == 0)
     throw Refuse();
@@ -511,6 +521,7 @@ void read(Plan &p) {
     throw Refuse();
   for (auto &poly : p.intermediates)
     for (auto &term : poly) {
+      p.tick(1 + int(term.first.size()));
       bool in = true;
       for (auto &e : term.first)
         in &= p.logged.count(e.first) != 0;
