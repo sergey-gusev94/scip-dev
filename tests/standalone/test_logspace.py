@@ -218,3 +218,18 @@ def test_changed_stored_linear_row_is_omitted(tmp_path):
     off = run(path, False)
     assert "omitted changed stored row <logspace_row_0>" in on
     assert value(on) == pytest.approx(value(off), rel=1e-5)
+
+
+def test_free_carrier_positivity_uses_the_source_row_allowance(tmp_path):
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=1, ub=1.001)
+    y = m.addVar("y", lb=1, ub=1.001)
+    t = m.addVar("t", lb=-m.infinity())
+    c = 1e-6 * (1 + 1e-11) / (1 - 1e-6 / (1 - 1e-6))
+    m.addCons(c * x**0.5 * y**0.5 <= t)
+    m.setObjective(t)
+    path = tmp_path / "small_carrier.cip"
+    m.writeProblem(str(path))
+    out = run(path)
+    assert "acted=1" not in out
