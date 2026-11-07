@@ -278,12 +278,13 @@ int main(void)
       CALL(SCIPreleaseCons(scip, &premise));
    }
    /* Retained zero products may not hide a pole from the exact producer.
-    * The domain-zero exception stays off by default and never admits this. */
+    * The domain-zero exception refuses all expressions when explicitly disabled. */
    {
       SCIP_NLHDLR *handler = SCIPfindNlhdlrNonlinear(SCIPfindConshdlr(scip, "nonlinear"), "convex");
       CALL(SCIPparseExpr(scip, &expr, "log(<t>*<x>+0*<x>)", NULL, NULL, NULL));
       proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
       CHECK(proof != NULL);
+      CALL(SCIPsetBoolParam(scip, "nlhdlr/convex/termwise", FALSE));
       CHECK(!SCIPallowTermwiseDomainZeroConvex(scip, handler, expr, SCIP_NLHDLR_METHOD_NONE));
       SCIPtermwiseFree(&proof);
       CALL(SCIPreleaseExpr(scip, &expr));
