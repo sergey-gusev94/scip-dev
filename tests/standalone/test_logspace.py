@@ -107,6 +107,23 @@ def test_private_count_graph_matches_original(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-5)
 
 
+def test_large_count_coefficients_preserve_the_optimum(tmp_path):
+    m = Model()
+    m.hideOutput()
+    n = m.addVar("n", "I", lb=10_000_000, ub=10_000_002)
+    x = m.addVar("x", lb=1, ub=4)
+    m.addCons(n * x >= 35_000_000)
+    m.addCons(n * x <= 40_000_000)
+    m.setObjective(3 * n + 2 * x)
+    path = tmp_path / "large-count.cip"
+    m.writeProblem(str(path))
+    on, off = run(path), run(path, False)
+    assert "acted=1" in on
+    assert "optimal solution found" in on and "optimal solution found" in off
+    assert value(on) == pytest.approx(30_000_007, rel=1e-9)
+    assert value(on) == pytest.approx(value(off), rel=1e-9)
+
+
 @pytest.mark.parametrize("repeated", [False, True])
 def test_transformed_candidate_auxiliary_completion(tmp_path, repeated):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")

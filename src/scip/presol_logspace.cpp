@@ -773,7 +773,34 @@ SCIP_VAR *variable(SCIP *s, SCIP_PresolData *d, const std::string &name,
 }
 void linear(SCIP *s, const std::string &name,
             const std::vector<SCIP_VAR *> &vars,
-            const std::vector<double> &coef, double lo, double hi) {
+            const std::vector<double> &input, double lo, double hi) {
+  std::vector<double> coef = input;
+  double largest = 0;
+  for (double value : coef)
+    largest = std::max(largest, std::abs(value));
+  if (largest == 0)
+    return;
+  int exponent;
+  (void)std::frexp(largest, &exponent);
+  double scale = std::ldexp(1.0, 1 - exponent);
+  if (!std::isfinite(scale) || scale == 0)
+    return;
+  auto scaled = [scale](double &value) {
+    Q exact = Q(value) * Q(scale);
+    double result = exact.convert_to<double>();
+    if (!std::isfinite(result) || Q(result) != exact)
+      return false;
+    value = result;
+    return true;
+  };
+  for (double &value : coef)
+    if (!scaled(value))
+      return;
+  if ((!SCIPisInfinity(s, -lo) && !scaled(lo)) ||
+      (!SCIPisInfinity(s, hi) && !scaled(hi)))
+    return;
+  // Exact power-of-two scaling keeps the largest coefficient in [1,2).
+  // The rows are nonmodifiable; the stored-row check below still applies.
   SCIP_CONS *c = nullptr;
   LS_CALL(SCIPcreateConsLinear(
       s, &c, name.c_str(), int(vars.size()),

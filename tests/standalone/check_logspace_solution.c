@@ -5,6 +5,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/pub_presol.h"
 #include "scip/cons_linear.h"
+#include "scip/pub_cons.h"
 
 #define CALL(x) do { if( (x) != SCIP_OKAY ) return 1; } while(0)
 #define CHECK(x) do { if( !(x) ) { fprintf(stderr, "failed: %s at line %d\n", #x, __LINE__); return 2; } } while(0)
@@ -65,6 +66,12 @@ int main(int argc, char** argv)
    CALL( SCIPfreeSol(scip, &sol) );
    CALL( SCIPpresolve(scip) );
    CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) > 0);
+   for( i = 0; i < SCIPgetNConss(scip); ++i )
+   {
+      SCIP_CONS* cons = SCIPgetConss(scip)[i];
+      if( strncmp(SCIPconsGetName(cons), "logspace_", 9) == 0 )
+         CHECK(!SCIPconsIsModifiable(cons));
+   }
    CALL( SCIPcreateSol(scip, &sol, NULL) );
    for( i = 0; i < SCIPgetNOrigVars(scip); ++i )
    {
