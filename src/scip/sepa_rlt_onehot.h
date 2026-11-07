@@ -190,30 +190,92 @@ static void ohFreeGroups(SCIP* scip, OH_GROUP** groups, int n)
    SCIPfreeBufferArray(scip, groups);
 }
 
+/* NL readers can leave a scalar-times-variable wrapper inside a product.
+ * Strip only scalar wrappers, never distribute a sum or invent a product. The
+ * coefficient's sign suffices for the zero-support certificate. */
+static SCIP_VAR* ohScaledVar(SCIP* scip, SCIP_EXPR* expr, SCIP_Real* sign, int* work, int depth)
+{
+   SCIP_Real coefficient;
+   SCIP_EXPR* child = NULL;
+   int i;
+   if( ++*work > OH_WORK || depth > 64 ) { *work=OH_WORK+1; return NULL; }
+   if( SCIPisExprVar(scip,expr) ) return SCIPgetVarExprVar(expr);
+   if( SCIPisExprSum(scip,expr) && SCIPexprGetNChildren(expr) == 1 && SCIPgetConstantExprSum(expr) == 0.0 )
+   {
+      coefficient = SCIPgetCoefsExprSum(expr)[0]; child = SCIPexprGetChildren(expr)[0];
+   }
+   else if( SCIPisExprProduct(scip,expr) )
+   {
+      coefficient = SCIPgetCoefExprProduct(expr);
+      for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
+      {
+         SCIP_EXPR* current = SCIPexprGetChildren(expr)[i];
+         if( ++*work > OH_WORK ) return NULL;
+         if( SCIPisExprValue(scip,current) )
+         {
+            SCIP_Real value = SCIPgetValueExprValue(current);
+            if( value == 0.0 || !isfinite(value) ) return NULL;
+            if( value < 0.0 ) *sign = -*sign;
+         }
+         else if( child == NULL ) child = current;
+         else return NULL;
+      }
+      if( child == NULL ) return NULL;
+   }
+   else return NULL;
+   if( coefficient == 0.0 || !isfinite(coefficient) ) return NULL;
+   if( coefficient < 0.0 ) *sign = -*sign;
+   return ohScaledVar(scip,child,sign,work,depth+1);
+}
+
+static SCIP_Bool ohPair(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR** a, SCIP_VAR** b, SCIP_Real* sign, int* work)
+{
+   int i;
+   SCIP_Real coefficient;
+   *a = NULL; *b = NULL;
+   if( !SCIPisExprProduct(scip,expr) ) return FALSE;
+   coefficient = SCIPgetCoefExprProduct(expr);
+   if( coefficient == 0.0 || !isfinite(coefficient) ) return FALSE;
+   if( coefficient < 0.0 ) *sign = -*sign;
+   for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
+   {
+      SCIP_EXPR* child = SCIPexprGetChildren(expr)[i];
+      SCIP_VAR* var;
+      if( ++*work > OH_WORK ) return FALSE;
+      if( SCIPisExprValue(scip,child) )
+      {
+         coefficient = SCIPgetValueExprValue(child);
+         if( coefficient == 0.0 || !isfinite(coefficient) ) return FALSE;
+         if( coefficient < 0.0 ) *sign = -*sign;
+         continue;
+      }
+      var = ohScaledVar(scip,child,sign,work,0);
+      if( var == NULL ) return FALSE;
+      if( *a == NULL ) *a = var;
+      else if( *b == NULL ) *b = var;
+      else return FALSE;
+   }
+   return *a != NULL && *b != NULL && *a != *b;
+}
+
 /* Find literal source products, without expanding any missing pair or sum. */
 static void ohSourcePairs(SCIP* scip, SCIP_EXPR* expr, OH_PRODUCT* pairs, int* np, SCIP_HASHMAP* seen, int* work, int depth)
 {
    int i;
    if( ++*work > OH_WORK || *np > OH_PAIRS || depth > 64 ) { *work = OH_WORK + 1; return; }
-   if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2 )
    {
-      SCIP_EXPR** children = SCIPexprGetChildren(expr);
-      if( SCIPisExprVar(scip, children[0]) && SCIPisExprVar(scip, children[1]) )
+      SCIP_Real sign = 1.0;
+      SCIP_VAR* a; SCIP_VAR* b;
+      if( ohPair(scip,expr,&a,&b,&sign,work) && ohBinary(a) && ohBinary(b) )
       {
-         SCIP_VAR* a = SCIPgetVarExprVar(children[0]); SCIP_VAR* b = SCIPgetVarExprVar(children[1]);
-         if( a != b && ohBinary(a) && ohBinary(b) )
-         {
-            OH_PRODUCT p = { a, b, NULL };
-            if( SCIPvarGetIndex(a) > SCIPvarGetIndex(b) ) { p.a = b; p.b = a; }
-            {
-               uintptr_t key = ((uintptr_t)(SCIPvarGetIndex(p.a) + 1) << 32)
-                  | (unsigned int)(SCIPvarGetIndex(p.b) + 1);
-               if( SCIPhashmapExists(seen, (void*)key) ) return;
-               if( SCIPhashmapInsertInt(seen, (void*)key, *np) != SCIP_OKAY ) { *work = OH_WORK + 1; return; }
-               pairs[(*np)++] = p;
-            }
-            return;
-         }
+         OH_PRODUCT p = { a, b, NULL };
+         uintptr_t key;
+         if( SCIPvarGetIndex(a) > SCIPvarGetIndex(b) ) { p.a = b; p.b = a; }
+         key = ((uintptr_t)(SCIPvarGetIndex(p.a) + 1) << 32) | (unsigned int)(SCIPvarGetIndex(p.b) + 1);
+         if( SCIPhashmapExists(seen,(void*)key) ) return;
+         if( SCIPhashmapInsertInt(seen,(void*)key,*np) != SCIP_OKAY ) { *work=OH_WORK+1; return; }
+         pairs[(*np)++] = p;
+         return;
       }
    }
    for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
@@ -227,35 +289,49 @@ static SCIP_Bool ohPottsExpr(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
    OH_GROUP* groups, int ng, SCIP_VAR* carrier, SCIP_Real* carriercoef, OH_COST* costs, int* ncost, int* work, int depth)
 {
    int i;
+   SCIP_Real variablesign = scale;
+   SCIP_VAR* variable;
    if( ++*work > OH_WORK || depth > 64 ) return FALSE;
+   variable = ohScaledVar(scip,expr,&variablesign,work,0);
+   if( variable != NULL )
+   {
+      if( variable != carrier || *carriercoef != 0.0 ) return FALSE;
+      *carriercoef = variablesign; return TRUE;
+   }
    if( SCIPisExprSum(scip, expr) )
    {
       if( SCIPgetConstantExprSum(expr) != 0.0 ) return FALSE;
       for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
-         if( !ohPottsExpr(scip, SCIPexprGetChildren(expr)[i], scale * SCIPgetCoefsExprSum(expr)[i],
+      {
+         SCIP_Real coefficient = SCIPgetCoefsExprSum(expr)[i];
+         if( !isfinite(coefficient) ) return FALSE;
+         if( coefficient == 0.0 ) continue;
+         if( !ohPottsExpr(scip, SCIPexprGetChildren(expr)[i], coefficient < 0.0 ? -scale : scale,
             groups, ng, carrier, carriercoef, costs, ncost, work, depth + 1) ) return FALSE;
+      }
       return TRUE;
    }
    if( SCIPisExprValue(scip, expr) ) return SCIPgetValueExprValue(expr) == 0.0;
    if( SCIPisExprVar(scip, expr) && SCIPgetVarExprVar(expr) == carrier )
-   { *carriercoef += scale; return TRUE; }
-   if( SCIPisExprProduct(scip, expr) && SCIPexprGetNChildren(expr) == 2 )
+   { if( *carriercoef != 0.0 ) return FALSE; *carriercoef = scale; return TRUE; }
+   if( SCIPisExprProduct(scip, expr) )
    {
-      SCIP_EXPR** ch = SCIPexprGetChildren(expr);
       int ga = -1, gb = -1, la = -1, lb = -1, j;
-      if( !SCIPisExprVar(scip, ch[0]) || !SCIPisExprVar(scip, ch[1]) ) return FALSE;
+      SCIP_Real sign = scale;
+      SCIP_VAR* a; SCIP_VAR* b;
+      if( !ohPair(scip,expr,&a,&b,&sign,work) ) return FALSE;
       for( i = 0; i < ng; ++i ) for( j = 0; j < groups[i].n; ++j )
       {
          if( ++*work > OH_WORK ) return FALSE;
-         if( groups[i].vars[j] == SCIPgetVarExprVar(ch[0]) ) { ga = i; la = j; }
-         if( groups[i].vars[j] == SCIPgetVarExprVar(ch[1]) ) { gb = i; lb = j; }
+         if( groups[i].vars[j] == a ) { ga = i; la = j; }
+         if( groups[i].vars[j] == b ) { gb = i; lb = j; }
       }
       if( ga < 0 || gb < 0 || (ga == gb && la == lb) ) return FALSE;
       if( ga == gb ) return TRUE;
       if( *ncost == OH_PAIRS ) { *work = OH_WORK + 1; return FALSE; }
       if( ga > gb ) { int tmp = ga; ga = gb; gb = tmp; tmp = la; la = lb; lb = tmp; }
       costs[*ncost].ga = ga; costs[*ncost].gb = gb; costs[*ncost].la = la; costs[*ncost].lb = lb;
-      costs[(*ncost)++].cost = scale * SCIPgetCoefExprProduct(expr);
+      costs[(*ncost)++].cost = sign;
       return TRUE;
    }
    return FALSE;

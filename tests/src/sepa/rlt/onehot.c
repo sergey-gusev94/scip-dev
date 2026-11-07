@@ -190,7 +190,13 @@ Test(onehot, pure_potts_gate_and_negative_cost)
       for(i=0;i<2;++i)
       {
          SCIP_EXPR* factors[2];
-         CALL( SCIPcreateExprVar(scip,&factors[0],x[i],NULL,NULL) );
+         {
+            SCIP_EXPR* scaled[2];
+            CALL( SCIPcreateExprValue(scip,&scaled[0],756.,NULL,NULL) );
+            CALL( SCIPcreateExprVar(scip,&scaled[1],x[i],NULL,NULL) );
+            CALL( SCIPcreateExprProduct(scip,&factors[0],2,scaled,1.,NULL,NULL) );
+            CALL( SCIPreleaseExpr(scip,&scaled[1]) ); CALL( SCIPreleaseExpr(scip,&scaled[0]) );
+         }
          CALL( SCIPcreateExprVar(scip,&factors[1],x[i+2],NULL,NULL) );
          CALL( SCIPcreateExprProduct(scip,&children[i],2,factors,1.,NULL,NULL) );
          CALL( SCIPreleaseExpr(scip,&factors[1]) ); CALL( SCIPreleaseExpr(scip,&factors[0]) );
@@ -198,6 +204,12 @@ Test(onehot, pure_potts_gate_and_negative_cost)
       CALL( SCIPcreateExprVar(scip,&children[2],carrier,NULL,NULL) );
       if(signedcost) coefs[0] = -1.;
       CALL( SCIPcreateExprSum(scip,&expr,3,children,coefs,0.,NULL,NULL) );
+      {
+         OH_PRODUCT pairs[3]; int np=0,work=0; SCIP_HASHMAP* seen;
+         CALL( SCIPhashmapCreate(&seen,SCIPblkmem(scip),3) );
+         ohSourcePairs(scip,expr,pairs,&np,seen,&work,0);
+         cr_assert_eq(np,2); SCIPhashmapFree(&seen);
+      }
       CALL( SCIPcreateConsBasicNonlinear(scip,&cons,"objective link",expr,-SCIPinfinity(scip),0.) );
       CALL( SCIPaddCons(scip,cons) ); CALL( SCIPreleaseCons(scip,&cons) ); CALL( SCIPreleaseExpr(scip,&expr) );
       for(i=0;i<3;++i) { CALL( SCIPreleaseExpr(scip,&children[i]) ); }
