@@ -1,6 +1,8 @@
 /* Standalone exact-certificate tests; Criterion is not required. */
 #include "scip/termwise.h"
 #include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/nlhdlr_convex.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
@@ -118,9 +120,9 @@ int main(void)
     * row tolerance must travel into the proof, including at a valid anchor. */
    {
       SCIP_CONS *premise = NULL;
-      SCIP_Real coefficient = 1.0;
+      SCIP_Real coefficient = 1e8;
       CALL(SCIPchgVarUb(scip, t, SCIPinfinity(scip)));
-      CALL(SCIPcreateConsBasicLinear(scip, &premise, "upper", 1, &t, &coefficient, -SCIPinfinity(scip), 2.0));
+      CALL(SCIPcreateConsBasicLinear(scip, &premise, "upper", 1, &t, &coefficient, -SCIPinfinity(scip), 2e8));
       CALL(SCIPaddCons(scip, premise));
       CALL(SCIPsetSolVal(scip, sol, t, 2.0 + 0.5 * SCIPfeastol(scip)));
       CALL(SCIPsetSolVal(scip, sol, x, 1.5));
@@ -138,6 +140,23 @@ int main(void)
       SCIPtermwiseFree(&proof);
       CALL(SCIPreleaseExpr(scip, &expr));
       CALL(SCIPreleaseCons(scip, &premise));
+   }
+   /* Retained zero products may not hide a pole from the exact producer.
+    * The domain-zero exception stays off by default and never admits this. */
+   {
+      SCIP_NLHDLR *handler = SCIPfindNlhdlrNonlinear(SCIPfindConshdlr(scip, "nonlinear"), "convex");
+      CALL(SCIPparseExpr(scip, &expr, "log(<t>*<x>+0*<x>)", NULL, NULL, NULL));
+      proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
+      CHECK(proof != NULL);
+      CHECK(!SCIPallowTermwiseDomainZeroConvex(scip, handler, expr, SCIP_NLHDLR_METHOD_NONE));
+      SCIPtermwiseFree(&proof);
+      CALL(SCIPreleaseExpr(scip, &expr));
+      CALL(SCIPsetBoolParam(scip, "nlhdlr/convex/termwise", TRUE));
+      CALL(SCIPparseExpr(scip, &expr, "log(<t>*<x>+0*(<x>-1)^(-1))", NULL, NULL, NULL));
+      proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
+      CHECK(proof == NULL);
+      CHECK(!SCIPallowTermwiseDomainZeroConvex(scip, handler, expr, SCIP_NLHDLR_METHOD_NONE));
+      CALL(SCIPreleaseExpr(scip, &expr));
    }
    CALL(SCIPfreeSol(scip, &sol));
    SCIPtermwiseWorkFree(scip, &work);

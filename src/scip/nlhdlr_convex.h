@@ -91,6 +91,11 @@ SCIP_RETCODE SCIPhasExprCurvature(
   * @}
   */
 
+/** Whether this handler has a complete retained-domain proof for a protected subtree. */
+SCIP_EXPORT
+SCIP_Bool SCIPallowTermwiseDomainZeroConvex(SCIP* scip, SCIP_NLHDLR* nlhdlr,
+   SCIP_EXPR* expr, SCIP_NLHDLR_METHOD enforcing);
+
 #ifdef __cplusplus
 }
 #endif

@@ -3377,7 +3377,8 @@ SCIP_RETCODE detectNlhdlr(
       if( !SCIPnlhdlrIsEnabled(nlhdlr) )
          continue;
 
-      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 )
+      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 &&
+          !SCIPallowTermwiseDomainZeroConvex(scip, nlhdlr, expr, enforcemethods) )
          continue;
 
       /* call detect routine of nlhdlr */

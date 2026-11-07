@@ -93,6 +93,9 @@ struct SCIP_NlhdlrData
    /* parameters */
    SCIP_Bool             termwise;           /**< enable exact small-block proofs */
    void*                 termwisework;       /**< per-problem bounded detection work, allocated only when enabled */
+   void*                 termwisependingproof; /**< exact proof admitted by the domain-zero guard */
+   SCIP_EXPR*            termwisependingexpr;  /**< expression of the pending proof */
+   SCIP_EXPRCURV         termwisependingcurv;  /**< proved curvature of the pending proof */
    SCIP_Bool             detectsum;          /**< whether to run detection when the root of an expression is a non-quadratic sum */
    SCIP_Bool             extendedform;       /**< whether to create extended formulations instead of looking for maximal possible subexpression */
    SCIP_Real             maxperturb;         /**< maximal perturbation of non-differentiable reference point */
@@ -1903,6 +1906,8 @@ SCIP_DECL_NLHDLREXIT(nlhdlrExitConvex)
    if( nlhdlrdata->randnumgen != NULL )
       SCIPfreeRandom(scip, &nlhdlrdata->randnumgen);
 
+   SCIPtermwiseFree(&nlhdlrdata->termwisependingproof);
+   nlhdlrdata->termwisependingexpr = NULL;
    SCIPtermwiseWorkFree(scip, &nlhdlrdata->termwisework);
    return SCIP_OKAY;
 }
@@ -1939,11 +1944,21 @@ SCIP_DECL_NLHDLRDETECT(nlhdlrDetectConvex)
    {
       SCIP_EXPRCURV jointcurv = SCIP_EXPRCURV_UNKNOWN;
       void* proof;
+      SCIP_Bool termwiseonly;
       if( nlhdlrdata->termwisework == NULL )
          nlhdlrdata->termwisework = SCIPtermwiseWorkCreate();
       if( nlhdlrdata->termwisework == NULL )
          return SCIP_NOMEMORY;
-      proof = SCIPtermwiseCertify(scip, expr, nlhdlrdata->termwisework, &jointcurv);
+      termwiseonly = nlhdlrdata->termwisependingexpr == expr;
+      if( termwiseonly )
+      {
+         proof = nlhdlrdata->termwisependingproof;
+         nlhdlrdata->termwisependingproof = NULL;
+         nlhdlrdata->termwisependingexpr = NULL;
+         jointcurv = nlhdlrdata->termwisependingcurv;
+      }
+      else
+         proof = SCIPtermwiseCertify(scip, expr, nlhdlrdata->termwisework, &jointcurv);
       if( proof != NULL )
       {
          SCIP_NLHDLR_METHOD side = jointcurv == SCIP_EXPRCURV_CONVEX ? SCIP_NLHDLR_METHOD_SEPABELOW : SCIP_NLHDLR_METHOD_SEPAABOVE;
@@ -1972,6 +1987,10 @@ SCIP_DECL_NLHDLRDETECT(nlhdlrDetectConvex)
          }
          SCIPtermwiseFree(&proof);
       }
+      /* The domain-zero guard admitted only this complete proof. A refusal
+       * must not enable the ordinary handler's unrelated composition rules. */
+      if( termwiseonly )
+         return SCIP_OKAY;
    }
 
    SCIPdebugMsg(scip, "nlhdlr_convex detect for expr %p\n", (void*)expr);
@@ -2339,6 +2358,9 @@ SCIP_RETCODE SCIPincludeNlhdlrConvex(
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
    nlhdlrdata->termwisework = NULL;
+   nlhdlrdata->termwisependingproof = NULL;
+   nlhdlrdata->termwisependingexpr = NULL;
+   nlhdlrdata->termwisependingcurv = SCIP_EXPRCURV_UNKNOWN;
 
    SCIP_CALL( SCIPincludeNlhdlrNonlinear(scip, &nlhdlr, CONVEX_NLHDLR_NAME, CONVEX_NLHDLR_DESC,
       CONVEX_NLHDLR_DETECTPRIORITY, CONVEX_NLHDLR_ENFOPRIORITY, nlhdlrDetectConvex, nlhdlrEvalAuxConvexConcave, nlhdlrdata) );
@@ -2709,6 +2731,9 @@ SCIP_RETCODE SCIPincludeNlhdlrConcave(
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
    nlhdlrdata->termwisework = NULL;
+   nlhdlrdata->termwisependingproof = NULL;
+   nlhdlrdata->termwisependingexpr = NULL;
+   nlhdlrdata->termwisependingcurv = SCIP_EXPRCURV_UNKNOWN;
 
    SCIP_CALL( SCIPincludeNlhdlrNonlinear(scip, &nlhdlr, CONCAVE_NLHDLR_NAME, CONCAVE_NLHDLR_DESC,
       CONCAVE_NLHDLR_DETECTPRIORITY, CONCAVE_NLHDLR_ENFOPRIORITY, nlhdlrDetectConcave, nlhdlrEvalAuxConvexConcave, nlhdlrdata) );
@@ -2808,4 +2833,39 @@ SCIP_Bool SCIPvalidateTermwiseRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr,
    data = SCIPgetNlhdlrExprDataNonlinear(nlhdlr, expr);
    return data == NULL || data->termwiseproof == NULL ||
       SCIPtermwiseValidate(data->termwiseproof, auxvar, rowprep);
+}
+
+/** Admit a protected zero-product subtree only with a complete domain-aware proof.
+ * The next detect call consumes the proof and cannot fall through to composition. */
+SCIP_Bool SCIPallowTermwiseDomainZeroConvex(SCIP* scip, SCIP_NLHDLR* nlhdlr,
+   SCIP_EXPR* expr, SCIP_NLHDLR_METHOD enforcing)
+{
+   SCIP_NLHDLRDATA* data;
+   SCIP_EXPRCURV curvature = SCIP_EXPRCURV_UNKNOWN;
+   SCIP_NLHDLR_METHOD side;
+   void* proof;
+   if( strcmp(SCIPnlhdlrGetName(nlhdlr), CONVEX_NLHDLR_NAME) != 0 )
+      return FALSE;
+   data = SCIPnlhdlrGetData(nlhdlr);
+   if( !data->termwise || (enforcing & SCIP_NLHDLR_METHOD_SEPABOTH) == SCIP_NLHDLR_METHOD_SEPABOTH )
+      return FALSE;
+   SCIPtermwiseFree(&data->termwisependingproof);
+   data->termwisependingexpr = NULL;
+   if( data->termwisework == NULL )
+      data->termwisework = SCIPtermwiseWorkCreate();
+   if( data->termwisework == NULL )
+      return FALSE;
+   proof = SCIPtermwiseCertify(scip, expr, data->termwisework, &curvature);
+   if( proof == NULL )
+      return FALSE;
+   side = curvature == SCIP_EXPRCURV_CONVEX ? SCIP_NLHDLR_METHOD_SEPABELOW : SCIP_NLHDLR_METHOD_SEPAABOVE;
+   if( (enforcing & side) != 0 )
+   {
+      SCIPtermwiseFree(&proof);
+      return FALSE;
+   }
+   data->termwisependingproof = proof;
+   data->termwisependingexpr = expr;
+   data->termwisependingcurv = curvature;
+   return TRUE;
 }
