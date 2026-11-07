@@ -153,6 +153,50 @@ static void acceptedPremise(bool nonlinearrow)
    ok(SCIPfreeSol(s, &sol));
    ok(SCIPfree(&s));
 }
+static void cancellation()
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "cancellation"));
+   addvar(s, "x", 1, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "z", -SCIPinfinity(s), SCIPinfinity(s), 1, SCIP_VARTYPE_CONTINUOUS);
+   nonlinear(s, "carrier", "((1000000000000+1/(<x>+3))-1000000000000)-<z>", -SCIPinfinity(s), 0);
+   double z = (1e12 + 1. / 6) - 1e12;
+   SCIP_SOL *sol;
+   ok(SCIPcreateOrigSol(s, &sol, nullptr));
+   ok(SCIPsetSolVal(s, sol, SCIPfindVar(s, "x"), 3));
+   ok(SCIPsetSolVal(s, sol, SCIPfindVar(s, "z"), z));
+   SCIP_Bool accepted = FALSE;
+   ok(SCIPcheckSolOrig(s, sol, &accepted, FALSE, TRUE));
+   require(accepted, "constant cancellation really occurs in the stored row");
+   Work w{0, 0, Clock::now() + std::chrono::seconds(20)};
+   Packet p(s, w);
+   p.read();
+   require(p.offsetmass >= q(2e12), "uncombined constant paths retained");
+   require(bound(p) <= q(z), "carrier constant cancellation covers native accepted objective");
+   ok(SCIPfreeSol(s, &sol));
+   ok(SCIPfree(&s));
+
+   s = fresh();
+   ok(SCIPcreateProbBasic(s, "exponent-cancellation"));
+   addvar(s, "t", 0, 3, 0, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "n", 1, 2, 0, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "z", -SCIPinfinity(s), SCIPinfinity(s), 1, SCIP_VARTYPE_CONTINUOUS);
+   nonlinear(s, "carrier", "(<t>-<n>*(1-exp(((-<t>+1000000000000)-1000000000000)/<n>)))/(1+<t>)-<z>",
+             -SCIPinfinity(s), 0);
+   Work ew{0, 0, Clock::now() + std::chrono::seconds(20)};
+   bool refused = false;
+   try
+   {
+      Packet packet(s, ew);
+      packet.read();
+   }
+   catch (const Refuse &)
+   {
+      refused = true;
+   }
+   require(refused, "uncertified exponent cancellation refuses");
+   ok(SCIPfree(&s));
+}
 static int observed;
 static double sent;
 static bool checkscale;
@@ -259,6 +303,33 @@ static void publication(bool maximize, int cutoff)
               "at/beyond cutoff closes through SCIP");
    ok(SCIPfree(&s));
 }
+static void resetBetweenProblems()
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "next problem"));
+   ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetLongintParam(s, "limits/nodes", 1));
+   for (int i = 0; i < 3; ++i)
+      addvar(s, ("x" + std::to_string(i)).c_str(), 0, 1, 1, SCIP_VARTYPE_BINARY);
+   SCIP_CONS *c;
+   double coefs[] = {1, 1, 1};
+   ok(SCIPcreateConsBasicLinear(s, &c, "sum", 3, SCIPgetOrigVars(s), coefs, 1.5, SCIPinfinity(s)));
+   ok(SCIPaddCons(s, c));
+   ok(SCIPreleaseCons(s, &c));
+   auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
+   // Simulate a previous problem that prepared but never published its bound.
+   d->ready = true;
+   d->attempted = true;
+   d->bound = 9999;
+   ok(SCIPpresolve(s));
+   require(!d->ready && !d->attempted, "off transform clears previous certificate");
+   ok(SCIPsetBoolParam(s, "presolving/fractional/enabled", TRUE));
+   ok(SCIPsolve(s));
+   require(!d->published && SCIPgetStatus(s) != SCIP_STATUS_INFEASIBLE, "no stale publication");
+   ok(SCIPfree(&s));
+}
 int main()
 {
    try
@@ -268,6 +339,8 @@ int main()
       imported();
       acceptedPremise(false);
       acceptedPremise(true);
+      cancellation();
+      resetBetweenProblems();
       for (bool m : {false, true})
          for (int c = 0; c < 3; ++c)
             publication(m, c);

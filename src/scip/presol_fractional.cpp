@@ -143,7 +143,7 @@ struct Packet
    std::vector<Reward> rewards;
    Aff num, den;
    int carrier = -1, sign = 1;
-   Q alpha = 1, offset = 0, rho = 1, debt = 0, tau = 0, dl, du;
+   Q alpha = 1, offset = 0, offsetmass = 0, rho = 1, debt = 0, tau = 0, dl, du;
    bool product = false;
    long objops = 1;
    Packet(SCIP *s, Work &w) : scip(s), work(w)
@@ -261,7 +261,8 @@ struct Packet
       else
          out.push_back(e);
    }
-   void ratio(SCIP_EXPR *e, Q c, std::vector<Term> &numerator, Aff &denominator, Q &constant)
+   void ratio(SCIP_EXPR *e, Q c, std::vector<Term> &numerator, Aff &denominator, Q &constant,
+              Q *constantmass = nullptr)
    {
       std::vector<Term> ts;
       terms(e, c, ts);
@@ -271,6 +272,10 @@ struct Packet
          if (t.e == nullptr)
          {
             constant += t.c;
+            if (constantmass)
+               *constantmass += ab(t.c);
+            else if (t.c != 0)
+               throw Refuse(__LINE__);
             continue;
          }
          std::vector<SCIP_EXPR *> ch;
@@ -322,12 +327,15 @@ struct Packet
          int n = variable(ch[k]);
          std::vector<Term> inner;
          terms(ch[1 - k], 1, inner);
-         Q c0 = 0, ec = 0;
+         Q c0 = 0, c0mass = 0, ec = 0;
          SCIP_EXPR *arg = nullptr;
          for (const auto &v : inner)
          {
             if (v.e == nullptr)
+            {
                c0 += v.c;
+               c0mass += ab(v.c);
+            }
             else if (SCIPisExprExp(scip, v.e) && arg == nullptr)
             {
                ec = v.c;
@@ -348,11 +356,15 @@ struct Packet
             if (!v.e)
             {
                a.c += v.c;
+               a.ca += ab(v.c);
                continue;
             }
             a.add(affine(v.e), v.c);
          }
          if (off != 0 || a.c != 0 || a.a.size() != 1 || d.c != 0 || d.a.size() != 1 || d.a.begin()->first != n)
+            throw Refuse(__LINE__);
+         if (a.ca != 0 || d.ca != 0 || a.w.size() != 1 || d.w.size() != 1 ||
+             a.w.begin()->second != ab(a.a.begin()->second) || d.w.begin()->second != ab(d.a.begin()->second))
             throw Refuse(__LINE__);
          int tj = a.a.begin()->first;
          Q beta = -a.a.begin()->second / d.a.begin()->second;
@@ -361,7 +373,7 @@ struct Packet
             throw Refuse(__LINE__);
          Q linear = t.c * productscale * (c0 + ec);
          num.a[n] += linear;
-         num.w[n] += ab(linear);
+         num.w[n] += ab(linear) + ab(t.c * productscale) * c0mass;
          rewards.push_back({tj, n, beta, weight});
       }
    }
@@ -443,6 +455,7 @@ struct Packet
          throw Refuse(__LINE__);
       sign = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
       offset = sign * q(SCIPgetOrigObjoffset(scip));
+      offsetmass = ab(offset);
       SCIP_VAR **vv = SCIPgetOrigVars(scip);
       int nv = SCIPgetNOrigVars(scip);
       SCIP_CONS **cc = SCIPgetOrigConss(scip);
@@ -504,6 +517,7 @@ struct Packet
       Aff d;
       Q zc = 0;
       bool hasproduct = false;
+      int carrierterms = 0;
       for (const auto &t : ts)
       {
          if (!t.e || !contains(t.e, carrier))
@@ -511,6 +525,8 @@ struct Packet
             nt.push_back(t);
             continue;
          }
+         if (++carrierterms > 1)
+            throw Refuse(__LINE__);
          if (SCIPisExprVar(scip, t.e))
          {
             zc += t.c;
@@ -560,27 +576,31 @@ struct Packet
             throw Refuse(__LINE__);
          rho = ab(zc);
          std::vector<Term> numerator;
-         Q off = 0;
+         Q off = 0, offmass = 0;
          bool found = false;
          for (const auto &t : nt)
          {
             if (!t.e)
             {
                off += -t.c / zc;
+               offmass += ab(t.c / zc);
                continue;
             }
             if (found)
                throw Refuse(__LINE__);
-            ratio(t.e, -t.c / zc, numerator, den, off);
+            ratio(t.e, -t.c / zc, numerator, den, off, &offmass);
             found = true;
          }
          if (!found)
             throw Refuse(__LINE__);
          off += side / zc;
+         offmass += ab(side / zc);
+         offsetmass += alpha * offmass;
          offset += sign * alpha * off;
          nt = numerator;
       }
-      if (den.a.empty() || den.a.count(carrier))
+      if (!std::any_of(den.a.begin(), den.a.end(), [](const auto &a) { return a.second != 0; }) ||
+          den.a.count(carrier))
          throw Refuse(__LINE__);
       long carrierops = work.visits - expressionstart;
       for (int i = 0; i < nc; ++i)
@@ -695,7 +715,7 @@ struct Packet
       // Row evaluation includes the carrier. Eliminate its |z| term when
       // converting the independently proved ratio floor to objective units.
       debt += g * (ab(side) + 1) * alpha / (product ? dl : rho);
-      debt += g * ab(offset - sign * q(SCIPgetOrigObjoffset(scip)));
+      debt += g * offsetmass;
       tau = product ? Q(g * mx(1, dm / dl)) : g;
       if (tau >= 1)
          throw Refuse(__LINE__);
@@ -896,18 +916,20 @@ Q bound(Packet &p)
    Q best = r.solve(x);
    for (int k = 0; k < 8 && !rr.empty(); ++k)
    {
-      for (const auto &v : rr)
-         if (x[v.n] > 0)
-         {
-            double a = std::min(31., std::max(0., v.beta.convert_to<double>() * x[v.t] / x[v.n]));
-            tangent(v, q(std::round(a * 1048576.) / 1048576.));
-         }
       try
       {
+         for (const auto &v : rr)
+            if (x[v.n] > 0)
+            {
+               double a = std::min(31., std::max(0., v.beta.convert_to<double>() * x[v.t] / x[v.n]));
+               tangent(v, q(std::round(a * 1048576.) / 1048576.));
+            }
          best = mx(best, r.solve(x));
       }
       catch (const Refuse &)
       {
+         // Construction and verification may both exhaust the work budget;
+         // neither invalidates the preceding complete certificate.
          break;
       }
    }
@@ -930,8 +952,7 @@ static SCIP_DECL_PRESOLEXEC(execute)
 static SCIP_DECL_PRESOLINIT(reset)
 {
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(presol));
-   if (!d->enabled)
-      return SCIP_OKAY;
+   // A new transformed problem must discard the old certificate even when off.
    d->ready = false;
    d->published = false;
    d->caught = false;
