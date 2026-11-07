@@ -107,7 +107,8 @@ def test_private_count_graph_matches_original(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-5)
 
 
-def test_transformed_candidate_auxiliary_completion(tmp_path):
+@pytest.mark.parametrize("repeated", [False, True])
+def test_transformed_candidate_auxiliary_completion(tmp_path, repeated):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
         pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
@@ -119,11 +120,14 @@ def test_transformed_candidate_auxiliary_completion(tmp_path):
     m.setObjective(3 * x + 2 * y)
     path = tmp_path / "continuous.cip"
     m.writeProblem(str(path))
-    result = subprocess.run(
-        [WRAPPER, "30", harness, str(path)], capture_output=True, text=True, timeout=35
-    )
+    args = [WRAPPER, "30", harness, str(path)]
+    if repeated:
+        args.append("repeated")
+    result = subprocess.run(args, capture_output=True, text=True, timeout=35)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("acted=1") == 2  # freeTransform permits a fresh block
+    # Repeated stored linear columns refuse; otherwise freeTransform permits
+    # a fresh block with the same physical candidate.
+    assert result.stdout.count("acted=1") == (0 if repeated else 2)
 
 
 def test_accepted_premises_have_containing_log_allowances(tmp_path):

@@ -286,6 +286,10 @@ void read(Plan &p) {
         auto it = p.index.find(vv[j]);
         if (it == p.index.end())
           throw Refuse();
+        // The source checker sums stored entries, including duplicate columns.
+        // Do not replace that evaluation by an exact collected coefficient.
+        if (poly.count(Key{{it->second, 1}}))
+          throw Refuse();
         p.add(poly, {{it->second, 1}}, Q(cc[j]));
       }
       lo = SCIPgetLhsLinear(p.scip, cons);
