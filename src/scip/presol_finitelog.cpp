@@ -36,6 +36,9 @@ const int ENTRIES = 4096;
 struct Decline
 {
 };
+struct Budget : Decline
+{
+};
 struct Depth
 {
    int &depth;
@@ -337,6 +340,9 @@ class Plan
    SCIP *scip;
    std::vector<SCIP_VAR *> original;
    std::map<SCIP_VAR *, int> indices;
+   std::map<SCIP_EXPR *, SCIP_EXPR *> representatives;
+   std::map<unsigned int, std::vector<std::pair<SCIP_EXPR *, int>>> buckets;
+   std::map<std::pair<SCIP_EXPR *, Rat>, int> outputs;
    std::map<SCIP_EXPR *, Affine> affinecache;
    std::vector<SourceRow> sources;
    std::vector<Group> groups;
@@ -374,7 +380,7 @@ class Plan
    tick (int n = 1)
    {
       if (n < 0 || n > WORK - work)
-         throw Decline ();
+         throw Budget ();
       work += n;
    }
    std::pair<Rat, Rat>
@@ -389,7 +395,7 @@ class Plan
    {
       memory += bytes;
       if (memory > 64u * (1u << 20))
-         throw Decline ();
+         throw Budget ();
    }
    void
    check (const Affine &a)
@@ -402,9 +408,50 @@ class Plan
       for (auto &t : a.mags)
          guard (t.second);
    }
+   SCIP_EXPR *
+   canonical (SCIP_EXPR *e)
+   {
+      auto found = representatives.find (e);
+      if (found != representatives.end ())
+         return found->second;
+      // Hashing and comparison walk the source tree; charge those walks too.
+      int size = 0;
+      std::set<SCIP_EXPR *> seen;
+      std::vector<std::pair<SCIP_EXPR *, int>> pending{ { e, 1 } };
+      while (!pending.empty ())
+         {
+            auto item = pending.back ();
+            pending.pop_back ();
+            if (item.second > 128) throw Budget ();
+            if (!seen.insert (item.first).second) continue;
+            int n = SCIPexprGetNChildren (item.first);
+            tick (n + 1);
+            size += n + 1;
+            auto children = SCIPexprGetChildren (item.first);
+            for (int k = 0; k < n; ++k) pending.push_back ({ children[k], item.second + 1 });
+         }
+      unsigned int hash;
+      if (SCIPhashExpr (scip, e, &hash) != SCIP_OKAY) throw Decline ();
+      auto &bucket = buckets[hash];
+      for (auto &candidate : bucket)
+         {
+            tick (size + candidate.second);
+            if (SCIPcompareExpr (scip, e, candidate.first) == 0)
+               {
+                  charge (64);
+                  representatives[e] = candidate.first;
+                  return candidate.first;
+               }
+         }
+      charge (128);
+      bucket.push_back ({ e, size });
+      representatives[e] = e;
+      return e;
+   }
    Affine
    affine (SCIP_EXPR *e)
    {
+      e = canonical (e);
       Depth nesting (depth);
       tick ();
       auto found = affinecache.find (e);
@@ -458,7 +505,7 @@ class Plan
                      }
                   if (b.terms.empty ())
                      {
-                        if (b.magnitude != absq (b.constant))
+                        if (!b.mags.empty () || b.magnitude != absq (b.constant))
                            {
                               a.valid = false;
                               break;
@@ -512,6 +559,7 @@ class Plan
                auto b = bounds (j);
                ok = b.first - eta > -1 && b.first - eta <= 0 && b.second + eta >= 1 && b.second + eta < 2;
             }
+         catch (const Budget &) { throw; }
          catch (Decline &)
             {
             }
@@ -739,6 +787,7 @@ class Plan
    Image *
    image (SCIP_EXPR *e)
    {
+      e = canonical (e);
       tick ();
       auto it = images.find (e);
       if (it != images.end ())
@@ -773,8 +822,9 @@ class Plan
                                  }
                               long long l = (long long)std::ceil (downward (b.first - eta)),
                                         u = (long long)std::floor (upward (b.second + eta));
-                              if (u < l || u - l >= ENTRIES
-                                  || (u - l + 1) * (long long)vals.size () > WORK - work)
+                              if ((u - l + 1) * (long long)vals.size () > WORK - work)
+                                 throw Budget ();
+                              if (u < l || u - l >= ENTRIES)
                                  {
                                     done = false;
                                     break;
@@ -796,6 +846,7 @@ class Plan
                               vals.swap (next);
                               delta += absq (t.second) * eta;
                            }
+                        catch (const Budget &) { throw; }
                         catch (Decline &)
                            {
                               done = false;
@@ -1036,6 +1087,10 @@ class Plan
    int
    graph (SCIP_EXPR *e, Rat lo, Rat hi, Rat s)
    {
+      e = canonical (e);
+      auto key = std::make_pair (e, s);
+      auto existing = outputs.find (key);
+      if (existing != outputs.end ()) return existing->second;
       Rat minimum = 32 * qdouble (std::max (SCIPepsilon (scip), SCIPsumepsilon (scip)));
       if (Rat (1) / s < minimum)
          throw Decline ();
@@ -1061,6 +1116,7 @@ class Plan
          }
       else
          graphs.push_back ({ h, e, 1 / s, pad });
+      outputs[key] = h;
       return h;
    }
    std::vector<int>
@@ -1185,6 +1241,7 @@ class Plan
                {
                   f = function (kind, l, u);
                }
+            catch (const Budget &) { throw; }
             catch (Decline &)
                {
                   return false;
@@ -1252,6 +1309,7 @@ class Plan
                {
                   return bounds (j);
                }
+            catch (const Budget &) { throw; }
             catch (Decline &)
                {
                   Image *im = image (e);
@@ -1343,6 +1401,7 @@ class Plan
                   vals.push_back (n.second / u);
                }
          }
+      catch (const Budget &) { throw; }
       catch (Decline &)
          {
             return false;
@@ -1426,6 +1485,7 @@ class Plan
                   b = interval (other);
                   nom = interval (other, false);
                }
+            catch (const Budget &) { throw; }
             catch (Decline &)
                {
                   continue;
@@ -1482,6 +1542,7 @@ class Plan
    void
    visit (SCIP_EXPR *e, int direction = 0)
    {
+      e = canonical (e);
       Depth nesting (depth);
       tick ();
       if (actednodes.count (e) || !visited.insert ({ e, direction }).second)
@@ -1659,7 +1720,8 @@ class Plan
                   for (size_t j = original.size (); j < vs.size (); ++j)
                      SCIP_CALL (SCIPsetSolVal (scip, sol, vs[j], point[j]));
                }
-            catch (const Decline &)
+            catch (const Budget &) { throw; }
+            catch (Decline &)
                {
                }
          }

@@ -688,6 +688,12 @@ quotient_optimum (bool enabled, double cy, double ch)
    auto inv = power (s, den, -1), ratio = product (s, ye, inv);
    graph (s, ratio, h);
    CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", enabled));
+   int before = SCIPgetNOrigVars (s);
+   if (enabled)
+      {
+         CALL (SCIPpresolveFinitelogOriginal (s));
+         REQUIRE (SCIPgetNOrigVars (s) > before);
+      }
    CALL (SCIPsolve (s));
    REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
    double result = SCIPgetPrimalbound (s);
@@ -806,6 +812,28 @@ infinite_equal_sides (bool nonlinear, double sign)
    CALL (SCIPreleaseExpr (s, &be));
    CALL (SCIPfree (&s));
 }
+static void
+structurally_shared_output ()
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true);
+   auto h1 = variable (s, "h1", 0, 1), h2 = variable (s, "h2", 0, 1);
+   for (auto h : { h1, h2 })
+      {
+         auto be = atom (s, b), arg = sum (s, { be }, { 3 }, 1);
+         auto inv = power (s, arg, -1);
+         graph (s, inv, h);
+         for (auto e : { inv, arg, be }) CALL (SCIPreleaseExpr (s, &e));
+      }
+   check_source_and_lift (s, { { b, 1 }, { h1, .25 }, { h2, .25 } }, true);
+   int links = 0;
+   auto conss = SCIPgetOrigConss (s);
+   for (int k = 0; k < SCIPgetNOrigConss (s); ++k)
+      if (std::string (SCIPconsGetName (conss[k])).find ("finitelog_") == 0
+          && std::string (SCIPconshdlrGetName (SCIPconsGetHdlr (conss[k]))) == "nonlinear") ++links;
+   REQUIRE (links == 1);
+   CALL (SCIPfree (&s));
+}
 int
 main (int argc, char **argv)
 {
@@ -820,6 +848,7 @@ main (int argc, char **argv)
       }
    std::cout << "packing upper" << std::endl;
    native_scaled_binary_polynomial ();
+   structurally_shared_output ();
    quotient_full_solves ();
    budget_refusal ();
    selector_search_budget ();
