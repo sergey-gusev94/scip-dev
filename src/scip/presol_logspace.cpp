@@ -560,6 +560,8 @@ Affine affine(Plan &p, const Key &k, Q c, bool lower) {
   Q gamma = Q(32 + 4 * k.size()) * DBL_EPSILON;
   for (auto &e : k) {
     double v = e.second.convert_to<double>();
+    if (!std::isfinite(v) || SCIPisInfinity(p.scip, std::abs(v)))
+      throw Refuse();
     Q width = std::max(Q(1), Q(abs(Q(p.ulo[e.first]))));
     width = std::max(width, std::isfinite(p.uhi[e.first])
                                 ? Q(abs(Q(p.uhi[e.first])))
@@ -736,6 +738,31 @@ void linear(SCIP *s, const std::string &name,
       s, &c, name.c_str(), int(vars.size()),
       const_cast<SCIP_VAR **>(vars.data()), const_cast<double *>(coef.data()),
       lo, hi, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE));
+  // SCIP may drop epsilon-small coefficients or compress a fixed variable.
+  // Verify the STORED row before activation. An altered row is omitted;
+  // retaining the requested formula in our buffers is not a validity proof for
+  // that row.
+  std::map<SCIP_VAR *, Q> requested, stored;
+  for (unsigned i = 0; i < vars.size(); ++i)
+    requested[vars[i]] += Q(coef[i]);
+  for (auto it = requested.begin(); it != requested.end();) {
+    if (it->second == 0)
+      it = requested.erase(it);
+    else
+      ++it;
+  }
+  int count = SCIPgetNVarsLinear(s, c);
+  auto cv = SCIPgetVarsLinear(s, c);
+  auto ca = SCIPgetValsLinear(s, c);
+  for (int i = 0; i < count; ++i)
+    stored[cv[i]] += Q(ca[i]);
+  if (requested != stored || SCIPgetLhsLinear(s, c) != lo ||
+      SCIPgetRhsLinear(s, c) != hi) {
+    SCIPinfoMessage(s, nullptr, "logspace: omitted changed stored row <%s>\n",
+                    name.c_str());
+    LS_CALL(SCIPreleaseCons(s, &c));
+    return;
+  }
   LS_CALL(SCIPaddCons(s, c));
   LS_CALL(SCIPreleaseCons(s, &c));
 }
