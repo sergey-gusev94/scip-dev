@@ -4,13 +4,14 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include "scip/pub_presol.h"
+#include "scip/cons_linear.h"
 
 #define CALL(x) do { if( (x) != SCIP_OKAY ) return 1; } while(0)
 #define CHECK(x) do { if( !(x) ) { fprintf(stderr, "failed: %s at line %d\n", #x, __LINE__); return 2; } } while(0)
 static double physicalValue(SCIP_VAR* var, const char* mode)
 {
    const char* name = SCIPvarGetName(var);
-   if( mode == NULL ) return 2.0;
+   if( mode == NULL || strcmp(mode, "repeated") == 0 ) return 2.0;
    if( strcmp(mode, "linear") == 0 ) return strcmp(name, "t") == 0 ? 1000000.5 : 1.0;
    return strcmp(name, "x") == 0 ? 1.5e-6 : strcmp(name, "y") == 0 ? 2e-6 : 1.0;
 }
@@ -36,6 +37,21 @@ int main(int argc, char** argv)
    CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
    CALL( SCIPreadProb(scip, argv[1], NULL) );
+   if( argc == 3 && strcmp(argv[2], "repeated") == 0 )
+   {
+      SCIP_CONS* cons = NULL;
+      SCIP_VAR* var = SCIPgetOrigVars(scip)[0];
+      SCIP_VAR* vars[3] = {var, var, var};
+      SCIP_Real coefs[3] = {1.0, 1.0, 1.0};
+      CALL( SCIPcreateConsBasicLinear(scip, &cons, "repeated-columns", 3, vars, coefs, -SCIPinfinity(scip), 6.0) );
+      CHECK(SCIPgetNVarsLinear(scip, cons) == 3);
+      CALL( SCIPaddCons(scip, cons) );
+      CALL( SCIPreleaseCons(scip, &cons) );
+      CALL( SCIPpresolve(scip) );
+      CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
    CALL( SCIPtransformProb(scip) );
    CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
    for( i = 0; i < SCIPgetNOrigVars(scip); ++i )

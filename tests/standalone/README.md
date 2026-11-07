@@ -18,3 +18,5 @@ physical candidate in transformed space without supplying new columns. It also
 frees the transformed problem and verifies that a new transformation adds one
 fresh block. The CLI tests check original objective values, private-code tables,
 nonpositive-code refusal and switch-off inactivity.
+An API fixture retains three copies of one column in a linear row and checks
+that the feature refuses it before adding anything.
