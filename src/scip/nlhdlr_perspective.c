@@ -183,7 +183,7 @@ static SCIP_Bool onlySourceLink(SCIP* scip, SCIP_CONS* cons, SCIP_VAR** x, SCIP_
    SCIP_VAR* ox;
    SCIP_VAR* oz;
    const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
-   if( !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) ) return FALSE;
+   if( !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) ) return FALSE;
    if( strcmp(name, "linear") == 0 )
    {
       SCIP_VAR** vars;
@@ -242,7 +242,8 @@ static SCIP_Bool onlyCost(SCIP* scip, SCIP_CONS* cons)
    SCIP_Real* coefs;
    int ncarrier = 0;
    int i;
-   if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || !SCIPconsIsSeparationEnabled(cons)
+   if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons)
+      || !SCIPconsIsSeparationEnabled(cons)
       || !SCIPisInfinity(scip,-SCIPgetLhsNonlinear(cons)) || SCIPgetRhsNonlinear(cons) != 0.0
       || !SCIPisExprSum(scip,root) || SCIPgetConstantExprSum(root) != 0.0
       || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE ) return FALSE;

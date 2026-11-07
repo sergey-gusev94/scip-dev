@@ -17,7 +17,7 @@ int main(void)
    SCIP* scip;
    SCIP_CONSHDLR* conshdlr;
    SCIP_VAR* x; SCIP_VAR* z; SCIP_VAR* w; SCIP_VAR* implied;
-   SCIP_CONS* impliedlink;
+   SCIP_CONS* impliedlink; SCIP_CONS* mutablelink;
    SCIP_Bool impliedempty;
    SCIP_VAR* tx; SCIP_VAR* tz; SCIP_VAR* tw;
    SCIP_CONS* link; SCIP_CONS* cost;
@@ -47,7 +47,13 @@ int main(void)
    CALL(SCIPchgVarImplType(scip,implied,SCIP_IMPLINTTYPE_WEAK,&impliedempty));
    { SCIP_VAR* vars[]={x,implied}; SCIP_Real vals[]={1,-1};
      CALL(SCIPcreateConsBasicLinear(scip,&impliedlink,"impliedlink",2,vars,vals,-SCIPinfinity(scip),0)); }
+   { SCIP_VAR* vars[]={x,z}; SCIP_Real vals[]={1,-1024};
+     CALL(SCIPcreateConsLinear(scip,&mutablelink,"mutablelink",2,vars,vals,-SCIPinfinity(scip),0,
+        TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,TRUE,FALSE,FALSE,FALSE)); }
    CALL(TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE));
+   CHECK(SCIPconsIsModifiable(mutablelink));
+   CHECK(!onlySourceLink(scip,mutablelink,&tx,&tz,&cap));
+   CALL(SCIPreleaseCons(scip,&mutablelink));
    CHECK(SCIPvarIsBinary(implied));
    CHECK(!onlySourceLink(scip,impliedlink,&tx,&tz,&cap));
    CALL(SCIPreleaseCons(scip,&impliedlink)); CALL(SCIPreleaseVar(scip,&implied));
