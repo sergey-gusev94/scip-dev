@@ -869,8 +869,9 @@ extern "C" void SCIPtermwiseWorkFree(SCIP *scip, void **raw)
    if (!raw || !*raw)
       return;
    Work *w = static_cast<Work *>(*raw);
-   SCIPinfoMessage(scip, NULL, "[feature] name=termwiseconvexity applicable=%d acted=%d seconds=%.6f producer_units=%ld producer_exhausted=%d\n",
-                   w->applicable, w->acted, w->seconds + w->totalproducer->seconds,
+   SCIPinfoMessage(scip, NULL, "[feature] name=termwiseconvexity applicable=%d acted=%d seconds=%.6f\n",
+                   w->applicable, w->acted, w->seconds + w->totalproducer->seconds);
+   SCIPinfoMessage(scip, NULL, "[termwiseconvexity] producer_units=%ld producer_exhausted=%d\n",
                    w->totalproducer->operations, int(w->totalproducer->exhausted));
    delete w;
    *raw = NULL;
