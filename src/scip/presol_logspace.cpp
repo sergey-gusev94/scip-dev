@@ -609,6 +609,19 @@ struct RowPlan {
   double rhs;
   bool exponential;
 };
+std::pair<Q, Q> sourceAllowance(Plan &p, const LSRow &row) {
+  Q beta = p.epsilon, allowance = Q(p.tol);
+  if (row.linear) {
+    SCIP_Bool relative = FALSE;
+    SCIP_CALL_ABORT(SCIPgetBoolParam(
+        p.scip, "constraints/linear/checkrelmaxabs", &relative));
+    if (relative)
+      beta += Q(p.tol);
+    allowance = Q(p.tol) / (1 - Q(p.tol)) *
+                std::max(Q(1), Q(abs(Q(row.side))));
+  }
+  return {beta, allowance};
+}
 std::vector<RowPlan> prepare(Plan &p) {
   std::vector<RowPlan> out;
   for (auto &row : p.rows) {
@@ -636,7 +649,8 @@ std::vector<RowPlan> prepare(Plan &p) {
           if (nonlinear(t.first))
             throw Refuse();
           physical[t.first.begin()->first] = t.second.convert_to<double>();
-          if (Q(physical[t.first.begin()->first]) != t.second)
+          if (!std::isfinite(physical[t.first.begin()->first]) ||
+              Q(physical[t.first.begin()->first]) != t.second)
             throw Refuse();
         } else {
           if (t.second > 0)
@@ -653,7 +667,13 @@ std::vector<RowPlan> prepare(Plan &p) {
         RowPlan rp;
         rp.physical = physical;
         rp.exponential = true;
-        Q eps = p.epsilon;
+        auto allowed = sourceAllowance(p, row);
+        Q eps = allowed.first, allowance = allowed.second;
+        if (eps >= Q(1) / 2)
+          throw Refuse();
+        // Rescale the containing row so no negative physical coefficient is
+        // enlarged: its product stays finite at finite accepted endpoints.
+        Q scale = (1 - 2 * eps) / (1 + eps);
         Q lower = 0;
         int nnegative = 0;
         for (auto &t : physical)
@@ -667,19 +687,21 @@ std::vector<RowPlan> prepare(Plan &p) {
             rp.physical[t.first.begin()->first] +=
                 t.second.convert_to<double>();
           else
-            rp.terms.push_back(affine(p, t.first, t.second * (1 - eps), true));
+            rp.terms.push_back(
+                affine(p, t.first, t.second * (1 - eps) * scale, true));
         }
         for (auto &t : physical)
           if (t.second < 0 && p.low[t.first] <= 0) {
             if (SCIPvarGetObj(p.vars[t.first]) <= 0 ||
-                (1 - eps) * lower <= Q(p.tol))
+                (1 - eps) * lower <= allowance)
               throw Refuse();
           } else if (p.low[t.first] < 0)
             throw Refuse();
         for (auto &t : rp.physical)
-          t.second = t.second < 0 ? down(Q(t.second) * (1 + eps))
-                                  : down(Q(t.second) * (1 - eps));
-        rp.rhs = up(Q(p.tol) / (1 - Q(p.tol)));
+          t.second = t.second < 0
+                         ? down(Q(t.second) * (1 + eps) * scale)
+                         : down(Q(t.second) * (1 - eps) * scale);
+        rp.rhs = up(allowance * scale);
         out.push_back(rp);
         continue;
       }
@@ -692,27 +714,18 @@ std::vector<RowPlan> prepare(Plan &p) {
       double mb = minimum(p, anchor.first, anchor.second), pb = 0;
       for (auto &t : pos)
         pb = down(Q(pb) + Q(minimum(p, t.first, t.second)));
-      Q eval = p.epsilon;
-      double eta;
-      if (row.linear) {
-        SCIP_Bool relative = FALSE;
-        SCIP_CALL_ABORT(SCIPgetBoolParam(
-            p.scip, "constraints/linear/checkrelmaxabs", &relative));
-        Q beta = eval + (relative ? Q(p.tol) : Q(0));
-        Q T = Q(p.tol) / (1 - Q(p.tol)) * std::max(Q(1), Q(abs(Q(row.side))));
-        if (mb <= 0 || beta >= Q(1) / 2)
-          throw Refuse();
-        eta = logq(p.scip, (1 + beta) / (1 - beta) + T / ((1 - beta) * Q(mb)))
-                  .second;
-      } else {
-        double d =
-            std::max(mb, down(((1 - eval) * Q(pb) - Q(p.tol)) / (1 + eval)));
-        if (d <= 0)
-          throw Refuse();
-        eta = logq(p.scip,
-                   (1 + eval) / (1 - eval) + Q(p.tol) / ((1 - eval) * Q(d)))
-                  .second;
-      }
+      auto allowed = sourceAllowance(p, row);
+      Q beta = allowed.first, allowance = allowed.second;
+      if (beta >= Q(1) / 2)
+        throw Refuse();
+      double d = std::max(
+          mb, down(((1 - beta) * Q(pb) - allowance) / (1 + beta)));
+      if (d <= 0)
+        throw Refuse();
+      double eta = logq(p.scip,
+                       (1 + beta) / (1 - beta) +
+                           allowance / ((1 - beta) * Q(d)))
+                       .second;
       RowPlan rp;
       rp.exponential = pos.size() > 1;
       rp.rhs = rp.exponential ? up(Q(std::exp(eta)) * (1 + Q(64) * DBL_EPSILON))
@@ -832,12 +845,12 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
                       std::isfinite(p.uhi[j]) ? p.uhi[j] : SCIPinfinity(s),
                       SCIP_VARTYPE_CONTINUOUS);
     d->logs[j] = u;
-    SCIP_EXPR *a = linexpr(s, {u}, {1}, 0);
+    SCIP_EXPR *a = linexpr(s, {u}, {1}, -32768 * DBL_EPSILON);
     SCIP_EXPR *e = nullptr;
     LS_CALL(SCIPcreateExprExp(s, &e, a, nullptr, nullptr));
     LS_CALL(SCIPreleaseExpr(s, &a));
     SCIP_EXPR *x =
-        linexpr(s, {d->physical[j]}, {-(1 + 32768 * DBL_EPSILON)}, 0);
+        linexpr(s, {d->physical[j]}, {-1}, 0);
     SCIP_EXPR *children[] = {e, x};
     double coeff[] = {1, 1};
     SCIP_EXPR *root = nullptr;
@@ -1064,6 +1077,8 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
       if (x <= 0 || !std::isfinite(x) || x == SCIP_UNKNOWN)
         return SCIP_OKAY;
       double u = std::log(x);
+      for (int k = 0; k < 8; ++k)
+        u = std::nextafter(u, -INFINITY);
       SCIP_CALL(setOwned(scip, sol, d->logs[j], u));
     }
   for (auto &t : d->tables) {
