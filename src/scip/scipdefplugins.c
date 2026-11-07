@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/presol_nuclear.h"
 #include "scip/debug.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -110,12 +111,22 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeReaderPpm(scip) );
    SCIP_CALL( SCIPincludeReaderPbm(scip) );
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
+   SCIP_CALL( SCIPincludePresolPottselimination(scip) );
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
+   SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
+   SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
+   SCIP_CALL( SCIPincludePresolNuclear(scip) );
+   SCIP_CALL( SCIPincludePresolReflectionrescue(scip) );
+   SCIP_CALL( SCIPincludePresolGridcounts(scip) );
+   SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
+   SCIP_CALL( SCIPincludePresolOnehotfloor(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
+   SCIP_CALL( SCIPincludePresolFinitefibers(scip) );
    SCIP_CALL( SCIPincludePresolConvertinttobin(scip) );
    SCIP_CALL( SCIPincludePresolGateextraction(scip) );
    SCIP_CALL( SCIPincludePresolImplint(scip) );
