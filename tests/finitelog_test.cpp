@@ -744,6 +744,31 @@ budget_refusal ()
    for (auto e : { out, ls, arg, ce, be }) CALL (SCIPreleaseExpr (s, &e));
    CALL (SCIPfree (&s));
 }
+// Many valid packing rows must not turn membership lookup into unbudgeted work.
+static void
+selector_search_budget ()
+{
+   SCIP *s = solver ();
+   std::vector<SCIP_VAR *> bs;
+   for (int i = 0; i < 200; ++i)
+      bs.push_back (variable (s, ("b" + std::to_string (i)).c_str (), 0, 1, true));
+   for (int i = 0; i < 2048; ++i)
+      linear (s, { bs[0], bs[1] }, { 1, 1 }, -SCIPinfinity (s), 1);
+   for (int i = 0; i < 200; ++i)
+      {
+         auto b = atom (s, bs[i]);
+         auto arg = sum (s, { b }, { 1 }, 1);
+         SCIP_EXPR *e;
+         CALL (SCIPcreateExprExp (s, &e, arg, nullptr, nullptr));
+         graph (s, e, variable (s, ("h" + std::to_string (i)).c_str (), 0, 10));
+         for (auto ex : { e, arg, b }) CALL (SCIPreleaseExpr (s, &ex));
+      }
+   int nv = SCIPgetNOrigVars (s), nc = SCIPgetNOrigConss (s);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE (SCIPgetNOrigVars (s) == nv && SCIPgetNOrigConss (s) == nc);
+   CALL (SCIPfree (&s));
+}
 int
 main (int argc, char **argv)
 {
@@ -760,6 +785,7 @@ main (int argc, char **argv)
    native_scaled_binary_polynomial ();
    quotient_full_solves ();
    budget_refusal ();
+   selector_search_budget ();
    packing (false);
    std::cout << "packing lower" << std::endl;
    packing (true);

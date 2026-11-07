@@ -696,6 +696,7 @@ class Plan
    {
       if (a.terms.empty ())
          return false;
+      tick (a.terms.size () + 1);
       std::set<int> bs;
       for (auto &t : a.terms)
          {
@@ -705,6 +706,7 @@ class Plan
          }
       bool found = false, exactly = false;
       size_t size = std::numeric_limits<size_t>::max ();
+      tick (groups.size ());
       for (auto &g : groups)
          if (std::includes (g.bits.begin (), g.bits.end (), bs.begin (), bs.end ()) && g.bits.size () < size)
             {
