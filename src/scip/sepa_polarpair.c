@@ -75,8 +75,7 @@ struct SCIP_SepaData
    TERM *terms;
    int nt;
    DIAG *diag;
-   int work, rounds, cuts, applicable, roundstart, lastcuts, stalled;
-   SCIP_Real previousobj;
+   int work, rounds, cuts, applicable, roundstart;
 };
 
 static int anglecmp(const ANGLE *a, const ANGLE *b, int constant)
@@ -636,14 +635,6 @@ static SCIP_DECL_SEPAEXECLP(execPolar)
       return SCIP_OKAY;
    if (!d->built)
       SCIP_CALL(collect(scip, d, TRUE));
-   if (d->rounds > 0 && d->cuts > d->lastcuts)
-   {
-      d->stalled = SCIPisGT(scip, SCIPgetLPObjval(scip), d->previousobj) ? 0 : d->stalled + 1;
-      if (d->stalled >= 2)
-         return SCIP_OKAY;
-   }
-   d->previousobj = SCIPgetLPObjval(scip);
-   d->lastcuts = d->cuts;
    d->roundstart = d->cuts;
    ++d->rounds;
    *result = SCIP_DIDNOTFIND;
@@ -661,7 +652,7 @@ static SCIP_DECL_SEPAEXITSOL(exitPolar)
    if (d->diag)
       SCIPfreeBlockMemoryArray(scip, &d->diag, 2 * PP_MAX);
    d->built = FALSE;
-   d->nt = d->work = d->rounds = d->cuts = d->applicable = d->roundstart = d->lastcuts = d->stalled = 0;
+   d->nt = d->work = d->rounds = d->cuts = d->applicable = d->roundstart = 0;
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAFREE(freePolar)
