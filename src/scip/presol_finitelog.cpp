@@ -1272,6 +1272,36 @@ class Plan
       if (Rat (1) / S < minimum)
          return false; // retain the output column through stored-row cleanup
       S = 1;
+      if (im->encoded)
+         {
+            // Unary bands need no disaggregated products. Use original bits
+            // and pay their distance from canonical choices in each side.
+            Rat lowerbase = bands[0].first, upperbase = bands[0].second;
+            Rat lowererror = 0, uppererror = 0, largest = 1;
+            for (size_t i = 0; i < im->bits.size (); ++i)
+               {
+                  size_t k = i + (im->base ? 1 : 0);
+                  largest = std::max (largest, absq (bands[k].first - lowerbase));
+                  largest = std::max (largest, absq (bands[k].second - upperbase));
+               }
+            if (Rat (1) / scale (largest) < minimum) return false;
+            int h = graph (e, lo, hi, S);
+            std::map<int, Rat> lower{ { h, 1 } }, upper{ { h, 1 } };
+            for (size_t i = 0; i < im->bits.size (); ++i)
+               {
+                  size_t k = i + (im->base ? 1 : 0);
+                  Rat l = bands[k].first - lowerbase, u = bands[k].second - upperbase;
+                  lower[im->bits[i]] -= l;
+                  upper[im->bits[i]] -= u;
+                  lowererror += eta * absq (l);
+                  uppererror += eta * absq (u);
+               }
+            row (lower, true, lowerbase - lowererror, false, 0);
+            row (upper, false, 0, true, upperbase + uppererror);
+            actednodes.insert (e);
+            ++blocks;
+            return true;
+         }
       auto ps = choices (*im);
       int h = graph (e, lo, hi, S);
       std::map<int, Rat> lower{ { h, 1 } }, upper{ { h, 1 } };

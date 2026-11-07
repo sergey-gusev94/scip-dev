@@ -836,6 +836,7 @@ structurally_shared_output ()
             ++links;
          }
    REQUIRE (links == 1);
+   REQUIRE (SCIPgetNOrigVars (s) == 4); // b, h1, h2 and one continuous output
    CALL (SCIPfree (&s));
 }
 static void
