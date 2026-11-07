@@ -13554,7 +13554,11 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
 
       SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
 
-      if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
+      if( !SCIPvalidateTermwiseStoredRowConvex(nlhdlr, expr, auxvar, row) )
+      {
+         /* Conversion may substitute nearly fixed variables. Refuse the actual stored row. */
+      }
+      else if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
       {
          ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    cut efficacy %g is too low (minefficacy=%g)\n",
                                   SCIPgetCutEfficacy(scip, sol, row), SCIPgetSepaMinEfficacy(scip)); )

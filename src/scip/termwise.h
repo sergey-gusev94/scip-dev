@@ -16,6 +16,7 @@ extern "C"
    SCIP_EXPORT SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *proof, SCIP_SOL *sol,
                                                  SCIP_ROWPREP *rowprep, SCIP_Bool *success);
    SCIP_EXPORT SCIP_Bool SCIPtermwiseValidate(void *proof, SCIP_VAR *auxvar, SCIP_ROWPREP *rowprep);
+   SCIP_EXPORT SCIP_Bool SCIPtermwiseValidateRow(void *proof, SCIP_VAR *auxvar, SCIP_ROW *row);
 #ifdef __cplusplus
 }
 #endif

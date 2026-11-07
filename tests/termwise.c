@@ -6,6 +6,7 @@
 #include "scip/pub_misc_rowprep.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include "scip_test.c"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,60 @@
       }                                                                                                      \
    } while (0)
 #define CALL(c) CHECK((c) == SCIP_OKAY)
+
+static void conversion_regression(void)
+{
+   SCIP *s=NULL; SCIP_VAR *x=NULL,*t=NULL,*z=NULL,*tz=NULL;
+   SCIP_EXPR *expr=NULL; SCIP_CONS *owner=NULL; SCIP_SOL *sol=NULL;
+   SCIP_ROWPREP *prep=NULL; SCIP_ROW *stored=NULL; SCIP_Bool ok; SCIP_EXPRCURV curvature;
+   void *work=SCIPtermwiseWorkCreate(), *proof=NULL;
+   CALL(SCIPcreate(&s)); CALL(SCIPincludeDefaultPlugins(s)); CALL(SCIPcreateProbBasic(s,"conversion"));
+   CALL(SCIPcreateVarBasic(s,&x,"x",1e6,1010000,0,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,x));
+   CALL(SCIPcreateVarBasic(s,&t,"t",1,1+5e-10,0,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,t));
+   CALL(SCIPcreateVarBasic(s,&z,"z",-1e15,1e15,0,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,z));
+   { SCIP_VAR* vars[]={x,t,z}; double coefs[]={1,1,1};
+     CALL(SCIPcreateConsBasicLinear(s,&owner,"owner",3,vars,coefs,-1e15,1e15)); CALL(SCIPaddCons(s,owner)); }
+   CALL(SCIPsetPresolving(s,SCIP_PARAMSETTING_OFF,TRUE));
+   CALL(TESTscipSetStage(s,SCIP_STAGE_SOLVING,FALSE));
+   CALL(SCIPgetTransformedVar(s,z,&tz));
+   CALL(SCIPparseExpr(s,&expr,"<t_x>*log(<t_x>*<t_t>^(-1))",NULL,NULL,NULL));
+   proof=SCIPtermwiseCertify(s,expr,work,&curvature); CHECK(proof!=NULL);
+   CALL(SCIPcreateSol(s,&sol,NULL)); CALL(SCIPsetSolVal(s,sol,x,1e6)); CALL(SCIPsetSolVal(s,sol,t,1+5e-10));
+   CALL(SCIPsetSolVal(s,sol,z,1e6*log(1e6/(1+5e-10))));
+   CALL(SCIPcheckSolOrig(s,sol,&ok,FALSE,TRUE)); CHECK(ok);
+   CALL(SCIPcreateRowprep(s,&prep,SCIP_SIDETYPE_RIGHT,FALSE));
+   CALL(SCIPtermwiseEstimate(s,proof,sol,prep,&ok)); CHECK(ok);
+   CALL(SCIPaddRowprepTerm(s,prep,tz,-1));
+   CALL(SCIPcleanupRowprep2(s,prep,sol,SCIPgetHugeValue(s),&ok)); CHECK(ok);
+   CHECK(SCIPtermwiseValidate(proof,tz,prep));
+   CALL(SCIPgetRowprepRowCons(s,&stored,prep,owner));
+   CHECK(SCIPgetRowSolFeasibility(s,stored,sol)<-1e-4);
+   CHECK(!SCIPtermwiseValidateRow(proof,tz,stored));
+   CALL(SCIPreleaseRow(s,&stored)); SCIPfreeRowprep(s,&prep);
+   SCIPtermwiseFree(&proof); SCIPtermwiseWorkFree(s,&work);
+   CALL(SCIPreleaseExpr(s,&expr)); CALL(SCIPfreeSol(s,&sol)); CALL(SCIPreleaseCons(s,&owner));
+   CALL(SCIPreleaseVar(s,&x)); CALL(SCIPreleaseVar(s,&t)); CALL(SCIPreleaseVar(s,&z)); CALL(SCIPfree(&s));
+}
+
+static void integrated_regression(void)
+{
+   SCIP *s=NULL; SCIP_VAR *t=NULL,*x=NULL,*z=NULL; SCIP_EXPR *e=NULL; SCIP_CONS *c=NULL,*line=NULL;
+   CALL(SCIPcreate(&s)); CALL(SCIPincludeDefaultPlugins(s)); CALL(SCIPcreateProbBasic(s,"protected log root"));
+   CALL(SCIPsetBoolParam(s,"nlhdlr/convex/termwise",TRUE));
+   CALL(SCIPsetPresolving(s,SCIP_PARAMSETTING_OFF,TRUE));
+   CALL(SCIPsetLongintParam(s,"limits/nodes",1)); CALL(SCIPsetRealParam(s,"limits/time",10));
+   CALL(SCIPcreateVarBasic(s,&t,"t",1,2,0,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,t));
+   CALL(SCIPcreateVarBasic(s,&x,"x",1,2,0,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,x));
+   CALL(SCIPcreateVarBasic(s,&z,"z",-100,100,-1,SCIP_VARTYPE_CONTINUOUS)); CALL(SCIPaddVar(s,z));
+   { SCIP_VAR* vars[]={t,x}; double coefs[]={1,1};
+     CALL(SCIPcreateConsBasicLinear(s,&line,"budget",2,vars,coefs,-SCIPinfinity(s),3)); CALL(SCIPaddCons(s,line)); }
+   CALL(SCIPparseExpr(s,&e,"log(<t>*<x>+0*<x>)-<z>",NULL,NULL,NULL));
+   CALL(SCIPcreateConsBasicNonlinear(s,&c,"epigraph",e,0,SCIPinfinity(s))); CALL(SCIPaddCons(s,c));
+   CALL(SCIPsolve(s)); CHECK(SCIPgetNLPIterations(s)>0);
+   CHECK(SCIPgetDualbound(s)>-0.82 && SCIPgetDualbound(s)<=-log(2.25)+1e-6);
+   CALL(SCIPreleaseExpr(s,&e)); CALL(SCIPreleaseCons(s,&c)); CALL(SCIPreleaseCons(s,&line));
+   CALL(SCIPreleaseVar(s,&x)); CALL(SCIPreleaseVar(s,&t)); CALL(SCIPreleaseVar(s,&z)); CALL(SCIPfree(&s));
+}
 
 int main(void)
 {
@@ -40,6 +95,9 @@ int main(void)
    CALL(SCIPaddVar(scip, x));
    CALL(SCIPcreateVarBasic(scip, &aux, "aux", -100, 100, 0.0, SCIP_VARTYPE_CONTINUOUS));
    CALL(SCIPaddVar(scip, aux));
+   CALL(SCIPparseExpr(scip,&expr,"log(<t>*<x>*(1+0*<x>)^(-1))",NULL,NULL,NULL));
+   proof=SCIPtermwiseCertify(scip,expr,work,&curvature); CHECK(proof!=NULL);
+   SCIPtermwiseFree(&proof); CALL(SCIPreleaseExpr(scip,&expr));
    /* Constant denominator, with either bounded coordinate as the affine axis. */
    CALL(SCIPparseExpr(scip, &expr, "log(<t>*<x>)", NULL, NULL, NULL));
    proof = SCIPtermwiseCertify(scip, expr, work, &curvature);
@@ -164,6 +222,8 @@ int main(void)
    CALL(SCIPreleaseVar(scip, &t));
    CALL(SCIPreleaseVar(scip, &aux));
    CALL(SCIPfree(&scip));
+   conversion_regression();
+   integrated_regression();
    puts("termwise exact certificates and checked rows: passed");
    return 0;
 }

@@ -10,6 +10,7 @@
 #include "scip/expr_var.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_misc_rowprep.h"
+#include "scip/pub_lp.h"
 #include <algorithm>
 #include <array>
 #include <boost/multiprecision/cpp_int.hpp>
@@ -55,6 +56,7 @@ Rat exact(double x)
    int exponent = int((bits >> 52) & 2047);
    if (exponent)
       mantissa |= uint64_t(1) << 52;
+   if (mantissa == 0) return Rat(0);
    int shift = exponent ? exponent - 1023 - 52 : -1074;
    Rat r = Int(mantissa);
    if (shift >= 0)
@@ -63,6 +65,11 @@ Rat exact(double x)
       r /= Int(1) << -shift;
    return (bits >> 63) ? -r : r;
 }
+struct ProducerBudget
+{
+   double seconds = 0.0;
+   long operations = 0;
+};
 struct Work
 {
    Clock::time_point start = Clock::now();
@@ -73,8 +80,17 @@ struct Work
    int acted = 0;
    Clock::time_point runstart = Clock::now();
    bool running = false;
+   std::shared_ptr<ProducerBudget> producer;
+   std::shared_ptr<ProducerBudget> totalproducer = std::make_shared<ProducerBudget>();
    void charge(long n = 1)
    {
+      if (producer)
+      {
+         producer->operations += n;
+         if (producer->operations > 20000000 || producer->seconds + std::chrono::duration<double>(Clock::now()-runstart).count() > 10.0)
+            throw Refuse();
+         return;
+      }
       operations += n;
       if (operations > 2000000 ||
           seconds + (running ? std::chrono::duration<double>(Clock::now() - runstart).count() : 0.0) > 5.0)
@@ -561,73 +577,67 @@ SCIP_EXPRCURV entropyproof(Collector &c, SCIP_EXPR *e)
    throw Refuse();
 }
 const Int GRID = Int(1) << 128;
-Rat floorgrid(const Rat &x)
+Int divfloor(const Int &a, const Int &d)
 {
-   Int a = numerator(x) * GRID, d = denominator(x), q = a / d;
-   if (a < 0 && a % d != 0)
-      --q;
-   return Rat(q) / GRID;
+   Int q = a / d;
+   if (a < 0 && a % d != 0) --q;
+   return q;
 }
-Rat ceilgrid(const Rat &x) { return -floorgrid(-x); }
+Int divceil(const Int &a, const Int &d) { return -divfloor(-a,d); }
+Rat rational(const Int &a) { return a == 0 ? Rat(0) : Rat(a) / GRID; }
 struct Interval
 {
-   Rat lo = 0, hi = 0;
+   Int lo = 0, hi = 0;
    Interval() = default;
-   explicit Interval(const Rat &x) : lo(floorgrid(x)), hi(ceilgrid(x)) {}
-   Interval(const Rat &l, const Rat &h) : lo(floorgrid(l)), hi(ceilgrid(h)) {}
+   explicit Interval(const Rat &x) : lo(divfloor(numerator(x)*GRID,denominator(x))), hi(divceil(numerator(x)*GRID,denominator(x))) {}
+   static Interval endpoints(const Int &l, const Int &h) { Interval r; r.lo=l; r.hi=h; return r; }
 };
-Interval operator+(const Interval &a, const Interval &b)
-{
-   return Interval(checked(a.lo + b.lo), checked(a.hi + b.hi));
-}
-Interval operator-(const Interval &a) { return Interval(-a.hi, -a.lo); }
+Interval operator+(const Interval &a, const Interval &b) { return Interval::endpoints(a.lo+b.lo,a.hi+b.hi); }
+Interval operator-(const Interval &a) { return Interval::endpoints(-a.hi,-a.lo); }
 Interval operator*(const Interval &a, const Interval &b)
 {
-   std::array<Rat, 4> v{
-       {checked(a.lo * b.lo), checked(a.lo * b.hi), checked(a.hi * b.lo), checked(a.hi * b.hi)}};
-   return Interval(*std::min_element(v.begin(), v.end()), *std::max_element(v.begin(), v.end()));
+   std::array<Int,4> v{{a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi}};
+   return Interval::endpoints(divfloor(*std::min_element(v.begin(),v.end()),GRID),divceil(*std::max_element(v.begin(),v.end()),GRID));
 }
 Interval inverse(const Interval &a)
 {
-   if (a.lo <= 0 && a.hi >= 0)
-      throw Refuse();
-   return Interval(checked(1 / a.hi), checked(1 / a.lo));
+   if (a.lo<=0 && a.hi>=0) throw Refuse();
+   if (a.hi<0) return -inverse(-a);
+   return Interval::endpoints(divfloor(GRID*GRID,a.hi),divceil(GRID*GRID,a.lo));
 }
-Interval logpoint(const Rat &x, Work &w)
+Interval series(const Rat &z, Work &w)
 {
-   if (x <= 0)
-      throw Refuse();
-   int k = int(boost::multiprecision::msb(numerator(x))) - int(boost::multiprecision::msb(denominator(x)));
-   Rat factor = k >= 0 ? Rat(Int(1) << k) : Rat(1) / Rat(Int(1) << -k);
-   Rat u = x / factor;
-   if (u < 1)
+   Interval zz(z), square=zz*zz, power=zz, total;
+   for(int j=0;j<32;++j)
    {
-      --k;
-      u *= 2;
+      w.charge();
+      // Divide the scaled endpoints directly; no rational GCD in the series.
+      total=total+Interval::endpoints(divfloor(2*power.lo,Int(2*j+1)),divceil(2*power.hi,Int(2*j+1)));
+      power=power*square;
    }
-   else if (u >= 2)
-   {
-      ++k;
-      u /= 2;
-   }
-   auto series = [&](const Rat &z)
-   {
-      Interval zz(z), square = zz * zz, power = zz, total;
-      for (int j = 0; j < 32; ++j)
-      {
-         w.charge();
-         total = total + power * Interval(Rat(2) / Rat(2 * j + 1));
-         power = power * square;
-      }
-      Rat tail = checked(2 * power.hi / (65 * (1 - square.hi)));
-      return Interval(total.lo, checked(total.hi + tail));
-   };
-   return series((u - 1) / (u + 1)) + series(Rat(1) / 3) * Interval(Rat(k));
+   Int tail=divceil(2*power.hi*GRID,65*(GRID-square.hi));
+   return Interval::endpoints(total.lo,total.hi+tail);
+}
+Interval logpoint(const Int &x, Work &w)
+{
+   if (x<=0) throw Refuse();
+   int k=int(boost::multiprecision::msb(x))-128;
+   Rat u=rational(x);
+   if(k>=0) u/=Int(1)<<k; else u*=Int(1)<<-k;
+   // Immutable, thread-safe enclosure, computed only once per process.
+   static const Interval logtwo = [&]() { return series(Rat(1)/3,w); }();
+   Interval result=series((u-1)/(u+1),w);
+   Interval scaled = k>=0 ? Interval::endpoints(logtwo.lo*k,logtwo.hi*k) : Interval::endpoints(logtwo.hi*k,logtwo.lo*k);
+   return result+scaled;
 }
 Interval logarithm(const Interval &a, Work &w)
 {
-   Interval l = logpoint(a.lo, w), h = logpoint(a.hi, w);
-   return Interval(l.lo, h.hi);
+   Interval l=logpoint(a.lo,w);
+   // log(hi)-log(lo) <= (hi-lo)/lo. The interval is normally only
+   // a few fixed-point units wide; this avoids a second series evaluation.
+   if(a.hi-a.lo <= a.lo/1024)
+      return Interval::endpoints(l.lo,l.hi+divceil((a.hi-a.lo)*GRID,a.lo));
+   return Interval::endpoints(l.lo,logpoint(a.hi,w).hi);
 }
 struct Jet
 {
@@ -782,6 +792,12 @@ Jet evaluate(const Node &n, const std::vector<Rat> &point, Work &w)
 struct Certificate : Proof
 {
    std::unique_ptr<Node> tree;
+   std::shared_ptr<ProducerBudget> producer;
+   double feastol, checkfactor;
+   std::vector<SCIP_VAR*> originals;
+   std::vector<std::pair<double,double>> originalbounds;
+   struct Premise { int position; SCIP_CONS* row; SCIP_VAR* var; double coefficient,lhs,rhs; };
+   std::vector<Premise> premises;
 };
 double down(const Rat &x)
 {
@@ -795,17 +811,34 @@ double down(const Rat &x)
    return v;
 }
 double up(const Rat &x) { return -down(-x); }
-bool currentbox(SCIP *scip, const Certificate &c)
+struct ProducerRun
 {
-   for (int j = 0; j < int(c.vars.size()); ++j)
+   Work work;
+   explicit ProducerRun(std::shared_ptr<ProducerBudget> p) { work.producer=p; work.runstart=Clock::now(); }
+   ~ProducerRun() { work.producer->seconds += std::chrono::duration<double>(Clock::now()-work.runstart).count(); }
+};
+bool currentbox(SCIP *scip, const Certificate &c, Work &work)
+{
+   double factor;
+   work.charge();
+   if(SCIPfeastol(scip)!=c.feastol || SCIPgetRealParam(scip,"numerics/checkfeastolfac",&factor)!=SCIP_OKAY || factor!=c.checkfactor) return false;
+   for(int j=0;j<int(c.vars.size());++j)
    {
-      Bounds now = acceptedbox(scip, c.vars[j]);
-      if (c.box[j].lowerfinite && (!now.lowerfinite || now.lower < c.box[j].lower))
-         return false;
-      if (c.box[j].upperfinite && (!now.upperfinite || now.upper > c.box[j].upper))
-         return false;
+      work.charge();
+      SCIP_VAR* original=c.vars[j]; double scalar=1,constant=0;
+      if(SCIPvarGetOrigvarSum(&original,&scalar,&constant)!=SCIP_OKAY || original!=c.originals[j] || scalar!=1 || constant!=0 ||
+         SCIPvarGetLbOriginal(original)!=c.originalbounds[j].first || SCIPvarGetUbOriginal(original)!=c.originalbounds[j].second) return false;
    }
-   return unchanged(*c.tree, c.vars);
+   for(const auto &p:c.premises)
+   {
+      work.charge();
+      if(p.position>=SCIPgetNOrigConss(scip) || SCIPgetOrigConss(scip)[p.position]!=p.row ||
+         !SCIPconsIsChecked(p.row) || SCIPconsIsModifiable(p.row) || SCIPgetNVarsLinear(scip,p.row)!=1 ||
+         SCIPgetVarsLinear(scip,p.row)[0]!=p.var || SCIPgetValsLinear(scip,p.row)[0]!=p.coefficient ||
+         SCIPgetLhsLinear(scip,p.row)!=p.lhs || SCIPgetRhsLinear(scip,p.row)!=p.rhs) return false;
+   }
+   work.charge(128);
+   return unchanged(*c.tree,c.vars);
 }
 } // namespace
 
@@ -817,7 +850,7 @@ extern "C" void SCIPtermwiseWorkFree(SCIP *scip, void **raw)
       return;
    Work *w = static_cast<Work *>(*raw);
    SCIPinfoMessage(scip, NULL, "[feature] name=termwiseconvexity applicable=%d acted=%d seconds=%.6f\n",
-                   w->applicable, w->acted, w->seconds);
+                   w->applicable, w->acted, w->seconds+w->totalproducer->seconds);
    delete w;
    *raw = NULL;
 }
@@ -855,6 +888,24 @@ extern "C" void *SCIPtermwiseCertify(SCIP *scip, SCIP_EXPR *expression, void *ra
       proof->vars = c.vars;
       proof->box = c.box;
       proof->curvature = result;
+      proof->producer = w.totalproducer;
+      proof->feastol=SCIPfeastol(scip);
+      SCIPgetRealParam(scip,"numerics/checkfeastolfac",&proof->checkfactor);
+      for(auto v:c.vars)
+      {
+         double scalar=1,constant=0; SCIP_VAR* original=v;
+         SCIPvarGetOrigvarSum(&original,&scalar,&constant);
+         proof->originals.push_back(original);
+         proof->originalbounds.emplace_back(SCIPvarGetLbOriginal(original),SCIPvarGetUbOriginal(original));
+      }
+      for(int k=0;k<SCIPgetNOrigConss(scip);++k)
+      {
+         w.charge(); SCIP_CONS* row=SCIPgetOrigConss(scip)[k];
+         if(std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(row)),"linear")!=0 || !SCIPconsIsChecked(row) || SCIPconsIsModifiable(row) || SCIPgetNVarsLinear(scip,row)!=1) continue;
+         SCIP_VAR* v=SCIPgetVarsLinear(scip,row)[0];
+         if(std::find(proof->originals.begin(),proof->originals.end(),v)!=proof->originals.end())
+            proof->premises.push_back({k,row,v,SCIPgetValsLinear(scip,row)[0],SCIPgetLhsLinear(scip,row),SCIPgetRhsLinear(scip,row)});
+      }
       int nodes = 0;
       proof->tree = snapshot(expression, c.vars, nodes);
       w.applicable = 1;
@@ -888,7 +939,10 @@ extern "C" SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *raw, SCIP_SOL *so
    c.hasplane = false;
    try
    {
-      if (!currentbox(scip, c))
+      ProducerRun run(c.producer);
+      Work &work=run.work;
+      work.charge();
+      if (!currentbox(scip, c, work))
          return SCIP_OKAY;
       std::vector<Rat> anchor;
       for (int j = 0; j < int(c.vars.size()); ++j)
@@ -903,7 +957,6 @@ extern "C" SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *raw, SCIP_SOL *so
             throw Refuse();
          anchor.push_back(a);
       }
-      Work work;
       Jet jet = evaluate(*c.tree, anchor, work);
       int sign = c.curvature == SCIP_EXPRCURV_CONVEX ? 1 : -1;
       if (sign < 0)
@@ -912,16 +965,15 @@ extern "C" SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *raw, SCIP_SOL *so
          for (auto &g : jet.gradient)
             g = -g;
       }
-      Rat constant = jet.value.lo;
+      Rat constant = rational(jet.value.lo);
       std::vector<Rat> slopes;
       for (int j = 0; j < int(c.vars.size()); ++j)
       {
          const Interval &d = jet.gradient[j];
          const Bounds &box = c.box[j];
-         double a = !box.upperfinite   ? down(d.lo)
-                    : !box.lowerfinite ? up(d.hi)
-                                       : ((d.lo + d.hi) / 2).convert_to<double>();
-         Rat slope = exact(a), dl = d.lo - slope, dh = d.hi - slope;
+         Rat dlo=rational(d.lo), dhi=rational(d.hi);
+         double a = !box.upperfinite ? down(dlo) : !box.lowerfinite ? up(dhi) : ((dlo+dhi)/2).convert_to<double>();
+         Rat slope=exact(a), dl=dlo-slope, dh=dhi-slope;
          if ((!box.lowerfinite && dh > 0) || (!box.upperfinite && dl < 0))
             throw Refuse();
          Rat correction = 0;
@@ -958,40 +1010,24 @@ extern "C" SCIP_RETCODE SCIPtermwiseEstimate(SCIP *scip, void *raw, SCIP_SOL *so
    }
    return SCIP_OKAY;
 }
-extern "C" SCIP_Bool SCIPtermwiseValidate(void *raw, SCIP_VAR *auxvar, SCIP_ROWPREP *rowprep)
+namespace {
+bool validateplane(Certificate &c, SCIP_VAR* auxvar, const std::vector<SCIP_VAR*> &vars, const std::vector<double> &values, const Rat &side)
 {
-   Certificate &c = *static_cast<Certificate *>(raw);
-   try
-   {
-      if (!c.hasplane || !currentbox(c.owner, c) ||
-          SCIProwprepGetSidetype(rowprep) !=
-              (c.curvature == SCIP_EXPRCURV_CONVEX ? SCIP_SIDETYPE_RIGHT : SCIP_SIDETYPE_LEFT))
-         return FALSE;
-      Rat aux = 0;
-      std::vector<Rat> coefs(c.vars.size(), Rat(0));
-      for (int k = 0; k < SCIProwprepGetNVars(rowprep); ++k)
+      Rat aux=0;
+      std::vector<Rat> coefs(c.vars.size(),Rat(0));
+      for(int k=0;k<int(vars.size());++k)
       {
-         SCIP_VAR *v = SCIProwprepGetVars(rowprep)[k];
-         Rat coef = exact(SCIProwprepGetCoefs(rowprep)[k]);
-         if (v == auxvar)
-         {
-            aux += coef;
-            continue;
-         }
-         auto it = std::find(c.vars.begin(), c.vars.end(), v);
-         if (it == c.vars.end())
-         {
-            if (coef != 0)
-               return FALSE;
-            continue;
-         }
-         coefs[it - c.vars.begin()] += coef;
+         Rat coef=exact(values[k]);
+         if(vars[k]==auxvar) { aux+=coef; continue; }
+         auto it=std::find(c.vars.begin(),c.vars.end(),vars[k]);
+         if(it==c.vars.end()) { if(coef!=0) return false; }
+         else coefs[it-c.vars.begin()]+=coef;
       }
       if (aux >= 0)
          return FALSE;
       Rat factor = -aux;
       int sign = c.curvature == SCIP_EXPRCURV_CONVEX ? 1 : -1;
-      Rat difference = checked(-Rat(sign) * exact(SCIProwprepGetSide(rowprep)) / factor - c.lastconstant);
+      Rat difference = checked(-Rat(sign) * side / factor - c.lastconstant);
       for (int j = 0; j < int(c.vars.size()); ++j)
       {
          Rat delta = checked(Rat(sign) * coefs[j] / factor - c.lastslopes[j]);
@@ -1003,12 +1039,30 @@ extern "C" SCIP_Bool SCIPtermwiseValidate(void *raw, SCIP_VAR *auxvar, SCIP_ROWP
          difference = checked(difference + delta * (delta > 0 ? box.upper : box.lower));
       }
       return difference <= 0;
-   }
-   catch (const Refuse &)
-   {
-   }
-   catch (const std::exception &)
-   {
-   }
-   return FALSE;
+}
+}
+extern "C" SCIP_Bool SCIPtermwiseValidate(void* raw, SCIP_VAR* auxvar, SCIP_ROWPREP* rowprep)
+{
+   Certificate &c=*static_cast<Certificate*>(raw);
+   try {
+      ProducerRun run(c.producer); run.work.charge();
+      if(!c.hasplane || !currentbox(c.owner,c,run.work) || SCIProwprepGetSidetype(rowprep)!=(c.curvature==SCIP_EXPRCURV_CONVEX?SCIP_SIDETYPE_RIGHT:SCIP_SIDETYPE_LEFT)) return FALSE;
+      int n=SCIProwprepGetNVars(rowprep);
+      return validateplane(c,auxvar,{SCIProwprepGetVars(rowprep),SCIProwprepGetVars(rowprep)+n},
+         {SCIProwprepGetCoefs(rowprep),SCIProwprepGetCoefs(rowprep)+n},exact(SCIProwprepGetSide(rowprep)));
+   } catch(const Refuse&) { return FALSE; } catch(const std::exception&) { return FALSE; }
+}
+extern "C" SCIP_Bool SCIPtermwiseValidateRow(void* raw, SCIP_VAR* auxvar, SCIP_ROW* row)
+{
+   Certificate &c=*static_cast<Certificate*>(raw);
+   try {
+      ProducerRun run(c.producer); run.work.charge();
+      if(!c.hasplane || !currentbox(c.owner,c,run.work)) return FALSE;
+      bool convex=c.curvature==SCIP_EXPRCURV_CONVEX;
+      double side=convex?SCIProwGetRhs(row):SCIProwGetLhs(row);
+      if(SCIPisInfinity(c.owner,std::fabs(side)) || !SCIPisInfinity(c.owner,convex?-SCIProwGetLhs(row):SCIProwGetRhs(row))) return FALSE;
+      std::vector<SCIP_VAR*> vars;
+      for(int i=0;i<SCIProwGetNNonz(row);++i) { run.work.charge(); vars.push_back(SCIPcolGetVar(SCIProwGetCols(row)[i])); }
+      return validateplane(c,auxvar,vars,{SCIProwGetVals(row),SCIProwGetVals(row)+vars.size()},exact(side)-exact(SCIProwGetConstant(row)));
+   } catch(const Refuse&) { return FALSE; } catch(const std::exception&) { return FALSE; }
 }

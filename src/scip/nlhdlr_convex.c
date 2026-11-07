@@ -2112,6 +2112,8 @@ SCIP_DECL_NLHDLRINITSEPA(nlhdlrInitSepaConvex)
 
    for( k = 0; k < 5; ++k )
    {
+      if( nlhdlrexprdata->termwiseproof != NULL && SCIPisStopped(scip) )
+         break;
       int i;
       lambda = 0.1 * (k+1); /* lambda = 0.1, 0.2, 0.3, 0.4, 0.5 */
 
@@ -2174,6 +2176,8 @@ SCIP_DECL_NLHDLRINITSEPA(nlhdlrInitSepaConvex)
             overestimate ? "over" : "under", (void*)expr, k);
       SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
       SCIPfreeRowprep(scip, &rowprep);
+      if( nlhdlrexprdata->termwiseproof != NULL && !SCIPtermwiseValidateRow(nlhdlrexprdata->termwiseproof, SCIPgetExprAuxVarNonlinear(expr), row) )
+      { SCIP_CALL( SCIPreleaseRow(scip, &row) ); continue; }
 
 #ifdef SCIP_DEBUG
       SCIPinfoMessage(scip, NULL, "initsepa computed row: ");
@@ -2319,7 +2323,8 @@ SCIP_DECL_NLHDLRSOLLINEARIZE(nlhdlrSollinearizeConvex)
       SCIP_ROW* row;
 
       SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
-      SCIP_CALL( SCIPaddPoolCut(scip, row) );
+      if( nlhdlrexprdata->termwiseproof == NULL || SCIPtermwiseValidateRow(nlhdlrexprdata->termwiseproof, SCIPgetExprAuxVarNonlinear(expr), row) )
+         SCIP_CALL( SCIPaddPoolCut(scip, row) );
       SCIP_CALL( SCIPreleaseRow(scip, &row) );
    }
 
@@ -2868,4 +2873,12 @@ SCIP_Bool SCIPallowTermwiseDomainZeroConvex(SCIP* scip, SCIP_NLHDLR* nlhdlr,
    data->termwisependingexpr = expr;
    data->termwisependingcurv = curvature;
    return TRUE;
+}
+
+SCIP_Bool SCIPvalidateTermwiseStoredRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr, SCIP_VAR* auxvar, SCIP_ROW* row)
+{
+   SCIP_NLHDLREXPRDATA* data;
+   if( strcmp(SCIPnlhdlrGetName(nlhdlr), "convex") != 0 ) return TRUE;
+   data = SCIPgetNlhdlrExprDataNonlinear(nlhdlr, expr);
+   return data == NULL || data->termwiseproof == NULL || SCIPtermwiseValidateRow(data->termwiseproof, auxvar, row);
 }

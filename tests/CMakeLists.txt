@@ -199,5 +199,5 @@ endif()
 # Small exact proof/row tests also run on installations without Criterion.
 add_executable(unittest-termwise EXCLUDE_FROM_ALL termwise.c)
 target_link_libraries(unittest-termwise libscip m)
-target_include_directories(unittest-termwise PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_include_directories(unittest-termwise PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/tests/include)
 add_test(NAME termwise COMMAND unittest-termwise)
