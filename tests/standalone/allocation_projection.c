@@ -16,7 +16,9 @@ int main(void)
 {
    SCIP* scip;
    SCIP_CONSHDLR* conshdlr;
-   SCIP_VAR* x; SCIP_VAR* z; SCIP_VAR* w;
+   SCIP_VAR* x; SCIP_VAR* z; SCIP_VAR* w; SCIP_VAR* implied;
+   SCIP_CONS* impliedlink;
+   SCIP_Bool impliedempty;
    SCIP_VAR* tx; SCIP_VAR* tz; SCIP_VAR* tw;
    SCIP_CONS* link; SCIP_CONS* cost;
    SCIP_CONS* translink;
@@ -40,7 +42,15 @@ int main(void)
      CALL(SCIPcreateConsBasicQuadraticNonlinear(scip,&cost,"cost",1,&w,&lin,1,&x,&x,&quad,-SCIPinfinity(scip),0));
      CALL(SCIPaddCons(scip,cost)); CALL(SCIPreleaseCons(scip,&cost)); }
 
+   CALL(SCIPcreateVarBasic(scip,&implied,"implied",0,1,0,SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(scip,implied));
+   CALL(SCIPchgVarImplType(scip,implied,SCIP_IMPLINTTYPE_WEAK,&impliedempty));
+   { SCIP_VAR* vars[]={x,implied}; SCIP_Real vals[]={1,-1};
+     CALL(SCIPcreateConsBasicLinear(scip,&impliedlink,"impliedlink",2,vars,vals,-SCIPinfinity(scip),0)); }
    CALL(TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE));
+   CHECK(SCIPvarIsBinary(implied));
+   CHECK(!onlySourceLink(scip,impliedlink,&tx,&tz,&cap));
+   CALL(SCIPreleaseCons(scip,&impliedlink)); CALL(SCIPreleaseVar(scip,&implied));
    CHECK(onlySourceLink(scip,link,&tx,&tz,&cap)); CHECK(cap==1024);
    CALL(SCIPgetTransformedVar(scip,w,&tw)); CALL(SCIPgetTransformedCons(scip,link,&translink));
    conshdlr=SCIPfindConshdlr(scip,"nonlinear");

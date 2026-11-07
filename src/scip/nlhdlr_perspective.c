@@ -204,6 +204,12 @@ static SCIP_Bool onlySourceLink(SCIP* scip, SCIP_CONS* cons, SCIP_VAR** x, SCIP_
       *cap = -SCIPgetVbdcoefVarbound(scip,cons);
    }
    else return FALSE;
+   /* Weak implied integrality need not be checked on original incumbents.
+    * Require a declared binary domain for the protected label premise.
+    */
+   if( SCIPvarGetType(oz) != SCIP_VARTYPE_BINARY
+      && (SCIPvarGetType(oz) != SCIP_VARTYPE_INTEGER || SCIPvarGetLbOriginal(oz) < 0.0
+         || SCIPvarGetUbOriginal(oz) > 1.0) ) return FALSE;
    if( !SCIPvarIsBinary(oz) || SCIPvarGetType(ox) != SCIP_VARTYPE_CONTINUOUS
       || SCIPvarGetLbOriginal(ox) < 0.0 || !isfinite(*cap) || *cap <= 0.0
       || SCIPisInfinity(scip,*cap) ) return FALSE;
