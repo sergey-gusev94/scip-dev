@@ -769,6 +769,43 @@ selector_search_budget ()
    REQUIRE (SCIPgetNOrigVars (s) == nv && SCIPgetNOrigConss (s) == nc);
    CALL (SCIPfree (&s));
 }
+// Equal stored side values are not an equality when either side is inactive
+// under SCIP's infinity convention. Both source-row equality consumers require
+// haslhs && hasrhs, whose flags are set with SCIPisInfinity before comparison.
+static void
+infinite_equal_sides (bool nonlinear, double sign)
+{
+   SCIP *s = solver ();
+   double large = sign * 16 * SCIPinfinity (s);
+   double coefficient = sign * SCIPinfinity (s) / 4;
+   REQUIRE (SCIPisInfinity (s, std::fabs (large)));
+   REQUIRE (!SCIPisInfinity (s, 3 * std::fabs (coefficient)));
+   auto b = variable (s, "b", 0, 1, true);
+   auto u = variable (s, "u", 1, 256);
+   auto h = variable (s, "h", 0, 20);
+   auto be = atom (s, b), ue = atom (s, u);
+   std::vector<double> coefficients = { -3 * coefficient, coefficient };
+   if (nonlinear)
+      {
+         auto body = sum (s, { be, ue }, coefficients);
+         SCIP_CONS *c;
+         CALL (SCIPcreateConsBasicNonlinear (s, &c, "infinite_sides", body, large, large));
+         CALL (SCIPaddCons (s, c));
+         CALL (SCIPreleaseCons (s, &c));
+         CALL (SCIPreleaseExpr (s, &body));
+      }
+   else
+      linear (s, { b, u }, coefficients, large, large);
+   auto root = power (s, ue, .5);
+   graph (s, root, h);
+   // Only one side is active, so u=128 is accepted at b=0. Treating the
+   // equal side values as an equation would falsely force u=64+3b.
+   check_source_and_lift (s, { { b, 0 }, { u, 128 }, { h, std::sqrt (128.) } }, false);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPreleaseExpr (s, &be));
+   CALL (SCIPfree (&s));
+}
 int
 main (int argc, char **argv)
 {
@@ -786,6 +823,9 @@ main (int argc, char **argv)
    quotient_full_solves ();
    budget_refusal ();
    selector_search_budget ();
+   for (bool nonlinear : { false, true })
+      for (double sign : { -1., 1. })
+         infinite_equal_sides (nonlinear, sign);
    packing (false);
    std::cout << "packing lower" << std::endl;
    packing (true);
