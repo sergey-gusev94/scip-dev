@@ -444,7 +444,8 @@ variablebox (SCIP* scip, SCIP_VAR* v, SCIP_DECL_EXPR_INTEVALVAR ((*callback)), v
    }
    l = supplied.inf;
    u = supplied.sup;
-   if (!usable (l) || !usable (u) || !(f >= 0 && f < 1))
+   if (SCIPisInfinity (scip, fabs (l)) || SCIPisInfinity (scip, fabs (u)) || !usable (l) || !usable (u)
+       || !(f >= 0 && f < 1))
       return whole ();
    ratio = cd (cp (f), cs (cp (1), cp (f)));
    return ci (cs (cp (l), cm (ratio, cp (fmax (1, fabs (l))))).lo,

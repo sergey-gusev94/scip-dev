@@ -159,7 +159,7 @@ propagation (void)
    CHECK (markerlines == 1);
 }
 static void
-refusal_identity (SCIP_Bool polynomial)
+refusal_identity (SCIP_Bool polynomial, SCIP_Real infinity)
 {
    SCIP_Longint nodes[2], iterations[2];
    double bounds[2];
@@ -172,6 +172,8 @@ refusal_identity (SCIP_Bool polynomial)
       SCIP_Bool ok;
       CALL (SCIPcreate (&s));
       CALL (SCIPincludeDefaultPlugins (s));
+      if (infinity > 0)
+         CALL (SCIPsetRealParam (s, "numerics/infinity", infinity));
       CALL (SCIPcreateProbBasic (s, "unbounded-carrier"));
       CALL (SCIPsetBoolParam (s, "nlhdlr/composite/enabled", arm));
       CALL (SCIPsetIntParam (s, "display/verblevel", 0));
@@ -325,8 +327,12 @@ main (void)
    arithmetic ();
    interval_boundary ();
    propagation ();
-   refusal_identity (FALSE);
-   refusal_identity (TRUE);
+   refusal_identity (FALSE, 0);
+   refusal_identity (TRUE, 0);
+#ifndef SCIP_THREADSAFE
+   /* Thread-safe SCIP builds require the default numerical infinity. */
+   refusal_identity (TRUE, 1e12);
+#endif
    puts ("composite interval and internal-column propagation tests passed");
    return 0;
 }
