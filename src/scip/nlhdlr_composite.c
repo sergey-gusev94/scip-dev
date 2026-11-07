@@ -56,6 +56,7 @@ typedef struct
    SCIP_Real lo, hi;
    CI range;
    CI current;
+   CI baseline;
    int first, last, nextgroup;
    SCIP_Bool cached;
 } GROUP;
@@ -329,7 +330,7 @@ eval (const TAPE* t, CI x, SCIP_NLHDLRDATA* d, long* local)
 }
 /* A complete cover is retained at every iteration. Point values only steer refinement. */
 static CI
-range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool refine)
+range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool refine, CI baseline)
 {
    SCIP_Real ls[MAXCELLS], us[MAXCELLS], mn = INFINITY, mx = -INFINITY;
    CI vs[MAXCELLS], v, inherited = whole ();
@@ -379,6 +380,11 @@ range (SCIP* scip, GROUP* g, SCIP_NLHDLRDATA* d, SCIP_INTERVAL box, SCIP_Bool re
             k = i;
          }
       }
+      /* Spend the larger allowance only after a cheap cover already beats
+       * a maintained finite native enclosure. A native-covered group stops. */
+      if (4096 - left >= 512 && (!finiteci (baseline)
+          || (!SCIPisGT (scip, low, baseline.lo) && !SCIPisLT (scip, high, baseline.hi))))
+         break;
       tol = 1e-3 * fmax (1e-3, fmax (fabs (mn), fabs (mx)));
       if (isfinite (best) && best <= tol)
          break;
@@ -573,9 +579,8 @@ static SCIP_DECL_NLHDLRDETECT (detectComposite)
       OP ops[MAXN], root;
       int edges[MAXN * 2], kids[MAXN];
       SCIP_Real weights[MAXN * 2], coefs[MAXN];
-      /* Activity registration can change native handler selection even when
-       * our callbacks publish nothing. Decline unusable carriers before any
-       * registration, rather than waiting for a later finite node box. */
+      /* Decline unusable carriers at detection. Never request activity
+       * registration, which can change native handler selection. */
       if (!usable (domain.inf) || !usable (domain.sup) || domain.inf > domain.sup)
          continue;
       memset (t, 0, sizeof (*t));
@@ -754,10 +759,21 @@ static SCIP_DECL_NLHDLRINTEVAL (intevalComposite)
       SCIP_CALL (SCIPcallExprInteval (scip, expr, &baseline, intevalvar, intevalvardata));
    }
    for (j = 0; j < x->ng; j++)
+      x->groups[j].baseline = cp (0);
+   for (i = 0; i < x->nchildren; i++)
+      if (x->membership[i] >= 0 && x->groups[x->membership[i]].tape)
+      {
+         GROUP* g = &x->groups[x->membership[i]];
+         g->baseline = maintained (scip, SCIPexprGetChildren (expr)[i])
+             ? ca (g->baseline, cm (cp (SCIPgetCoefsExprSum (expr)[i]),
+                      native (SCIPgetExprBoundsNonlinear (scip, SCIPexprGetChildren (expr)[i]))))
+             : whole ();
+      }
+   for (j = 0; j < x->ng; j++)
       if (x->groups[j].tape)
       {
          GROUP* g = &x->groups[j];
-         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, intevalvar, intevalvardata), x->misses < 3);
+         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, intevalvar, intevalvardata), x->misses < 3, g->baseline);
          if (finiteci (g->current))
             r = ca (r, g->current);
       }
@@ -809,10 +825,21 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
    started = ticks ();
    d->work += 16 * x->nchildren + 8 * x->ng;
    for (j = 0; j < x->ng; j++)
+      x->groups[j].baseline = cp (0);
+   for (i = 0; i < x->nchildren; i++)
+      if (x->membership[i] >= 0 && x->groups[x->membership[i]].tape)
+      {
+         GROUP* g = &x->groups[x->membership[i]];
+         g->baseline = maintained (scip, SCIPexprGetChildren (expr)[i])
+             ? ca (g->baseline, cm (cp (SCIPgetCoefsExprSum (expr)[i]),
+                      native (SCIPgetExprBoundsNonlinear (scip, SCIPexprGetChildren (expr)[i]))))
+             : whole ();
+      }
+   for (j = 0; j < x->ng; j++)
       if (x->groups[j].tape)
       {
          GROUP* g = &x->groups[j];
-         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, NULL, NULL), x->misses < 3);
+         g->current = range (scip, g, d, carrierbox (scip, &g->carrier, NULL, NULL), x->misses < 3, g->baseline);
          if (finiteci (g->current))
             group = ca (group, g->current);
       }
