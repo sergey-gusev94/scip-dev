@@ -233,3 +233,18 @@ def test_free_carrier_positivity_uses_the_source_row_allowance(tmp_path):
     m.writeProblem(str(path))
     out = run(path)
     assert "acted=1" not in out
+
+
+def test_cancelled_source_factors_keep_their_positive_domain(tmp_path):
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=-1, ub=1)
+    n = m.addVar("n", "I", lb=1, ub=2)
+    y = m.addVar("y", lb=0.5, ub=1.5)
+    m.addCons(x**2 * x**-2 <= n * y)
+    m.addCons(n**0.5 * y**0.5 >= 0.5)
+    m.setObjective(n + y)
+    path = tmp_path / "cancelled_source_factor.cip"
+    m.writeProblem(str(path))
+    out = run(path)
+    assert "acted=1" not in out

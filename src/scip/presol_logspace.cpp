@@ -62,7 +62,7 @@ struct Plan {
   std::vector<LSRow> rows;
   std::vector<Poly> intermediates;
   Q epsilon;
-  std::set<int> logged;
+  std::set<int> logged, rawcurved;
   std::vector<LSCode> codes;
   bool monotone = true;
   explicit Plan(SCIP *s) : scip(s), tol(SCIPfeastol(s)) {}
@@ -112,6 +112,9 @@ struct Plan {
         tick(int(t.first.size() + u.first.size()));
         Key k = t.first;
         for (auto &e : u.first) {
+          if ((k[e.first] > 0 && e.second < 0) ||
+              (k[e.first] < 0 && e.second > 0))
+            rawcurved.insert(e.first);
           k[e.first] = guard(k[e.first] + e.second);
           if (k[e.first] == 0)
             k.erase(e.first);
@@ -316,6 +319,17 @@ void read(Plan &p) {
       if (nonlinear(t.first))
         for (auto &e : t.first)
           p.logged.insert(e.first);
+  // Normalization must not erase a source domain or its underflow checks.
+  // Opposing powers can cancel even when their original evaluation loses
+  // information before a later scale recovers a finite value.
+  p.logged.insert(p.rawcurved.begin(), p.rawcurved.end());
+  for (auto &poly : p.intermediates)
+    for (auto &t : poly) {
+      p.tick(1 + int(t.first.size()));
+      if (nonlinear(t.first))
+        for (auto &e : t.first)
+          p.logged.insert(e.first);
+    }
   if (p.logged.empty())
     throw Refuse();
   // Bounded accepted-set propagation of two-term zero-side affine implications.
