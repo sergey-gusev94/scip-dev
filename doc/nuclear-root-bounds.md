@@ -36,6 +36,12 @@ The deterministic limits are 32768 variables and rows, 1024 terms or children pe
 expression, depth 512, one million visits, 500000 captured terms, 4096 structural
 rational bits and 200 million work units. The gate is class C: native full-model
 capture can cost seconds on large models. Disabled mode performs no capture.
+Before rational row capture, a pointer-only screen requires a possible bilinear
+equality, as every supported burn/eigen formulation requires.
+Its separate limit is 65536 row/expression visits and pending nodes, and 1024 children per node.
+Models with only affine equalities and nonlinear inequalities refuse here
+without expanding quadratic coefficients.
+Screen visits do not change the acceptance allowances or certificate.
 
 Generate independent fixtures, then compile and run the focused standalone test:
 

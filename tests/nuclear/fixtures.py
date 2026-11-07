@@ -102,3 +102,15 @@ for kind, duplicate, variant in [
 from edge_fixtures import generate
 
 generate(out)
+
+# A dense epigraph inequality must be refused without rational row capture.
+(out / "epigraph.cip").write_text(
+    "STATISTICS\nOBJECTIVE\n  Sense : minimize\nVARIABLES\n"
+    "  [continuous] <carrier>: obj=-1, original bounds=[0,+inf]\n"
+    + "\n".join(f"  [integer] <x{i}>: obj=0, original bounds=[0,1]" for i in range(12))
+    + "\nCONSTRAINTS\n  [linear] <budget>: "
+    + "+".join(f"<x{i}>" for i in range(12))
+    + " == 1;\n  [nonlinear] <epigraph>: "
+    + "+".join(f"<x{i}>*<x{j}>" for i in range(12) for j in range(12))
+    + "-<carrier> <= 0;\nEND\n"
+)

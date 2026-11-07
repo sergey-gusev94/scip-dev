@@ -8,6 +8,7 @@
 #include "scip/pub_presol.h"
 #include "lpi/lpi.h"
 #include <cfenv>
+#include <deque>
 #include <memory>
 #include <set>
 #include <string>
@@ -16,6 +17,7 @@ using namespace nuclear;
 namespace
 {
 constexpr int MAXV = 32768, MAXR = 32768;
+constexpr int MAXSCREENWORK = 65536;
 struct Expansion
 {
    Poly p, major;
@@ -207,6 +209,49 @@ struct Context
                   !SCIPisInfinity(scip, data.lower[v]),
               "physical domain");
    }
+   void screenBilinearEquality(SCIP_CONS **constraints, int nr)
+   {
+      // Every supported formulation needs bilinear burn/eigen equalities.
+      // Reject affine-equality epigraph models before exact row expansion.
+      // Pointer visits have their own small budget and do not affect the
+      // expression count used to derive native acceptance allowances.
+      int remaining = MAXSCREENWORK;
+      std::set<SCIP_EXPR *> seen;
+      std::deque<SCIP_EXPR *> pending;
+      for (int i = 0; i < nr; ++i)
+      {
+         work.charge();
+         require(--remaining >= 0, "bilinear screen budget");
+         SCIP_CONS *cons = constraints[i];
+         if (std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear"))
+            continue;
+         double lhs = SCIPgetLhsNonlinear(cons), rhs = SCIPgetRhsNonlinear(cons);
+         if (lhs != rhs || !std::isfinite(lhs) || SCIPisInfinity(scip, std::fabs(lhs)))
+            continue;
+         pending.push_back(SCIPgetExprNonlinear(cons));
+      }
+      // Breadth first across rows: unrelated deep rows do not starve an
+      // bilinear row that appears later in the stored model.
+      while (!pending.empty())
+      {
+         work.charge();
+         require(--remaining >= 0, "bilinear screen budget");
+         SCIP_EXPR *expr = pending.front();
+         pending.pop_front();
+         if (!std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "prod") &&
+             SCIPexprGetNChildren(expr) >= 2)
+            return;
+         if (!seen.insert(expr).second)
+            continue;
+         int n = SCIPexprGetNChildren(expr);
+         require(n >= 0 && n <= 1024, "bilinear screen arity");
+         SCIP_EXPR **children = SCIPexprGetChildren(expr);
+         if (n)
+            pending.insert(pending.end(), children, children + n);
+         require(pending.size() <= MAXSCREENWORK, "bilinear screen budget");
+      }
+      throw Refuse("no bilinear equality");
+   }
    void acquire()
    {
       require(SCIPgetNActivePricers(scip) == 0, "active pricing");
@@ -240,6 +285,7 @@ struct Context
       require(data.target >= 0, "objective carrier");
       // Capture every original row after the objective and dimension screens.
       SCIP_CONS **constraints = SCIPgetOrigConss(scip);
+      screenBilinearEquality(constraints, nr);
       for (int i = 0; i < nr; i++)
       {
          SCIP_CONS *cons = constraints[i];

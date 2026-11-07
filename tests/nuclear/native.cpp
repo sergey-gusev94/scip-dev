@@ -55,6 +55,17 @@ static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
 int main(int argc, char **argv)
 {
    CHECK(argc == 2);
+   {
+      std::string log = std::string(argv[1]) + "/epigraph.log";
+      SCIP *s = load(std::string(argv[1]) + "/epigraph.cip");
+      CALL(SCIPsetIntParam(s, "display/verblevel", 5));
+      SCIPsetMessagehdlrLogfile(s, log.c_str());
+      match(s, false);
+      CALL(SCIPfree(&s));
+      std::ifstream input(log);
+      std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+      CHECK(text.find("no bilinear equality") != std::string::npos);
+   }
    using namespace nuclear;
    CHECK(number(0.) == 0 && number(-0.) == 0 && number(1.) == 1);
    CHECK(number(std::numeric_limits<double>::denorm_min()) == Q(1) / (Int(1) << 1074));
