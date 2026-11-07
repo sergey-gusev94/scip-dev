@@ -248,3 +248,26 @@ def test_cancelled_source_factors_keep_their_positive_domain(tmp_path):
     m.writeProblem(str(path))
     out = run(path)
     assert "acted=1" not in out
+
+
+def test_nonzero_linear_side_uses_its_source_acceptance(tmp_path):
+    harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
+    if not harness:
+        pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
+    m = Model()
+    m.hideOutput()
+    n = m.addVar("n", "I", lb=1, ub=2)
+    y = m.addVar("y", lb=1, ub=2)
+    v = m.addVar("v", lb=1, ub=2)
+    t = m.addVar("t", lb=0)
+    m.addCons(n * y >= 1)
+    m.addCons(v - t <= -1e6)
+    m.setObjective(t)
+    path = tmp_path / "relative_linear_side.cip"
+    m.writeProblem(str(path))
+    result = subprocess.run(
+        [WRAPPER, "30", harness, str(path), "linear"],
+        capture_output=True, text=True, timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("acted=1") == 2
