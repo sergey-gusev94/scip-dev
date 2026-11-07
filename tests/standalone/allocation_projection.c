@@ -18,6 +18,8 @@ int main(void)
    SCIP_CONSHDLR* conshdlr;
    SCIP_VAR* x; SCIP_VAR* z; SCIP_VAR* w; SCIP_VAR* implied;
    SCIP_CONS* impliedlink; SCIP_CONS* mutablelink;
+   SCIP_CONS* originalcost; SCIP_CONS* othercost; SCIP_CONS* crosscost;
+   SCIP_VAR* alias;
    SCIP_Bool impliedempty;
    SCIP_VAR* tx; SCIP_VAR* tz; SCIP_VAR* tw;
    SCIP_CONS* link; SCIP_CONS* cost;
@@ -40,7 +42,7 @@ int main(void)
    CALL(SCIPaddCons(scip,link));
    { SCIP_Real lin=-1,quad=1;
      CALL(SCIPcreateConsBasicQuadraticNonlinear(scip,&cost,"cost",1,&w,&lin,1,&x,&x,&quad,-SCIPinfinity(scip),0));
-     CALL(SCIPaddCons(scip,cost)); CALL(SCIPreleaseCons(scip,&cost)); }
+     CALL(SCIPaddCons(scip,cost)); originalcost=cost; CALL(SCIPreleaseCons(scip,&cost)); }
 
    CALL(SCIPcreateVarBasic(scip,&implied,"implied",0,1,0,SCIP_VARTYPE_CONTINUOUS));
    CALL(SCIPaddVar(scip,implied));
@@ -50,7 +52,24 @@ int main(void)
    { SCIP_VAR* vars[]={x,z}; SCIP_Real vals[]={1,-1024};
      CALL(SCIPcreateConsLinear(scip,&mutablelink,"mutablelink",2,vars,vals,-SCIPinfinity(scip),0,
         TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,TRUE,FALSE,FALSE,FALSE)); }
+   CALL(SCIPcreateVarBasic(scip,&alias,"alias",0,1024,0,SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(scip,alias));
+   { SCIP_Real lin=-1,quad=1;
+     CALL(SCIPcreateConsBasicQuadraticNonlinear(scip,&othercost,"othercost",1,&w,&lin,1,&alias,&alias,&quad,-SCIPinfinity(scip),0));
+     CALL(SCIPcreateConsBasicQuadraticNonlinear(scip,&crosscost,"crosscost",1,&w,&lin,1,&x,&alias,&quad,-SCIPinfinity(scip),0)); }
    CALL(TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE));
+   {
+      SCIP_CONS* currentcost;
+      SCIP_Bool valid;
+      int work=0;
+      CALL(SCIPgetTransformedCons(scip,originalcost,&currentcost));
+      CHECK(onlyCost(scip,currentcost));
+      CALL(onlySourceCostMatch(scip,originalcost,currentcost,&work,&valid)); CHECK(valid);
+      CALL(onlySourceCostMatch(scip,othercost,currentcost,&work,&valid)); CHECK(!valid);
+      CALL(onlySourceCostMatch(scip,crosscost,currentcost,&work,&valid)); CHECK(!valid);
+   }
+   CALL(SCIPreleaseCons(scip,&othercost)); CALL(SCIPreleaseCons(scip,&crosscost));
+   CALL(SCIPreleaseVar(scip,&alias));
    CHECK(SCIPconsIsModifiable(mutablelink));
    CHECK(!onlySourceLink(scip,mutablelink,&tx,&tz,&cap));
    CALL(SCIPreleaseCons(scip,&mutablelink));
