@@ -130,9 +130,17 @@ check_source_and_lift (SCIP *s, const std::map<SCIP_VAR *, double> &point, bool 
    SCIP_Bool feasible;
    CALL (SCIPcheckSol (s, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
    REQUIRE (feasible);
+   SCIP_Bool stored;
+   CALL (SCIPaddSol (s, sol, &stored));
+   REQUIRE (stored);
    CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
    CALL (SCIPpresolveFinitelogOriginal (s));
    REQUIRE ((SCIPgetNOrigVars (s) > (int)old.size ()) == expectaction);
+   REQUIRE (SCIPgetNSols (s) == 1);
+   CALL (SCIPcheckSol (s, SCIPgetSols (s)[0], FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+   REQUIRE (feasible);
+   for (auto &p : point)
+      REQUIRE (SCIPgetSolVal (s, SCIPgetSols (s)[0], p.first) == p.second);
    auto cs = SCIPgetOrigConss (s);
    int nc = SCIPgetNOrigConss (s);
    for (auto c : oldcs)
@@ -414,6 +422,28 @@ stored_rows ()
 // Continuous implied-integral variables are not checked as explicit integers.
 // Their fractional source points cannot use a one-integer-tolerance image.
 static void
+root_product_point ()
+{
+   SCIP *s = solver ();
+   auto a = variable (s, "a", 0, 1, true), b = variable (s, "b", 0, 1, true);
+   auto u = variable (s, "u", 1, 4), v = variable (s, "v", 4, 9);
+   auto h = variable (s, "h", 0, 10, false, 1);
+   linear (s, { u, a }, { 1, -3 }, 1, 1);
+   linear (s, { v, b }, { 1, -5 }, 4, 4);
+   auto ue = atom (s, u), ve = atom (s, v);
+   auto uv = product (s, ue, ve);
+   auto root = power (s, uv, .5);
+   graph (s, root, h);
+   double av = 1e-7, bv = 1 - 1e-7, us = 1 + 3 * av, vs = 4 + 5 * bv;
+   check_source_and_lift (s, { { a, av }, { b, bv }, { u, us }, { v, vs }, { h, std::sqrt (us * vs) } },
+                          true);
+   CALL (SCIPreleaseExpr (s, &root));
+   CALL (SCIPreleaseExpr (s, &uv));
+   CALL (SCIPreleaseExpr (s, &ue));
+   CALL (SCIPreleaseExpr (s, &ve));
+   CALL (SCIPfree (&s));
+}
+static void
 implied_integrality ()
 {
    SCIP *s = solver ();
@@ -451,6 +481,46 @@ scaled_reciprocal_solve ()
    REQUIRE (SCIPgetStatus (s) == SCIP_STATUS_OPTIMAL);
    REQUIRE (std::abs (SCIPgetPrimalbound (s) - 1) < 1e-5);
    REQUIRE (std::abs (SCIPgetDualbound (s) - 1) < 1e-5);
+   CALL (SCIPfree (&s));
+}
+static void
+supplied_solution (bool partial)
+{
+   SCIP *s = solver ();
+   auto b = variable (s, "b", 0, 1, true), h = variable (s, "h", 0, 1001, false, 1);
+   auto be = atom (s, b);
+   auto arg = sum (s, { be }, { .999 }, .001);
+   auto inverse = power (s, arg, -1);
+   graph (s, inverse, h);
+   CALL (SCIPreleaseExpr (s, &inverse));
+   CALL (SCIPreleaseExpr (s, &arg));
+   CALL (SCIPreleaseExpr (s, &be));
+   SCIP_SOL *sol;
+   if (partial)
+      CALL (SCIPcreatePartialSol (s, &sol, nullptr));
+   else
+      CALL (SCIPcreateOrigSol (s, &sol, nullptr));
+   CALL (SCIPsetSolVal (s, sol, b, 1));
+   if (!partial)
+      CALL (SCIPsetSolVal (s, sol, h, 1));
+   SCIP_Bool stored, feasible;
+   CALL (SCIPaddSolFree (s, &sol, &stored));
+   REQUIRE (stored);
+   int nv = SCIPgetNOrigVars (s);
+   CALL (SCIPsetBoolParam (s, "presolving/finitelog/enabled", TRUE));
+   CALL (SCIPpresolveFinitelogOriginal (s));
+   REQUIRE ((SCIPgetNOrigVars (s) > nv) == !partial);
+   if (partial)
+      REQUIRE (SCIPsolIsPartial (SCIPgetPartialSols (s)[0]));
+   else
+      REQUIRE (SCIPgetNSols (s) == 1);
+   if (!partial)
+      {
+         CALL (SCIPcheckSol (s, SCIPgetSols (s)[0], FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+         REQUIRE (feasible);
+         REQUIRE (SCIPgetSolVal (s, SCIPgetSols (s)[0], b) == 1);
+         REQUIRE (SCIPgetSolVal (s, SCIPgetSols (s)[0], h) == 1);
+      }
    CALL (SCIPfree (&s));
 }
 static void
@@ -557,6 +627,9 @@ main (int argc, char **argv)
    cancelling_factor ();
    scaled_reciprocal ();
    scaled_reciprocal_solve ();
+   supplied_solution (false);
+   supplied_solution (true);
+   root_product_point ();
    implied_integrality ();
    std::cout << "stored rows" << std::endl;
    stored_rows ();

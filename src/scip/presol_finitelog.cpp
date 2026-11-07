@@ -10,6 +10,7 @@
 #include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
+#include "scip/pub_sol.h"
 #include "scip/pub_var.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
@@ -309,6 +310,15 @@ struct Group
    std::set<int> bits;
    bool exactly;
 };
+struct ProductLift
+{
+   int var, selector, factor;
+};
+struct LinearLift
+{
+   int var;
+   std::map<int, Rat> terms;
+};
 
 class Plan
 {
@@ -331,6 +341,9 @@ class Plan
    std::vector<Var> vars;
    std::vector<Row> rows;
    std::vector<Graph> graphs;
+   std::vector<Graph> outputlifts;
+   std::vector<ProductLift> productlifts;
+   std::vector<LinearLift> linearlifts;
    int work = 0, entries = 0, blocks = 0, nbinary = 0, depth = 0;
    size_t memory = 0;
    Rat eta, tol;
@@ -990,6 +1003,8 @@ class Plan
          throw Decline ();
       Rat pad = 256 * eps () * std::max (Rat (1), std::max (absq (lo / s), absq (hi / s)));
       int h = newvar (lo / s - pad, hi / s + pad);
+      charge (128);
+      outputlifts.push_back ({ h, e, 1 / s, pad });
       auto a = affine (e);
       if (a.valid)
          {
@@ -1020,6 +1035,7 @@ class Plan
       for (int p : ps)
          {
             int z = newvar (std::min (Rat (0), lo), std::max (Rat (0), hi));
+            productlifts.push_back ({ z, p, t });
             zs.push_back (z);
             sum[z] = 1;
             row ({ { z, 1 }, { p, -lo } }, true, 0, false, 0);
@@ -1073,6 +1089,11 @@ class Plan
       std::map<int, Rat> tr{ { t, 1 } };
       for (size_t k = 0; k < pb.size (); ++k)
          tr[pb[k]] -= rb[k] / B;
+      std::map<int, Rat> nominal;
+      for (size_t k = 0; k < pb.size (); ++k)
+         nominal[pb[k]] += rb[k] / B;
+      charge (1024 * nominal.size ());
+      linearlifts.push_back ({ t, nominal });
       equal (tr, 0);
       auto zs = partition (pa, t, tl, tu);
       Rat error = (am * eb + bm * ea + ea * eb) / (A * B);
@@ -1492,6 +1513,118 @@ class Plan
       for (int k = 0; k < n; ++k)
          visit (cs[k]);
    }
+   void
+   reserveSolutionLifts ()
+   {
+      if (SCIPgetNPartialSols (scip) > 0)
+         throw Decline ();
+      int n = SCIPgetNSols (scip);
+      if (n == 0)
+         return;
+      for (int k = 0; k < n; ++k)
+         if (SCIPsolIsPartial (SCIPgetSols (scip)[k]))
+            throw Decline ();
+      int cost = (int)(original.size () + vars.size () + copies.size () + productlifts.size ());
+      for (auto &p : valuechoices)
+         cost += (int)p.second.size () + (int)affinecache.at (p.first).terms.size () + 1;
+      for (auto &l : linearlifts)
+         cost += (int)l.terms.size () + 1;
+      for (auto &g : outputlifts)
+         {
+            std::set<SCIP_EXPR *> seen;
+            std::vector<SCIP_EXPR *> pending{ g.expr };
+            while (!pending.empty ())
+               {
+                  auto e = pending.back ();
+                  pending.pop_back ();
+                  if (!seen.insert (e).second)
+                     continue;
+                  int nc = SCIPexprGetNChildren (e);
+                  tick (nc + 1);
+                  cost += nc + 1;
+                  auto children = SCIPexprGetChildren (e);
+                  if (nc > 0)
+                     pending.insert (pending.end (), children, children + nc);
+               }
+         }
+      if (cost <= 0 || n > (WORK - work) / cost)
+         throw Decline ();
+      tick (n * cost);
+      charge (sizeof (double) * (original.size () + vars.size ()));
+   }
+   SCIP_RETCODE
+   liftSolutions (const std::vector<SCIP_VAR *> &vs)
+   {
+      // Original candidates remain in SCIP's problem-stage store. Populate
+      // their added coordinates directly; ordinary native checking still
+      // decides feasibility. A partial or invalid candidate need not lift.
+      for (int k = 0; k < SCIPgetNSols (scip); ++k)
+         {
+            SCIP_SOL *sol = SCIPgetSols (scip)[k];
+            if (SCIPsolIsPartial (sol))
+               continue;
+            std::vector<double> point (vs.size (), 0);
+            for (size_t j = 0; j < original.size (); ++j)
+               point[j] = SCIPgetSolVal (scip, sol, original[j]);
+            try
+               {
+                  for (auto &c : copies)
+                     point[c.second] = std::round (point[c.first]);
+                  for (auto &v : valuechoices)
+                     {
+                        const Image &im = images.at (v.first);
+                        if (im.encoded)
+                           {
+                              if (im.base)
+                                 {
+                                    double base = 1;
+                                    for (int j : im.bits)
+                                       base -= std::round (point[j]);
+                                    point[v.second[0]] = base;
+                                 }
+                           }
+                        else
+                           {
+                              const Affine &a = affinecache.at (v.first);
+                              Rat value = a.constant;
+                              for (auto &t : a.terms)
+                                 value += t.second * qdouble (std::round (point[t.first]));
+                              auto found = std::find (im.values.begin (), im.values.end (), value);
+                              if (found == im.values.end ())
+                                 throw Decline ();
+                              point[v.second[found - im.values.begin ()]] = 1;
+                           }
+                     }
+                  for (auto &g : outputlifts)
+                     {
+                        if (SCIPevalExpr (scip, g.expr, sol, 0) != SCIP_OKAY)
+                           throw Decline ();
+                        double value = SCIPexprGetEvalValue (g.expr);
+                        if (!std::isfinite (value) || SCIPisInfinity (scip, std::fabs (value)))
+                           throw Decline ();
+                        point[g.var] = value * asdouble (g.factor);
+                     }
+                  for (auto &l : linearlifts)
+                     {
+                        Rat value = 0;
+                        for (auto &t : l.terms)
+                           value += t.second * qdouble (point[t.first]);
+                        point[l.var] = asdouble (value);
+                     }
+                  for (auto &p : productlifts)
+                     point[p.var] = point[p.selector] * point[p.factor];
+                  for (size_t j = original.size (); j < vs.size (); ++j)
+                     if (!std::isfinite (point[j]))
+                        throw Decline ();
+                  for (size_t j = original.size (); j < vs.size (); ++j)
+                     SCIP_CALL (SCIPsetSolVal (scip, sol, vs[j], point[j]));
+               }
+            catch (const Decline &)
+               {
+               }
+         }
+      return SCIP_OKAY;
+   }
    SCIP_RETCODE
    install ()
    {
@@ -1601,6 +1734,7 @@ class Plan
             SCIP_CALL (SCIPreleaseExpr (scip, &sum));
             SCIP_CALL (SCIPreleaseExpr (scip, &v));
          }
+      SCIP_CALL (liftSolutions (vs));
       return SCIP_OKAY;
    }
 };
@@ -1679,6 +1813,7 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
                applicable = plan.blocks > 0;
                if (applicable)
                   {
+                     plan.reserveSolutionLifts ();
                      SCIP_CALL (plan.install ());
                      SCIP_VAR *marker;
                      SCIP_CALL (SCIPcreateVar (scip, &marker, nullptr, 0, 0, 0, SCIP_VARTYPE_CONTINUOUS,
