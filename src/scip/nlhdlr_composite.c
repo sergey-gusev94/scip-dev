@@ -669,14 +669,15 @@ static SCIP_DECL_NLHDLRINTEVAL (intevalComposite)
    CI r = cp (SCIPgetConstantExprSum (expr));
    SCIP_INTERVAL baseline;
    int i, j;
-   SCIP_Real started = ticks ();
-   if (d->work >= WORK)
+   SCIP_Real started;
+   if (d->work >= WORK || SCIPexprGetNUses (expr) > 1)
       return SCIP_OKAY;
    if (d->work + 4 * x->nchildren + 8 * x->ng > WORK)
    {
       d->work = WORK;
       return SCIP_OKAY;
    }
+   started = ticks ();
    d->work += 4 * x->nchildren + 8 * x->ng;
    SCIP_CALL (SCIPcallExprInteval (scip, expr, &baseline, intevalvar, intevalvardata));
    for (j = 0; j < x->ng; j++)
@@ -710,14 +711,15 @@ static SCIP_DECL_NLHDLRREVERSEPROP (reverseComposite)
    CI* prefix;
    CI* suffix;
    int i, j;
-   SCIP_Real started = ticks ();
-   if (d->work >= WORK)
+   SCIP_Real started;
+   if (d->work >= WORK || SCIPexprGetNUses (expr) > 1)
       return SCIP_OKAY;
    if (d->work + 16 * x->nchildren + 8 * x->ng > WORK)
    {
       d->work = WORK;
       return SCIP_OKAY;
    }
+   started = ticks ();
    d->work += 16 * x->nchildren + 8 * x->ng;
    for (j = 0; j < x->ng; j++)
       if (x->groups[j].tape)
