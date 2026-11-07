@@ -302,7 +302,7 @@ void read(Plan &p) {
       hi = SCIPgetRhsNonlinear(cons);
     } else
       throw Refuse();
-    if (lo == hi) {
+    if (lo == hi && !SCIPisInfinity(p.scip, std::abs(lo))) {
       p.add(poly, {}, -Q(lo));
       p.rows.push_back({poly, true, linear, lo});
     } else {
@@ -873,6 +873,9 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
       throw Refuse();
     d->physical[j] = v;
   }
+  // prepare() has enclosed every log endpoint and directed conversion used
+  // below. After the first object is added, emit must not throw Refuse; API
+  // failures propagate as SCIP_RETCODE rather than reporting a clean refusal.
   for (int j : p.logged) {
     auto u = variable(s, d, "logspace_u_" + std::to_string(j), p.ulo[j],
                       std::isfinite(p.uhi[j]) ? p.uhi[j] : SCIPinfinity(s),
@@ -1103,7 +1106,16 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   // Original-space candidates are checked against original
   // variables/constraints only. Transformed candidates need the feature-owned
   // columns, even if a heuristic omitted them.
-  SCIP_CALL(SCIPunlinkSol(scip, sol));
+  auto origin = SCIPsolGetOrigin(sol);
+  if (origin != SCIP_SOLORIGIN_ZERO && origin != SCIP_SOLORIGIN_UNKNOWN) {
+    auto stage = SCIPgetStage(scip);
+    // The public unlink API excludes these stages. Unlinked solutions can
+    // still receive auxiliary values; leave a linked candidate to its normal
+    // checker when no supported public unlink operation is available.
+    if (stage == SCIP_STAGE_INITPRESOLVE || stage == SCIP_STAGE_EXITPRESOLVE)
+      return SCIP_OKAY;
+    SCIP_CALL(SCIPunlinkSol(scip, sol));
+  }
   for (unsigned j = 0; j < d->logs.size(); ++j)
     if (d->logs[j]) {
       double x = SCIPgetSolVal(scip, sol, d->physical[j]);

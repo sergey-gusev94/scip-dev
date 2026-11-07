@@ -292,3 +292,25 @@ def test_nonzero_linear_side_uses_its_source_acceptance(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("acted=1") == 2
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_infinite_equality_side_uses_only_the_finite_direction(tmp_path, sign):
+    path = tmp_path / "infinite_side.cip"
+    path.write_text(f"""STATISTICS
+  Problem name : infinite_side
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <x>: obj=-1, original bounds=[1,1000000000000]
+  [continuous] <y>: obj=-1, original bounds=[1,1000000000000]
+CONSTRAINTS
+  [nonlinear] <c1>: {sign}*<x>*<y> == {sign}e21;
+  [nonlinear] <c2>: 0.1*<x>*<y> >= 1e21;
+END
+""")
+    off, on = run(path, False), run(path)
+    assert "acted=1" in on
+    for output in (off, on):
+        assert "optimal solution found" in output
+        assert value(output) == pytest.approx(-2e12, rel=1e-9)
