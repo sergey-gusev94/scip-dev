@@ -274,7 +274,12 @@ std::vector<Group> discover(SCIP* scip) {
             Poly p;
             if(strcmp(name,"linear")==0) {
                auto vs=SCIPgetVarsLinear(scip,cons); auto cs=SCIPgetValsLinear(scip,cons); int nv=SCIPgetNVarsLinear(scip,cons);
-               for(int j=0;j<nv;++j) {parser.charge();p[{vs[j]}]+=Q(cs[j]);}
+               // The original check sums stored entries before presolve merges
+               // columns. Exact merging would lose their evaluation error.
+               for(int j=0;j<nv;++j) {
+                  parser.charge();
+                  if(!p.emplace(Key{vs[j]},Q(cs[j])).second) throw Decline();
+               }
                lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
             } else if(strcmp(name,"varbound")==0) {
                p[{SCIPgetVarVarbound(scip,cons)}]+=1; p[{SCIPgetVbdvarVarbound(scip,cons)}]+=Q(SCIPgetVbdcoefVarbound(scip,cons));
