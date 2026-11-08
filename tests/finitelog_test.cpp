@@ -428,6 +428,70 @@ identity_products (int mode)
    for (auto e : es) CALL (SCIPreleaseExpr (s, &e));
    CALL (SCIPfree (&s));
 }
+// s has two distinct values (480, 360 on an exactly-one pair), t has four
+// (1, 2, 4, 8 on a packing row with a base). The s orientation comes first and
+// is refused, so the partition is built on t: a base copy and three bit copies,
+// not the two copies an s-oriented block would add.
+static void
+refused_orientation ()
+{
+   SCIP *s = solver ();
+   std::vector<SCIP_VAR *> bs;
+   std::vector<SCIP_EXPR *> es;
+   for (int k = 0; k < 5; ++k)
+      {
+         bs.push_back (variable (s, ("b" + std::to_string (k)).c_str (), 0, 1, true));
+         es.push_back (atom (s, bs.back ()));
+      }
+   auto h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   // A non-quadratic row keeps the whole-model quadratic refusal out of the way.
+   auto w = variable (s, "w", 0, 1);
+   auto we = atom (s, w);
+   SCIP_EXPR *ew;
+   CALL (SCIPcreateExprExp (s, &ew, we, nullptr, nullptr));
+   SCIP_CONS *inert;
+   CALL (SCIPcreateConsBasicNonlinear (s, &inert, "inert", ew, -SCIPinfinity (s), 10));
+   CALL (SCIPaddCons (s, inert));
+   CALL (SCIPreleaseCons (s, &inert));
+   linear (s, { bs[0], bs[1] }, { 1, 1 }, 1, 1);
+   linear (s, { bs[2], bs[3], bs[4] }, { 1, 1, 1 }, -SCIPinfinity (s), 1);
+   auto two = sum (s, { es[0], es[1] }, { 480, 360 });
+   auto four = sum (s, { es[2], es[3], es[4] }, { 1, 3, 7 }, 1);
+   auto expression = product (s, two, four);
+   graph (s, expression, h);
+   int before = SCIPgetNOrigBinVars (s);
+   check_source_and_lift (s, { { bs[0], 1 }, { bs[3], 1 }, { h, 480 * 4 } }, true);
+   REQUIRE (SCIPgetNOrigBinVars (s) - before == 4);
+   for (auto e : { expression, two, four, ew, we }) CALL (SCIPreleaseExpr (s, &e));
+   for (auto e : es) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
+// A quotient over a denominator image with one distinct value (entries 2, 2, 2)
+// is refused; entries 2, 2, 3 still act. (Entries 3, 3, 3 would also be refused
+// by the amplification screen, so they would not test the singleton guard.)
+static void
+quotient_singleton (bool repeated)
+{
+   SCIP *s = solver ();
+   std::vector<SCIP_VAR *> bs;
+   std::vector<SCIP_EXPR *> es;
+   for (int k = 0; k < 3; ++k)
+      {
+         bs.push_back (variable (s, ("b" + std::to_string (k)).c_str (), 0, 1, true));
+         es.push_back (atom (s, bs.back ()));
+      }
+   auto t = variable (s, "t", 0, 3), h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   linear (s, bs, { 1, 1, 1 }, 1, 1);
+   auto den = sum (s, es, { 1, 1, repeated ? 1. : 2. }, 1);
+   auto inv = power (s, den, -1);
+   auto te = atom (s, t);
+   auto expression = product (s, te, inv);
+   graph (s, expression, h);
+   check_source_and_lift (s, { { bs[0], 1 }, { t, 2 }, { h, 1 } }, !repeated);
+   for (auto e : { expression, te, inv, den }) CALL (SCIPreleaseExpr (s, &e));
+   for (auto e : es) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 static void
 unchecked_definition ()
 {
@@ -1054,6 +1118,11 @@ main (int argc, char **argv)
    std::cout << "identity products" << std::endl;
    for (int mode = 0; mode < 6; ++mode)
       identity_products (mode);
+   std::cout << "refused orientation" << std::endl;
+   refused_orientation ();
+   std::cout << "quotient singleton" << std::endl;
+   quotient_singleton (true);
+   quotient_singleton (false);
    unchecked_definition ();
    cancelling_factor ();
    scaled_reciprocal ();
