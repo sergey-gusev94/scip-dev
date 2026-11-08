@@ -349,6 +349,85 @@ products (bool quotient)
    CALL (SCIPreleaseExpr (s, &te));
    CALL (SCIPfree (&s));
 }
+// An identity product over at most two distinct values is the McCormick
+// envelope on the image hull and stays native: a carrier of one bit, two bits
+// of an exactly-one group, and repeated values under a packing row. Three
+// distinct values, or a nonlinear kernel over two values, still act. Repeated
+// entries of a single value form a singleton image even under a kernel.
+static void
+identity_products (int mode)
+{
+   SCIP *s = solver ();
+   std::vector<SCIP_VAR *> bs;
+   for (int k = 0; k < 3; ++k)
+      bs.push_back (variable (s, ("b" + std::to_string (k)).c_str (), 0, 1, true));
+   auto t = variable (s, "t", 0, 3), h = variable (s, "h", -SCIPinfinity (s), SCIPinfinity (s));
+   // A non-quadratic row keeps the whole-model quadratic refusal out of the way.
+   auto w = variable (s, "w", 0, 1);
+   auto we = atom (s, w);
+   SCIP_EXPR *ew;
+   CALL (SCIPcreateExprExp (s, &ew, we, nullptr, nullptr));
+   SCIP_CONS *inert;
+   CALL (SCIPcreateConsBasicNonlinear (s, &inert, "inert", ew, -SCIPinfinity (s), 10));
+   CALL (SCIPaddCons (s, inert));
+   CALL (SCIPreleaseCons (s, &inert));
+   std::vector<SCIP_EXPR *> es;
+   for (auto b : bs)
+      es.push_back (atom (s, b));
+   std::map<SCIP_VAR *, double> point{ { t, 2 } };
+   SCIP_EXPR *arg, *factor = nullptr;
+   double value;
+   bool acts;
+   switch (mode)
+      {
+      case 0: // one bit through a carrier equality: values 1, 4
+         {
+            auto u = variable (s, "u", 1, 4);
+            linear (s, { u, bs[0] }, { 1, -3 }, 1, 1);
+            arg = atom (s, u);
+            point[u] = value = 1;
+            acts = false;
+            break;
+         }
+      case 1: // two bits, exactly one: values 480, 360
+         linear (s, { bs[0], bs[1] }, { 1, 1 }, 1, 1);
+         arg = sum (s, { es[0], es[1] }, { 480, 360 });
+         point[bs[0]] = 1;
+         value = 480;
+         acts = false;
+         break;
+      case 2: // packing with a base: entries 1, 1.5, 1.5, 1.5
+         linear (s, bs, { 1, 1, 1 }, -SCIPinfinity (s), 1);
+         arg = sum (s, es, { .5, .5, .5 }, 1);
+         value = 1;
+         acts = false;
+         break;
+      case 3: // packing with a base: values 1, 2, 4
+         linear (s, { bs[0], bs[1] }, { 1, 1 }, -SCIPinfinity (s), 1);
+         arg = sum (s, { es[0], es[1] }, { 1, 3 }, 1);
+         point[bs[1]] = 1;
+         value = 4;
+         acts = true;
+         break;
+      default: // exactly one under log: entries 3, 3, 4 or 3, 3, 3
+         linear (s, bs, { 1, 1, 1 }, 1, 1);
+         arg = sum (s, es, { 2, 2, mode == 4 ? 3. : 2. }, 1);
+         CALL (SCIPcreateExprLog (s, &factor, arg, nullptr, nullptr));
+         point[bs[0]] = 1;
+         value = std::log (3.);
+         acts = mode == 4;
+      }
+   auto te = atom (s, t);
+   auto expression = product (s, factor ? factor : arg, te);
+   graph (s, expression, h);
+   point[h] = value * 2;
+   check_source_and_lift (s, point, acts);
+   for (auto e : { expression, te, arg, ew, we }) CALL (SCIPreleaseExpr (s, &e));
+   if (factor)
+      CALL (SCIPreleaseExpr (s, &factor));
+   for (auto e : es) CALL (SCIPreleaseExpr (s, &e));
+   CALL (SCIPfree (&s));
+}
 static void
 unchecked_definition ()
 {
@@ -972,6 +1051,9 @@ main (int argc, char **argv)
    products (false);
    std::cout << "quotient" << std::endl;
    products (true);
+   std::cout << "identity products" << std::endl;
+   for (int mode = 0; mode < 6; ++mode)
+      identity_products (mode);
    unchecked_definition ();
    cancelling_factor ();
    scaled_reciprocal ();

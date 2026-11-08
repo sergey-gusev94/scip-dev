@@ -305,6 +305,9 @@ struct Image
    Rat radius = 0;
    std::vector<int> bits;
    bool encoded = false, base = false;
+   // Number of distinct values. An encoded image lists one entry per
+   // selector, so bits with equal coefficients repeat a value.
+   size_t distinct = 0;
 };
 struct Row
 {
@@ -941,6 +944,8 @@ class Plan
             absent.insert (e);
             return nullptr;
          }
+      tick ((int)best->values.size ());
+      best->distinct = std::set<Rat> (best->values.begin (), best->values.end ()).size ();
       return &images.emplace (e, *best).first->second;
    }
    int
@@ -1228,7 +1233,7 @@ class Plan
    {
       Block owner (*this, e);
       Image *im = image (arg);
-      if (!im || im->values.size () < 2)
+      if (!im || im->distinct < 2)
          return false;
       // A graph equality would conceal the native convex unary occurrence.
       int curvature = kind == "sqrt" || kind == "log" ? -1 : kind == "exp" ? 1 : 0;
@@ -1439,7 +1444,7 @@ class Plan
    {
       Block owner (*this, e);
       Image *im = image (denominator);
-      if (!im || im->values.size () < 2)
+      if (!im || im->distinct < 2)
          return false;
       std::pair<Rat, Rat> n;
       std::vector<Rat> vals;
@@ -1526,12 +1531,16 @@ class Plan
             if (kind == "identity")
                {
                   auto a = affine (arg);
-                  // A scaled/offset single bit is still a native binary product.
+                  // A scaled/offset single bit is still a native binary product
+                  // (a fast path of the two-value rule below).
                   if (a.valid && a.terms.size () == 1 && binary (a.terms.begin ()->first))
                      continue;
                }
             Image *im = image (arg);
-            if (!im || im->values.size () < 2 || (kind == "identity" && !im->encoded))
+            // An identity product over at most two distinct values is the
+            // McCormick envelope of the product on the image hull, which the
+            // native relaxation already has; the block would add size only.
+            if (!im || im->distinct < 2 || (kind == "identity" && (!im->encoded || im->distinct <= 2)))
                continue;
             std::vector<std::pair<Rat, Rat>> bands;
             std::pair<Rat, Rat> b, nom;
