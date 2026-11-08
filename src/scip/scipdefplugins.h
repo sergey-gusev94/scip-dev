@@ -191,6 +191,7 @@
 #include "scip/presol_implics.h"
 #include "scip/presol_implint.h"
 #include "scip/presol_inttobinary.h"
+#include "scip/presol_logspace.h"
 #include "scip/presol_finitefibers.h"
 #include "scip/presol_pottselimination.h"
 #include "scip/presol_milp.h"

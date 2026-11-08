@@ -190,6 +190,7 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_logspace.cpp
     scip/presol_pottselimination.cpp
     scip/presol_integerquadratic.cpp
     scip/presol_milp.cpp
@@ -766,6 +767,7 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_logspace.h
     scip/presol_finitefibers.h
     scip/presol_qpkktref.h
     scip/presol_redvub.h
