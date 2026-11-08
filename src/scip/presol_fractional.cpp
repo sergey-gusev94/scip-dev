@@ -1070,7 +1070,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolFractional(SCIP *scip)
    SCIP_CALL(SCIPsetEventhdlrInitsol(scip, h, startEvents));
    SCIP_CALL(SCIPsetEventhdlrExitsol(scip, h, stopEvents));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/fractional/enabled",
-                              "compute a certified common-denominator root bound", &d->enabled, FALSE, FALSE,
+                              "compute a certified common-denominator root bound", &d->enabled, FALSE, TRUE,
                               nullptr, nullptr));
    return SCIP_OKAY;
 }
