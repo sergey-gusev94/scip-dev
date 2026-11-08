@@ -39,7 +39,7 @@ struct LSCode {
   double radius;
 };
 struct SCIP_PresolData {
-  SCIP_Bool enabled = FALSE;
+  SCIP_Bool enabled = TRUE;
   bool done = false;
   std::vector<SCIP_VAR *> physical, logs, owned;
   struct Table {
@@ -1082,7 +1082,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolLogspace(SCIP *scip) {
   SCIP_CALL(SCIPsetPresolExit(scip, presol, exitpresol));
   SCIP_CALL(SCIPaddBoolParam(scip, "presolving/logspace/enabled",
                              "add positive-domain log relaxation", &d->enabled,
-                             FALSE, FALSE, nullptr, nullptr));
+                             FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
 }
 static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
