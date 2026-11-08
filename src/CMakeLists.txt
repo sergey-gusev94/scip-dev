@@ -270,6 +270,7 @@ set(scipsources
     scip/sepa_intobj.c
     scip/sepa_lagromory.c
     scip/sepa_mcf.c
+    scip/sepa_sharedscalar.c
     scip/sepa_minor.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
@@ -948,6 +949,7 @@ set(scipheaders
     scip/sepa_intobj.h
     scip/sepa_lagromory.h
     scip/sepa_mcf.h
+    scip/sepa_sharedscalar.h
     scip/sepa_minor.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
