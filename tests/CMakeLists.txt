@@ -199,6 +199,17 @@ if( CRITERION_FOUND )
     endforeach(testSrc)
 endif()
 
+# The stored-row certificate regression does not require Criterion.
+add_executable(sharedservice-row-test src/sepa/sharedservice_row.cpp)
+target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-row-test PRIVATE libscip)
+add_test(NAME sharedservice-row-test COMMAND sharedservice-row-test)
+set_tests_properties(sharedservice-row-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservice-tolerance-test src/sepa/sharedservice_tolerance.cpp)
+target_link_libraries(sharedservice-tolerance-test PRIVATE libscip)
+add_test(NAME sharedservice-tolerance-test COMMAND sharedservice-tolerance-test)
+set_tests_properties(sharedservice-tolerance-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
 # The fractional certificate regression does not require Criterion.
 add_executable(unittest-presol-fractional src/presol/fractional_test.cpp)
 target_include_directories(unittest-presol-fractional PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
