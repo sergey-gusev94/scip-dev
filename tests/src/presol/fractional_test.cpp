@@ -396,6 +396,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
 static void resetBetweenProblems()
 {
    SCIP *s = fresh();
+   ok(SCIPsetBoolParam(s, "presolving/fractional/enabled", FALSE));
    ok(SCIPcreateProbBasic(s, "next problem"));
    ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
