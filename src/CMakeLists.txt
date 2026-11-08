@@ -174,6 +174,7 @@ set(scipsources
     scip/network.c
     scip/nlhdlr_bilinear.c
     scip/nlhdlr_convex.c
+    scip/termwise.cpp
     scip/nlhdlr_default.c
     scip/nlhdlr_perspective.c
     scip/nlhdlr_quadratic.c
@@ -190,23 +191,34 @@ set(scipsources
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
     scip/presol_logspace.cpp
+    scip/presol_pottselimination.cpp
+    scip/presol_integerquadratic.cpp
     scip/presol_milp.cpp
+    scip/presol_booleanlowreach.cpp
+    scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
     scip/presol_dualagg.c
+    scip/presol_fractional.cpp
     scip/presol_dualcomp.c
     scip/presol_dualinfer.c
     scip/presol_gateextraction.c
     scip/presol_implics.c
     scip/presol_implint.c
     scip/presol_inttobinary.c
+    scip/presol_finitefibers.cpp
     scip/presol_qpkktref.c
     scip/presol_redvub.c
     scip/presol_sparsify.c
     scip/presol_dualsparsify.c
+    scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
+    scip/presol_nuclear.c
     scip/presol_trivial.c
+    scip/presol_gridcounts.c
+    scip/presol_integerenergy.cpp
+    scip/presol_onehotfloor.c
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
     scip/prop_genvbounds.c
@@ -260,6 +272,7 @@ set(scipsources
     scip/sepa_intobj.c
     scip/sepa_lagromory.c
     scip/sepa_mcf.c
+    scip/sepa_sharedscalar.c
     scip/sepa_minor.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
@@ -737,10 +750,15 @@ set(scipheaders
     scip/nodesel_uct.h
     scip/paramset.h
     scip/presol_boundshift.h
+    scip/presol_pottselimination.h
+    scip/presol_booleanlowreach.h
+    scip/presol_integerquadratic.h
     scip/presol_milp.h
+    scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
     scip/presol_dualagg.h
+    scip/presol_fractional.h
     scip/presol_dualcomp.h
     scip/presol_dualinfer.h
     scip/presol_gateextraction.h
@@ -749,12 +767,19 @@ set(scipheaders
     scip/presol_implint.h
     scip/presol_inttobinary.h
     scip/presol_logspace.h
+    scip/presol_finitefibers.h
     scip/presol_qpkktref.h
     scip/presol_redvub.h
     scip/presol_sparsify.h
     scip/presol_dualsparsify.h
+    scip/presol_reflectionrescue.h
+    scip/reflectionrescue_internal.hpp
     scip/presol_stuffing.h
+    scip/presol_nuclear.h
     scip/presol_trivial.h
+    scip/presol_gridcounts.h
+    scip/presol_integerenergy.h
+    scip/presol_onehotfloor.h
     scip/presol_tworowbnd.h
     scip/presolve.h
     scip/pricer.h
@@ -928,6 +953,7 @@ set(scipheaders
     scip/sepa_intobj.h
     scip/sepa_lagromory.h
     scip/sepa_mcf.h
+    scip/sepa_sharedscalar.h
     scip/sepa_minor.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
