@@ -199,6 +199,7 @@ set(scipsources
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
     scip/presol_dualagg.c
+    scip/presol_fractional.cpp
     scip/presol_dualcomp.c
     scip/presol_dualinfer.c
     scip/presol_gateextraction.c
@@ -756,6 +757,7 @@ set(scipheaders
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
     scip/presol_dualagg.h
+    scip/presol_fractional.h
     scip/presol_dualcomp.h
     scip/presol_dualinfer.h
     scip/presol_gateextraction.h
