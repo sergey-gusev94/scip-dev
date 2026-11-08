@@ -61,7 +61,7 @@ def test_addition_preserves_original_objective_and_incoming_solution(tmp_path):
     sol = tmp_path / "incoming.sol"
     sol.write_text("x 2\ny 2\n")
     out = run(path, solution=sol)
-    assert "acted=1" in out and "optimal solution found" in out
+    assert "name=logspace applicable=1 acted=1" in out and "optimal solution found" in out
     assert value(out) == pytest.approx(10)
     assert "feasible solution given by solution candidate storage" in out
 
@@ -81,7 +81,7 @@ def test_zero_code_and_cancellation_refuse_without_modification(tmp_path):
     m.writeProblem(str(path))
     on = run(path)
     off = run(path, False)
-    assert "acted=1" not in on and "[feature]" not in off
+    assert "name=logspace applicable=1 acted=1" not in on and "[feature] name=logspace " not in off
     assert value(on) == value(off) == 0
 
 
@@ -103,7 +103,7 @@ def test_private_count_graph_matches_original(tmp_path):
     m.writeProblem(str(path))
     on = run(path)
     off = run(path, False)
-    assert "acted=1" in on
+    assert "name=logspace applicable=1 acted=1" in on
     assert value(on) == pytest.approx(value(off), rel=1e-5)
 
 
@@ -118,7 +118,7 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     path = tmp_path / "large-count.cip"
     m.writeProblem(str(path))
     on, off = run(path), run(path, False)
-    assert "acted=1" in on
+    assert "name=logspace applicable=1 acted=1" in on
     assert "optimal solution found" in on and "optimal solution found" in off
     assert value(on) == pytest.approx(30_000_007, rel=1e-9)
     assert value(on) == pytest.approx(value(off), rel=1e-9)
@@ -144,7 +144,7 @@ def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     assert result.returncode == 0, result.stdout + result.stderr
     # Unsupported premises refuse; otherwise freeTransform permits a fresh
     # block with the same physical candidate.
-    assert result.stdout.count("acted=1") == (0 if mode is not None else 2)
+    assert result.stdout.count("name=logspace applicable=1 acted=1") == (0 if mode is not None else 2)
 
 
 def test_accepted_premises_have_containing_log_allowances(tmp_path):
@@ -170,7 +170,7 @@ def test_accepted_premises_have_containing_log_allowances(tmp_path):
         timeout=35,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("acted=1") == 2
+    assert result.stdout.count("name=logspace applicable=1 acted=1") == 2
 
 
 def test_direct_integer_table_includes_smallest_positive_interpretation(tmp_path):
@@ -183,7 +183,7 @@ def test_direct_integer_table_includes_smallest_positive_interpretation(tmp_path
     path = tmp_path / "direct_integer.cip"
     m.writeProblem(str(path))
     out = run(path)
-    assert "acted=1" in out
+    assert "name=logspace applicable=1 acted=1" in out
     assert value(out) == pytest.approx(2, abs=1e-5)
 
 
@@ -199,7 +199,7 @@ def test_submitting_nothing_keeps_nodes_and_lp_iterations_identical(tmp_path):
     m.writeProblem(str(path))
     on = run(path)
     off = run(path, False)
-    assert "acted=1" not in on
+    assert "name=logspace applicable=1 acted=1" not in on
 
     def measured(out):
         rows = [
@@ -253,7 +253,7 @@ def test_free_carrier_positivity_uses_the_source_row_allowance(tmp_path):
     path = tmp_path / "small_carrier.cip"
     m.writeProblem(str(path))
     out = run(path)
-    assert "acted=1" not in out
+    assert "name=logspace applicable=1 acted=1" not in out
 
 
 def test_cancelled_source_factors_keep_their_positive_domain(tmp_path):
@@ -268,7 +268,7 @@ def test_cancelled_source_factors_keep_their_positive_domain(tmp_path):
     path = tmp_path / "cancelled_source_factor.cip"
     m.writeProblem(str(path))
     out = run(path)
-    assert "acted=1" not in out
+    assert "name=logspace applicable=1 acted=1" not in out
 
 
 def test_nonzero_linear_side_uses_its_source_acceptance(tmp_path):
@@ -291,7 +291,7 @@ def test_nonzero_linear_side_uses_its_source_acceptance(tmp_path):
         capture_output=True, text=True, timeout=35,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("acted=1") == 2
+    assert result.stdout.count("name=logspace applicable=1 acted=1") == 2
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -310,7 +310,7 @@ CONSTRAINTS
 END
 """)
     off, on = run(path, False), run(path)
-    assert "acted=1" in on
+    assert "name=logspace applicable=1 acted=1" in on
     for output in (off, on):
         assert "optimal solution found" in output
         assert value(output) == pytest.approx(-2e12, rel=1e-9)
