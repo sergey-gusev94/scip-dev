@@ -3351,7 +3351,7 @@ SCIP_RETCODE SCIPincludeSepaRlt(
 
    SCIP_CALL( SCIPaddBoolParam(scip, "separating/rlt/onehot",
       "force admitted canonical set-row RLT over current pairwise binary products (no new columns)",
-      &sepadata->onehot.enabled, FALSE, FALSE, NULL, NULL) );
+      &sepadata->onehot.enabled, FALSE, TRUE, NULL, NULL) );
 
    /* add RLT separator parameters */
    SCIP_CALL( SCIPaddIntParam(scip,
