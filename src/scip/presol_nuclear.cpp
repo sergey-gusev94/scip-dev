@@ -1136,6 +1136,10 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
    {
       reason = "arithmetic overflow";
    }
+   catch (const std::exception &e)
+   {
+      reason = std::string("unexpected exception: ") + e.what();
+   }
    if (!matched)
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr, "nuclear source REFUSE: %s\n", reason.c_str());
    SCIPinfoMessage(scip, nullptr, "[feature] name=nuclear applicable=%d acted=0 seconds=%.9f\n",
