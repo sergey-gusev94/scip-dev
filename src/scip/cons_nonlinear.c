@@ -54,6 +54,7 @@
 
 #include <ctype.h>
 #include "scip/cons_nonlinear.h"
+#include "scip/nlhdlr_perspective.h"
 #include "scip/nlhdlr.h"
 #include "scip/expr_var.h"
 #include "scip/expr_varidx.h"
@@ -8788,6 +8789,7 @@ SCIP_RETCODE consSepa(
    )
 {
    SCIP_Longint soltag;
+   SCIP_RESULT onlyresult = SCIP_DIDNOTFIND;
    SCIP_Bool haveviol = FALSE;
    int c;
 
@@ -8811,10 +8813,14 @@ SCIP_RETCODE consSepa(
          haveviol = TRUE;
    }
 
+   SCIP_CALL( SCIPseparatePerspectiveOnly(scip,conshdlr,conss,nconss,sol,&onlyresult) );
+   if( onlyresult == SCIP_CUTOFF ) { *result = onlyresult; return SCIP_OKAY; }
+
    /* if none of our constraints are violated, don't attempt separation */
    if( !haveviol )
    {
       ENFOLOG( SCIPinfoMessage(scip, enfologfile, "node %lld: skip separation of non-violated constraints\n", SCIPnodeGetNumber(SCIPgetCurrentNode(scip))); )
+      *result = onlyresult;
       return SCIP_OKAY;
    }
 
@@ -8822,6 +8828,9 @@ SCIP_RETCODE consSepa(
 
    /* call separation */
    SCIP_CALL( enforceConstraints(scip, conshdlr, conss, nconss, sol, soltag, FALSE, FALSE, SCIP_INVALID, result) );
+
+   if( onlyresult == SCIP_SEPARATED && *result != SCIP_CUTOFF && *result != SCIP_REDUCEDDOM )
+      *result = SCIP_SEPARATED;
 
    return SCIP_OKAY;
 }
@@ -11455,6 +11464,8 @@ static
 SCIP_DECL_CONSEXITSOL(consExitsolNonlinear)
 {  /*lint --e{715}*/
    SCIP_CONSHDLRDATA* conshdlrdata;
+
+   SCIP_CALL( SCIPclearPerspectiveOnly(scip,conshdlr) );
 
    SCIP_CALL( deinitSolve(scip, conshdlr, conss, nconss) );
 
