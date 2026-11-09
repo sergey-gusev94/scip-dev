@@ -62,6 +62,7 @@
 #include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
+#include "scip/presol_finitelog.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -119,6 +120,26 @@
 #include "scip/var.h"
 #include "scip/visual.h"
 #include "tpi/tpi.h"
+
+/** Preserve cache identities of expressions borrowed by the active original extension. */
+static
+void resetStatistics(
+   SCIP*                 scip
+   )
+{
+   SCIP_Bool keepids = SCIPfinitelogHasOriginal(scip);
+   SCIP_Longint soltag = scip->stat->exprlastsoltag;
+   SCIP_Longint difftag = scip->stat->exprlastdifftag;
+   SCIP_Longint visitedtag = scip->stat->exprlastvisitedtag;
+
+   SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+   if( keepids )
+   {
+      scip->stat->exprlastsoltag = MAX(scip->stat->exprlastsoltag, soltag);
+      scip->stat->exprlastdifftag = MAX(scip->stat->exprlastdifftag, difftag);
+      scip->stat->exprlastvisitedtag = MAX(scip->stat->exprlastvisitedtag, visitedtag);
+   }
+}
 
 /** calculates number of nonzeros in problem */
 static
@@ -1868,7 +1889,7 @@ SCIP_RETCODE freeReoptSolve(
    if( scip->set->misc_resetstat )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -2031,7 +2052,7 @@ SCIP_RETCODE freeTransform(
    if( scip->set->misc_resetstat && !reducedfree )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -2084,7 +2105,7 @@ SCIP_RETCODE freeTransforming(
    if( scip->set->misc_resetstat )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -2448,6 +2469,7 @@ SCIP_RETCODE SCIPpresolve(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
+      SCIP_CALL( SCIPpresolveFinitelogOriginal(scip) );
       {
          SCIP_VAR* nuclearvar = NULL;
          SCIP_Real nuclearcap = 0.0;
@@ -3502,8 +3524,9 @@ SCIP_RETCODE SCIPfreeTransform(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_INIT:
-   case SCIP_STAGE_PROBLEM:
       return SCIP_OKAY;
+   case SCIP_STAGE_PROBLEM:
+      return SCIPfreeFinitelogOriginal(scip);
 
    case SCIP_STAGE_PRESOLVING:
    {
@@ -3536,13 +3559,13 @@ SCIP_RETCODE SCIPfreeTransform(
       /* free transformed problem data structures */
       SCIP_CALL( freeTransform(scip) );
       assert(scip->set->stage == SCIP_STAGE_PROBLEM);
-      return SCIP_OKAY;
+      return SCIPfreeFinitelogOriginal(scip);
 
    case SCIP_STAGE_TRANSFORMING:
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMING);
       SCIP_CALL( freeTransforming(scip) );
       assert(scip->set->stage == SCIP_STAGE_PROBLEM);
-      return SCIP_OKAY;
+      return SCIPfreeFinitelogOriginal(scip);
 
    default:
       SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);
