@@ -1,0 +1,54 @@
+STATISTICS
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <lambda>: obj=-1, original bounds=[0,+inf]
+  [continuous] <average>: obj=0, original bounds=[-10,10]
+  [continuous] <k00>: obj=0, original bounds=[0,+inf]
+  [continuous] <p00>: obj=0, original bounds=[-100,+inf]
+  [integer] <b00>: obj=0, original bounds=[0,1]
+  [continuous] <k01>: obj=0, original bounds=[0,+inf]
+  [continuous] <p01>: obj=0, original bounds=[-100,+inf]
+  [integer] <b01>: obj=0, original bounds=[0,1]
+  [continuous] <k02>: obj=0, original bounds=[0,+inf]
+  [continuous] <p02>: obj=0, original bounds=[0,+inf]
+  [integer] <f0>: obj=0, original bounds=[0,1]
+  [integer] <y0>: obj=0, original bounds=[0,1]
+  [continuous] <k10>: obj=0, original bounds=[0,+inf]
+  [continuous] <p10>: obj=0, original bounds=[-100,+inf]
+  [integer] <b10>: obj=0, original bounds=[0,1]
+  [continuous] <k11>: obj=0, original bounds=[0,+inf]
+  [continuous] <p11>: obj=0, original bounds=[-100,+inf]
+  [integer] <b11>: obj=0, original bounds=[0,1]
+  [continuous] <k12>: obj=0, original bounds=[0,+inf]
+  [continuous] <p12>: obj=0, original bounds=[0,+inf]
+  [integer] <f1>: obj=0, original bounds=[0,1]
+  [integer] <y1>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [nonlinear] <alias00>: 0.00000000000000088817841970012523233890533447265625*<p00>-0.00000000000000088817841970012523233890533447265625*<b00> == 0;
+  [nonlinear] <burn00>: <k01>-<k00>+0.01*<p00>*<k00> == 0;
+  [nonlinear] <peak00>: <p00>*<k00> <= 2;
+  [nonlinear] <alias01>: 0.00000000000000088817841970012523233890533447265625*<p01>-0.00000000000000088817841970012523233890533447265625*<b01> == 0;
+  [nonlinear] <burn01>: <k02>-<k01>+0.01*<p01>*<k01> == 0;
+  [nonlinear] <peak01>: <p01>*<k01> <= 2;
+  [nonlinear] <peak02>: <p02>*<k02> <= 2;
+  [nonlinear] <assign0>: <f0>+<y0> == 1;
+  [nonlinear] <reload0>: <k00>-1.2*<f0>-<y0>*<average> == 0;
+  [nonlinear] <eigen0>: <lambda>*<p02>-<p02>*<k02> == 0;
+  [nonlinear] <alias10>: 0.00000000000000088817841970012523233890533447265625*<p10>-0.00000000000000088817841970012523233890533447265625*<b10> == 0;
+  [nonlinear] <burn10>: <k11>-<k10>+0.01*<p10>*<k10> == 0;
+  [nonlinear] <peak10>: <p10>*<k10> <= 2;
+  [nonlinear] <alias11>: 0.00000000000000088817841970012523233890533447265625*<p11>-0.00000000000000088817841970012523233890533447265625*<b11> == 0;
+  [nonlinear] <burn11>: <k12>-<k11>+0.01*<p11>*<k11> == 0;
+  [nonlinear] <peak11>: <p11>*<k11> <= 2;
+  [nonlinear] <peak12>: <p12>*<k12> <= 2;
+  [nonlinear] <assign1>: <f1>+<y1> == 1;
+  [nonlinear] <reload1>: <k10>-1.2*<f1>-<y1>*<average> == 0;
+  [nonlinear] <eigen1>: <lambda>*<p12>-<p12>*<k12> == 0;
+  [nonlinear] <norm0>: <p00>*<k00>+<p10>*<k10> == 1;
+  [nonlinear] <norm1>: <p01>*<k01>+<p11>*<k11> == 1;
+  [nonlinear] <norm2>: <p02>*<k02>+<p12>*<k12> == 1;
+  [nonlinear] <fresh>: <f0>+<f1> == 1;
+  [nonlinear] <old>: <y0>+<y1> == 1;
+  [nonlinear] <average>: <average>-<f0>*<k02>-<f1>*<k12> == 0;
+END
