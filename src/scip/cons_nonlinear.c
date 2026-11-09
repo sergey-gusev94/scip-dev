@@ -3378,7 +3378,8 @@ SCIP_RETCODE detectNlhdlr(
       if( !SCIPnlhdlrIsEnabled(nlhdlr) )
          continue;
 
-      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 )
+      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 &&
+          !SCIPallowTermwiseDomainZeroConvex(scip, nlhdlr, expr, enforcemethods) )
          continue;
 
       /* call detect routine of nlhdlr */
@@ -13538,6 +13539,9 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
       }
    }
 
+   if( sepasuccess )
+      sepasuccess = SCIPvalidateTermwiseRowConvex(nlhdlr, expr, auxvar, rowprep);
+
    /* if cut looks good (numerics ok and cutting off solution), then turn into row and add to sepastore */
    if( sepasuccess )
    {
@@ -13561,7 +13565,22 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
 
       SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
 
-      if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
+      if( !SCIPvalidateTermwiseStoredRowConvex(nlhdlr, expr, auxvar, row) )
+      {
+         SCIP_Real violscore;
+
+         ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    converted termwise row failed validation\n"); )
+#ifdef BRSCORE_ABSVIOL
+         violscore = getExprAbsAuxViolation(scip, expr, auxvalue, sol, NULL, NULL);
+#else
+         SCIP_CALL( SCIPgetExprRelAuxViolationNonlinear(scip, expr, auxvalue, sol, &violscore, NULL, NULL) );
+#endif
+         SCIP_CALL( addExprViolScoresAuxVars(scip, expr, violscore, SCIProwprepGetVars(rowprep),
+               SCIProwprepGetNVars(rowprep), sol, &branchscoresuccess) );
+         if( branchscoresuccess )
+            *result = SCIP_BRANCHED;
+      }
+      else if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
       {
          ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    cut efficacy %g is too low (minefficacy=%g)\n",
                                   SCIPgetCutEfficacy(scip, sol, row), SCIPgetSepaMinEfficacy(scip)); )
