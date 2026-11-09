@@ -183,6 +183,7 @@
 #include "scip/presol_booleanlowreach.h"
 #include "scip/presol_convertinttobin.h"
 #include "scip/presol_domcol.h"
+#include "scip/presol_finitelog.h"
 #include "scip/presol_dualagg.h"
 #include "scip/presol_fractional.h"
 #include "scip/presol_dualcomp.h"

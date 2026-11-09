@@ -902,6 +902,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_binaryaliases.o \
 			scip/presol_reflectionrescue.o \
 			scip/presol_pottselimination.o \
 			scip/presol_finitefibers.o \
+			scip/presol_finitelog.o \
 			scip/termwise.o \
 			scip/sepa_sharedservice.o \
 			scip/presol_fractional.o \
