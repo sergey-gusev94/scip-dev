@@ -96,6 +96,7 @@
 #include "scip/scip_randnumgen.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_solve.h"
+#include "scip/presol_nuclear.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
@@ -2469,8 +2470,20 @@ SCIP_RETCODE SCIPpresolve(
    {
    case SCIP_STAGE_PROBLEM:
       SCIP_CALL( SCIPpresolveFinitelogOriginal(scip) );
-      /* initialize solving data structures and transform problem */
-      SCIP_CALL( SCIPtransformProb(scip) );
+      {
+         SCIP_VAR* nuclearvar = NULL;
+         SCIP_Real nuclearcap = 0.0;
+         if( SCIPnuclearEnabled(scip) )
+         {
+            SCIP_CALL( SCIPnuclearRecognize(scip, &nuclearvar, &nuclearcap) );
+         }
+         /* The borrowed original pointer remains problem-owned across this synchronous transform. */
+         SCIP_CALL( SCIPtransformProb(scip) );
+         if( nuclearvar != NULL )
+         {
+            SCIP_CALL( SCIPnuclearArm(scip, nuclearvar, nuclearcap) );
+         }
+      }
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
       /*lint -fallthrough*/
 
