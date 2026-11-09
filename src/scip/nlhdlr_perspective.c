@@ -33,6 +33,18 @@
 #include "scip/scip_sol.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/nlhdlr.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_varbound.h"
+#include "scip/expr_pow.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_var.h"
+#include "scip/expr_product.h"
+#include "scip/expr_value.h"
+#include "scip/pub_lp.h"
+#include "scip/scip_copy.h"
+#include "scip/intervalarith.h"
+#include <float.h>
+#include <math.h>
 
 /* fundamental nonlinear handler properties */
 #define NLHDLR_NAME               "perspective"
@@ -89,10 +101,60 @@ struct SCIP_NlhdlrExprData
    int                   nindicators;        /**< number of indicator variables */
 };
 
+/* Supplemental separation of linked squares, independent of ordinary violation.
+ * Candidates are captured once per solve run, not rediscovered at every LP point.
+ * Original constraints and objective remain the incumbent authority.
+ */
+typedef struct
+{
+   SCIP_VAR* x;
+   SCIP_VAR* z;
+   SCIP_VAR* w;
+   SCIP_CONS* owner;
+   SCIP_Real cap;
+   int sourceops;
+} ONLYCAND;
+
+#define ONLY_SCAN_LIMIT 2000000
+#define ONLY_CALL_VISITS 4096
+#define ONLY_PASS_ROWS 512
+#define ONLY_ROOT_PASSES 64
+#define ONLY_NODE_PASSES 2
+#define ONLY_ROOT_ATTEMPTS 256
+#define ONLY_NODE_ATTEMPTS 4
+#define ONLY_TOTAL_ROWS 200000
+
+
 /** nonlinear handler data */
 struct SCIP_NlhdlrData
 {
    SCIP_HASHMAP*         scvars;             /**< maps semicontinuous variables to their on/off bounds (SCVarData) */
+
+   ONLYCAND*             onlycands;
+   int                   nonly;
+   int                   onlysize;
+   int                   onlycursor;
+   int                   onlyrun;
+   SCIP_Longint          onlynode;
+   SCIP_Longint          onlylastnode;
+   int                   onlylastdepth;
+   int                   onlypasses;
+   int                   onlyattempts;
+   int                   onlymaxcands;
+   unsigned int          onlylogged;
+   SCIP_Longint          onlycalls;
+   SCIP_Longint          onlyvisits;
+   SCIP_Longint          onlyrows;
+   SCIP_Longint          onlyrootpasses;
+   SCIP_Longint          onlynodepasses;
+   SCIP_Longint          onlyscanlimit;
+   SCIP_Longint          onlyvisitlimit;
+   SCIP_Longint          onlyrowlimit;
+   SCIP_Longint          onlyperpasslimit;
+   SCIP_Longint          onlypasslimit;
+   SCIP_Longint          onlyattemptlimit;
+   SCIP_Real             onlyseconds;
+   SCIP_Bool             separateonly;
 
    /* parameters */
    int                   maxproprounds;      /**< maximal number of propagation rounds in probing */
@@ -104,6 +166,503 @@ struct SCIP_NlhdlrData
    SCIP_Bool             tightenbounds;      /**< whether variable semicontinuity is used to tighten variable bounds */
    SCIP_Bool             adjrefpoint;        /**< whether to adjust the reference point if indicator is not 1 */
 };
+
+/* One diagnostic per limit per restart, plus cumulative counts. */
+static void onlyLimit(SCIP* scip, SCIP_NLHDLRDATA* data, const char* kind, unsigned int bit, SCIP_Longint* count)
+{
+   ++*count;
+   if( (data->onlylogged & bit) == 0 )
+   {
+      data->onlylogged |= bit;
+      SCIPinfoMessage(scip,NULL,"[allocationprojection-limit] kind=%s run=%d node=%lld depth=%d\n",
+         kind,SCIPgetNRuns(scip),SCIPnodeGetNumber(SCIPgetCurrentNode(scip)),SCIPgetDepth(scip));
+   }
+}
+
+/* Match a source unit link, refusing transformed aggregations and approximate identities. */
+static SCIP_Bool onlySourceLink(SCIP* scip, SCIP_CONS* cons, SCIP_VAR** x, SCIP_VAR** z, SCIP_Real* cap)
+{
+   SCIP_VAR* ox;
+   SCIP_VAR* oz;
+   const char* name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+   if( !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) ) return FALSE;
+   if( strcmp(name, "linear") == 0 )
+   {
+      SCIP_VAR** vars;
+      SCIP_Real* vals;
+      int k;
+      if( SCIPgetNVarsLinear(scip,cons) != 2 || SCIPgetRhsLinear(scip,cons) != 0.0
+         || !SCIPisInfinity(scip,-SCIPgetLhsLinear(scip,cons)) ) return FALSE;
+      vars = SCIPgetVarsLinear(scip,cons); vals = SCIPgetValsLinear(scip,cons);
+      k = vals[0] == 1.0 ? 0 : (vals[1] == 1.0 ? 1 : -1);
+      if( k < 0 || vals[1-k] >= 0.0 ) return FALSE;
+      ox = vars[k]; oz = vars[1-k]; *cap = -vals[1-k];
+   }
+   else if( strcmp(name,"varbound") == 0 )
+   {
+      if( SCIPgetRhsVarbound(scip,cons) != 0.0 || !SCIPisInfinity(scip,-SCIPgetLhsVarbound(scip,cons))
+         || SCIPgetVbdcoefVarbound(scip,cons) >= 0.0 ) return FALSE;
+      ox = SCIPgetVarVarbound(scip,cons); oz = SCIPgetVbdvarVarbound(scip,cons);
+      *cap = -SCIPgetVbdcoefVarbound(scip,cons);
+   }
+   else return FALSE;
+   /* Weak implied integrality need not be checked on original incumbents.
+    * Require a declared binary domain for the protected label premise.
+    */
+   if( SCIPvarGetType(oz) != SCIP_VARTYPE_BINARY
+      && (SCIPvarGetType(oz) != SCIP_VARTYPE_INTEGER || SCIPvarGetLbOriginal(oz) < 0.0
+         || SCIPvarGetUbOriginal(oz) > 1.0) ) return FALSE;
+   if( !SCIPvarIsBinary(oz) || SCIPvarGetType(ox) != SCIP_VARTYPE_CONTINUOUS
+      || SCIPvarGetLbOriginal(ox) < 0.0 || !isfinite(*cap) || *cap <= 0.0
+      || SCIPisInfinity(scip,*cap) ) return FALSE;
+   if( SCIPgetTransformedVar(scip,ox,x) != SCIP_OKAY || SCIPgetTransformedVar(scip,oz,z) != SCIP_OKAY ) return FALSE;
+   return SCIPvarIsActive(*x) && SCIPvarIsActive(*z) && SCIPvarIsBinary(*z);
+}
+
+static SCIP_RETCODE onlyClear(SCIP* scip, SCIP_NLHDLRDATA* data)
+{
+   int i;
+   for( i = 0; i < data->nonly; ++i )
+   {
+      SCIP_CALL( SCIPreleaseVar(scip,&data->onlycands[i].x) );
+      SCIP_CALL( SCIPreleaseVar(scip,&data->onlycands[i].z) );
+      SCIP_CALL( SCIPreleaseVar(scip,&data->onlycands[i].w) );
+      SCIP_CALL( SCIPreleaseCons(scip,&data->onlycands[i].owner) );
+   }
+   SCIPfreeBlockMemoryArrayNull(scip,&data->onlycands,data->onlysize);
+   data->nonly = 0; data->onlysize = 0; data->onlycursor = 0;
+   return SCIP_OKAY;
+}
+
+/* Release relaxation-only auxiliaries before SCIPprobExitSolve, also on restart. */
+SCIP_RETCODE SCIPclearPerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr)
+{
+   SCIP_NLHDLR* handler = SCIPfindNlhdlrNonlinear(conshdlr,NLHDLR_NAME);
+   if( handler == NULL ) return SCIP_OKAY;
+   return onlyClear(scip,SCIPnlhdlrGetData(handler));
+}
+
+/* The owned row is a convex diagonal cost epigraph, with one objective carrier.
+ * A natural lift uses the same stored square evaluations as this source cost.
+ * No new customer carriers or objective substitution are involved.
+ */
+static SCIP_Bool onlyCost(SCIP* scip, SCIP_CONS* cons)
+{
+   SCIP_EXPR* root = SCIPgetExprNonlinear(cons);
+   SCIP_Real* coefs;
+   int ncarrier = 0;
+   int i;
+   if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons)
+      || !SCIPconsIsSeparationEnabled(cons)
+      || !SCIPisInfinity(scip,-SCIPgetLhsNonlinear(cons)) || SCIPgetRhsNonlinear(cons) != 0.0
+      || !SCIPisExprSum(scip,root) || SCIPgetConstantExprSum(root) != 0.0
+      || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE ) return FALSE;
+   coefs = SCIPgetCoefsExprSum(root);
+   for( i = 0; i < SCIPexprGetNChildren(root); ++i )
+   {
+      SCIP_EXPR* e = SCIPexprGetChildren(root)[i];
+      if( SCIPisExprVar(scip,e) && coefs[i] == -1.0
+         && SCIPvarGetObj(SCIPgetVarExprVar(e)) > 0.0 ) ++ncarrier;
+      else if( coefs[i] <= 0.0 || !SCIPisExprPower(scip,e) || SCIPgetExponentExprPow(e) != 2.0
+         || !SCIPisExprVar(scip,SCIPexprGetChildren(e)[0]) ) return FALSE;
+   }
+   return ncarrier == 1;
+}
+
+/* Read a source diagonal monomial without following variable aggregations.
+ * One nonunit scalar is allowed; its stored value is preserved exactly.
+ */
+static SCIP_Bool onlySourceTerm(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
+   SCIP_VAR** var, SCIP_Real* coef, int* work)
+{
+   SCIP_EXPR* stack[16];
+   SCIP_VAR* first = NULL;
+   int top = 1;
+   int nvars = 0;
+   int nscalars = (scale != 1.0 && scale != -1.0);
+   stack[0] = expr;
+   while( top > 0 )
+   {
+      SCIP_EXPR* e = stack[--top];
+      SCIP_Real factor = 1.0;
+      int i;
+      if( ++*work >= ONLY_SCAN_LIMIT ) return FALSE;
+      if( SCIPisExprVar(scip,e) )
+      {
+         SCIP_VAR* v = SCIPgetVarExprVar(e);
+         if( first != NULL && first != v ) return FALSE;
+         first = v; ++nvars;
+      }
+      else if( SCIPisExprPower(scip,e) && SCIPgetExponentExprPow(e) == 2.0
+         && SCIPisExprVar(scip,SCIPexprGetChildren(e)[0]) )
+      {
+         SCIP_VAR* v = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]);
+         if( first != NULL && first != v ) return FALSE;
+         first = v; nvars += 2;
+      }
+      else if( SCIPisExprValue(scip,e) ) factor = SCIPgetValueExprValue(e);
+      else if( SCIPisExprProduct(scip,e) )
+      {
+         factor = SCIPgetCoefExprProduct(e);
+         if( top + SCIPexprGetNChildren(e) > 16 ) return FALSE;
+         for( i = 0; i < SCIPexprGetNChildren(e); ++i ) stack[top++] = SCIPexprGetChildren(e)[i];
+      }
+      else return FALSE;
+      if( nvars > 2 || !isfinite(factor) ) return FALSE;
+      if( factor != 1.0 && factor != -1.0 && ++nscalars > 1 ) return FALSE;
+      scale *= factor;
+      if( !isfinite(scale) || scale == 0.0 ) return FALSE;
+   }
+   *var = first; *coef = scale;
+   return nvars == 2 && scale > 0.0;
+}
+
+typedef struct
+{
+   SCIP_HASHMAP* indices;
+   SCIP_Real* coefs;
+   SCIP_Bool* seen;
+   SCIP_VAR* carrier;
+   int nseen;
+   SCIP_Bool seencarrier;
+} ONLYSOURCE;
+
+static SCIP_Bool onlySourceVisit(SCIP* scip, SCIP_EXPR* expr, SCIP_Real scale,
+   int depth, ONLYSOURCE* source, int* work)
+{
+   SCIP_VAR* original;
+   SCIP_VAR* transformed;
+   SCIP_Real q;
+   int i;
+   if( depth > 64 || ++*work >= ONLY_SCAN_LIMIT || !isfinite(scale) || scale == 0.0 ) return FALSE;
+   if( SCIPisExprSum(scip,expr) )
+   {
+      SCIP_Real* coefs = SCIPgetCoefsExprSum(expr);
+      if( SCIPgetConstantExprSum(expr) != 0.0 ) return FALSE;
+      for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
+      {
+         /* Do not round a product of two nonunit stored coefficients. */
+         if( scale != 1.0 && scale != -1.0 && coefs[i] != 1.0 && coefs[i] != -1.0 ) return FALSE;
+         if( !onlySourceVisit(scip,SCIPexprGetChildren(expr)[i],scale*coefs[i],depth+1,source,work) ) return FALSE;
+      }
+      return TRUE;
+   }
+   if( SCIPisExprVar(scip,expr) )
+   {
+      original = SCIPgetVarExprVar(expr);
+      if( scale != -1.0 || source->seencarrier || SCIPvarGetObj(original) <= 0.0
+         || !SCIPvarIsOriginal(original) ) return FALSE;
+      if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY || transformed == NULL
+         || !SCIPvarIsActive(transformed) || transformed != source->carrier ) return FALSE;
+      source->seencarrier = TRUE;
+      return TRUE;
+   }
+   if( !onlySourceTerm(scip,expr,scale,&original,&q,work) || !SCIPvarIsOriginal(original) ) return FALSE;
+   if( SCIPgetTransformedVar(scip,original,&transformed) != SCIP_OKAY ) return FALSE;
+   /* Unmatched positive source costs can be dropped without using a fixing
+    * or aggregation premise. Every current term still needs its own match.
+    */
+   if( transformed == NULL || !SCIPvarIsActive(transformed)
+      || !SCIPhashmapExists(source->indices,transformed) ) return TRUE;
+   i = SCIPhashmapGetImageInt(source->indices,transformed);
+   if( source->seen[i] || q < source->coefs[i] ) return FALSE;
+   source->seen[i] = TRUE; ++source->nseen;
+   return TRUE;
+}
+
+/* Every current cost term needs a dominating original square without substitutions.
+ * A square created by y=x, for example, would otherwise use an uncertified
+ * tolerated premise. The generated auxiliary is not an ownership certificate.
+ */
+static SCIP_RETCODE onlySourceCostMatch(SCIP* scip, SCIP_CONS* original, SCIP_CONS* current,
+   int* work, SCIP_Bool* valid)
+{
+   SCIP_EXPR* root = SCIPgetExprNonlinear(current);
+   ONLYSOURCE source;
+   int n = SCIPexprGetNChildren(root);
+   int i;
+   *valid = FALSE;
+   if( !SCIPconsIsChecked(original) || SCIPconsIsLocal(original) || SCIPconsIsModifiable(original)
+      || !SCIPisInfinity(scip,-SCIPgetLhsNonlinear(original)) || SCIPgetRhsNonlinear(original) != 0.0
+      || n > ONLY_SCAN_LIMIT-*work ) return SCIP_OKAY;
+   source.carrier = NULL; source.nseen = 0; source.seencarrier = FALSE;
+   source.coefs = SCIPgetCoefsExprSum(root);
+   SCIP_CALL( SCIPallocClearBufferArray(scip,&source.seen,n) );
+   SCIP_CALL( SCIPhashmapCreate(&source.indices,SCIPblkmem(scip),MAX(1,n)) );
+   for( i = 0; i < n; ++i )
+   {
+      SCIP_EXPR* e = SCIPexprGetChildren(root)[i];
+      ++*work;
+      if( SCIPisExprVar(scip,e) ) source.carrier = SCIPgetVarExprVar(e);
+      else
+      {
+         SCIP_VAR* x = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]);
+         if( SCIPhashmapExists(source.indices,x) ) break;
+         SCIP_CALL( SCIPhashmapInsertInt(source.indices,x,i) );
+      }
+   }
+   if( i == n && source.carrier != NULL )
+      *valid = onlySourceVisit(scip,SCIPgetExprNonlinear(original),1.0,0,&source,work)
+         && source.seencarrier && source.nseen == n-1;
+   SCIPhashmapFree(&source.indices);
+   SCIPfreeBufferArray(scip,&source.seen);
+   return SCIP_OKAY;
+}
+
+/* Only generated expression auxiliaries have a freely chosen natural lift. */
+static SCIP_Bool onlyInternalAux(SCIP_VAR* var)
+{
+   SCIP_VAR* original = var;
+   SCIP_Real scalar = 1.0;
+   SCIP_Real constant = 0.0;
+   if( SCIPvarGetOrigvarSum(&original,&scalar,&constant) != SCIP_OKAY ) return FALSE;
+   return original == NULL;
+}
+
+static SCIP_RETCODE onlyBuild(SCIP* scip, SCIP_NLHDLRDATA* data, SCIP_CONS** conss, int nconss)
+{
+   SCIP_HASHMAP* links;
+   SCIP_HASHMAP* costs;
+   SCIP_VAR** xs;
+   SCIP_VAR** zs;
+   SCIP_Real* caps;
+   int nlinks = 0;
+   int norig = SCIPgetNOrigConss(scip);
+   int work = 0;
+   int c;
+   if( norig > ONLY_SCAN_LIMIT/16 ) { onlyLimit(scip,data,"scan",1u,&data->onlyscanlimit); return SCIP_OKAY; }
+   SCIP_CALL( SCIPallocBufferArray(scip,&xs,MAX(1,norig)) );
+   SCIP_CALL( SCIPallocBufferArray(scip,&zs,MAX(1,norig)) );
+   SCIP_CALL( SCIPallocBufferArray(scip,&caps,MAX(1,norig)) );
+   SCIP_CALL( SCIPhashmapCreate(&links,SCIPblkmem(scip),MAX(1,norig)) );
+   SCIP_CALL( SCIPhashmapCreate(&costs,SCIPblkmem(scip),MAX(1,norig)) );
+   for( c = 0; c < norig && work < ONLY_SCAN_LIMIT; ++c )
+   {
+      SCIP_CONS* original = SCIPgetOrigConss(scip)[c];
+      work += 16;
+      if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(original)),"nonlinear") == 0 )
+      {
+         SCIP_CONS* current;
+         SCIP_Bool valid = FALSE;
+         SCIP_CALL( SCIPgetTransformedCons(scip,original,&current) );
+         if( current != NULL && strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(current)),"nonlinear") == 0
+            && !SCIPhashmapExists(costs,current) )
+         {
+            int before = work;
+            int n = SCIPexprGetNChildren(SCIPgetExprNonlinear(current));
+            if( n > ONLY_SCAN_LIMIT-work ) { work = ONLY_SCAN_LIMIT; break; }
+            work += n;
+            if( onlyCost(scip,current) )
+            {
+               SCIP_CALL( onlySourceCostMatch(scip,original,current,&work,&valid) );
+               if( valid ) { SCIP_CALL( SCIPhashmapInsertInt(costs,current,MAX(1,work-before)) ); }
+            }
+         }
+      }
+      if( onlySourceLink(scip,SCIPgetOrigConss(scip)[c],&xs[nlinks],&zs[nlinks],&caps[nlinks])
+         && !SCIPhashmapExists(links,xs[nlinks]) )
+      {
+         SCIP_CALL( SCIPhashmapInsertInt(links,xs[nlinks],nlinks) ); ++nlinks;
+      }
+   }
+   for( c = 0; c < nconss && work < ONLY_SCAN_LIMIT; ++c )
+   {
+      SCIP_EXPR* root;
+      int i;
+      if( SCIPexprGetNChildren(SCIPgetExprNonlinear(conss[c])) > ONLY_SCAN_LIMIT-work )
+         { work = ONLY_SCAN_LIMIT; break; }
+      work += SCIPexprGetNChildren(SCIPgetExprNonlinear(conss[c]));
+      if( !SCIPhashmapExists(costs,conss[c]) || !onlyCost(scip,conss[c]) ) continue;
+      root = SCIPgetExprNonlinear(conss[c]);
+      for( i = 0; i < SCIPexprGetNChildren(root) && work++ < ONLY_SCAN_LIMIT; ++i )
+      {
+         ONLYCAND* cand;
+         SCIP_EXPR* e = SCIPexprGetChildren(root)[i];
+         SCIP_VAR* x;
+         SCIP_VAR* w;
+         int k;
+         if( !SCIPisExprPower(scip,e) ) continue;
+         x = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]); w = SCIPgetExprAuxVarNonlinear(e);
+         if( w == NULL || !SCIPvarIsActive(w) || !onlyInternalAux(w) || !SCIPhashmapExists(links,x) ) continue;
+         k = SCIPhashmapGetImageInt(links,x);
+         if( data->nonly == data->onlysize )
+         {
+            int size = SCIPcalcMemGrowSize(scip,data->nonly+1);
+            SCIP_CALL( SCIPreallocBlockMemoryArray(scip,&data->onlycands,data->onlysize,size) ); data->onlysize = size;
+         }
+         cand = &data->onlycands[data->nonly++];
+         cand->x = x; cand->z = zs[k]; cand->w = w; cand->cap = caps[k]; cand->owner = conss[c];
+         cand->sourceops = SCIPhashmapGetImageInt(costs,conss[c]);
+         SCIP_CALL( SCIPcaptureVar(scip,cand->x) ); SCIP_CALL( SCIPcaptureVar(scip,cand->z) );
+         SCIP_CALL( SCIPcaptureVar(scip,cand->w) ); SCIP_CALL( SCIPcaptureCons(scip,cand->owner) );
+      }
+   }
+   if( work >= ONLY_SCAN_LIMIT ) onlyLimit(scip,data,"scan",1u,&data->onlyscanlimit);
+   data->onlymaxcands = MAX(data->onlymaxcands,data->nonly);
+   SCIPhashmapFree(&costs);
+   SCIPhashmapFree(&links);
+   SCIPfreeBufferArray(scip,&caps); SCIPfreeBufferArray(scip,&zs); SCIPfreeBufferArray(scip,&xs);
+   return SCIP_OKAY;
+}
+
+/* Certify the row SCIP actually stored (including dropped tiny coefficients).
+ * For a*x+b*z-w <= rhs, at label 1 use a*x-x^2 <= a^2/4;
+ * at label 0 use |x|<=off. No upper bound on w is used.
+ */
+static SCIP_Bool onlyCertifyRow(SCIP* scip, SCIP_ROW* row, ONLYCAND* cand, SCIP_Real eps,
+   SCIP_Real off, SCIP_Real squareerror, SCIP_Real scale, SCIP_Real* rhs)
+{
+   SCIP_INTERVAL a; SCIP_INTERVAL b; SCIP_INTERVAL tmp; SCIP_INTERVAL on; SCIP_INTERVAL zero;
+   SCIP_Real av = 0.0; SCIP_Real bv = 0.0; SCIP_Real wv = 0.0;
+   SCIP_Real infinity = SCIPinfinity(scip);
+   int i;
+   for( i = 0; i < SCIProwGetNNonz(row); ++i )
+   {
+      SCIP_VAR* var = SCIPcolGetVar(SCIProwGetCols(row)[i]);
+      if( var == cand->x ) av = SCIProwGetVals(row)[i];
+      else if( var == cand->z ) bv = SCIProwGetVals(row)[i];
+      else if( var == cand->w ) wv = SCIProwGetVals(row)[i];
+      else return FALSE;
+   }
+   if( wv != -scale || scale <= 0.0 || !isfinite(av) || !isfinite(bv) ) return FALSE;
+   /* scale is an exact power of two. Certify in unit-carrier coordinates,
+    * including any coefficient lost by the scaled row storage. */
+   av /= scale; bv /= scale;
+   if( !isfinite(av) || !isfinite(bv) ) return FALSE;
+   SCIPintervalSet(&a,av); SCIPintervalSet(&b,bv);
+   SCIPintervalSquare(infinity,&on,a); SCIPintervalMulScalar(infinity,&on,on,0.25);
+   SCIPintervalAdd(infinity,&on,on,b);
+   SCIPintervalSet(&tmp,REALABS(bv)); SCIPintervalMulScalar(infinity,&tmp,tmp,eps);
+   SCIPintervalAdd(infinity,&on,on,tmp);
+   SCIPintervalSet(&zero,REALABS(av)); SCIPintervalMulScalar(infinity,&zero,zero,off);
+   SCIPintervalAdd(infinity,&zero,zero,tmp);
+   SCIPintervalSet(&tmp,MAX(on.sup,zero.sup));
+   SCIPintervalAddScalar(infinity,&tmp,tmp,squareerror);
+   if( !isfinite(tmp.sup) || SCIPisInfinity(scip,REALABS(tmp.sup)) ) return FALSE;
+   SCIPintervalMulScalar(infinity,&tmp,tmp,scale);
+   SCIPintervalAddScalar(infinity,&tmp,tmp,SCIProwGetConstant(row));
+   *rhs = tmp.sup;
+   return isfinite(*rhs) && !SCIPisInfinity(scip,REALABS(*rhs));
+}
+
+/* From |z-b|<=eps, accepted unit link x-u*z<=0, and x>=0.
+ * Relative maximum-term checking gives off <= tau*(1+u*(1+tau))/(1-tau).
+ * Every operation is enclosed; an unavailable finite allowance refuses the row.
+ */
+static SCIP_Bool onlyAllowance(SCIP* scip, SCIP_Real cap, int sourceops, SCIP_Real* offbound, SCIP_Real* rounding)
+{
+   SCIP_Real tau = nextafter(SCIPfeastol(scip)+64.0*DBL_EPSILON,INFINITY);
+   SCIP_Real off; SCIP_Real upper; SCIP_Real squareerror;
+   SCIP_INTERVAL t; SCIP_INTERVAL v;
+   if( tau >= 0.5 ) return FALSE;
+   /* Conservative source link bound, including relative max-term checking and evaluation. */
+   SCIPintervalSet(&t,cap); SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,nextafter(1.0+tau,INFINITY));
+   SCIPintervalAddScalar(SCIPinfinity(scip),&t,t,1.0);
+   SCIPintervalMulScalar(SCIPinfinity(scip),&t,t,tau);
+   SCIPintervalDivScalar(SCIPinfinity(scip),&t,t,nextafter(1.0-tau,-INFINITY)); off = t.sup;
+   SCIPintervalSet(&v,cap); SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
+   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,nextafter(1.0+tau,INFINITY));
+   SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,tau);
+   SCIPintervalDivScalar(SCIPinfinity(scip),&v,v,nextafter(1.0-tau,-INFINITY)); upper = MAX(v.sup,off);
+   SCIPintervalSet(&v,upper); SCIPintervalSquare(SCIPinfinity(scip),&v,v);
+   SCIPintervalAddScalar(SCIPinfinity(scip),&v,v,1.0);
+   SCIPintervalMulScalar(SCIPinfinity(scip),&v,v,64.0*(MAX(1,sourceops)+1)*DBL_EPSILON); squareerror = v.sup;
+   *offbound = off;
+   *rounding = squareerror;
+   return isfinite(off+upper+squareerror) && !SCIPisInfinity(scip,off+upper+squareerror);
+}
+
+SCIP_RETCODE SCIPseparatePerspectiveOnly(SCIP* scip, SCIP_CONSHDLR* conshdlr,
+   SCIP_CONS** conss, int nconss, SCIP_SOL* sol, SCIP_RESULT* result)
+{
+   SCIP_NLHDLR* handler = SCIPfindNlhdlrNonlinear(conshdlr,NLHDLR_NAME);
+   SCIP_NLHDLRDATA* data;
+   SCIP_Longint node;
+   SCIP_Real start;
+   int visits = 0;
+   int added = 0;
+   if( handler == NULL ) return SCIP_OKAY;
+   data = SCIPnlhdlrGetData(handler);
+   if( !data->separateonly || SCIPgetSubscipDepth(scip) != 0 ) return SCIP_OKAY;
+   start = SCIPgetSolvingTime(scip);
+   ++data->onlycalls;
+   if( data->onlyrun != SCIPgetNRuns(scip) )
+   {
+      SCIP_CALL( onlyClear(scip,data) ); data->onlyrun = SCIPgetNRuns(scip); data->onlynode = -1; data->onlylogged = 0;
+      SCIP_CALL( onlyBuild(scip,data,conss,nconss) );
+   }
+   if( data->nonly == 0 ) goto DONE;
+   node = SCIPnodeGetNumber(SCIPgetCurrentNode(scip));
+   if( node != data->onlynode ) { data->onlynode = node; data->onlypasses = 0; data->onlyattempts = 0; }
+   if( data->onlyrows >= ONLY_TOTAL_ROWS ) { onlyLimit(scip,data,"rows",2u,&data->onlyrowlimit); goto DONE; }
+   if( data->onlypasses >= (SCIPgetDepth(scip) == 0 ? ONLY_ROOT_PASSES : ONLY_NODE_PASSES) )
+      { onlyLimit(scip,data,"passes",4u,&data->onlypasslimit); goto DONE; }
+   if( data->onlyattempts >= (SCIPgetDepth(scip) == 0 ? ONLY_ROOT_ATTEMPTS : ONLY_NODE_ATTEMPTS) )
+      { onlyLimit(scip,data,"attempts",8u,&data->onlyattemptlimit); goto DONE; }
+   ++data->onlyattempts;
+   while( visits < data->nonly && visits < ONLY_CALL_VISITS && added < ONLY_PASS_ROWS
+      && data->onlyrows < ONLY_TOTAL_ROWS )
+   {
+      ONLYCAND* cand = &data->onlycands[data->onlycursor++];
+      SCIP_Real xx; SCIP_Real zz; SCIP_Real ww; SCIP_Real r; SCIP_Real rhs;
+      SCIP_Real eps = SCIPfeastol(scip);
+      SCIP_Real off; SCIP_Real squareerror; SCIP_Real indicatorcoef; SCIP_Real scale = 1.0;
+      SCIP_ROW* row;
+      SCIP_Bool infeasible = FALSE;
+      ++visits; ++data->onlyvisits;
+      if( data->onlycursor == data->nonly ) data->onlycursor = 0;
+      if( !SCIPconsIsActive(cand->owner) || SCIPvarGetStatus(cand->x) != SCIP_VARSTATUS_COLUMN
+         || SCIPvarGetStatus(cand->z) != SCIP_VARSTATUS_COLUMN || SCIPvarGetStatus(cand->w) != SCIP_VARSTATUS_COLUMN ) continue;
+      xx = SCIPgetSolVal(scip,sol,cand->x); zz = SCIPgetSolVal(scip,sol,cand->z); ww = SCIPgetSolVal(scip,sol,cand->w);
+      if( !isfinite(xx) || !isfinite(ww) || zz <= eps || zz >= 1.0-eps || ww < xx*xx-eps ) continue;
+      r = MAX(0.0,MIN(cand->cap,xx/zz));
+      if( !isfinite(r*r) || SCIPisInfinity(scip,r*r) || 2*r*xx-r*r*zz-ww <= eps ) continue;
+      if( !onlyAllowance(scip,cand->cap,cand->sourceops,&off,&squareerror) ) continue;
+      /* Pay the off-flow allowance at the closed label. The stored-row
+       * certificate below still encloses all coefficient rounding.
+       */
+      indicatorcoef = -r*r + 2.0*r*off;
+      if( !isfinite(indicatorcoef) || SCIPisInfinity(scip,REALABS(indicatorcoef)) ) continue;
+      /* Nonmodifiable rows with coefficients of order one avoid a badly
+       * scaled LP. Keep already small rows unchanged. */
+      if( MAX(2.0*r,REALABS(indicatorcoef)) > 2.0 )
+      {
+         int exponent;
+         (void)frexp(MAX(2.0*r,REALABS(indicatorcoef)),&exponent);
+         scale = ldexp(1.0,-exponent);
+      }
+      SCIP_CALL( SCIPcreateEmptyRowConshdlr(scip,&row,conshdlr,"allocationprojection",
+         -SCIPinfinity(scip),0.0,FALSE,FALSE,TRUE) );
+      SCIP_CALL( SCIPcacheRowExtensions(scip,row) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->x,scale*(2.0*r)) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->z,scale*indicatorcoef) );
+      SCIP_CALL( SCIPaddVarToRow(scip,row,cand->w,-scale) );
+      SCIP_CALL( SCIPflushRowExtensions(scip,row) );
+      if( onlyCertifyRow(scip,row,cand,eps,off,squareerror,scale,&rhs) )
+      {
+         SCIP_CALL( SCIPchgRowRhs(scip,row,rhs) );
+         if( SCIProwGetRhs(row) >= rhs && SCIPisCutEfficacious(scip,sol,row) )
+         {
+            SCIP_CALL( SCIPaddRow(scip,row,FALSE,&infeasible) );
+            ++added; ++data->onlyrows;
+            *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
+         }
+      }
+      SCIP_CALL( SCIPreleaseRow(scip,&row) );
+      if( infeasible ) break;
+   }
+   if( visits == ONLY_CALL_VISITS && visits < data->nonly ) onlyLimit(scip,data,"visits",16u,&data->onlyvisitlimit);
+   if( added == ONLY_PASS_ROWS ) onlyLimit(scip,data,"passrows",32u,&data->onlyperpasslimit);
+   if( added > 0 )
+   {
+      ++data->onlypasses;
+      if( SCIPgetDepth(scip) == 0 ) ++data->onlyrootpasses;
+      else { ++data->onlynodepasses; data->onlylastdepth = SCIPgetDepth(scip); data->onlylastnode = node; }
+   }
+DONE:
+   data->onlyseconds += MAX(0.0,SCIPgetSolvingTime(scip)-start);
+   return SCIP_OKAY;
+}
 
 /*
  * Local methods
@@ -1252,6 +1811,38 @@ SCIP_DECL_NLHDLREXIT(nlhdlrExitPerspective)
    nlhdlrdata = SCIPnlhdlrGetData(nlhdlr);
    assert(nlhdlrdata != NULL);
 
+   if( nlhdlrdata->separateonly && SCIPgetSubscipDepth(scip) == 0 )
+   {
+      SCIPinfoMessage(scip,NULL,"[allocationprojection] candidates=%d calls=%lld visits=%lld rows=%lld rootpasses=%lld nodepasses=%lld lastnode=%lld lastdepth=%d scanlimit=%lld visitlimit=%lld rowlimit=%lld passrowlimit=%lld passlimit=%lld attemptlimit=%lld runs=%d\n",
+         nlhdlrdata->onlymaxcands,nlhdlrdata->onlycalls,nlhdlrdata->onlyvisits,nlhdlrdata->onlyrows,
+         nlhdlrdata->onlyrootpasses,nlhdlrdata->onlynodepasses,nlhdlrdata->onlylastnode,nlhdlrdata->onlylastdepth,
+         nlhdlrdata->onlyscanlimit,nlhdlrdata->onlyvisitlimit,nlhdlrdata->onlyrowlimit,nlhdlrdata->onlyperpasslimit,
+         nlhdlrdata->onlypasslimit,nlhdlrdata->onlyattemptlimit,nlhdlrdata->onlyrun);
+      SCIPinfoMessage(scip,NULL,"[feature] name=allocationprojection applicable=%d acted=%d seconds=%.9f\n",
+         nlhdlrdata->onlymaxcands>0,nlhdlrdata->onlyrows>0,nlhdlrdata->onlyseconds);
+   }
+   SCIP_CALL( onlyClear(scip,nlhdlrdata) );
+   nlhdlrdata->onlyrun = 0;
+   nlhdlrdata->onlynode = 0;
+   nlhdlrdata->onlylastnode = 0;
+   nlhdlrdata->onlylastdepth = 0;
+   nlhdlrdata->onlypasses = 0;
+   nlhdlrdata->onlyattempts = 0;
+   nlhdlrdata->onlymaxcands = 0;
+   nlhdlrdata->onlycalls = 0;
+   nlhdlrdata->onlyvisits = 0;
+   nlhdlrdata->onlyrows = 0;
+   nlhdlrdata->onlyrootpasses = 0;
+   nlhdlrdata->onlynodepasses = 0;
+   nlhdlrdata->onlyscanlimit = 0;
+   nlhdlrdata->onlyvisitlimit = 0;
+   nlhdlrdata->onlyrowlimit = 0;
+   nlhdlrdata->onlyperpasslimit = 0;
+   nlhdlrdata->onlypasslimit = 0;
+   nlhdlrdata->onlyattemptlimit = 0;
+   nlhdlrdata->onlyseconds = 0;
+   nlhdlrdata->onlylogged = 0;
+
    if( nlhdlrdata->scvars != NULL )
    {
       for( c = 0; c < SCIPhashmapGetNEntries(nlhdlrdata->scvars); ++c )
@@ -2016,6 +2607,10 @@ SCIP_RETCODE SCIPincludeNlhdlrPerspective(
    SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/" NLHDLR_NAME "/adjrefpoint",
            "whether to adjust the reference point",
            &nlhdlrdata->adjrefpoint, FALSE, DEFAULT_ADJREFPOINT, NULL, NULL) );
+
+   SCIP_CALL( SCIPaddBoolParam(scip, "nlhdlr/perspective/separateonly",
+      "enable an independent supplemental pass, also when perspective/enabled is FALSE",
+      &nlhdlrdata->separateonly,FALSE,FALSE,NULL,NULL) );
 
    SCIPnlhdlrSetCopyHdlr(nlhdlr, nlhdlrCopyhdlrPerspective);
    SCIPnlhdlrSetFreeHdlrData(nlhdlr, nlhdlrFreehdlrdataPerspective);

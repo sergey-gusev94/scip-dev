@@ -698,7 +698,17 @@ else()
     message(STATUS "Support QSO: OFF")
 endif()
 
+# Header-only exact arithmetic for the integer quadratic presolver.
+set(SCIP_WITH_INTEGERQUADRATIC FALSE)
+find_package(Boost 1.68 QUIET)
+if(Boost_FOUND)
+    set(SCIP_WITH_INTEGERQUADRATIC TRUE)
+    include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
+endif()
+
 # Boost
+find_package(Boost 1.68.0 REQUIRED)
+include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
 if(SCIP_WITH_EXACTSOLVE)
     set(BOOST_REQUIRED_VERSION 1.68.0)
     if(Boost_FOUND AND (Boost_VERSION VERSION_GREATER_EQUAL ${BOOST_REQUIRED_VERSION}))
