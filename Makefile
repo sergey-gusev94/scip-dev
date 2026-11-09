@@ -876,6 +876,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/sepa_disjunctive.o \
 			scip/sepa_eccuts.o \
 			scip/sepa_flower.o \
+			scip/sepa_polarpair.o \
 			scip/sepa_gauge.o \
 			scip/sepa_gomory.o \
 			scip/sepa_impliedbounds.o \
