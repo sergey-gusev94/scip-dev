@@ -513,6 +513,9 @@ struct Structure
          {
             Q suppliercost=x<0 ? Q(0):linear(x);
             if(!allowed(y,1) || (x>=0 && !allowed(x,1))) continue;
+            bool available=true;
+            for(int other:b.suppliers) if(other>=0 && other!=x && !allowed(other,0)) available=false;
+            if(!available) continue;
             Q T=lead[x]; std::vector<std::pair<Q,Q>> ends;
             if(b.ell<0) ends.push_back({0,1});
             else if(b.net>=0)
