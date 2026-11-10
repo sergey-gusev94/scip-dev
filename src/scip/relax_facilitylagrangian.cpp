@@ -61,7 +61,7 @@ struct Work
    void charge(long long n=1)
    {
       visits += n;
-      if( visits > 20000000 ) throw Refuse("pricing-visits");
+      if( visits > 20000000 ) throw Refuse("work-visits");
       if( std::chrono::steady_clock::now() >= end ) throw Refuse("safety-cap");
    }
 };
@@ -168,6 +168,7 @@ static Data capture(SCIP* scip, Work& work)
    require(nonlinear==1);
    Data d;
    auto vars=SCIPgetOrigVars(scip); int nv=SCIPgetNOrigVars(scip);
+   work.charge(nv);
    for( int i=0;i<nv;++i )
    {
       d.vars.push_back(vars[i]); d.index[vars[i]]=i;
@@ -186,9 +187,9 @@ static Data capture(SCIP* scip, Work& work)
       if( strcmp(name,"linear")==0 )
       {
          int n=SCIPgetNVarsLinear(scip,cons[i]); auto vv=SCIPgetVarsLinear(scip,cons[i]); auto cc=SCIPgetValsLinear(scip,cons[i]);
+         entries+=n; require(entries<=1000000); work.charge(n);
          Coeffs a;
          for(int t=0;t<n;++t) { auto it=d.index.find(vv[t]); require(it!=d.index.end() && !a.count(it->second)); a[it->second]=Q(cc[t]); }
-         entries+=n; require(entries<=1000000); work.charge(n);
          double l=SCIPgetLhsLinear(scip,cons[i]), u=SCIPgetRhsLinear(scip,cons[i]);
          bool lf=!SCIPisInfinity(scip,-l), uf=!SCIPisInfinity(scip,u);
          if(lf && uf && l==u) d.rows.push_back(row(a,true,Q(l)));
@@ -261,14 +262,14 @@ struct Structure
       std::vector<Product> found;
       for(int i:incidence[z])
       {
-         auto& r=d.rows[i]; auto& a=r.a;
+         auto& r=d.rows[i]; auto& a=r.a; work->charge(a.size()+1);
          if(r.eq || r.rhs!=0 || a.size()!=2 || get(a,z)>=0) continue;
          int w=a.begin()->first==z ? a.rbegin()->first:a.begin()->first;
          if(get(a,w)!=1 || d.binaries.count(w)) continue;
          Q M=-get(a,z);
          for(int ei:incidence[w])
          {
-            auto& e=d.rows[ei];
+            auto& e=d.rows[ei]; work->charge(e.a.size()+1);
             if(!e.eq || e.rhs!=0 || e.a.size()!=3) continue;
             for(auto& p:e.a)
             {
@@ -283,6 +284,7 @@ struct Structure
    int product(Block& b,int P,int z,const std::map<int,std::vector<Product>>& pp)
    {
       std::vector<Product> matches;
+      work->charge(pp.at(z).size()+1);
       for(auto& p:pp.at(z)) if(p.P==P) matches.push_back(p);
       require(matches.size()==1); auto p=matches[0];
       take({{p.w,1},{p.wp,1},{P,-1}},true,0);
@@ -295,7 +297,7 @@ struct Structure
       std::vector<Coeffs> assignment; std::set<int> zall;
       for(int i=0;i<(int)d.rows.size();++i)
       {
-         auto& r=d.rows[i]; bool ok=r.eq && r.rhs==1 && !r.a.empty();
+         auto& r=d.rows[i]; work->charge(r.a.size()+1); bool ok=r.eq && r.rhs==1 && !r.a.empty();
          for(auto& p:r.a) if(!d.binaries.count(p.first) || p.second!=1) ok=false;
          if(ok)
          {
@@ -310,7 +312,7 @@ struct Structure
          std::vector<int> choices;
          for(int i:incidence[z])
          {
-            auto& r=d.rows[i];
+            auto& r=d.rows[i]; work->charge(r.a.size()+1);
             if(!r.eq && r.rhs==0 && r.a.size()==2 && get(r.a,z)==1)
                for(auto& p:r.a)
                   if(p.first!=z && p.second==-1 && d.binaries.count(p.first) && !zall.count(p.first)) choices.push_back(p.first);
@@ -324,9 +326,10 @@ struct Structure
          std::vector<std::pair<int,int>> matches;
          for(auto& sq:d.roots)
          {
+            work->charge();
             for(int i:incidence[sq.first])
             {
-               auto& r=d.rows[i]; bool ok=!r.eq && r.rhs==0 && get(r.a,sq.first)==-1;
+               auto& r=d.rows[i]; work->charge(r.a.size()+a.size()+1); bool ok=!r.eq && r.rhs==0 && get(r.a,sq.first)==-1;
                for(auto& p:a) if(!r.a.count(p.first)) ok=false;
                if(ok) matches.push_back({sq.first,i});
             }
@@ -350,7 +353,7 @@ struct Structure
             { require(!b.z.count(k)); b.z[k]=p.first; base[k]=linear(p.first); }
          for(int i:incidence[y])
          {
-            auto& r=d.rows[i];
+            auto& r=d.rows[i]; work->charge(r.a.size()+1);
             if(!r.eq || r.rhs!=0) continue;
             bool ok=r.a.size()>1;
             for(auto& p:r.a)
@@ -381,10 +384,11 @@ struct Structure
          std::vector<Match> matches;
          for(auto& sq:d.roots)
          {
+            work->charge(items.size()+1);
             int s=sq.first; if(std::find(items.begin(),items.end(),s)!=items.end()) continue;
             for(int i:incidence[s])
             {
-               auto& r=d.rows[i]; if(!r.eq || r.rhs!=0) continue;
+               auto& r=d.rows[i]; work->charge(r.a.size()+4*b.z.size()+2*tw.size()+1); if(!r.eq || r.rhs!=0) continue;
                Coeffs a=r.a; Q scale=get(a,s); for(auto& p:a) p.second/=scale;
                if(items.empty())
                {
@@ -430,7 +434,7 @@ struct Structure
             require(row(expected,true,0).a==row(ag,true,0).a);
             for(int i:incidence[b.net])
             {
-               auto& r=d.rows[i]; bool ok=!r.eq && r.rhs==0 && get(r.a,b.net)==-1 && get(r.a,b.ell)==-1 && r.a.size()==b.suppliers.size()+2;
+               auto& r=d.rows[i]; work->charge(r.a.size()+a.size()+1); bool ok=!r.eq && r.rhs==0 && get(r.a,b.net)==-1 && get(r.a,b.ell)==-1 && r.a.size()==b.suppliers.size()+2;
                for(int x:b.suppliers) if(!r.a.count(x) || get(r.a,x)<0) ok=false;
                if(ok) { require(lead.empty()); for(int x:b.suppliers) lead[x]=get(r.a,x); used.insert(i); }
             }
@@ -440,7 +444,7 @@ struct Structure
                int k=p.first,z=p.second.convert_to<int>(); std::vector<int> aa;
                for(int i:incidence[z])
                {
-                  auto& r=d.rows[i];
+                  auto& r=d.rows[i]; work->charge(r.a.size()+1);
                   if(!r.eq && r.rhs==1 && r.a.size()==3 && get(r.a,z)==1 && get(r.a,x)==1)
                      for(auto& v:r.a) if(v.first!=z && v.first!=x && v.second==-1) aa.push_back(v.first);
                }
@@ -457,7 +461,7 @@ struct Structure
             int firstz=b.z.begin()->second.convert_to<int>();
             for(int i:incidence[firstz])
             {
-               auto& r=d.rows[i]; if(!r.eq || r.rhs!=0) continue;
+               auto& r=d.rows[i]; work->charge(r.a.size()+4*b.z.size()+2*tw.size()+1); if(!r.eq || r.rhs!=0) continue;
                bool ok=true; std::set<int> zz; for(auto& p:b.z) { int z=p.second.convert_to<int>(); zz.insert(z); if(!r.a.count(z)) ok=false; }
                if(!ok) continue;
                std::vector<int> ff; for(auto& p:r.a) if(!zz.count(p.first)) ff.push_back(p.first);
@@ -472,7 +476,7 @@ struct Structure
                   std::vector<std::pair<int,int>> found;
                   for(int x:b.suppliers) for(int ii:incidence[v])
                   {
-                     auto& rr=d.rows[ii];
+                     auto& rr=d.rows[ii]; work->charge(rr.a.size()+1);
                      if(!rr.eq && rr.rhs==0 && rr.a.size()==2 && get(rr.a,v)==1 && get(rr.a,x)<0) found.push_back({x,ii});
                   }
                   if(found.empty()) slack.push_back(v);
@@ -563,6 +567,7 @@ struct Structure
          for(auto& b:blocks) if(b.z.count(k))
          {
             int z=b.z.at(k).convert_to<int>(); expected[z]=b.travel.at(k);
+            work->charge(b.products.size()+1);
             for(auto& p:b.products) if(p.P==b.ell && p.z==z) expected[p.w]=1;
          }
          require(row(expected,false,0).a==d.rows[attributeRows[k]].a);
@@ -592,6 +597,7 @@ struct Structure
          else if(aa[k]<0) order.push_back(k);
       }
       std::sort(order.begin(),order.end(),[&](int k,int l) {
+         work->charge();
          Q bk=o.weights.at(k),bl=o.weights.at(l);
          if(bk==0 || bl==0) return bk!=bl ? bk==0:k<l;
          Q cross=exact(aa[k]*bl-aa[l]*bk); return cross!=0 ? cross<0:k<l;
@@ -612,6 +618,7 @@ struct Structure
       for(double v:prices) { require(std::isfinite(v)); lam.push_back(Q(v)); value+=Q(v); }
       for(auto& b:blocks)
       {
+         work->charge();
          Q best; bool found=false;
          if(b.closed) { best=b.closedcost.first; found=true; }
          for(auto& o:b.options) { auto p=price(b,o,lam); if(!found || p.first<best) best=p.first; found=true; }
