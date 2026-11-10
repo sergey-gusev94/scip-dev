@@ -48,6 +48,12 @@ static double down(const Q& x)
    return Q(v) > x ? std::nextafter(v,-INFINITY) : v;
 }
 static double up(const Q& x) { return -down(-x); }
+static double originalBoundToInternal(SCIP* scip,const Q& bound)
+{
+   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
+   Q internal=(bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
+   return std::min(SCIPtransformObj(scip,down(bound)),down(internal));
+}
 struct Work
 {
    std::chrono::steady_clock::time_point end;
@@ -902,11 +908,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(data->valid)
    {
       // SCIP's transformation is orig / scale - transoffset.
-      Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
-      Q internal=(data->bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
-      // Use SCIP's own original-to-transformed map, enclosed by its exact
-      // scale/offset formula. The minimum guards both floating conversions.
-      *lowerbound=std::min(SCIPtransformObj(scip,down(data->bound)),down(internal));
+      // SCIP's own original-to-transformed map, with outward arithmetic.
+      *lowerbound=originalBoundToInternal(scip,data->bound);
       *result=SCIP_SUCCESS;
    }
    return SCIP_OKAY;
