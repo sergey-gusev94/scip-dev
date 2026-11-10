@@ -1122,11 +1122,13 @@ OBJSCIPLIBOBJ	=	objscip/objbenders.o \
 			objscip/objbenderscut.o \
 			objscip/objbranchrule.o \
 			objscip/objconshdlr.o \
+			objscip/objcutsel.o \
 			objscip/objdialog.o \
 			objscip/objdisp.o \
 			objscip/objexprhdlr.o \
 			objscip/objeventhdlr.o \
 			objscip/objheur.o \
+			objscip/objiisfinder.o \
 			objscip/objmessagehdlr.o \
 			objscip/objnodesel.o \
 			objscip/objpresol.o \
