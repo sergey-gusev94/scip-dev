@@ -126,6 +126,10 @@ int main()
          refused=false;
          try { witness(capped,{{0,0,{0},2},{1,-1,{},0}}); } catch(const Refuse&) { refused=true; }
          check(refused && capped.certify({2.0})<=2);
+         Work exhausted; exhausted.end=work.end; exhausted.visits=20000000;
+         refused=false;
+         try { Structure limited(d,exhausted); } catch(const Refuse&) { refused=true; }
+         check(refused);
       }
    }
    {
