@@ -868,12 +868,23 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      double native=SCIPgetSolOrigObj(scip,sol);
                      // Representation error is computed from the complete
                      // objective, not a relative finishing tolerance.
-                     Q rounding=Q(100000)/Q(Z(1)<<52)*std::max(Q(1),Q(abs(w.submittedupper)));
-                     bool agrees=Q(native)>=w.submittedlower-rounding && Q(native)<=w.submittedupper+rounding;
-                     if(orig && current && agrees)
+                     Q linearvalue=Q(SCIPgetOrigObjoffset(scip));
+                     Q magnitude=abs(linearvalue);
+                     for(int v=0;v<(int)s.d.vars.size();++v)
+                     {
+                        Q term=Q(SCIPvarGetObj(s.d.vars[v]))*Q(w.point[v].convert_to<double>());
+                        linearvalue+=term; magnitude+=abs(term);
+                     }
+                     Q operations=4*s.d.vars.size()+4;
+                     Q rounding=operations/(Q(Z(1)<<52)-operations)*magnitude;
+                     rounding+=Q(operations)/Q(Z(1)<<1074);
+                     bool agrees=Q(native)>=linearvalue-rounding && Q(native)<=linearvalue+rounding;
+                     Q finalupper=std::max(std::max(w.upper,linearvalue),Q(native));
+                     bool closes=(finalupper-data->bound)/scale<=Q(SCIPepsilon(scip));
+                     if(orig && current && agrees && closes)
                      {
                         SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
-                        closing=stored; gap=up(certifiedgap);
+                        closing=stored; gap=up(finalupper-data->bound);
                      }
                      SCIP_CALL(SCIPfreeSol(scip,&sol));
                   }
