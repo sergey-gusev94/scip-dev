@@ -161,6 +161,11 @@ static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& lin
 static Data capture(SCIP* scip, Work& work)
 {
    require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetOrigObjscale(scip)==1.0);
+   auto cons=SCIPgetOrigConss(scip); int nc=SCIPgetNOrigConss(scip);
+   int nonlinear=0;
+   for(int i=0;i<nc;++i)
+      if(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons[i])),"nonlinear")==0) ++nonlinear;
+   require(nonlinear==1);
    Data d;
    auto vars=SCIPgetOrigVars(scip); int nv=SCIPgetNOrigVars(scip);
    for( int i=0;i<nv;++i )
@@ -174,7 +179,6 @@ static Data capture(SCIP* scip, Work& work)
       { require(lo>=0 && hi<=1); d.binaries.insert(i); }
       double c=SCIPvarGetObj(vars[i]); if(c!=0) d.linear[i]=Q(c);
    }
-   auto cons=SCIPgetOrigConss(scip); int nc=SCIPgetNOrigConss(scip);
    long long entries=0; bool carrierfound=false;
    for( int i=0;i<nc;++i )
    {
@@ -787,7 +791,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
    if(!data->enabled) return SCIP_OKAY;
-   data->attempted=false; data->valid=false;
+   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->work.visits=0;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
@@ -818,7 +822,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
-      std::string stop="structure"; bool closing=false; double gap=-1;
+      std::string stop="structure"; bool closing=false; double gap=-1,masterseconds=0;
+      auto masterstart=start; bool masterrunning=false;
       if(data->structure)
       {
          auto& s=*data->structure;
@@ -830,7 +835,11 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             // This is a proof on the original model. No transformed bounds
             // or rows enter capture, pricing, or the exact certificate.
             data->bound=s.certify(std::vector<double>(s.K,0)); data->valid=true;
-            auto m=master(s); data->bound=std::max(data->bound,m.lower); stop=m.stop;
+            masterstart=std::chrono::steady_clock::now(); masterrunning=true;
+            auto m=master(s);
+            masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
+            masterrunning=false;
+            data->bound=std::max(data->bound,m.lower); stop=m.stop;
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s\n",m.iterations,m.columns,down(data->bound),stop.c_str());
             // Prices are certificate inputs, never saved model-specific data.
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
@@ -900,6 +909,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          }
          catch(const Refuse& e) { stop=e.what(); }
       }
+      if(masterrunning) masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] master_seconds=%.9f\n",masterseconds);
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_mapping_refusals=%d\n",stop.c_str(),gap,(int)closing,data->witnessrefusals);
       SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
