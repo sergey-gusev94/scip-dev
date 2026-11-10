@@ -51,6 +51,7 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
     std::vector<SCIP_VAR *> factors;
     std::vector<SCIP_EXPR *> todo{term};
     while (!todo.empty()) {
+      budget.charge();
       if (++visits > 1000000)
         throw Refuse();
       auto e = todo.back();

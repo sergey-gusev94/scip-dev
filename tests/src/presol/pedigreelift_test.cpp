@@ -1,6 +1,7 @@
 /* Standalone: c++ -std=c++14 -I src tests/src/presol/pedigreelift_test.cpp -o
  * ... */
 #include "scip/pedigreelift.hpp"
+#undef NDEBUG
 #include <cassert>
 #include <iostream>
 using namespace pedigreelift;
