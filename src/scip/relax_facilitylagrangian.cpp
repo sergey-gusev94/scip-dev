@@ -621,7 +621,9 @@ static MasterResult master(Structure& s)
 {
    struct LP { SCIP_LPI* p=nullptr; ~LP() { if(p) (void)SCIPlpiFree(&p); } } lp;
    lpicall(SCIPlpiCreate(&lp.p,nullptr,"facility-patterns",SCIP_OBJSEN_MINIMIZE));
-   lpicall(SCIPlpiSetIntpar(lp.p,SCIP_LPPAR_THREADS,1));
+   // SoPlex is single-threaded and does not expose the THREADS parameter.
+   if(std::string(SCIPlpiGetSolverName()).find("SoPlex")==std::string::npos)
+      lpicall(SCIPlpiSetIntpar(lp.p,SCIP_LPPAR_THREADS,1));
    lpicall(SCIPlpiSetIntpar(lp.p,SCIP_LPPAR_LPITLIM,1000000));
    int J=(int)s.blocks.size(),K=s.K;
    std::vector<double> sides(J+K,1);
