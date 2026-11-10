@@ -1,6 +1,6 @@
 # Original-row nuclear peaking bound
 
-`presolving/nuclear/enabled = TRUE` enables the feature; the default is FALSE.
+`presolving/nuclear/enabled = TRUE` enables the feature; the default is TRUE following the on-main decision.
 It replaces the earlier C implementation on `main`, including typed
 reloads (F1), donor copies (F2), and discretionary amounts (F3). Recognition uses
 stored original coefficients and variable pointers. Model names, incumbent

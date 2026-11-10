@@ -1234,7 +1234,7 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    SCIP_PRESOL *p = nullptr;
    SCIP_PRESOLDATA *d = nullptr;
    SCIP_CALL(SCIPallocBlockMemory(scip, &d));
-   d->enabled = FALSE;
+   d->enabled = TRUE;
    d->orig = d->trans = nullptr;
    d->cap = 0;
    SCIP_RETCODE rc = SCIPincludePresolBasic(scip, &p, "nuclear", "containing nuclear reload peaking cap",
@@ -1249,6 +1249,6 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    SCIP_CALL(SCIPsetPresolExit(scip, p, exitNuclear));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/nuclear/enabled",
                               "enable containing original nuclear reload peaking bound", &d->enabled, FALSE,
-                              FALSE, nullptr, nullptr));
+                              TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
