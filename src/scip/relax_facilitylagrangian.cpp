@@ -625,6 +625,7 @@ struct MasterResult
    std::vector<Pattern> witness;
    int iterations=0,columns=0;
    const char* stop="iterations";
+   bool phaseoneused=false;
 };
 static void lpicall(SCIP_RETCODE code) { if(code!=SCIP_OKAY) throw Refuse("master-error"); }
 static MasterResult master(Structure& s)
@@ -665,30 +666,78 @@ static MasterResult master(Structure& s)
       }
    }
    MasterResult result; result.prices.assign(K,0); result.lower=s.certify(result.prices);
-   int loaded=0;
+   int loaded=0,artificialbase=-1; bool phaseone=false;
+   auto realid=[&](int i) { return i+(artificialbase>=0 && i>=artificialbase ? J+K:0); };
    for(int iteration=0;iteration<1000;++iteration)
    {
       s.work->charge(); result.iterations=iteration+1;
       std::vector<double> obj,lo,hi,val; std::vector<int> beg,ind;
       for(int i=loaded;i<(int)cols.size();++i)
       {
-         auto& c=cols[i]; obj.push_back(c.cost); lo.push_back(0); hi.push_back(SCIPlpiInfinity(lp.p));
+         auto& c=cols[i]; obj.push_back(phaseone ? 0:c.cost); lo.push_back(0); hi.push_back(SCIPlpiInfinity(lp.p));
          beg.push_back((int)ind.size()); ind.push_back(c.block); val.push_back(1);
          for(int k:c.items) { ind.push_back(J+k); val.push_back(1); }
       }
-      lpicall(SCIPlpiAddCols(lp.p,(int)obj.size(),obj.data(),lo.data(),hi.data(),nullptr,(int)ind.size(),beg.data(),ind.data(),val.data()));
+      if(!obj.empty())
+         lpicall(SCIPlpiAddCols(lp.p,(int)obj.size(),obj.data(),lo.data(),hi.data(),nullptr,(int)ind.size(),beg.data(),ind.data(),val.data()));
       loaded=(int)cols.size();
       double remaining=std::chrono::duration<double>(s.work->end-std::chrono::steady_clock::now()).count();
       lpicall(SCIPlpiSetRealpar(lp.p,SCIP_LPPAR_LPTILIM,std::max(0.001,remaining)));
       lpicall(SCIPlpiSolveDual(lp.p));
-      if(!SCIPlpiIsOptimal(lp.p)) { result.stop="master-status"; break; }
-      std::vector<double> primal(cols.size()),dual(J+K); double objective;
+      if(!SCIPlpiIsOptimal(lp.p))
+      {
+         if(iteration==0 && SCIPlpiIsPrimalInfeasible(lp.p))
+         {
+            artificialbase=loaded; phaseone=true; result.phaseoneused=true;
+            std::vector<int> ids(loaded); std::vector<double> zero(loaded,0);
+            for(int i=0;i<loaded;++i) ids[i]=i;
+            lpicall(SCIPlpiChgObj(lp.p,loaded,ids.data(),zero.data()));
+            std::vector<double> one(J+K,1),lb(J+K,0),ub(J+K,SCIPlpiInfinity(lp.p));
+            std::vector<int> starts(J+K),rows(J+K);
+            for(int i=0;i<J+K;++i) starts[i]=rows[i]=i;
+            lpicall(SCIPlpiAddCols(lp.p,J+K,one.data(),lb.data(),ub.data(),nullptr,J+K,starts.data(),rows.data(),one.data()));
+            continue;
+         }
+         result.stop="master-status"; break;
+      }
+      std::vector<double> primal(cols.size()+(artificialbase>=0 ? J+K:0)),dual(J+K); double objective;
       lpicall(SCIPlpiGetSol(lp.p,&objective,primal.data(),dual.data(),nullptr,nullptr));
+      if(phaseone)
+      {
+         double artificial=0;
+         for(int i=0;i<J+K;++i) artificial+=primal[artificialbase+i];
+         if(artificial<=1e-7)
+         {
+            std::vector<int> ids(J+K); std::vector<double> zero(J+K,0);
+            for(int i=0;i<J+K;++i) ids[i]=artificialbase+i;
+            lpicall(SCIPlpiChgBounds(lp.p,J+K,ids.data(),zero.data(),zero.data()));
+            std::vector<int> realids(cols.size()); std::vector<double> costs;
+            for(int i=0;i<(int)cols.size();++i) { realids[i]=realid(i); costs.push_back(cols[i].cost); }
+            lpicall(SCIPlpiChgObj(lp.p,(int)cols.size(),realids.data(),costs.data()));
+            phaseone=false; continue;
+         }
+         int old=(int)cols.size();
+         for(int j=0;j<J;++j)
+         {
+            auto& b=s.blocks[j];
+            for(int oi=0;oi<(int)b.options.size();++oi)
+            {
+               std::vector<int> selected; double value=0;
+               for(auto& p:b.options[oi].alpha)
+                  if(dual[J+p.first]>0 || !s.allowed(b.z.at(p.first).convert_to<int>(),0))
+                  { selected.push_back(p.first); value-=dual[J+p.first]; }
+               s.work->charge((long long)b.options[oi].alpha.size());
+               if(value<dual[j]-1e-7) add(j,oi,selected);
+            }
+         }
+         if((int)cols.size()==old) { result.stop="phase-one-refusal"; break; }
+         continue;
+      }
       for(int k=0;k<K;++k) { require(std::isfinite(dual[J+k])); result.prices[k]=dual[J+k]; }
       std::vector<Pattern> candidate; bool integral=true; std::set<int> selectedblocks;
-      for(int i=0;i<(int)cols.size();++i) if(primal[i]>1e-7)
+      for(int i=0;i<(int)cols.size();++i) if(primal[realid(i)]>1e-7)
       {
-         if(std::abs(primal[i]-1)>1e-7 || !selectedblocks.insert(cols[i].block).second) integral=false;
+         if(std::abs(primal[realid(i)]-1)>1e-7 || !selectedblocks.insert(cols[i].block).second) integral=false;
          candidate.push_back(cols[i]);
       }
       if(integral && (int)candidate.size()==J)
@@ -840,7 +889,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
             masterrunning=false;
             data->bound=std::max(data->bound,m.lower); stop=m.stop;
-            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s\n",m.iterations,m.columns,down(data->bound),stop.c_str());
+            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s phase_one=%d\n",m.iterations,m.columns,down(data->bound),stop.c_str(),(int)m.phaseoneused);
             // Prices are certificate inputs, never saved model-specific data.
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
             for(double p:m.prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
