@@ -772,6 +772,7 @@ struct SCIP_RelaxData
    bool attempted=false,valid=false;
    facility::Q bound=0;
    double seconds=0;
+   int witnessrefusals=0;
 };
 
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
@@ -802,7 +803,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
 {
    using namespace facility;
    auto data=SCIPrelaxGetData(relax); *result=SCIP_DIDNOTRUN;
-   if(!data->enabled) return SCIP_OKAY;
+   if(!data->enabled || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
@@ -815,13 +816,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          data->work.end=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(cap));
          try
          {
-            // Never read host-tightened domains: every price uses RELAXINIT's
-            // original bounds. A multi-aggregated mapping is refused.
-            for(auto v:s.d.vars)
-            {
-               SCIP_VAR* transformed=nullptr; SCIP_CALL(SCIPgetTransformedVar(scip,v,&transformed));
-               require(transformed!=nullptr && SCIPvarGetStatus(transformed)!=SCIP_VARSTATUS_MULTAGGR);
-            }
+            // This is a proof on the original model. No transformed bounds
+            // or rows enter capture, pricing, or the exact certificate.
             data->bound=s.certify(std::vector<double>(s.K,0)); data->valid=true;
             auto m=master(s); data->bound=std::max(data->bound,m.lower); stop=m.stop;
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s\n",m.iterations,m.columns,down(data->bound),stop.c_str());
@@ -833,6 +829,20 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             {
                try
                {
+                  bool exactmap=true;
+                  for(auto v:s.d.vars)
+                  {
+                     SCIP_VAR* transformed=nullptr;
+                     SCIP_CALL(SCIPgetTransformedVar(scip,v,&transformed));
+                     if(transformed==nullptr) exactmap=false;
+                     else
+                     {
+                        auto status=SCIPvarGetStatus(transformed);
+                        if(status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_LOOSE)
+                           exactmap=false;
+                     }
+                  }
+                  if(!exactmap) { ++data->witnessrefusals; throw Refuse("witness-mapping"); }
                   auto w=witness(s,m.witness);
                   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
                   Q certifiedgap=std::max(w.upper,w.submittedupper)-data->bound;
@@ -853,8 +863,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      // Representation error is computed from the complete
                      // objective, not a relative finishing tolerance.
                      Q rounding=Q(100000)/Q(Z(1)<<52)*std::max(Q(1),Q(abs(w.submittedupper)));
-                     require(Q(native)>=w.submittedlower-rounding && Q(native)<=w.submittedupper+rounding);
-                     if(orig && current)
+                     bool agrees=Q(native)>=w.submittedlower-rounding && Q(native)<=w.submittedupper+rounding;
+                     if(orig && current && agrees)
                      {
                         SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
                         closing=stored; gap=up(certifiedgap);
@@ -868,7 +878,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          catch(const Refuse& e) { stop=e.what(); }
       }
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d\n",stop.c_str(),gap,(int)closing);
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_mapping_refusals=%d\n",stop.c_str(),gap,(int)closing,data->witnessrefusals);
       SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
       if(closing) { *lowerbound=SCIPgetCutoffbound(scip); *result=SCIP_SUCCESS; return SCIP_OKAY; }
    }
@@ -877,7 +887,10 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       // SCIP's transformation is orig / scale - transoffset.
       Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
       Q internal=(data->bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
-      *lowerbound=down(internal); *result=SCIP_SUCCESS;
+      // Use SCIP's own original-to-transformed map, enclosed by its exact
+      // scale/offset formula. The minimum guards both floating conversions.
+      *lowerbound=std::min(SCIPtransformObj(scip,down(data->bound)),down(internal));
+      *result=SCIP_SUCCESS;
    }
    return SCIP_OKAY;
 }
