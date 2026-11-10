@@ -1,5 +1,8 @@
 /* Standalone: c++ -std=c++14 -I src -I <boost> this-file -o test && ./test */
 #include "scip/mixfix_certificate.hpp"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <iostream>
 using namespace mixfix;
@@ -26,5 +29,7 @@ int main() {
    {Problem p=toy(false,false);p.rows.push_back(row({{{5},1},{{1},-1}},true,-Q(1)/10));Budget b;auto c=Certifier(p,b).run();assert(c.infeasible);assert(c.demand>c.capacity);checks+=2;}
    {Problem p=toy(false,false);p.rows.push_back(row({{{5},1},{{1},-1},{{0},-1}},true,-Q(1)/10));Budget b;auto c=Certifier(p,b).run();assert(!c.infeasible);++checks;}
    {Problem p=toy(false,false);Budget b;b.remaining=0;bool refused=false;try{Certifier(p,b).run();}catch(const Refusal&){refused=true;}assert(refused);++checks;}
+   {Problem p=toy(false,false);p.lower[2]=-1;p.boxlower[2]=-1-Q(1)/5000;p.rows[1].terms[{0}]=Q(3)/10;p.rows.back().terms[{2}]=-1;Budget b;auto c=Certifier(p,b).run();assert(c.caps.count(1));++checks;}
+   {Problem p=toy(false,false);p.rows[1].terms.erase(Term{0});Budget b;auto c=Certifier(p,b).run();assert(c.caps.empty());++checks;}
    std::cout<<checks<<" mixing certificate assertions passed\n";
 }
