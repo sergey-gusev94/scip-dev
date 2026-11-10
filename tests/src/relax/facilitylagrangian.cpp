@@ -117,6 +117,15 @@ int main()
       {
          auto m=master(s); // s.blocks is intentionally unchanged by local oracle data.
          check(m.lower<=Q(2));
+         Data unsupported=d; unsupported.rows.push_back(row({{0,1}},false,0));
+         bool refused=false;
+         try { Structure invalid(unsupported,work); } catch(const Refuse&) { refused=true; }
+         check(refused);
+         Data capacitated=d; capacitated.ub[4]=0;
+         Structure capped(capacitated,work);
+         refused=false;
+         try { witness(capped,{{0,0,{0},2},{1,-1,{},0}}); } catch(const Refuse&) { refused=true; }
+         check(refused && capped.certify({2.0})<=2);
       }
    }
    SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
@@ -139,7 +148,27 @@ int main()
       check(Q(mapped)<=exact);
    }
    check(SCIPreleaseVar(scip,&x)==SCIP_OKAY); check(SCIPfree(&scip)==SCIP_OKAY);
-   std::cout << "facility regression checks passed\n";
+   // Keep an unfixed integer objective through presolve so its gcd changes
+   // the scale, while a fixed variable and an original offset shift it.
+   check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   check(SCIPcreateProbBasic(scip,"scaled-offset")==SCIP_OKAY);
+   check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
+   SCIP_VAR* fixed=nullptr;
+   check(SCIPcreateVarBasic(scip,&x,"x",0,3,6,SCIP_VARTYPE_INTEGER)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&fixed,"fixed",2,2,12,SCIP_VARTYPE_INTEGER)==SCIP_OKAY);
+   check(SCIPaddVar(scip,x)==SCIP_OKAY); check(SCIPaddVar(scip,fixed)==SCIP_OKAY);
+   check(SCIPaddOrigObjoffset(scip,17)==SCIP_OKAY);
+   check(SCIPpresolve(scip)==SCIP_OKAY);
+   check(SCIPgetTransObjscale(scip)!=1);
+   check(SCIPgetTransObjoffset(scip)!=0);
+   for(Q bound : {Q(41),Q(1)/3,Q(Z(1)<<60)+1})
+   {
+      Q expected=(bound-17)/Q(SCIPgetTransObjscale(scip))-Q(SCIPgetTransObjoffset(scip));
+      check(Q(originalBoundToInternal(scip,bound))<=expected);
+   }
+   check(SCIPreleaseVar(scip,&x)==SCIP_OKAY); check(SCIPreleaseVar(scip,&fixed)==SCIP_OKAY);
+   check(SCIPfree(&scip)==SCIP_OKAY);
    cutoffRegression();
+   std::cout << "facility regression checks passed\n";
    return 0;
 }
