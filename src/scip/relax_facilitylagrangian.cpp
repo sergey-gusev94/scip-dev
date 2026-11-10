@@ -656,6 +656,7 @@ static MasterResult master(Structure& s)
          for(int k:S) { av+=o.alpha.at(k).first; bv+=o.weights.at(k); }
          c=av.convert_to<double>()+s.d.roots.at(b.s).first.convert_to<double>()*std::sqrt(bv.convert_to<double>());
       }
+      require(std::isfinite(c));
       cols.push_back({j,oi,S,c});
    };
    for(int j=0;j<J;++j)
@@ -776,7 +777,9 @@ static MasterResult master(Structure& s)
       }
       if((int)cols.size()==old) { result.stop="converged"; break; }
    }
-   result.lower=std::max(result.lower,s.certify(result.prices));
+   Q checked=s.certify(result.prices);
+   if(checked>=result.lower) result.lower=checked;
+   else result.prices.assign(K,0);
    result.columns=(int)cols.size(); return result;
 }
 struct Witness { std::vector<Q> point; Q lower,upper,submittedlower,submittedupper; };
@@ -835,6 +838,7 @@ struct SCIP_RelaxData
    facility::Work work;
    bool attempted=false,valid=false;
    facility::Q bound=0;
+   std::vector<double> prices;
    double seconds=0;
    int witnessrefusals=0;
 };
@@ -886,17 +890,18 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          {
             // This is a proof on the original model. No transformed bounds
             // or rows enter capture, pricing, or the exact certificate.
-            data->bound=s.certify(std::vector<double>(s.K,0)); data->valid=true;
+            data->prices.assign(s.K,0);
+            Q initial=s.certify(data->prices);
+            require(!SCIPisInfinity(scip,std::abs(down(initial))));
+            data->bound=initial; data->valid=true;
             masterstart=std::chrono::steady_clock::now(); masterrunning=true;
             auto m=master(s);
             masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
             masterrunning=false;
-            data->bound=std::max(data->bound,m.lower); stop=m.stop;
+            require(!SCIPisInfinity(scip,std::abs(down(m.lower))));
+            if(m.lower>=data->bound) { data->bound=m.lower; data->prices=m.prices; }
+            stop=m.stop;
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s phase_one=%d\n",m.iterations,m.columns,down(data->bound),stop.c_str(),(int)m.phaseoneused);
-            // Prices are certificate inputs, never saved model-specific data.
-            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
-            for(double p:m.prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
-            SCIPinfoMessage(scip,nullptr,"\n");
             if(!m.witness.empty())
             {
                try
@@ -960,6 +965,12 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             }
          }
          catch(const Refuse& e) { stop=e.what(); }
+      }
+      if(data->valid)
+      {
+         SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
+         for(double p:data->prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
+         SCIPinfoMessage(scip,nullptr,"\n");
       }
       if(masterrunning) masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] master_seconds=%.9f\n",masterseconds);
