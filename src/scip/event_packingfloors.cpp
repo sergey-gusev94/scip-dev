@@ -1507,6 +1507,8 @@ certificate (Reader &rd, const std::vector<Row> &rows, const Block &block,
   if (block.W == block.H)
     {
       double lo = std::max (W.l, H.l), hi = std::min (W.h, H.h);
+      if (std::max (g.requirement (hi), g.requirement (hi, true)) > hi)
+        throw Refuse (__LINE__);
       for (int k = 0; k < 48; ++k)
         {
           double mid = lo + (hi - lo) / 2;
@@ -1522,6 +1524,7 @@ certificate (Reader &rd, const std::vector<Row> &rows, const Block &block,
       struct Cell
       {
         double l, h, value;
+        bool impossible = false;
       };
       std::vector<Cell> cells{ { H.l, H.h, (I (W.l) * H.l).l } };
       while (cells.size () < 128 && budget.left > 1000)
@@ -1539,10 +1542,12 @@ certificate (Reader &rd, const std::vector<Row> &rows, const Block &block,
             }
           for (Cell v : { Cell{ c.l, mid, 0 }, Cell{ mid, c.h, 0 } })
             {
+              v.impossible = c.impossible;
               double bound = (I (W.l) * v.l).l;
               try
                 {
                   double req = g.requirement (v.h), l = W.l, h = W.h;
+                  v.impossible = v.impossible || req > W.h;
                   for (int k = 0; k < 12; ++k)
                     {
                       double m = l + (h - l) / 2;
@@ -1562,8 +1567,14 @@ certificate (Reader &rd, const std::vector<Row> &rows, const Block &block,
             }
         }
       area = inf;
+      bool allimpossible = true;
       for (Cell c : cells)
-        area = std::min (area, c.value);
+        {
+          area = std::min (area, c.value);
+          allimpossible = allimpossible && c.impossible;
+        }
+      if (allimpossible)
+        throw Refuse (__LINE__);
     }
   double error = (I (env.allowance (rows[block.product]))
                   + env.allowance (rows[block.link]))
