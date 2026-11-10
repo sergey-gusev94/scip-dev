@@ -25,7 +25,8 @@ using Q = boost::multiprecision::cpp_rational;
 using Z = boost::multiprecision::cpp_int;
 using Coeffs = std::map<int,Q>;
 struct Refuse : std::runtime_error { using std::runtime_error::runtime_error; };
-static void require(bool ok) { if( !ok ) throw Refuse("structure"); }
+static void checked(bool ok, int line) { if( !ok ) throw Refuse("structure-line-"+std::to_string(line)); }
+#define require(ok) checked((ok),__LINE__)
 static Q exact(const Q& x)
 {
    Z n = numerator(x); if( n < 0 ) n = -n;
@@ -130,8 +131,17 @@ static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& lin
          constant=exact(constant+f*Q(SCIPgetConstantExprSum(e)));
          for( int i=0;i<n;++i ) pending.push_back({children[i],exact(f*Q(SCIPgetCoefsExprSum(e)[i]))});
       }
-      else if( strcmp(name,"prod")==0 && n==1 )
-         pending.push_back({children[0],exact(f*Q(SCIPgetCoefExprProduct(e)))});
+      else if( strcmp(name,"prod")==0 )
+      {
+         Q coeff=f*Q(SCIPgetCoefExprProduct(e)); SCIP_EXPR* child=nullptr;
+         for(int i=0;i<n;++i)
+         {
+            if(strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(children[i])),"val")==0)
+               coeff=exact(coeff*Q(SCIPgetValueExprValue(children[i])));
+            else { require(child==nullptr); child=children[i]; }
+         }
+         if(child) pending.push_back({child,coeff}); else constant=exact(constant+coeff);
+      }
       else if( allowroot && strcmp(name,"pow")==0 && n==1 && SCIPgetExponentExprPow(e)==0.5 )
       {
          Coeffs a; std::map<int,std::pair<Q,Q>> rr; Q shift=0;
@@ -144,7 +154,7 @@ static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& lin
 }
 static Data capture(SCIP* scip, Work& work)
 {
-   require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE);
+   require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetOrigObjscale(scip)==1.0);
    Data d;
    auto vars=SCIPgetOrigVars(scip); int nv=SCIPgetNOrigVars(scip);
    for( int i=0;i<nv;++i )
@@ -551,6 +561,10 @@ struct Structure
       for(auto& b:blocks) expectedroots.insert(b.s);
       require(expectedroots.size()==d.roots.size());
       for(auto& p:d.roots) require(expectedroots.count(p.first));
+      std::set<int> allowedbinary=zall;
+      allowedbinary.insert(ys.begin(),ys.end());
+      for(auto& b:blocks) for(int x:b.suppliers) if(x>=0) allowedbinary.insert(x);
+      for(int v:d.binaries) require(allowedbinary.count(v));
       roles.insert(d.carrier);
       for(int v=0;v<(int)d.vars.size();++v) if(d.lb[v]==d.ub[v]) roles.insert(v);
       require(roles.size()==d.vars.size());
@@ -770,7 +784,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
    data->work.end=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(10.0,0.2*std::max(0.0,limit-SCIPgetSolvingTime(scip)))));
    try { data->structure=new facility::Structure(facility::capture(scip,data->work),data->work); }
-   catch(const facility::Refuse&) { }
+   catch(const facility::Refuse& e) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=%s\n",e.what()); }
    data->seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
    return SCIP_OKAY;
 }
@@ -792,7 +806,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
-      const char* stop="structure"; bool closing=false; double gap=0;
+      std::string stop="structure"; bool closing=false; double gap=0;
       if(data->structure)
       {
          auto& s=*data->structure;
@@ -810,7 +824,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             }
             data->bound=s.certify(std::vector<double>(s.K,0)); data->valid=true;
             auto m=master(s); data->bound=std::max(data->bound,m.lower); stop=m.stop;
-            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s\n",m.iterations,m.columns,down(data->bound),stop);
+            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s\n",m.iterations,m.columns,down(data->bound),stop.c_str());
             // Prices are certificate inputs, never saved model-specific data.
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
             for(double p:m.prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
@@ -854,7 +868,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          catch(const Refuse& e) { stop=e.what(); }
       }
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d\n",stop,gap,(int)closing);
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d\n",stop.c_str(),gap,(int)closing);
       SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
       if(closing) { *lowerbound=SCIPgetCutoffbound(scip); *result=SCIP_SUCCESS; return SCIP_OKAY; }
    }
@@ -862,7 +876,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    {
       // SCIP's transformation is orig / scale - transoffset.
       Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
-      Q internal=data->bound/scale-Q(SCIPgetTransObjoffset(scip));
+      Q internal=(data->bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
       *lowerbound=down(internal); *result=SCIP_SUCCESS;
    }
    return SCIP_OKAY;
