@@ -4401,7 +4401,25 @@ void SCIPsetSortPresols(
 
    if( !set->presolssorted )
    {
-      SCIPsortPtr((void**)set->presols, SCIPpresolComp, set->npresols);
+      int pedigree = -1;
+      int i;
+      SCIP_PRESOL* lift = NULL;
+      for( i = 0; i < set->npresols; ++i )
+         if( strcmp(SCIPpresolGetName(set->presols[i]), "pedigreelift") == 0 )
+            pedigree = i;
+      if( pedigree >= 0 )
+      {
+         lift = set->presols[pedigree];
+         for( i = pedigree; i + 1 < set->npresols; ++i )
+            set->presols[i] = set->presols[i+1];
+      }
+      SCIPsortPtr((void**)set->presols, SCIPpresolComp, set->npresols - (lift != NULL));
+      if( lift != NULL )
+      {
+         for( i = set->npresols - 1; i > 0 && SCIPpresolGetPriority(set->presols[i-1]) < SCIPpresolGetPriority(lift); --i )
+            set->presols[i] = set->presols[i-1];
+         set->presols[i] = lift;
+      }
       set->presolssorted = TRUE;
       set->presolsnamesorted = FALSE;
    }

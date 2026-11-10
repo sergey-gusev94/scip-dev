@@ -190,6 +190,7 @@ set(scipsources
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
     scip/presol_milp.cpp
+    scip/presol_pedigreelift.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
