@@ -32,12 +32,14 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/event_packingfloors.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_CALL( SCIPincludeEventhdlrPackingfloors(scip) );
    /* default dialogs must be before since other plugins require the root dialog */
    SCIP_CALL( SCIPincludeDialogDefaultBasic(scip) );
    /* nonlinear constraint handler must be before linear due to constraint upgrading */

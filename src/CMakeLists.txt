@@ -90,6 +90,7 @@ set(scipsources
     scip/event_globalbnd.c
     scip/event_estim.c
     scip/event_shadowtree.c
+    scip/event_packingfloors.cpp
     scip/event_softtimelimit.c
     scip/event_solvingphase.c
     scip/expr_abs.c
@@ -613,6 +614,7 @@ set(scipheaders
     scip/event.h
     scip/event_estim.h
     scip/event_shadowtree.h
+    scip/event_packingfloors.h
     scip/event_softtimelimit.h
     scip/event_solvingphase.h
     scip/expr.h
