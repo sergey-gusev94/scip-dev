@@ -32,7 +32,7 @@ inline double upper(Q q) {
       q.numerator().convert_to<double>() / q.denominator().convert_to<double>();
   if (!std::isfinite(d))
     throw Refuse();
-  if (rational(d) < q)
+  while (rational(d) < q)
     d = std::nextafter(d, INFINITY);
   return d;
 }
