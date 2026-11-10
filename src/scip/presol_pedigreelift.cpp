@@ -124,6 +124,10 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
   beta =
       checked(g * magnitude * (1 + f) * (1 + f) + Q(4 * visits, Int(1) << 100));
 }
+/* Exact feasible extensions protect the optimum in this add-only design.
+ * R certifies the captured evaluator, not tolerances of later AND resultants.
+ * Any future replacement/fallback belongs in the application driver; a
+ * presolver cannot rerun the original problem inside SCIPsolve. */
 static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
                             std::vector<SCIP_VAR *> vars) {
   for (size_t i = 0; i < lift.lo.size(); ++i) {
