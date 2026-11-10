@@ -68,20 +68,22 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
       } else if (SCIPisExprValue(scip, e))
         c = checked(c * rational(SCIPgetValueExprValue(e)));
       else if (SCIPisExprProduct(scip, e)) {
-        if (SCIPexprGetNChildren(e) != 2)
+        if (SCIPexprGetNChildren(e) < 1 || SCIPexprGetNChildren(e) > 2)
           throw Refuse();
-        for (int j = 0; j < 2; ++j) {
+        for (int j = 0; j < SCIPexprGetNChildren(e); ++j) {
           auto child = SCIPexprGetChildren(e)[j];
           if (!SCIPisExprVar(scip, child) &&
-              !(SCIPisExprSum(scip, child) &&
+              !((SCIPisExprSum(scip, child) ||
+                 SCIPisExprProduct(scip, child)) &&
                 SCIPexprGetNChildren(child) == 1 &&
-                SCIPgetConstantExprSum(child) == 0 &&
+                (!SCIPisExprSum(scip, child) ||
+                 SCIPgetConstantExprSum(child) == 0) &&
                 SCIPisExprVar(scip, SCIPexprGetChildren(child)[0])))
             throw Refuse();
         }
         c = checked(c * rational(SCIPgetCoefExprProduct(e)));
-        todo.push_back(SCIPexprGetChildren(e)[0]);
-        todo.push_back(SCIPexprGetChildren(e)[1]);
+        for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
+          todo.push_back(SCIPexprGetChildren(e)[j]);
       } else if (SCIPisExprPower(scip, e) && SCIPgetExponentExprPow(e) == 2 &&
                  SCIPisExprVar(scip, SCIPexprGetChildren(e)[0])) {
         auto v = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]);
