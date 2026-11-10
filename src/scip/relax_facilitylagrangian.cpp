@@ -950,7 +950,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      Q operations=4*s.d.vars.size()+4;
                      Q rounding=operations/(Q(Z(1)<<52)-operations)*magnitude;
                      rounding+=Q(operations)/Q(Z(1)<<1074);
-                     bool agrees=Q(native)>=linearvalue-rounding && Q(native)<=linearvalue+rounding;
+                     bool agrees=Q(native)>=linearvalue-rounding && Q(native)<=linearvalue+rounding
+                        && abs(Q(native)-linearvalue)/scale<=Q(SCIPepsilon(scip));
                      Q finalupper=std::max(std::max(w.upper,linearvalue),Q(native));
                      bool closes=(finalupper-data->bound)/scale<=Q(SCIPepsilon(scip));
                      if(orig && current && agrees && closes)
