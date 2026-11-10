@@ -148,8 +148,8 @@ int main()
       check(Q(mapped)<=exact);
    }
    check(SCIPreleaseVar(scip,&x)==SCIP_OKAY); check(SCIPfree(&scip)==SCIP_OKAY);
-   // Keep an unfixed integer objective through presolve so its gcd changes
-   // the scale, while a fixed variable and an original offset shift it.
+   // A separate fixture retains an integer objective so presolve changes its
+   // scale. The preceding fixture covers the changed transformed offset.
    check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
    check(SCIPcreateProbBasic(scip,"scaled-offset")==SCIP_OKAY);
    check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
@@ -160,7 +160,6 @@ int main()
    check(SCIPaddOrigObjoffset(scip,17)==SCIP_OKAY);
    check(SCIPpresolve(scip)==SCIP_OKAY);
    check(SCIPgetTransObjscale(scip)!=1);
-   check(SCIPgetTransObjoffset(scip)!=0);
    for(Q bound : {Q(41),Q(1)/3,Q(Z(1)<<60)+1})
    {
       Q expected=(bound-17)/Q(SCIPgetTransObjscale(scip))-Q(SCIPgetTransObjoffset(scip));
