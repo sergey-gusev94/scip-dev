@@ -241,7 +241,10 @@ struct Structure
    {
       incidence.resize(d.vars.size());
       for(int i=0;i<(int)d.rows.size();++i)
+      {
+         work->charge(d.rows[i].a.size()+1);
          for(auto& p:d.rows[i].a) incidence[p.first].insert(i);
+      }
       recognize();
    }
    int find(Coeffs a,bool eq,Q rhs) const
