@@ -1,138 +1,75 @@
-# Bounded original F1 price cap
+# Original-row nuclear peaking bound
 
-`presolving/nuclear/enabled = TRUE` enables one original-model recognition before
-transformation in the ordinary `SCIPpresolve` route. Its default is TRUE.
-Already transformed entry does no source capture. Manual transformation alone
-therefore does not enable the feature. No optimum, incumbent or feasible
-completion is inferred. Performance is unmeasured.
+`presolving/nuclear/enabled = TRUE` enables the feature; the default is TRUE following the on-main decision.
+It replaces the earlier C implementation on `main`, including typed
+reloads (F1), donor copies (F2), and discretionary amounts (F3). Recognition uses
+stored original coefficients and variable pointers. Model names, incumbent
+solutions, reference bounds and calibration values are never inputs.
 
-The implementation follows the published OT02 proof at report commit
-`3dbdf186668e3c7b9817c269116f9a3c5b1e0b79`, including its validated finite-price
-and dyadic arithmetic leaves. Its source base is SCIP
-`b4a481d944097755c652877421d4d40ba043f3fa` in this private replay.
-The immutable published d0/AB5 feature and its historical OFF judgment remain separate.
+The feature certifies a containing upper bound on the terminal eigenvalue whose
+negative is minimized. It retains every original row and tightens only the
+transformed carrier with a checked unit-scale, zero-offset original mapping.
+It preserves points accepted by the original checker with containing allowances;
+it does not change SCIP's ordinary transformed-space solution checker. Already
+transformed entry and sub-SCIPs do not capture a certificate.
+Selector aliases in physical or average roles refuse. Every F3 node requires
+exactly one fresh selector, including fresh-only nodes. No additional rows are added.
+Publication uses only variable-bound tightening, not the presolve
+`SCIPupdateLocalDualbound` API affected by scipopt/scip#279. An interrupted
+presolve can retain the variable cap without reporting a finite objective bound.
+Depletion is not published in this version.
 
-The complete original objective must minimize minus one terminal eigenvalue,
-with zero offset and unit objective scale. Source identifiers come from original variable pointers.
-Names, row positions, expected dimensions, fixture identifiers and saved role
-maps never admit a problem. Original linear and nonlinear expressions are
-expanded into sorted degree-at-most-two polynomials with exact dyadic
-coefficients. Supported expressions are values, variables, sums, products and
-squares. Constants move to finite sides exactly. All original rows must be
-original, global, in the problem, enforced, checked and nonmodifiable; this
-conservatively refuses even an irrelevant row with unsupported authority.
-Active pricers refuse. Every extra row stays in SCIP.
+The complete proof and acceptance allowances are in minlp-bench's
+`report/topics/nuclear-root-bounds/method.tex`. The implementation captures sums
+of scalar monomials of degree at most two, including explicit selector copies.
+Unsupported handlers, ambiguous roles, unsafe tolerance contractions, nonpositive
+fuel floors or denominator reserves, nonfinite arithmetic, unsupported rounding
+platforms and exhausted budgets refuse without changing the problem. Arithmetic
+uses exact rationals and upward/downward binary64 enclosures. A fixed multiplier
+is solved by exact knapsack/Dinkelbach steps. Power iteration and optional native
+LPs only propose multipliers; the final rational inequality alone authorizes a
+bound. LP proposals use one thread, at most 32 solves, 10000 iterations per solve,
+and the caller's solve deadline. There is no component wall-clock slice.
+A failed optional proposal keeps an already-certified bound.
 
-One index holds exact canonical row signatures; another holds linear-variable
-incidences. Discovery finds burn chains, their fluxes and peaking rows,
-all-time eigenvalue and normalization rows, invariant nonnegative G and
-positive V, direct explicit binary/integer unit selectors, reload and node equalities,
-V-weighted type groups, and complete predecessor averages. Distinct fresh
-types remain distinct. Ambiguous ownership, shared roles, incomplete chains,
-nonconstant coefficients, unsupported forms and predecessor cycles refuse.
-The final all-time eigen and normalization rows and node equalities are
-reconstructed against the signature index. Other witnesses are checked in
-full during their constructive discovery. Conservative refusal needs no
-backtracking. F2, F3, binary copies and burn-aware strengthening are deferred.
+The deterministic limits are 32768 variables and rows, 1024 terms or children per
+expression, depth 512, one million visits, 500000 captured terms, 4096 structural
+rational bits and 200 million work units. The gate is class C: native full-model
+capture can cost seconds on large models. Disabled mode performs no capture.
+Before rational row capture, a pointer-only screen requires a possible bilinear
+equality. It marks expressions on enqueue, so repeated children do not fill the
+queue. Its independent limit covers the full capture's one million visits plus
+32768 rows; at most one million distinct nodes can be pending. Each inspected
+reference would require a full uncached capture visit, so the one-million
+reference limit cannot exclude a model full capture can admit. The screen never
+reduces the full recognizer's work allowance or its acceptance expression counts.
+Absence refuses only after a complete search. A candidate product still needs
+the complete recognizer and numerical certificate.
 
-For completeness, write the checked source as
+Polynomial and majorant expansion has a separate 32-million-unit allowance,
+charged per expression reference, generated term, merge insertion and validation
+scan. The existing total work and caller deadline remain; a plausible rejected
+model can consume the remaining caller deadline (60 seconds in the benchmark).
+This is class C, without a subsecond claim for successful or plausible recognition.
 
-```
-k[i,t+1] = k[i,t] - a*phi[i,t]*k[i,t],  a > 0,
-lambda[t]*phi[i,t] = sum_j G[i,j]*phi[j,t]*k[j,t],
-sum_i V[i]*phi[i,t]*k[i,t] = 1,
-phi[i,t]*k[i,t] <= c[i,t].
-```
+Generate independent fixtures, then compile and run the focused standalone test:
 
-The physical variables are nonnegative and V is positive. Each reload is
-`k[i,0] = K*sum_fresh y[i,f] + sum_nonfresh y[i,h]*kappa[h]`, with K positive
-and common, unit integral selectors, and exactly one selector per node.
-Each type's V-weighted selector sum is one. Each nonfresh kappa equals the
-same V-weighted sum of predecessor selectors times same-node terminal k.
-Acyclic predecessor links end in a fresh type. Induction from fresh fuel and
-burn monotonicity gives `0 <= k <= K`. The original kappa domains may be
-unbounded: their checked averages supply nonnegativity.
-
-Set `p[i] = phi[i,T]*k[i,T]`. The source gives `V'p = 1` and `0 <= p <= c`.
-Multiply each terminal eigen equation by `V[i]*K` and sum. Since lambda is
-nonnegative and `p[i] <= K*phi[i,T]`,
-`lambda[T] <= A'p`, where `A[j] = sum_i V[i]*K*G[i,j]`.
-For any finite real beta,
-
-```
-A'p = beta + sum_i (A[i]-beta*V[i])*p[i]
-    <= beta + sum_i c[i]*max(0,A[i]-beta*V[i]).
+```sh
+python3 tests/nuclear/fixtures.py /scratch/nuclear-fixtures
+c++ -std=c++17 -I src -I "$BUILD" tests/nuclear/native.cpp \
+  "$BUILD/src/CMakeFiles/libscip.dir/scip/presol_nuclear.cpp.o" \
+  -L "$BUILD/lib" -Wl,-rpath,"$BUILD/lib" -lscip -o /scratch/nuclear-native
+~/agent-tools/solver.sh 120 /scratch/nuclear-native /scratch/nuclear-fixtures
 ```
 
-The fixed policy beta is binary64 `0x1.3333333333333p+0`; the exported cap is
-computed from the discovered source. Every sparse product, sum, subtraction,
-positive part and accumulation uses SCIP's existing directed intervals.
-The upper endpoint is the bound. Operands and results must be finite and
-strictly within both the native infinity sentinel and +/-1e20. The latter
-also makes hardware overflow in a single interval operation unreachable.
-Point conversion requires an exactly representable dyadic and checks it by
-binary64 decoding. Input bit/exponent bounds precede conversion. No division
-or dense eigensolver is used.
+The build directory must contain the candidate `libscip`, not a baseline library.
+The tests cover all reload grammars, F3 selector ownership, directed conversion,
+fixed-vector optimization, lattice spacing, unsupported rounding, repeated
+transformation and original-bound preservation. Native MINLPLib activation and
+switch-off comparisons are separate measurements recorded in the topic memo.
 
-Exact dyadics have a sign, odd unsigned 128-bit magnitude (at most 120 stored
-bits), and exponent between -4096 and 4096. Shifts and products are guarded
-before formation. Aligned sum operands have at most 120 bits, so the raw sum
-fits 121 bits; product operand bit lengths sum to at most 127. Zero is
-canonical. Equality is structural on normalized values; only exact signs and
-equality are needed for recognition. The implementation requires the ordinary
-qualified GNU/SSE2 binary64 environment, gradual underflow, no FTZ/DAZ or
-fast-math, and SCIP rounding control. It restores the incoming rounding mode
-on interval success and every interval failure.
-
-There is one shared budget for acquisition, indexing, discovery and price.
-The caps are 1024 original variables, 1024 rows, 64 terms per polynomial,
-1024 children per expression, depth 64, 20000 visits, 1024 sparse G entries,
-and 2000000 work units. The fixed context is about 3.97 MB; bounded recursive
-polynomial temporaries use less than 0.5 MB, and other bounded stack arrays
-less than 0.1 MB. Allocation also refuses if the native memory limit cannot cover SCIP's current
-usage plus this context and 600000 bytes of bounded stack allowance.
-There are no phase allocations or renewed budgets. A work
-unit charges an indexed/term/candidate/probe step; dyadic normalization reserves
-128 units for its bounded shifts. Context initialization is charged in
-64-byte units, with a further 262144-unit fixed allowance for dimension-bounded
-scalar operations, fixed scalar initialization. Full polynomial copies and dynamic row/type/average-array
-initializations are charged before their memory operations in 64-byte units. Dynamic inner loops
-charge their iterations. The absolute caps remain authoritative even on
-nonmatches. Every tick checks the active SCIP solving clock against the
-inherited time limit and checks SCIP's ordinary stop conditions. Source work
-starts after existing solving clocks, never with a new grace period.
-
-A borrowed original pointer crosses only the synchronous transform call;
-its problem owns it throughout. Only after successful transformation are the
-original and transformed targets captured in per-SCIP presolver data. The
-first eligible PRESOLVING callback requires an active transformed original
-variable with exact original pointer, unit coefficient and zero offset.
-It preserves stronger bounds, uses `SCIPtightenVarUbGlobal`, distinguishes
-native infeasibility from refusal, and reads the stored bound through the
-owned pointer after tightening, since variable arrays can reorder. State is
-released on consumption, refusal, transform exit and plugin free. Copying
-includes fresh data with no certificate or pointers. FreeTransform followed
-by source edits must recognize afresh. No original bound is changed.
-
-Standalone native regression runner: compile `tests/nuclear/native.c` with
-the same flags/includes as SCIP, link against SCIP and its ordinary libraries,
-then run it with the authentic original nuclearva NL path. Its inclusion of
-the production C file under renamed public symbols exposes arithmetic/resource
-boundaries without adding production test APIs. The default plugins and
-ordinary presolve hook still execute the independently compiled production
-module. The runner checks all-row deletions, authority, objective, deadline,
-rounding and interval failures, copy/reset/source edits and stronger bounds.
-`tests/nuclear/fixtures.py OUTPUT` generates independent small literal F1
-models, mutations, renaming/permutation and harmless extras. Run the native
-runner as `native fixture.cip 1` for an expected match or `... 0` for refusal.
-These are native model-reader tests; no external source reader is introduced.
-
-Local native activation and deterministic OFF qualification are separate from
-ROOT's full-corpus experiment and performance decision. The historical
-8-CW cap and all previous reviewed deferrals remain separate evidence.
-
-Private b4 requalification also checks failed duplicate and invalid-stage plugin
-inclusion: an explicit INIT/PROBLEM guard also applies in Release builds.
-Private data is freed when basic inclusion returns an error, before
-a presolver owns it. Successful inclusion installs its destructor first.
-No changed selection policy, source grammar, cap or performance claim follows.
+The comparison uses `main` with `presolving/nuclear/enabled = TRUE` as the
+base and this branch with the same option as the candidate. Other parameters
+and feature defaults are identical. The switch name is unchanged; FALSE
+disables nuclear capture and publication entirely. Main's earlier plugin is
+removed, with one registration and the existing capture/arm hook retained.
