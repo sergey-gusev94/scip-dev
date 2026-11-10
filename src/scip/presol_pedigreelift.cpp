@@ -36,7 +36,8 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
   if (!SCIPisExprSum(scip, root) || SCIPgetConstantExprSum(root) != 0)
     throw Refuse();
   int nt = SCIPexprGetNChildren(root);
-  if (nt > 100000)
+  budget.terms += nt;
+  if (budget.terms > 100000)
     throw Refuse();
   std::map<SCIP_VAR *, int> ids;
   std::map<std::pair<SCIP_VAR *, SCIP_VAR *>, Q> terms;
@@ -52,7 +53,8 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
     std::vector<SCIP_EXPR *> todo{term};
     while (!todo.empty()) {
       budget.charge();
-      if (++visits > 1000000)
+      ++visits;
+      if (++budget.capturevisits > 1000000)
         throw Refuse();
       auto e = todo.back();
       todo.pop_back();
@@ -175,6 +177,7 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
                             rational(SCIPfeastol(scip)), beta, budget);
         SCIP_CALL(addLift(scip, lift, vars));
         acted = true;
+        break; /* One lift per problem; the output ceiling is global. */
       } catch (const Refuse &) {
       } catch (const std::out_of_range &) {
       }

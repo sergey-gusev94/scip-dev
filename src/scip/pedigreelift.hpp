@@ -38,6 +38,8 @@ inline double upper(Q q) {
 }
 struct Budget {
   long work = 0;
+  long capturevisits = 0;
+  long terms = 0;
   std::chrono::steady_clock::time_point deadline;
   explicit Budget(double seconds)
       : deadline(std::chrono::steady_clock::now() +
