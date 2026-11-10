@@ -250,6 +250,16 @@ int main(void)
 
    SCIP_CALL(SCIPcreate(&s));
    SCIP_CALL(SCIPincludeDefaultPlugins(s));
+   {
+      SCIP_Bool enabled;
+      SCIP_CALL(SCIPgetBoolParam(s, "separating/polarpair/enabled", &enabled));
+      assert(enabled);
+      SCIP_CALL(SCIPgetBoolParam(s, "separating/polarpair/sharing", &enabled));
+      assert(enabled);
+      SCIP_CALL(SCIPgetBoolParam(s, "separating/polarpair/perspective", &enabled));
+      assert(enabled);
+      checked += 3;
+   }
    if (!SCIPfindSepa(s, "polarpair"))
       SCIP_CALL(SCIPincludeSepaPolarpair(s));
    SCIP_CALL(SCIPincludeSepaBasic(s, &test, "testpolar", "row regression", 100000, 1, 1, FALSE, FALSE,

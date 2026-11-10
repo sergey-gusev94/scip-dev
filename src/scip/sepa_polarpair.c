@@ -679,11 +679,11 @@ SCIP_RETCODE SCIPincludeSepaPolarpair(SCIP *scip)
    SCIP_CALL(SCIPsetSepaFree(scip, sepa, freePolar));
    SCIP_CALL(SCIPsetSepaExitsol(scip, sepa, exitPolar));
    SCIP_CALL(SCIPaddBoolParam(scip, "separating/polarpair/enabled", "enable polar cone supports", &d->enabled,
-                              FALSE, FALSE, NULL, NULL));
+                              FALSE, TRUE, NULL, NULL));
    SCIP_CALL(SCIPaddBoolParam(scip, "separating/polarpair/sharing",
-                              "link opposite-orientation pair auxiliaries", &d->sharing, FALSE, FALSE, NULL,
+                              "link opposite-orientation pair auxiliaries", &d->sharing, FALSE, TRUE, NULL,
                               NULL));
    SCIP_CALL(SCIPaddBoolParam(scip, "separating/polarpair/perspective", "include switched pair cones",
-                              &d->perspective, FALSE, FALSE, NULL, NULL));
+                              &d->perspective, FALSE, TRUE, NULL, NULL));
    return SCIP_OKAY;
 }
