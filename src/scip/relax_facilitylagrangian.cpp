@@ -236,6 +236,7 @@ struct Structure
    std::vector<Block> blocks;
    std::vector<int> items;
    int K=0;
+   long long optionentries=0;
    Structure(Data input, Work& budget) : d(std::move(input)), work(&budget), cost(d.linear)
    {
       incidence.resize(d.vars.size());
@@ -434,7 +435,7 @@ struct Structure
             require(row(expected,true,0).a==row(ag,true,0).a);
             for(int i:incidence[b.net])
             {
-               auto& r=d.rows[i]; work->charge(r.a.size()+a.size()+1); bool ok=!r.eq && r.rhs==0 && get(r.a,b.net)==-1 && get(r.a,b.ell)==-1 && r.a.size()==b.suppliers.size()+2;
+               auto& r=d.rows[i]; work->charge(r.a.size()+b.suppliers.size()+1); bool ok=!r.eq && r.rhs==0 && get(r.a,b.net)==-1 && get(r.a,b.ell)==-1 && r.a.size()==b.suppliers.size()+2;
                for(int x:b.suppliers) if(!r.a.count(x) || get(r.a,x)<0) ok=false;
                if(ok) { require(lead.empty()); for(int x:b.suppliers) lead[x]=get(r.a,x); used.insert(i); }
             }
@@ -520,6 +521,7 @@ struct Structure
             bool available=true;
             for(int other:b.suppliers) if(other>=0 && other!=x && !allowed(other,0)) available=false;
             if(!available) continue;
+            work->charge(b.z.size()+b.products.size()+1);
             Q T=lead[x]; std::vector<std::pair<Q,Q>> ends;
             if(b.ell<0) ends.push_back({0,1});
             else if(b.net>=0)
@@ -536,6 +538,8 @@ struct Structure
             }
             for(auto& end:ends)
             {
+               optionentries+=(long long)b.z.size();
+               if(optionentries>1000000) throw Refuse("option-storage");
                Option o; o.supplier=x; o.ell=end.first; o.nu=end.second; o.fixed=fixed+suppliercost;
                bool valid=true;
                for(auto& p:b.z)
@@ -861,6 +865,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    data->work.end=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(10.0,0.2*std::max(0.0,limit-SCIPgetSolvingTime(scip)))));
    try { data->structure=new facility::Structure(facility::capture(scip,data->work),data->work); }
    catch(const facility::Refuse& e) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=%s\n",e.what()); }
+   catch(const std::bad_alloc&) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=memory\n"); }
    data->seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
    // Capture is measured even if presolve finishes before the first root call.
    SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=0 seconds=%.9f\n",data->structure!=nullptr,data->seconds);
@@ -973,6 +978,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             }
          }
          catch(const Refuse& e) { stop=e.what(); }
+         catch(const std::bad_alloc&) { stop="memory"; delete data->structure; data->structure=nullptr; }
       }
       if(data->valid)
       {
