@@ -231,3 +231,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME presol-potts-native
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression/potts_elimination.py $<TARGET_FILE:scip>)
 endif()
+
+# These source-preservation and tolerance-lift checks use only the public API.
+# Keep them runnable in benchmark builds without the optional Criterion package.
+add_executable(finitelog_test EXCLUDE_FROM_ALL finitelog_test.cpp)
+target_include_directories(finitelog_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(finitelog_test libscip)
