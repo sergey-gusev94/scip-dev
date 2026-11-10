@@ -592,6 +592,7 @@ recognize (Reader &rd, const std::vector<Row> &rows)
             std::vector<Pair> used;
             for (auto e : es)
               {
+                rd.budget.use ();
                 bool ok = true;
                 for (auto k : e.edges)
                   for (int v : { k.first, k.second })
@@ -783,6 +784,7 @@ recognize (Reader &rd, const std::vector<Row> &rows)
                         || SCIPvarGetObj (rd.vars[z]) != 1)
                       continue;
                     bool objective = true;
+                    rd.budget.use (SCIPgetNOrigVars (rd.scip));
                     for (int vi = 0; vi < SCIPgetNOrigVars (rd.scip); ++vi)
                       {
                         SCIP_VAR *v = SCIPgetOrigVars (rd.scip)[vi];
