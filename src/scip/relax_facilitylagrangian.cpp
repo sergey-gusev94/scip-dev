@@ -789,6 +789,9 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    try { data->structure=new facility::Structure(facility::capture(scip,data->work),data->work); }
    catch(const facility::Refuse& e) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=%s\n",e.what()); }
    data->seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+   // Capture is measured even if presolve finishes before the first root call.
+   SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=0 seconds=%.9f\n",data->structure!=nullptr,data->seconds);
+   data->seconds=0;
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXEXIT(relaxExitFacility)
@@ -809,7 +812,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
-      std::string stop="structure"; bool closing=false; double gap=0;
+      std::string stop="structure"; bool closing=false; double gap=-1;
       if(data->structure)
       {
          auto& s=*data->structure;
@@ -831,6 +834,9 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             {
                try
                {
+                  auto w=witness(s,m.witness);
+                  Q certifiedgap=std::max(w.upper,w.submittedupper)-data->bound;
+                  gap=up(certifiedgap);
                   bool exactmap=true;
                   for(auto v:s.d.vars)
                   {
@@ -845,9 +851,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      }
                   }
                   if(!exactmap) { ++data->witnessrefusals; throw Refuse("witness-mapping"); }
-                  auto w=witness(s,m.witness);
                   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
-                  Q certifiedgap=std::max(w.upper,w.submittedupper)-data->bound;
                   if(certifiedgap/scale<=Q(SCIPepsilon(scip)))
                   {
                      SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));

@@ -28,6 +28,13 @@
 
 include(CTest)
 
+add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
+    src/relax/facilitylagrangian.cpp)
+target_include_directories(unittest-relax-facilitylagrangian PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(unittest-relax-facilitylagrangian libscip)
+add_test(NAME facilitylagrangian COMMAND unittest-relax-facilitylagrangian)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
