@@ -128,6 +128,22 @@ int main()
          check(refused && capped.certify({2.0})<=2);
       }
    }
+   {
+      Data sparse; sparse.vars.resize(9,nullptr); sparse.lb.assign(9,0); sparse.ub.assign(9,1);
+      sparse.carrier=8; sparse.lb[8]=-Q(1e20); sparse.ub[8]=Q(1e20);
+      sparse.ub[6]=sparse.ub[7]=10; sparse.binaries={0,1,2,3,4,5};
+      sparse.linear={{0,1},{1,1}}; sparse.roots={{6,{1,0}},{7,{1,0}}};
+      sparse.rows={row({{2,1}},true,1),row({{3,1},{4,1}},true,1),row({{5,1}},true,1),
+         row({{2,1},{0,-1}},false,0),row({{3,1},{0,-1}},false,0),
+         row({{4,1},{1,-1}},false,0),row({{5,1},{1,-1}},false,0),
+         row({{6,1},{2,-1},{3,-1}},true,0),row({{7,1},{4,-1},{5,-1}},true,0)};
+      Structure s(sparse,work); auto m=master(s);
+      check(m.phaseoneused);
+      auto optimum=root(Q(2));
+      check(m.lower<=3+optimum.second && m.lower>=3+optimum.first-Q(1)/1000000000);
+      auto w=witness(s,{{0,0,{0,1},0},{1,0,{2},0}});
+      check(w.upper-m.lower<Q(1)/1000000000);
+   }
    SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
    // Registration preserves the original relaxator order after removing ours.
    std::vector<std::string> old;
