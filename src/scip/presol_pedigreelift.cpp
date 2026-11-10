@@ -60,9 +60,13 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
       else if (SCIPisExprValue(scip, e))
         c = checked(c * rational(SCIPgetValueExprValue(e)));
       else if (SCIPisExprProduct(scip, e)) {
+        if (SCIPexprGetNChildren(e) != 2 ||
+            !SCIPisExprVar(scip, SCIPexprGetChildren(e)[0]) ||
+            !SCIPisExprVar(scip, SCIPexprGetChildren(e)[1]))
+          throw Refuse();
         c = checked(c * rational(SCIPgetCoefExprProduct(e)));
-        for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
-          todo.push_back(SCIPexprGetChildren(e)[j]);
+        todo.push_back(SCIPexprGetChildren(e)[0]);
+        todo.push_back(SCIPexprGetChildren(e)[1]);
       } else if (SCIPisExprPower(scip, e) && SCIPgetExponentExprPow(e) == 2 &&
                  SCIPisExprVar(scip, SCIPexprGetChildren(e)[0])) {
         auto v = SCIPgetVarExprVar(SCIPexprGetChildren(e)[0]);

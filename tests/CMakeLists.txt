@@ -195,3 +195,8 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# Header-only exact certificate tests do not require Criterion.
+add_executable(unittest-presol-pedigreelift src/presol/pedigreelift_test.cpp)
+target_include_directories(unittest-presol-pedigreelift PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME unittest-presol-pedigreelift COMMAND unittest-presol-pedigreelift)
