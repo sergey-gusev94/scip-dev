@@ -157,6 +157,8 @@ int main(int argc, char **argv)
    {
       std::string path = std::string(argv[1]) + "/f" + std::to_string(kind) + ".cip";
       SCIP *s = load(path);
+      CHECK(SCIPnuclearEnabled(s));
+      CALL(SCIPsetBoolParam(s, "presolving/nuclear/enabled", FALSE));
       CHECK(!SCIPnuclearEnabled(s));
       SCIP_VAR *v = match(s, true);
       CALL(SCIPcaptureVar(s, v));
