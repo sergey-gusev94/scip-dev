@@ -190,6 +190,7 @@ set(scipsources
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
     scip/presol_milp.cpp
+    scip/presol_mixfix.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
@@ -735,6 +736,8 @@ set(scipheaders
     scip/nodesel_restartdfs.h
     scip/nodesel_uct.h
     scip/paramset.h
+    scip/presol_mixfix.h
+    scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
     scip/presol_milp.h
     scip/presol_convertinttobin.h
