@@ -72,14 +72,19 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
           throw Refuse();
         for (int j = 0; j < SCIPexprGetNChildren(e); ++j) {
           auto child = SCIPexprGetChildren(e)[j];
-          if (!SCIPisExprVar(scip, child) &&
-              !((SCIPisExprSum(scip, child) ||
-                 SCIPisExprProduct(scip, child)) &&
-                SCIPexprGetNChildren(child) == 1 &&
-                (!SCIPisExprSum(scip, child) ||
-                 SCIPgetConstantExprSum(child) == 0) &&
-                SCIPisExprVar(scip, SCIPexprGetChildren(child)[0])))
+          if (SCIPisExprVar(scip, child) || SCIPisExprValue(scip, child))
+            continue;
+          if (SCIPisExprSum(scip, child) && SCIPexprGetNChildren(child) == 1 &&
+              SCIPgetConstantExprSum(child) == 0 &&
+              SCIPisExprVar(scip, SCIPexprGetChildren(child)[0]))
+            continue;
+          if (!SCIPisExprProduct(scip, child) ||
+              SCIPexprGetNChildren(child) > 2)
             throw Refuse();
+          for (int k = 0; k < SCIPexprGetNChildren(child); ++k)
+            if (!SCIPisExprVar(scip, SCIPexprGetChildren(child)[k]) &&
+                !SCIPisExprValue(scip, SCIPexprGetChildren(child)[k]))
+              throw Refuse();
         }
         c = checked(c * rational(SCIPgetCoefExprProduct(e)));
         for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
