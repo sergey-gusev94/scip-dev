@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludePresolMixfix(SCIP* scip);
+SCIP_EXPORT SCIP_RETCODE SCIPincludePresolMixfix(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif

@@ -1,8 +1,8 @@
 /** Original-model, acceptance-containing mixing delivery caps. */
 #include "scip/presol_mixfix.h"
-#include "scip/mixfix_certificate.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/mixfix_certificate.hpp"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include <chrono>
@@ -11,125 +11,347 @@
 #include <sstream>
 #include <unordered_map>
 
-struct SCIP_PresolData { SCIP_Bool enabled; bool attempted; };
+struct SCIP_PresolData {
+   SCIP_Bool enabled;
+   bool attempted;
+};
 namespace {
 using namespace mixfix;
 Q decimal(double value) {
-   if(!std::isfinite(value))throw Refusal("nonfinite coefficient");
-   std::ostringstream stream;stream<<std::setprecision(15)<<value;std::string s=stream.str();
-   int exponent=0;auto e=s.find_first_of("eE");if(e!=std::string::npos){exponent=std::stoi(s.substr(e+1));s.resize(e);}
-   bool negative=false;if(!s.empty()&&s[0]=='-'){negative=true;s.erase(s.begin());}
-   auto dot=s.find('.');if(dot!=std::string::npos){exponent-=int(s.size()-dot-1);s.erase(dot,1);}
-   I n=0;for(char digit:s){if(digit<'0'||digit>'9')throw Refusal("invalid decimal reconstruction");n=10*n+(digit-'0');}Q result(n);while(exponent>0){result*=10;--exponent;}while(exponent<0){result/=10;++exponent;}
-   return negative?Q(-result):result;
+   if (!std::isfinite(value))
+      throw Refusal("nonfinite coefficient");
+   std::ostringstream stream;
+   stream << std::setprecision(15) << value;
+   std::string s = stream.str();
+   int exponent = 0;
+   auto e = s.find_first_of("eE");
+   if (e != std::string::npos) {
+      exponent = std::stoi(s.substr(e + 1));
+      s.resize(e);
+   }
+   bool negative = false;
+   if (!s.empty() && s[0] == '-') {
+      negative = true;
+      s.erase(s.begin());
+   }
+   auto dot = s.find('.');
+   if (dot != std::string::npos) {
+      exponent -= int(s.size() - dot - 1);
+      s.erase(dot, 1);
+   }
+   I n = 0;
+   for (char digit : s) {
+      if (digit < '0' || digit > '9')
+         throw Refusal("invalid decimal reconstruction");
+      n = 10 * n + (digit - '0');
+   }
+   Q result(n);
+   while (exponent > 0) {
+      result *= 10;
+      --exponent;
+   }
+   while (exponent < 0) {
+      result /= 10;
+      ++exponent;
+   }
+   return negative ? Q(-result) : result;
 }
-struct Expansion {Poly ideal,native;Q magnitude=0;};
+struct Expansion {
+   Poly ideal, native;
+   Q magnitude = 0;
+};
 class Capture {
-   SCIP* scip;Budget& budget;std::unordered_map<SCIP_VAR*,int> ids;
+   SCIP *scip;
+   Budget &budget;
+   std::unordered_map<SCIP_VAR *, int> ids;
    std::vector<Q> magnitude;
-   Poly add(Poly a,const Poly& b) {budget.charge(a.size()+b.size());for(const auto& t:b)a[t.first]+=t.second;return a;}
-   Poly scale(Poly a,const Q& q) {budget.charge(a.size());for(auto& t:a){t.second*=q;budget.check(t.second);}return a;}
-   Poly multiply(const Poly& a,const Poly& b) {
-      budget.charge(a.size()*b.size());Poly result;
-      for(const auto& x:a)for(const auto& y:b){Term t=x.first;t.insert(t.end(),y.first.begin(),y.first.end());if(t.size()>2)throw Refusal("degree exceeds two");std::sort(t.begin(),t.end());result[t]+=x.second*y.second;}
-      for(const auto& t:result)budget.check(t.second);if(result.size()>(1<<18))throw Refusal("term limit");return result;
+   Poly add(Poly a, const Poly &b) {
+      budget.charge(a.size() + b.size());
+      for (const auto &t : b)
+         a[t.first] += t.second;
+      return a;
    }
-   Expansion expression(SCIP_EXPR* expr,int& visits,int depth=0) {
-      budget.charge();if(++visits>4096||depth>128)throw Refusal("expression work limit");
-      const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));Expansion out;
-      if(std::strcmp(name,"var")==0){auto it=ids.find(SCIPgetVarExprVar(expr));if(it==ids.end())throw Refusal("foreign variable");out.ideal[{it->second}]=1;out.native=out.ideal;out.magnitude=magnitude[it->second];}
-      else if(std::strcmp(name,"val")==0){double v=SCIPgetValueExprValue(expr);out.ideal[{}]=decimal(v);out.native[{}]=Q(v);out.magnitude=absq(Q(v));}
-      else if(std::strcmp(name,"sum")==0){double c=SCIPgetConstantExprSum(expr);out.ideal[{}]=decimal(c);out.native[{}]=Q(c);out.magnitude=absq(Q(c));
-         for(int j=0;j<SCIPexprGetNChildren(expr);++j){auto child=expression(SCIPexprGetChildren(expr)[j],visits,depth+1);double a=SCIPgetCoefsExprSum(expr)[j];out.ideal=add(out.ideal,scale(child.ideal,decimal(a)));out.native=add(out.native,scale(child.native,Q(a)));out.magnitude+=absq(Q(a))*child.magnitude;}
+   Poly scale(Poly a, const Q &q) {
+      budget.charge(a.size());
+      for (auto &t : a) {
+         t.second *= q;
+         budget.check(t.second);
       }
-      else if(std::strcmp(name,"prod")==0){double a=SCIPgetCoefExprProduct(expr);out.ideal[{}]=decimal(a);out.native[{}]=Q(a);out.magnitude=absq(Q(a));
-         for(int j=0;j<SCIPexprGetNChildren(expr);++j){auto child=expression(SCIPexprGetChildren(expr)[j],visits,depth+1);out.ideal=multiply(out.ideal,child.ideal);out.native=multiply(out.native,child.native);out.magnitude*=child.magnitude;}
-      }
-      else throw Refusal("unsupported original expression");
-      budget.check(out.magnitude);if(out.magnitude>decimal(1e100))throw Refusal("evaluation magnitude limit");return out;
+      return a;
    }
-   void row(Problem& p,Expansion expansion,double lhs,double rhs,int visits) {
-      Row r;r.haslower=!SCIPisInfinity(scip,-lhs);r.hasupper=!SCIPisInfinity(scip,rhs);
-      if(r.haslower)r.lower=decimal(lhs);if(r.hasupper)r.upper=decimal(rhs);
-      Q diff=0,scalevalue=1;
-      if(r.haslower)scalevalue=maxq(scalevalue,absq(Q(lhs)));if(r.hasupper)scalevalue=maxq(scalevalue,absq(Q(rhs)));
-      Q termmajorant=0;std::set<Term> terms;
-      for(const auto& t:expansion.ideal)terms.insert(t.first);for(const auto& t:expansion.native)terms.insert(t.first);
-      for(const auto& t:terms){budget.charge();Q bound=1;for(int j:t)bound*=magnitude[j];Q native=expansion.native[t],ideal=expansion.ideal[t];diff+=absq(native-ideal)*bound;termmajorant+=Q(t.size())*absq(native)*bound;}
-      scalevalue=maxq(scalevalue,termmajorant);
-      Q tau=Q(SCIPfeastol(scip))+Q(1)/1000000000000LL;
-      Q count=32*visits;Q rounding=count/(Q(I(1)<<53)-count)*maxq(Q(1),expansion.magnitude)+Q(1)/1000000000000LL;
-      if(rounding>tau*scalevalue)throw Refusal("uncertified evaluator error");
-      Q sideerror=0;if(r.haslower)sideerror=maxq(sideerror,absq(Q(lhs)-r.lower));if(r.hasupper)sideerror=maxq(sideerror,absq(Q(rhs)-r.upper));
-      r.error=2*tau*scalevalue+diff+sideerror+Q(SCIPepsilon(scip));
-      for(const auto& t:expansion.ideal)if(t.second!=0)r.terms.insert(t);
+   Poly multiply(const Poly &a, const Poly &b) {
+      budget.charge(a.size() * b.size());
+      Poly result;
+      for (const auto &x : a)
+         for (const auto &y : b) {
+            Term t = x.first;
+            t.insert(t.end(), y.first.begin(), y.first.end());
+            if (t.size() > 2)
+               throw Refusal("degree exceeds two");
+            std::sort(t.begin(), t.end());
+            result[t] += x.second * y.second;
+         }
+      for (const auto &t : result)
+         budget.check(t.second);
+      if (result.size() > (1 << 18))
+         throw Refusal("term limit");
+      return result;
+   }
+   Expansion expression(SCIP_EXPR *expr, int &visits, int depth = 0) {
+      budget.charge();
+      if (++visits > 4096 || depth > 128)
+         throw Refusal("expression work limit");
+      const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+      Expansion out;
+      if (std::strcmp(name, "var") == 0) {
+         auto it = ids.find(SCIPgetVarExprVar(expr));
+         if (it == ids.end())
+            throw Refusal("foreign variable");
+         out.ideal[{it->second}] = 1;
+         out.native = out.ideal;
+         out.magnitude = magnitude[it->second];
+      } else if (std::strcmp(name, "val") == 0) {
+         double v = SCIPgetValueExprValue(expr);
+         out.ideal[{}] = decimal(v);
+         out.native[{}] = Q(v);
+         out.magnitude = absq(Q(v));
+      } else if (std::strcmp(name, "sum") == 0) {
+         double c = SCIPgetConstantExprSum(expr);
+         out.ideal[{}] = decimal(c);
+         out.native[{}] = Q(c);
+         out.magnitude = absq(Q(c));
+         for (int j = 0; j < SCIPexprGetNChildren(expr); ++j) {
+            auto child = expression(SCIPexprGetChildren(expr)[j], visits, depth + 1);
+            double a = SCIPgetCoefsExprSum(expr)[j];
+            out.ideal = add(out.ideal, scale(child.ideal, decimal(a)));
+            out.native = add(out.native, scale(child.native, Q(a)));
+            out.magnitude += absq(Q(a)) * child.magnitude;
+         }
+      } else if (std::strcmp(name, "prod") == 0) {
+         double a = SCIPgetCoefExprProduct(expr);
+         out.ideal[{}] = decimal(a);
+         out.native[{}] = Q(a);
+         out.magnitude = absq(Q(a));
+         for (int j = 0; j < SCIPexprGetNChildren(expr); ++j) {
+            auto child = expression(SCIPexprGetChildren(expr)[j], visits, depth + 1);
+            out.ideal = multiply(out.ideal, child.ideal);
+            out.native = multiply(out.native, child.native);
+            out.magnitude *= child.magnitude;
+         }
+      } else
+         throw Refusal("unsupported original expression");
+      budget.check(out.magnitude);
+      if (out.magnitude > decimal(1e100))
+         throw Refusal("evaluation magnitude limit");
+      return out;
+   }
+   void row(Problem &p, Expansion expansion, double lhs, double rhs, int visits) {
+      Row r;
+      r.haslower = !SCIPisInfinity(scip, -lhs);
+      r.hasupper = !SCIPisInfinity(scip, rhs);
+      if (r.haslower)
+         r.lower = decimal(lhs);
+      if (r.hasupper)
+         r.upper = decimal(rhs);
+      Q diff = 0, scalevalue = 1;
+      if (r.haslower)
+         scalevalue = maxq(scalevalue, absq(Q(lhs)));
+      if (r.hasupper)
+         scalevalue = maxq(scalevalue, absq(Q(rhs)));
+      Q termmajorant = 0;
+      std::set<Term> terms;
+      for (const auto &t : expansion.ideal)
+         terms.insert(t.first);
+      for (const auto &t : expansion.native)
+         terms.insert(t.first);
+      for (const auto &t : terms) {
+         budget.charge();
+         Q bound = 1;
+         for (int j : t)
+            bound *= magnitude[j];
+         Q native = expansion.native[t], ideal = expansion.ideal[t];
+         diff += absq(native - ideal) * bound;
+         termmajorant += Q(t.size()) * absq(native) * bound;
+      }
+      scalevalue = maxq(scalevalue, termmajorant);
+      Q tau = Q(SCIPfeastol(scip)) + Q(1) / 1000000000000LL;
+      Q count = 32 * visits;
+      Q rounding = count / (Q(I(1) << 53) - count) * maxq(Q(1), expansion.magnitude) + Q(1) / 1000000000000LL;
+      if (rounding > tau * scalevalue)
+         throw Refusal("uncertified evaluator error");
+      Q sideerror = 0;
+      if (r.haslower)
+         sideerror = maxq(sideerror, absq(Q(lhs) - r.lower));
+      if (r.hasupper)
+         sideerror = maxq(sideerror, absq(Q(rhs) - r.upper));
+      r.error = 2 * tau * scalevalue + diff + sideerror + Q(SCIPepsilon(scip));
+      for (const auto &t : expansion.ideal)
+         if (t.second != 0)
+            r.terms.insert(t);
       p.rows.push_back(r);
    }
-public:
-   Capture(SCIP* s,Budget& b):scip(s),budget(b){}
+
+ public:
+   Capture(SCIP *s, Budget &b) : scip(s), budget(b) {}
    Problem run() {
-      Problem p;int n=SCIPgetNOrigVars(scip),m=SCIPgetNOrigConss(scip);
-      if(n>32768||m>32768)throw Refusal("model work limit");
-      SCIP_VAR** vars=SCIPgetOrigVars(scip);bool discrete=false;
-      for(int j=0;j<n;++j){ids[vars[j]]=j;discrete|=SCIPvarGetType(vars[j])!=SCIP_VARTYPE_CONTINUOUS;}
-      if(!discrete)throw Refusal("no discrete columns");
-      Q tau=Q(SCIPfeastol(scip))+Q(1)/1000000000000LL;if(tau<=0||tau>=Q(1)/4)throw Refusal("unsupported feasibility tolerance");
-      p.delta=tau/(1-tau)+Q(1)/1000000000000LL;
-      for(int j=0;j<n;++j){double lo=SCIPvarGetLbOriginal(vars[j]),hi=SCIPvarGetUbOriginal(vars[j]);
-         if(!std::isfinite(lo)||!std::isfinite(hi)||SCIPisInfinity(scip,-lo)||SCIPisInfinity(scip,hi))throw Refusal("unbounded declared box");
-         p.lower.push_back(Q(lo));p.upper.push_back(Q(hi));
-         Q a=Q(lo)-tau*maxq(Q(1),absq(Q(lo)))/(1-tau)-Q(1)/1000000000000LL;
-         Q b=Q(hi)+tau*maxq(Q(1),absq(Q(hi)))/(1-tau)+Q(1)/1000000000000LL;
-         p.boxlower.push_back(a);p.boxupper.push_back(b);magnitude.push_back(maxq(absq(a),absq(b)));
-         if(SCIPvarGetType(vars[j])==SCIP_VARTYPE_BINARY || (SCIPvarGetType(vars[j])==SCIP_VARTYPE_INTEGER && lo==0 && hi==1))p.binary.insert(j);
+      Problem p;
+      int n = SCIPgetNOrigVars(scip), m = SCIPgetNOrigConss(scip);
+      if (n > 32768 || m > 32768)
+         throw Refusal("model work limit");
+      SCIP_VAR **vars = SCIPgetOrigVars(scip);
+      bool discrete = false;
+      for (int j = 0; j < n; ++j) {
+         ids[vars[j]] = j;
+         discrete |= SCIPvarGetType(vars[j]) != SCIP_VARTYPE_CONTINUOUS;
       }
-      SCIP_CONS** conss=SCIPgetOrigConss(scip);
-      for(int i=0;i<m;++i){SCIP_CONS* cons=conss[i];const char* name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
-         if(std::strcmp(name,"linear")==0){Expansion ex;int count=SCIPgetNVarsLinear(scip,cons);auto vs=SCIPgetVarsLinear(scip,cons);auto as=SCIPgetValsLinear(scip,cons);std::set<int> seen;
-            for(int k=0;k<count;++k){auto it=ids.find(vs[k]);if(it==ids.end()||!seen.insert(it->second).second)throw Refusal("repeated or foreign linear column");int j=it->second;ex.ideal[{j}]=decimal(as[k]);ex.native[{j}]=Q(as[k]);ex.magnitude+=absq(Q(as[k]))*magnitude[j];}
-            row(p,ex,SCIPgetLhsLinear(scip,cons),SCIPgetRhsLinear(scip,cons),2*count+1);
-         }else if(std::strcmp(name,"nonlinear")==0){int visits=0;auto ex=expression(SCIPgetExprNonlinear(cons),visits);row(p,ex,SCIPgetLhsNonlinear(cons),SCIPgetRhsNonlinear(cons),visits);}
-         else throw Refusal("unsupported original constraint handler");
-      }return p;
+      if (!discrete)
+         throw Refusal("no discrete columns");
+      Q tau = Q(SCIPfeastol(scip)) + Q(1) / 1000000000000LL;
+      if (tau <= 0 || tau >= Q(1) / 4)
+         throw Refusal("unsupported feasibility tolerance");
+      p.delta = tau / (1 - tau) + Q(1) / 1000000000000LL;
+      for (int j = 0; j < n; ++j) {
+         double lo = SCIPvarGetLbOriginal(vars[j]), hi = SCIPvarGetUbOriginal(vars[j]);
+         if (!std::isfinite(lo) || !std::isfinite(hi) || SCIPisInfinity(scip, -lo) ||
+             SCIPisInfinity(scip, hi))
+            throw Refusal("unbounded declared box");
+         p.lower.push_back(Q(lo));
+         p.upper.push_back(Q(hi));
+         Q a = Q(lo) - tau * maxq(Q(1), absq(Q(lo))) / (1 - tau) - Q(1) / 1000000000000LL;
+         Q b = Q(hi) + tau * maxq(Q(1), absq(Q(hi))) / (1 - tau) + Q(1) / 1000000000000LL;
+         p.boxlower.push_back(a);
+         p.boxupper.push_back(b);
+         magnitude.push_back(maxq(absq(a), absq(b)));
+         if (SCIPvarGetType(vars[j]) == SCIP_VARTYPE_BINARY ||
+             (SCIPvarGetType(vars[j]) == SCIP_VARTYPE_INTEGER && lo == 0 && hi == 1))
+            p.binary.insert(j);
+      }
+      SCIP_CONS **conss = SCIPgetOrigConss(scip);
+      for (int i = 0; i < m; ++i) {
+         SCIP_CONS *cons = conss[i];
+         const char *name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+         if (std::strcmp(name, "linear") == 0) {
+            Expansion ex;
+            int count = SCIPgetNVarsLinear(scip, cons);
+            auto vs = SCIPgetVarsLinear(scip, cons);
+            auto as = SCIPgetValsLinear(scip, cons);
+            std::set<int> seen;
+            for (int k = 0; k < count; ++k) {
+               auto it = ids.find(vs[k]);
+               if (it == ids.end() || !seen.insert(it->second).second)
+                  throw Refusal("repeated or foreign linear column");
+               int j = it->second;
+               ex.ideal[{j}] = decimal(as[k]);
+               ex.native[{j}] = Q(as[k]);
+               ex.magnitude += absq(Q(as[k])) * magnitude[j];
+            }
+            row(p, ex, SCIPgetLhsLinear(scip, cons), SCIPgetRhsLinear(scip, cons), 2 * count + 1);
+         } else if (std::strcmp(name, "nonlinear") == 0) {
+            int visits = 0;
+            auto ex = expression(SCIPgetExprNonlinear(cons), visits);
+            row(p, ex, SCIPgetLhsNonlinear(cons), SCIPgetRhsNonlinear(cons), visits);
+         } else
+            throw Refusal("unsupported original constraint handler");
+      }
+      return p;
    }
 };
-SCIP_DECL_PRESOLFREE(freeMixfix) {delete SCIPpresolGetData(presol);SCIPpresolSetData(presol,nullptr);return SCIP_OKAY;}
-SCIP_DECL_PRESOLINIT(initMixfix) {SCIPpresolGetData(presol)->attempted=false;return SCIP_OKAY;}
-SCIP_DECL_PRESOLEXEC(execMixfix) {
-   *result=SCIP_DIDNOTRUN;auto data=SCIPpresolGetData(presol);
-   if(!data->enabled||data->attempted||SCIPgetSubscipDepth(scip)>0||SCIPisExact(scip))return SCIP_OKAY;
-   data->attempted=true;*result=SCIP_DIDNOTFIND;
-   const auto start=std::chrono::steady_clock::now();bool applicable=false,acted=false;
-   try {
-      Budget budget;SCIP_Real limit=0;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
-      if(limit<1e8){double left=std::max(0.0,limit-SCIPgetSolvingTime(scip));budget.deadline=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(left));}
-      Capture capture(scip,budget);Problem p=capture.run();Result proof=Certifier(p,budget).run();applicable=!proof.caps.empty()||proof.infeasible;
-      if(proof.infeasible){*result=SCIP_CUTOFF;acted=true;SCIPinfoMessage(scip,nullptr,"mixfix certificate capacity=%.17g demand=%.17g records=%d\n",proof.capacity.convert_to<double>(),proof.demand.convert_to<double>(),proof.records);}
-      else for(const auto& cap:proof.caps){SCIP_VAR* original=SCIPgetOrigVars(scip)[cap.first];SCIP_VAR* target=nullptr;
-         SCIP_CALL(SCIPgetTransformedVar(scip,original,&target));
-         if(target==nullptr||SCIPvarGetTransVar(original)!=target||(SCIPvarGetStatus(target)!=SCIP_VARSTATUS_LOOSE && SCIPvarGetStatus(target)!=SCIP_VARSTATUS_COLUMN)||SCIPvarGetType(target)!=SCIP_VARTYPE_CONTINUOUS)continue;
-         double value=cap.second.convert_to<double>();if(Q(value)<cap.second)value=std::nextafter(value,INFINITY);
-         double lower=SCIPvarGetLbGlobal(target);
-         if(!std::isfinite(value)||value>=SCIPvarGetUbGlobal(target)||SCIPisEQ(scip,lower,value)||SCIPisFeasLT(scip,value,lower))continue;
-         SCIP_Bool infeasible=FALSE,tightened=FALSE;SCIP_CALL(SCIPtightenVarUb(scip,target,value,FALSE,&infeasible,&tightened));
-         if(infeasible)throw Refusal("installation conflict without network proof");
-         if(tightened){++*nchgbds;acted=true;*result=SCIP_SUCCESS;}
-      }
-   }catch(const Refusal& reason){SCIPdebugMsg(scip,"mixfix refused: %s\n",reason.what());}
-   double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-   SCIPinfoMessage(scip,nullptr,"[feature] name=mixfix applicable=%d acted=%d seconds=%.9f\n",int(applicable),int(acted),seconds);
+SCIP_DECL_PRESOLFREE(freeMixfix) {
+   delete SCIPpresolGetData(presol);
+   SCIPpresolSetData(presol, nullptr);
    return SCIP_OKAY;
 }
+SCIP_DECL_PRESOLINIT(initMixfix) {
+   SCIPpresolGetData(presol)->attempted = false;
+   return SCIP_OKAY;
 }
-SCIP_RETCODE SCIPincludePresolMixfix(SCIP* scip) {
+SCIP_DECL_PRESOLEXEC(execMixfix) {
+   *result = SCIP_DIDNOTRUN;
+   auto data = SCIPpresolGetData(presol);
+   if (!data->enabled || data->attempted || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip))
+      return SCIP_OKAY;
+   data->attempted = true;
+   *result = SCIP_DIDNOTFIND;
+   const auto start = std::chrono::steady_clock::now();
+   bool applicable = false, acted = false;
+   try {
+      Budget budget;
+      SCIP_Real limit = 0;
+      SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
+      if (limit < 1e8) {
+         double left = std::max(0.0, limit - SCIPgetSolvingTime(scip));
+         budget.deadline = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                       std::chrono::duration<double>(left));
+      }
+      Capture capture(scip, budget);
+      Problem p = capture.run();
+      Result proof = Certifier(p, budget).run();
+      applicable = !proof.caps.empty() || proof.infeasible;
+      if (proof.infeasible) {
+         *result = SCIP_CUTOFF;
+         acted = true;
+         SCIPinfoMessage(scip, nullptr, "mixfix certificate capacity=%.17g demand=%.17g records=%d\n",
+                         proof.capacity.convert_to<double>(), proof.demand.convert_to<double>(),
+                         proof.records);
+      } else
+         for (const auto &cap : proof.caps) {
+            SCIP_VAR *original = SCIPgetOrigVars(scip)[cap.first];
+            SCIP_VAR *target = nullptr;
+            SCIP_CALL(SCIPgetTransformedVar(scip, original, &target));
+            if (target == nullptr || SCIPvarGetTransVar(original) != target ||
+                (SCIPvarGetStatus(target) != SCIP_VARSTATUS_LOOSE &&
+                 SCIPvarGetStatus(target) != SCIP_VARSTATUS_COLUMN) ||
+                SCIPvarGetType(target) != SCIP_VARTYPE_CONTINUOUS)
+               continue;
+            double value = cap.second.convert_to<double>();
+            if (Q(value) < cap.second)
+               value = std::nextafter(value, INFINITY);
+            double lower = SCIPvarGetLbGlobal(target);
+            if (!std::isfinite(value) || value >= SCIPvarGetUbGlobal(target) ||
+                SCIPisEQ(scip, lower, value) || SCIPisFeasLT(scip, value, lower))
+               continue;
+            SCIP_Bool infeasible = FALSE, tightened = FALSE;
+            SCIP_CALL(SCIPtightenVarUb(scip, target, value, FALSE, &infeasible, &tightened));
+            if (infeasible)
+               throw Refusal("installation conflict without network proof");
+            if (tightened) {
+               ++*nchgbds;
+               acted = true;
+               *result = SCIP_SUCCESS;
+            }
+         }
+   } catch (const Refusal &reason) {
+      SCIPdebugMsg(scip, "mixfix refused: %s\n", reason.what());
+   }
+   double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+   SCIPinfoMessage(scip, nullptr, "[feature] name=mixfix applicable=%d acted=%d seconds=%.9f\n",
+                   int(applicable), int(acted), seconds);
+   return SCIP_OKAY;
+}
+} // namespace
+SCIP_RETCODE SCIPincludePresolMixfix(SCIP *scip) {
    // Capture the baseline's priority sort before inserting another element.
    // Its unstable sort can otherwise permute existing tied-priority plugins.
-   int n=SCIPgetNPresols(scip);auto old=SCIPgetPresols(scip);std::vector<SCIP_PRESOL*> baseline(old,old+n);
-   SCIP_PRESOL* presol=nullptr;auto data=new SCIP_PRESOLDATA{FALSE,false};
-   SCIP_CALL(SCIPincludePresolBasic(scip,&presol,"mixfix","acceptance-containing mixing delivery bounds",10000000,1,SCIP_PRESOLTIMING_FAST,execMixfix,data));
-   SCIP_CALL(SCIPsetPresolFree(scip,presol,freeMixfix));SCIP_CALL(SCIPsetPresolInit(scip,presol,initMixfix));
-   SCIP_CALL(SCIPaddBoolParam(scip,"presolving/mixfix/enabled","certify mixing delivery bounds and network infeasibility",&data->enabled,FALSE,FALSE,nullptr,nullptr));
-   auto sorted=SCIPgetPresols(scip);std::map<SCIP_PRESOL*,int> rank;for(int i=0;i<n;++i)rank[baseline[i]]=i;rank[presol]=-1;
-   std::stable_sort(sorted,sorted+n+1,[&](SCIP_PRESOL* a,SCIP_PRESOL* b){int pa=SCIPpresolGetPriority(a),pb=SCIPpresolGetPriority(b);return pa!=pb?pa>pb:rank[a]<rank[b];});
+   int n = SCIPgetNPresols(scip);
+   auto old = SCIPgetPresols(scip);
+   std::vector<SCIP_PRESOL *> baseline(old, old + n);
+   SCIP_PRESOL *presol = nullptr;
+   auto data = new SCIP_PRESOLDATA{FALSE, false};
+   SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "mixfix", "acceptance-containing mixing delivery bounds",
+                                    10000000, 1, SCIP_PRESOLTIMING_FAST, execMixfix, data));
+   SCIP_CALL(SCIPsetPresolFree(scip, presol, freeMixfix));
+   SCIP_CALL(SCIPsetPresolInit(scip, presol, initMixfix));
+   SCIP_CALL(SCIPaddBoolParam(scip, "presolving/mixfix/enabled",
+                              "certify mixing delivery bounds and network infeasibility", &data->enabled,
+                              FALSE, FALSE, nullptr, nullptr));
+   auto sorted = SCIPgetPresols(scip);
+   std::map<SCIP_PRESOL *, int> rank;
+   for (int i = 0; i < n; ++i)
+      rank[baseline[i]] = i;
+   rank[presol] = -1;
+   std::stable_sort(sorted, sorted + n + 1, [&](SCIP_PRESOL *a, SCIP_PRESOL *b) {
+      int pa = SCIPpresolGetPriority(a), pb = SCIPpresolGetPriority(b);
+      return pa != pb ? pa > pb : rank[a] < rank[b];
+   });
    return SCIP_OKAY;
 }
