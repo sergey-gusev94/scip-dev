@@ -136,10 +136,12 @@ static void scaledSuprema() {
       // original rows), |z-b|<=tau and expanded variable endpoints. In b=1,
       // x is largest at z=1-tau; eliminating f gives this linear quotient.
       // In b=0, the gate is tight at z=tau and x=.3 is feasible.
-      Q tau=Q(SCIPfeastol(s));Q mass=tau/decimal(massscale);
-      Q spec=tau*maxq(1,decimal(specscale))/decimal(specscale);
-      Q on=(mass+Q(3)/10*tau)/(Q(1)/10-spec-Q(4)/5*tau);
-      Q off=tau+tau/decimal(gatescale);
+      Q tau=Q(SCIPfeastol(s));
+      Q q=-Q(la[0])/Q(qa[0]), binarycoef=Q(coefficients[1])/Q(specscale);
+      Q mass=tau/absq(Q(massscale));
+      Q spec=tau*maxq(1,absq(Q(specscale)))/absq(Q(specscale));
+      Q on=(mass+q*tau)/(q-(1-binarycoef+spec+binarycoef*tau));
+      Q off=tau+tau/absq(Q(gatescale));
       Q supremum=maxq(on,off);
       assert(proof.caps.at(column)>=supremum);
       // Positive near-tolerance flow, zero stock limit, and no zero fixing.
