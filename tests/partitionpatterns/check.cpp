@@ -166,6 +166,15 @@ int main(int argc, char **argv) {
 #endif
       std::cout << "executed assertions=" << assertions << "\n";
    } else {
+      if (argc > 2 && std::string(argv[1]) == "--order-file") {
+#ifdef PARTITION_CANDIDATE
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/partitionpatterns/enabled", argc > 3));
+#endif
+         SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 2.0));
+         SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
+         SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
+         SCIP_CALL_ABORT(SCIPsolve(scip));
+      }
       std::cout << "counts presolvers=" << SCIPgetNPresols(scip) << " constraints=" << SCIPgetNConshdlrs(scip)
                 << " heuristics=" << SCIPgetNHeurs(scip) << " separators=" << SCIPgetNSepas(scip)
                 << " propagators=" << SCIPgetNProps(scip) << "\n";
