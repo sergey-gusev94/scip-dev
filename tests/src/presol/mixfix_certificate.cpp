@@ -194,10 +194,13 @@ struct CertificateChecks {
          c2.recognize();assert(c2.records[0].witnesses.at(2).second==Q(11)/100);
       }
       // A dense unsuccessful join must spend its work before copying the row.
-      Problem dense=fixture();dense.rows.resize(2);dense.rows[0].terms={{{0,1},1},{{2},-Q(3)/10}};
+      Problem dense=fixture();
+      dense.lower.assign(1502,0);dense.upper.assign(1502,1);
+      dense.boxlower=dense.lower;dense.boxupper=dense.upper;
+      dense.rows.resize(2);dense.rows[0].terms={{{0,1},1},{{2},-Q(3)/10}};
       for(int j=0;j<1500;++j)dense.rows[1].terms[{j}]=1;
       Budget small;small.remaining=100;Certifier scan(dense,small);Record candidate;
-      bool refused=false;try{scan.match(0,0,1,1,1,1,candidate);}catch(const Refusal&){refused=true;}
+      bool refused=false;try{scan.match(0,0,1,1,1,1,candidate);}catch(const Refusal& reason){refused=std::string(reason.what())=="work limit";}
       assert(refused);
       // Exactness must survive the stub rational build profile and binary64 loss.
       Q a(I(1)<<100);assert((a+1)-a==1);assert(Q(1)/3+Q(1)/3+Q(1)/3==1);
