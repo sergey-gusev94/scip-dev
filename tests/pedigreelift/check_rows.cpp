@@ -27,6 +27,10 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
  std::map<Pair,Q> p;for(int i=0;i<k+2;i++)p[{i,i}]=1;for(int i=2;i<k+2;i++){p[{0,i}]=1;p[{1,i}]=1;for(int j=i+1;j<k+2;j++)p[{i,j}]=1;}
  Budget b(30);auto lift=certify(p,std::vector<bool>(k+2,true),Q(k*k/2+2),rational(1e-6),rational(1e-6),0,b);
  SCIP_CALL(addLift(s,lift,vs));
+ for(auto count:lift.counts){
+  auto v=SCIPfindVar(s,("pedigree_count_"+std::to_string(count.first-(k+2))).c_str());
+  if(!v || SCIPvarGetType(v)!=SCIP_VARTYPE_INTEGER || SCIPvarGetLbGlobal(v)!=0 || SCIPvarGetUbGlobal(v)!=double(count.second.size()))return SCIP_ERROR;
+ }
  auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size())){std::cerr<<"row count "<<nc<<" vs "<<lift.rows.size()<<"\n";return SCIP_ERROR;}
  for(int i=0;i<nc;i++){
   auto c=cs[i];SCIP_CONS*upgraded=nullptr;SCIP_CALL(SCIPupgradeConsLinear(s,c,&upgraded));if(upgraded){SCIP_CALL(SCIPreleaseCons(s,&upgraded));}
