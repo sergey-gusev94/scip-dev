@@ -202,8 +202,10 @@ python3 tests/test_trimlosscells.py PROBE BASELINE_PUBLICATION MINLPLIB_NL_DIR S
 ```
 
 The command checks the twelve native NL decodings, exact cell objectives,
-288 independent labelled models, refusals, both near-tolerance panel examples,
+288 independent labelled models, refusals, native near-tolerance examples and
+implied-integral continuous images,
 post-presolve binary restrictions through unchecked incumbent adoption, six
-native baseline cutoff closures, and the open gap without objective integrality.
+native baseline cutoff closures, and open gaps without objective integrality
+(including an admitted cost perturbation under default objective scaling).
 `PROBE --scan FILE.nl` is the production source recognizer and acceptance
 certificate without discrete search, for an affected-set census.

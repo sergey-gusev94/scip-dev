@@ -10,6 +10,14 @@
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <chrono>
+#include <cfenv>
+#include <cfloat>
+#include <cstdlib>
+#include <limits>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <gnu/libc-version.h>
+#include <xmmintrin.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -88,6 +96,46 @@ struct Budget
       return q;
    }
 };
+// The runtime must match the numerical envelope. glibc 2.34--2.39's
+// dbl-64/e_pow.c states a 0.54-ulp worst-case bound, including no-FMA.
+// This includes the benchmark's EL9 server, rather than only this build host.
+bool platformState()
+{
+#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
+   const char *version = gnu_get_libc_version();
+   char *end = nullptr;
+   long major = std::strtol(version, &end, 10);
+   if (*end != '.')
+      return false;
+   long minor = std::strtol(end + 1, &end, 10);
+   return major == 2 && minor >= 34 && minor <= 39 && *end == 0 &&
+          std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53 &&
+          FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && (_mm_getcsr() & 0x8040) == 0;
+#else
+   return false;
+#endif
+}
+void checkPlatform(Budget &b)
+{
+   b.charge(8192);
+   if (!platformState())
+      throw Refusal("floating platform");
+   double (*volatile nativepow)(double, double) = std::pow;
+   double (*volatile nativesqrt)(double) = std::sqrt;
+   Q u = Q(32) / Q(Z(1) << 52);
+   for (double x : {std::ldexp(1.0, -1022), 0.25, 1.0 - std::ldexp(1.0, -52), 2.0,
+                    std::ldexp(1.0, 100), std::ldexp(1.0, 500)})
+   {
+      Q q(x);
+      double root = nativepow(x, 0.5), square = nativepow(x, 2.0), sqroot = nativesqrt(x);
+      if (!std::isfinite(root) || !std::isfinite(square) || !std::isfinite(sqroot) || root < 0 || sqroot < 0 ||
+          absq(Q(root) * Q(root) - q) > u * std::max(Q(1), q) ||
+          absq(Q(sqroot) * Q(sqroot) - q) > u * std::max(Q(1), q) ||
+          absq(Q(square) - q * q) > u * std::max(Q(1), Q(q * q)) || nativepow(x, 1.0) != x ||
+          nativepow(x, 0.0) != 1.0)
+         throw Refusal("floating arithmetic probe");
+   }
+}
 long long integer(const Q &q)
 {
    if (denominator(q) != 1 || absq(q) >= Q(9007199254740992LL))
@@ -261,6 +309,7 @@ struct Source
           SCIPgetSubscipDepth(s) > 0 || SCIPisExact(s) || SCIPisReoptEnabled(s) ||
           SCIPgetNActivePricers(s) > 0 || SCIPgetNActiveBenders(s) > 0)
          throw Refusal("source gate");
+      checkPlatform(b);
       if (SCIPgetOrigObjscale(s) != 1)
          throw Refusal("original objective scale");
       for (int i = 0; i < SCIPgetNOrigVars(s); ++i)
@@ -277,8 +326,11 @@ struct Source
             throw Refusal("aggregation before capture");
          Variable x;
          x.var = v;
-         x.integral = SCIPvarIsIntegral(v);
-         x.binary = SCIPvarGetType(v) == SCIP_VARTYPE_BINARY;
+         // Implied integrality is not an original integer acceptance test.
+         // Defined finite images can still certify such a coordinate as
+         // continuous; direct factors and selectors require checked types.
+         x.integral = SCIPvarIsNonimpliedIntegral(v);
+         x.binary = x.integral && SCIPvarGetType(v) == SCIP_VARTYPE_BINARY;
          x.haslb = !SCIPisInfinity(s, -SCIPvarGetLbOriginal(v));
          x.hasub = !SCIPisInfinity(s, SCIPvarGetUbOriginal(v));
          if (x.haslb)
@@ -1608,7 +1660,7 @@ struct Data
 SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
    auto &d = *static_cast<Data *>(ptr);
-   if (!d.source || !d.certificate)
+   if (!d.source || !d.certificate || !platformState())
       return FALSE;
    SCIP_Bool relativezero = FALSE;
    if (Q(SCIPfeastol(scip)) > d.certificate->tolerance ||
@@ -1632,6 +1684,8 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 // the adoption hook, including unchecked addSol routes.
 Q certify_map(SCIP *scip, Data &data)
 {
+   if (!platformState())
+      throw Refusal("floating platform changed");
    auto &s = *data.source;
    auto &b = *data.budget;
    auto &c = *data.certificate;

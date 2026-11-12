@@ -42,6 +42,16 @@ static SCIP_RETCODE run(int argc, char **argv)
    SCIP_CALL(SCIPsetLongintParam(scip, "limits/nodes", 1));
    SCIP_CALL(SCIPsetBoolParam(scip, "misc/scaleobj", std::atoi(argv[5]) != 0));
    SCIP_CALL(SCIPreadProb(scip, argv[1], nullptr));
+   if (std::atoi(argv[5]) == 2)
+      for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
+      {
+         auto *v = SCIPgetOrigVars(scip)[i];
+         if (SCIPvarGetObj(v) == 1.0)
+         {
+            SCIP_CALL(SCIPchgVarObj(scip, v, std::sqrt(2.0)));
+         }
+      }
+
    std::ifstream file(argv[2]);
    std::size_t n;
    file >> n;

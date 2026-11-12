@@ -80,6 +80,22 @@ assert "publication integral=0" in result
 assert "result status=20 " in result
 values = dict(re.findall(r"(primal|dual)=([^ ]+)", result))
 assert float(values["dual"]) < float(values["primal"])
+# A structurally admitted objective that remains nonintegral under the
+# default scaling rules must retain its certified open interval as well.
+text = run("nonintegral-native", [probe, "--test-nonintegral", directory / "tln7.nl"])
+control = json.loads(next(line[6:] for line in text.splitlines() if line.startswith("PROOF ")))
+point = [None] * len(control["point"])
+for variable, value in zip(control["names"], control["point"]):
+    point[int(variable[1:])] = str(float(F(value)))
+assert all(v is not None for v in point)
+path = output / "nonintegral-native.point"
+path.write_text(str(len(point)) + "\n" + "\n".join(point) + "\n")
+safe = math.nextafter(float(F(control["cost"]) - F(control["delta"])), -math.inf)
+result = run("nonintegral-default-scaling", [publication, directory / "tln7.nl", path, safe, 1, 2])
+assert "publication integral=0" in result and "result status=20 " in result
+values = dict(re.findall(r"(primal|dual)=([^ ]+)", result))
+assert float(values["dual"]) < float(values["primal"])
+proofs["nonintegral-control"] = control
 (output / "proofs.json").write_text(json.dumps(proofs, indent=2) + "\n")
 print("12 native NL certificates, 288 labelled oracle models, refusal and native acceptance tests passed")
 print("baseline: six optimal cutoff closures; nonintegral objective retains an open gap")

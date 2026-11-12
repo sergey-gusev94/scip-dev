@@ -33,14 +33,14 @@ static void row(SCIP *scip, const char *text)
    require(SCIPaddCons(scip, c) == SCIP_OKAY, "add row");
    require(SCIPreleaseCons(scip, &c) == SCIP_OKAY, "release row");
 }
-static void acceptance_test(bool encoded)
+static void acceptance_test(bool encoded, bool implied = false)
 {
    SCIP *scip = nullptr;
    require(SCIPcreate(&scip) == SCIP_OKAY && SCIPincludeDefaultPlugins(scip) == SCIP_OKAY, "fixture");
    SCIPsetMessagehdlrQuiet(scip, TRUE);
    require(SCIPcreateProbBasic(scip, "acceptance") == SCIP_OKAY, "problem");
    auto *y = variable(scip, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
-   auto *m = variable(scip, "m", 0, 1, 1000000, SCIP_VARTYPE_INTEGER);
+   auto *m = variable(scip, "m", 0, 1, 1000000, implied && !encoded ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_INTEGER);
    auto *a = variable(scip, "a", 1, 1, 0, SCIP_VARTYPE_INTEGER);
    row(scip, "[linear] <on>: <y> - <m> <= 0;");
    row(scip, "[linear] <cap>: <m> - <y> <= 0;");
@@ -49,7 +49,7 @@ static void acceptance_test(bool encoded)
    SCIP_VAR *xm = nullptr;
    if (encoded)
    {
-      xm = variable(scip, "xm", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+      xm = variable(scip, "xm", 1, 4, 0, implied ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_INTEGER);
       variable(scip, "xa", 4, 4, 0, SCIP_VARTYPE_CONTINUOUS);
       row(scip, "[linear] <amo_m>: <m> <= 1;");
       row(scip, "[linear] <amo_a>: <a> <= 1;");
@@ -59,17 +59,41 @@ static void acceptance_test(bool encoded)
    }
    else
       row(scip, "[nonlinear] <demand>: <m>*<a> >= 1;");
+   if (implied)
+   {
+      SCIP_Bool infeasible = FALSE;
+      require(SCIPchgVarImplType(scip, encoded ? xm : m,
+                                 encoded ? SCIP_IMPLINTTYPE_STRONG : SCIP_IMPLINTTYPE_WEAK,
+                                 &infeasible) == SCIP_OKAY &&
+                  !infeasible,
+              "implied metadata");
+   }
    require(SCIPtransformProb(scip) == SCIP_OKAY, "fixture transform");
    {
       trimloss::Budget budget(60);
       trimloss::Source source(scip, budget);
+      if (implied && !encoded)
+      {
+         bool refused = false;
+         try
+         {
+            trimloss::Decoded bad(source);
+         }
+         catch (const trimloss::Refusal &)
+         {
+            refused = true;
+         }
+         require(refused, "weakly implied direct factor refuses");
+         require(SCIPfree(&scip) == SCIP_OKAY, "free implied fixture");
+         return;
+      }
       trimloss::Decoded decoded(source);
       trimloss::Certificate certificate(decoded);
       trimloss::Search search(decoded);
       require(!search.witness.empty() && search.bound == 1000000, "fixture optimum");
       trimloss::SolOwner owner(scip);
       require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "accepted point");
-      double epsilon = std::ldexp(1.0, encoded ? -23 : -21);
+      double epsilon = std::ldexp(1.0, implied ? -20 : (encoded ? -23 : -21));
       require(SCIPsetSolVal(scip, owner.value, y, 1) == SCIP_OKAY, "point y");
       require(SCIPsetSolVal(scip, owner.value, m, 1 - epsilon) == SCIP_OKAY, "point m");
       require(SCIPsetSolVal(scip, owner.value, a, 1) == SCIP_OKAY, "point a");
@@ -83,6 +107,12 @@ static void acceptance_test(bool encoded)
               "near-tolerance original acceptance");
       require(trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) >= search.bound - certificate.delta,
               "accepted objective allowance");
+      if (implied)
+      {
+         auto index = source.ids.at(xm);
+         require(!source.vars[index].integral, "defined implied coordinate uses row allowance");
+         require(3 * trimloss::Q(epsilon) <= certificate.eta[index], "implied image rounding envelope");
+      }
       require(SCIPgetSolOrigObj(scip, owner.value) < 1000000, "nonzero acceptance loss");
    }
    require(SCIPfree(&scip) == SCIP_OKAY, "free fixture");
@@ -336,8 +366,26 @@ int main(int argc, char **argv)
    {
       if (argc == 2 && std::string(argv[1]) == "--selftest")
       {
+         {
+            trimloss::Budget platformbudget(60);
+            trimloss::checkPlatform(platformbudget);
+            int rounding = std::fegetround();
+            require(std::fesetround(FE_DOWNWARD) == 0, "change rounding");
+            bool refused = false;
+            try
+            {
+               trimloss::checkPlatform(platformbudget);
+            }
+            catch (const trimloss::Refusal &)
+            {
+               refused = true;
+            }
+            require(std::fesetround(rounding) == 0 && refused, "rounding refusal and restore");
+         }
          acceptance_test(false);
          acceptance_test(true);
+         acceptance_test(false, true);
+         acceptance_test(true, true);
          zero_side_acceptance_test();
          std::cout << "native acceptance tests passed\n";
          require(SCIPfree(&scip) == SCIP_OKAY, "free");
@@ -367,12 +415,22 @@ int main(int argc, char **argv)
          std::cout << "aggregated binary and unchecked adoption tests passed\n";
          return 0;
       }
+      // Perturb a whole roll-cost class, retaining the admitted structure.
+      // The two independent coefficients defeat bounded integral scaling.
+      bool nonintegral = std::string(argv[1]) == "--test-nonintegral";
+      if (nonintegral)
+         for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
+         {
+            auto *v = SCIPgetOrigVars(scip)[i];
+            if (SCIPvarGetObj(v) == 1.0)
+               require(SCIPchgVarObj(scip, v, std::sqrt(2.0)) == SCIP_OKAY, "nonintegral roll cost");
+         }
       require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
       trimloss::Budget budget(60);
       trimloss::Source source(scip, budget);
       trimloss::Decoded decoded(source);
       trimloss::Certificate certificate(decoded);
-      if (std::string(argv[1]) == "--test")
+      if (std::string(argv[1]) == "--test" || nonintegral)
       {
          require(trimloss::Q(0.1) * 10 != 1, "stored dyadic exactness");
          refusal_tests(decoded);
