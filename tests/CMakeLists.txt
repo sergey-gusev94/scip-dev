@@ -57,6 +57,8 @@ if( CRITERION_FOUND )
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
+    list(APPEND TEST_SRCS misc/pumpfloors.cpp)
+
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
     # and the source directory of the parent SCIP directory to be able to include C-sources of SCIP

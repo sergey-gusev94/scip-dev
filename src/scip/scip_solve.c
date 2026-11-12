@@ -2627,6 +2627,8 @@ SCIP_RETCODE SCIPsolve(
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
+
    /* if the stage is already SCIP_STAGE_SOLVED do nothing */
    if( scip->set->stage == SCIP_STAGE_SOLVED )
       return SCIP_OKAY;

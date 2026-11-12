@@ -45,7 +45,9 @@ Q rational(double x) {
    if(!std::isfinite(x)) throw Refusal("nonfinite exact input");
    int e; double f=std::frexp(x,&e);
    Q q(static_cast<int64_t>(std::ldexp(f,53))); e-=53;
-   return e>=0 ? Q(q*(Z(1)<<e)) : Q(q/(Z(1)<<-e));
+   // Force rational/rational division. The shipped Boost mixed-integer path
+   // can leave a zero numerator unnormalised, which breaks exact zero tests.
+   return e>=0 ? Q(q*Q(Z(1)<<e)) : Q(q/Q(Z(1)<<-e));
 }
 Q power(Q a,int n) { Q out=1; for(int i=0;i<n;++i) out*=a; return out; }
 struct Budget {
@@ -92,7 +94,7 @@ struct Row {
    Q band=0; bool hasband=false;
 };
 struct Definition { Poly p; int row; Q coefficient; };
-struct State { SCIP_Bool enabled=FALSE; std::vector<SCIP_CONS*> rows; };
+struct State { SCIP_Bool enabled=FALSE; SCIP_Real feastol=0; std::vector<SCIP_CONS*> rows; };
 struct Model {
    SCIP* scip;Budget budget;Q eps,delta;std::vector<SCIP_VAR*> vars;
    std::map<SCIP_VAR*,int> index;std::vector<Box> box,original;
@@ -184,9 +186,10 @@ struct Model {
       SCIP_VAR** vv=SCIPgetOrigVars(scip);int n=SCIPgetNOrigVars(scip);
       if(n>100000)throw Refusal("capture size");
       for(int i=0;i<n;++i) {
-         vars.push_back(vv[i]);index[vv[i]]=i;
+         budget.pay();vars.push_back(vv[i]);index[vv[i]]=i;
          double l=SCIPvarGetLbOriginal(vv[i]),h=SCIPvarGetUbOriginal(vv[i]);
-         if(SCIPvarGetType(vv[i])==SCIP_VARTYPE_BINARY)binary.insert(i);
+         if((SCIPvarGetType(vv[i])==SCIP_VARTYPE_BINARY || SCIPvarGetType(vv[i])==SCIP_VARTYPE_INTEGER)
+            && l==0.0 && h==1.0)binary.insert(i);
          if(SCIPisInfinity(scip,-l) || SCIPisInfinity(scip,h)) {box.emplace_back();original.emplace_back();}
          else {
             Q L=rational(l),H=rational(h);original.emplace_back(L,H);
@@ -206,7 +209,7 @@ struct Model {
                if(SCIPgetNVarsLinear(scip,cons)>64)throw Refusal("term count");
                Node sum;sum.kind=Node::SUM;
                for(int i=0;i<SCIPgetNVarsLinear(scip,cons);++i) {
-                  int k=index.at(v[i]);if(row.p.count({k}))throw Refusal("repeated column");
+                  budget.pay(4);int k=index.at(v[i]);if(row.p.count({k}))throw Refusal("repeated column");
                   row.p[{k}]=rational(a[i]);Node var;var.kind=Node::VAR;var.var=k;row.nodes.push_back(var);
                   sum.children.push_back({row.nodes.size()-1,rational(a[i])});
                }
@@ -287,7 +290,7 @@ struct Model {
 };
 Q evaluate(const std::array<Q,4>& p,Q x) {Q v=0;for(int j=3;j>=0;--j)v=v*x+p[j];return v;}
 Q lower(const std::array<Q,4>& p,Q l,Q h) {
-   Q m=(l+h)/2,r=(h-l)/2;
+   Q m=(l+h)/Q(2),r=(h-l)/Q(2);
    std::array<Q,4> c{{evaluate(p,m),p[1]+2*p[2]*m+3*p[3]*m*m,p[2]+3*p[3]*m,p[3]}};
    return c[0]-absq(c[1])*r+minq(0,c[2])*r*r-absq(c[3])*r*r*r;
 }
@@ -302,16 +305,16 @@ bool certify(const std::array<Q,4>& a,const std::array<Q,3>& b,Q c,Q d,Q ql,Q qu
    if(lo==hi)append(lo,hi);else for(auto it=points.begin();std::next(it)!=points.end();++it)append(*it,*std::next(it));
    int work=0;
    while(!todo.empty()) {
-      auto p=todo.back();todo.pop_back();budget.pay(64);
+      auto p=todo.back();todo.pop_back();budget.pay(64);++work;
       if(lower(p.negphi,p.l,p.h)>0 || lower(f,p.l,p.h)>=0)continue;
-      if(p.l==p.h || ++work>=4096)return false;
-      Q mid=(p.l+p.h)/2;budget.check(mid);todo.push_back({p.l,mid,p.negphi});todo.push_back({mid,p.h,p.negphi});
+      if(p.l==p.h || work>=4096)return false;
+      Q mid=(p.l+p.h)/Q(2);budget.check(mid);todo.push_back({p.l,mid,p.negphi});todo.push_back({mid,p.h,p.negphi});
    }
    return true;
 }
 struct Pump {int P,q,w,y,D;Q k,d,qu,qp,off,beta,ep,c,eh,el,A;};
 struct Output {Coeff co;Q side;};
-struct Head {int H;std::set<int> pair;std::array<Q,3> b;Q error;};
+struct Head {int H;std::set<int> pair;std::array<Q,3> b;Q error,scale;Poly polynomial;};
 std::vector<Output> derive(Model& m,int& npumps,int& nstations) {
    std::vector<Output> out;std::vector<Pump> pumps;std::vector<Head> heads;
    for(const auto& d:m.defs) {
@@ -325,15 +328,16 @@ std::vector<Output> derive(Model& m,int& npumps,int& nstations) {
    }
    auto exact=m.bounds(false),accepted=m.bounds(true);
    for(int j=0;j<(int)m.rows.size();++j) {
-      const Row& r=m.rows[j];if(!r.eq || r.side!=0)continue;
+      const Row& r=m.rows[j];if(r.side!=0)continue;
       try {
          auto p=m.expand(r.p);int H=-1;Q scale;std::set<int> pair;bool ok=true;
          for(const auto& t:p.first) {
             if(t.first.size()==1){if(H>=0)ok=false;H=t.first[0];scale=t.second;}
             else if(t.first.size()==2)pair.insert(t.first.begin(),t.first.end());else ok=false;
          }
-         if(!ok || H<0 || pair.size()!=2)continue;
+         if(!ok || H<0 || pair.empty() || pair.size()>2 || (!r.eq && scale<=0))continue;
          Head head;head.H=H;head.pair=pair;head.error=(p.second+m.residual(j))/absq(scale);
+         head.scale=scale;head.polynomial=p.first;
          // The array is filled once q/w orientation is known below; keep both
          // coefficients indexed by the smaller pair member for now.
          int q=*pair.begin();head.b={{0,0,0}};
@@ -341,78 +345,118 @@ std::vector<Output> derive(Model& m,int& npumps,int& nstations) {
          heads.push_back(head);
       }catch(const Refusal&){}
    }
+   SCIPinfoMessage(m.scip,nullptr,"[pumpfloors] captured=%zu definitions=%zu binaries=%zu heads=%zu\n",m.rows.size(),m.defs.size(),m.binary.size(),heads.size());
+   std::array<int,6> steps{{0,0,0,0,0,0}};
    std::map<std::vector<Q>,Q> cache;
    for(int rowidx=0;rowidx<(int)m.rows.size();++rowidx) {
       const Row& row=m.rows[rowidx];if(row.eq || row.side!=0)continue;
       int P=-1;Q c;bool lin=true;
-      for(const auto& t:row.p) {if(t.first.size()!=1){lin=false;break;}
+      for(const auto& t:row.p) {if(t.first.size()!=1)continue;
          int v=t.first[0];if(SCIPvarGetObj(m.vars[v])>0 && t.second<0){if(P>=0){lin=false;break;}P=v;c=-t.second;}}
-      if(!lin || P<0)continue;
+      if(!lin || P<0)continue;++steps[0];
       Poly remaining=row.p;remaining.erase({P});Poly expanded;
       try {expanded=m.expand(remaining).first;}catch(const Refusal&){continue;}
       std::set<int> gates,pair;bool valid=true;
       for(const auto& t:expanded)for(int v:t.first)if(m.binary.count(v))gates.insert(v);else pair.insert(v);
-      if(gates.size()!=1 || pair.size()!=2)continue;int y=*gates.begin();
+      if(gates.size()>1 || pair.size()!=2)continue;++steps[1];int powergate=gates.empty()?-1:*gates.begin();int y=powergate;
       for(const auto& t:expanded) {int n=std::count(t.first.begin(),t.first.end(),y);if(n>1 || t.first.size()-n!=3)valid=false;}
       if(!valid)continue;
       for(int q:pair) {
-         int w=*pair.begin()==q?*std::next(pair.begin()):*pair.begin();
+         int w=*pair.begin()==q?*std::next(pair.begin()):*pair.begin();y=powergate;
+         if(SCIPvarGetType(m.vars[q])!=SCIP_VARTYPE_CONTINUOUS || SCIPvarGetType(m.vars[w])!=SCIP_VARTYPE_CONTINUOUS)continue;
+         if(y<0) {
+            std::set<int> possible;
+            for(int j:m.bycol[q]) {const Row& r=m.rows[j];if(r.side!=0 || r.p.size()!=2)continue;
+               for(const auto& t:r.p)if(m.binary.count(t.first[0]))possible.insert(t.first[0]);}
+            if(possible.size()>1)continue;if(!possible.empty())y=*possible.begin();
+         }
          int lr=-1,ur=-1;Q ql=0,qu=0,la=0,ua=0;
          for(int j:m.bycol[q]) {
+            if(y<0)break;
             m.budget.pay(m.rows[j].p.size());const Row& r=m.rows[j];
             if(r.side!=0 || r.p.size()!=2 || !r.p.count({y}) || r.eq)continue;
             Q a=r.p.at({q}),b=r.p.at({y});if(a*b>=0)continue;
             if(a<0 && (lr<0 || -b/a>ql)){lr=j;ql=-b/a;la=-a;}
             if(a>0 && (ur<0 || -b/a<qu)){ur=j;qu=-b/a;ua=a;}
          }
-         if(lr<0 || ur<0 || ql<0 || qu<=0 || !m.original[w].finite || m.original[w].lo<=0)continue;
-         std::vector<Head> hm;for(const auto& h:heads)if(h.pair==pair)hm.push_back(h);if(hm.size()!=1)continue;
-         Head h=hm[0];if(q!=*pair.begin())std::reverse(h.b.begin(),h.b.end());
+         if(y<0) {if(!m.original[q].finite || m.original[q].lo<0)continue;ql=m.original[q].lo;qu=m.original[q].hi;}
+         else if(lr<0 || ur<0)continue;
+         if(ql<0 || qu<=0 || !m.original[w].finite || m.original[w].lo<=0)continue;
+         std::vector<Head> hm;for(const auto& h:heads)if(std::includes(pair.begin(),pair.end(),h.pair.begin(),h.pair.end()))hm.push_back(h);if(hm.size()!=1)continue;
+         ++steps[2];Head h=hm[0];h.b={{0,0,0}};
+         for(const auto& t:h.polynomial)if(t.first.size()==2)h.b[std::count(t.first.begin(),t.first.end(),q)]-=t.second/h.scale;
          int D=-1,linkidx=-1;Q linkscale=0,M=0;
          for(int j:m.bycol[h.H]) {
             m.budget.pay(m.rows[j].p.size());const Row& r=m.rows[j];
-            if(r.p.size()!=3 || !r.p.count({y}) || r.p.at({h.H})>=0 || r.p.at({y})<=0 || r.side!=r.p.at({y}))continue;
+            if(r.p.at({h.H})>=0)continue;
+            bool unconditional=r.p.size()==2 && r.side==0;
+            if(!unconditional && (y<0 || r.p.size()!=3 || !r.p.count({y}) || r.p.at({y})<=0 || r.side!=r.p.at({y})))continue;
             for(const auto& t:r.p)if(t.first[0]!=y && t.first[0]!=h.H && t.second==-r.p.at({h.H})) {
-               if(D>=0){D=-1;break;}D=t.first[0];linkidx=j;linkscale=t.second;M=r.p.at({y})/linkscale;
+               if(D>=0){D=-1;break;}D=t.first[0];linkidx=j;linkscale=t.second;M=unconditional?Q(0):Q(r.p.at({y})/linkscale);
             }
          }
          if(D<0 || !exact[D].finite || !accepted[D].finite || exact[D].lo<=0)continue;
-         try {
+         ++steps[3];try {
             auto p=m.expand(remaining,y);std::array<Q,4> a{{0,0,0,0}};
             for(const auto& t:p.first)a[std::count(t.first.begin(),t.first.end(),q)]+=t.second;
             Q d=exact[D].lo,eh=h.error,ep=p.second+m.residual(rowidx),el=m.residual(linkidx)/linkscale+M*m.delta;
-            Q E=eh+el+maxq(0,d-accepted[D].lo),lowq=maxq(0,ql*(1-m.delta)-m.residual(lr)/la);
-            Q highq=minq(m.box[q].hi,qu*(1+m.delta)+m.residual(ur)/ua),wl=m.box[w].lo,wu=m.box[w].hi;
-            if(d<=E || highq<=0 || wl<=0)continue;
+            Q E=eh+el+maxq(0,d-accepted[D].lo),lowq=y<0?maxq(0,m.box[q].lo):maxq(0,ql*(1-m.delta)-m.residual(lr)/la);
+            Q highq=y<0?m.box[q].hi:minq(m.box[q].hi,qu*(1+m.delta)+m.residual(ur)/ua),wl=m.box[w].lo,wu=m.box[w].hi;
+            if(d<=E || highq<=0 || wl<=0)continue;++steps[4];
             std::vector<Q> key(a.begin(),a.end());key.insert(key.end(),h.b.begin(),h.b.end());
             for(Q x:std::vector<Q>{c,d-E,lowq,highq,wl,wu})key.push_back(x);
             Q k;
             if(cache.count(key))k=cache.at(key);
             else {
                double proposal=INFINITY;
-               // A bounded grid proposes a constant only; exact subdivision
-               // independently checks disconnected reachable pieces and boundaries.
+               std::vector<double> points;
+               double low=(lowq/wu).convert_to<double>(),high=(highq/wl).convert_to<double>();
+               auto quadratic=[&](double A,double B,double C) {
+                  if(A==0) {if(B!=0)points.push_back(-C/B);return;}
+                  double discriminant=B*B-4*A*C;
+                  if(discriminant>=0) {points.push_back((-B-std::sqrt(discriminant))/(2*A));points.push_back((-B+std::sqrt(discriminant))/(2*A));}
+               };
+               double bv[3],av[4];for(int j=0;j<3;++j)bv[j]=h.b[j].convert_to<double>();
+               for(int j=0;j<4;++j)av[j]=a[j].convert_to<double>();
+               double W=wu.convert_to<double>(),F=highq.convert_to<double>(),head=(d-E).convert_to<double>();
+               quadratic(W*W*bv[2],W*W*bv[1],W*W*bv[0]-head);
+               quadratic(F*F*bv[2]-head,F*F*bv[1],F*F*bv[0]);
+               double derivative[5]={0,0,0,0,0};
+               for(int i=0;i<4;++i)for(int j=1;j<=3;++j)if(i!=j)derivative[i+j-1]+=(i-j)*av[i]*bv[j-1];
+               auto gradient=[&](double x){double v=0;for(int j=4;j>=0;--j)v=v*x+derivative[j];return v;};
                for(int j=0;j<=256;++j) {
-                  double ratio=(lowq/wu).convert_to<double>()+j*((highq/wl-lowq/wu).convert_to<double>())/256;
-                  if(ratio<=0)continue;Q s=rational(ratio),hv=h.b[0]+h.b[1]*s+h.b[2]*s*s;
-                  Q speed=minq(wu,highq/s);if(hv<=0 || speed*speed*hv<d-E)continue;
-                  proposal=std::min(proposal,(evaluate(a,s)/(c*s*hv)).convert_to<double>());
+                  double x=low+j*(high-low)/256;points.push_back(x);
+                  if(j>0) {
+                     double left=low+(j-1)*(high-low)/256,right=x;
+                     if(gradient(left)*gradient(right)<0) {
+                        for(int k=0;k<60;++k) {double mid=(left+right)/2;if(gradient(left)*gradient(mid)<=0)right=mid;else left=mid;}
+                        points.push_back((left+right)/2);
+                     }
+                  }
+               }
+               for(double ratio:points) {
+                  if(!std::isfinite(ratio) || ratio<=0 || ratio<low || ratio>high)continue;
+                  double hv=bv[0]+ratio*(bv[1]+ratio*bv[2]);double speed=std::min(W,F/ratio);
+                  if(hv<=0 || speed*speed*hv<head*(1-1e-12))continue;
+                  double pv=av[0]+ratio*(av[1]+ratio*(av[2]+ratio*av[3]));
+                  proposal=std::min(proposal,pv/(c.convert_to<double>()*ratio*hv));
                }
                if(!std::isfinite(proposal) || proposal<=0)continue;
-               k=rational(std::floor(proposal*(1-1e-4)*std::ldexp(1.,36)))/Q(Z(1)<<36);
+               k=rational(std::floor(proposal*(1-1e-5)*std::ldexp(1.,36)))/Q(Z(1)<<36);
                bool ok=false;for(int attempt=0;attempt<3;++attempt) {
-                  if(certify(a,h.b,c,d-E,lowq,highq,wl,wu,k,m.budget)){ok=true;break;}k/=2;
+                  if(certify(a,h.b,c,d-E,lowq,highq,wl,wu,k,m.budget)){ok=true;break;}k/=Q(2);
                }
                if(!ok)continue;cache[key]=k;
             }
-            Q beta=maxq(0,-m.box[P].lo),off=maxq(0,qu*m.delta+m.residual(ur)/ua);
+            Q beta=maxq(0,-m.box[P].lo),off=y<0?Q(0):maxq(0,qu*m.delta+m.residual(ur)/ua);
             Q A=maxq(beta,maxq(k*highq*E+ep/c,k*d*off+beta));
-            if(A>k*d*qu/100)continue;
+            if(A>k*d*qu/Q(100))continue;++steps[5];
             pumps.push_back({P,q,w,y,D,k,d,qu,highq,off,beta,ep,c,eh,el,A});
          }catch(const Refusal&){}
          break;
       }
    }
+   SCIPinfoMessage(m.scip,nullptr,"[pumpfloors] stages=%d,%d,%d,%d,%d,%d\n",steps[0],steps[1],steps[2],steps[3],steps[4],steps[5]);
    for(const auto& p:pumps)out.push_back({Coeff{{p.P,1},{p.q,-p.k*p.d}},-p.A});
    npumps=pumps.size();
    std::vector<int> parent(m.vars.size());for(int j=0;j<(int)parent.size();++j)parent[j]=j;
@@ -429,10 +473,21 @@ std::vector<Output> derive(Model& m,int& npumps,int& nstations) {
          losses[root(t.first[0])].push_back({d.first,t.first[0],t.second,p.second+m.residual(d.second.row)/d.second.coefficient});
    }catch(const Refusal&){}
    std::map<int,std::vector<Pump>> groups;for(const auto& p:pumps)groups[p.D].push_back(p);
+   std::set<int> allqs;for(const auto& p:pumps)allqs.insert(p.q);
+   std::map<std::set<int>,std::vector<int>> totals;
+   for(int j=0;j<(int)m.rows.size();++j) {
+      const Row& row=m.rows[j];m.budget.pay(row.p.size());if(!row.eq || row.side!=0)continue;
+      std::set<int> qset;int other=0;bool linear=true;
+      for(const auto& t:row.p) {
+         if(t.first.size()!=1){linear=false;break;}
+         if(allqs.count(t.first[0]))qset.insert(t.first[0]);else ++other;
+      }
+      if(linear && !qset.empty() && other==1)totals[qset].push_back(j);
+   }
    for(const auto& entry:groups) {
       int D=entry.first;const auto& group=entry.second;std::set<int> qs;for(const auto& p:group)qs.insert(p.q);
       struct Witness {Loss loss;Q RX,TL,Es;};std::vector<Witness> witnesses;
-      for(int j=0;j<(int)m.rows.size();++j) {
+      for(int j:totals[qs]) {
          const Row& total=m.rows[j];m.budget.pay(total.p.size());
          if(!total.eq || total.side!=0 || total.p.size()!=qs.size()+1)continue;
          int V=-1;bool ok=true;for(const auto& t:total.p) {
@@ -488,9 +543,9 @@ std::vector<Output> derive(Model& m,int& npumps,int& nstations) {
          Bs+=maxq(p.qp*(p.eh+p.el)+p.ep/(p.c*p.k),p.beta/p.k+BD*maxq(ni,p.off));
       }
       Q BQ=maxq(nu,U),C=maxq(U*(wit.Es+r*wit.RX*(BX+BQ)),nu*(BD+absq(TL)+r*nu*nu));
-      Q A=Bs+C+r*nu*nu*nu;if(A>(TL*U0+r*U0*U0*U0)/100)continue;
+      Q A=Bs+C+r*nu*nu*nu;if(A>(TL*U0+r*U0*U0*U0)/Q(100))continue;
       for(int j=0;j<9;++j) {
-         Q t=j*U0/8;Coeff co;
+         Q t=j*U0/Q(8);Coeff co;
          for(const auto& p:group){co[p.P]+=1/p.k;co[p.q]-=TL+3*r*t*t;}
          out.push_back({co,-2*r*t*t*t-A});
       }
@@ -550,6 +605,20 @@ extern "C" SCIP_RETCODE SCIPfreePumpFloors(SCIP* scip, void** data) {
    State* s=static_cast<State*>(*data);if(!s)return SCIP_OKAY;
    for(auto& cons:s->rows)SCIP_CALL( SCIPreleaseCons(scip,&cons) );delete s;*data=nullptr;return SCIP_OKAY;
 }
+extern "C" SCIP_RETCODE SCIPrefreshPumpFloors(SCIP* scip) {
+   State* s=state(scip);if(!s || s->rows.empty())return SCIP_OKAY;
+   SCIP_Bool relative=FALSE;SCIP_CALL( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relative) );
+   if(!s->enabled || s->feastol!=SCIPfeastol(scip) || relative || SCIPisExact(scip)) {
+      // A fresh solve must not use rows certified for different acceptance rules.
+      SCIP_STAGE stage=SCIPgetStage(scip);
+      if(stage==SCIP_STAGE_TRANSFORMED || stage==SCIP_STAGE_PRESOLVED || stage==SCIP_STAGE_SOLVED)
+         SCIP_CALL( SCIPfreeTransform(scip) );
+   }
+   return SCIP_OKAY;
+}
+extern "C" SCIP_RETCODE SCIPresetPumpFloors(SCIP* scip) {
+   State* s=state(scip);return s?clear(scip,s):SCIP_OKAY;
+}
 extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip) {
    State* s=state(scip);if(!s)return SCIP_OKAY;
    if(!s->enabled && s->rows.empty())return SCIP_OKAY;
@@ -566,7 +635,7 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip) {
       Model m(scip);
       SCIP_Real limit;SCIP_CALL( SCIPgetRealParam(scip,"limits/time",&limit) );
       m.budget.deadline=start+std::max(0.,limit-SCIPgetSolvingTime(scip));m.capture();
-      auto rows=derive(m,pumps,stations);for(int j=0;j<(int)rows.size();++j)SCIP_CALL( publish(scip,s,m,rows[j],j) );
+      auto rows=derive(m,pumps,stations);s->feastol=SCIPfeastol(scip);for(int j=0;j<(int)rows.size();++j)SCIP_CALL( publish(scip,s,m,rows[j],j) );
    }catch(const Refusal& e){refusal="unsupported premise";}catch(const Exhausted& e){refusal="work/arithmetic budget";}
    SCIPinfoMessage(scip,nullptr,"[feature] name=pumpfloors applicable=%d acted=%d seconds=%.9f\n",pumps>0,!s->rows.empty(),Budget::now()-start);
    SCIPinfoMessage(scip,nullptr,"[pumpfloors] pumps=%d stations=%d rows=%zu refusal=%s conshdlrs=%d presolvers=%d separators=%d nlhdlrs=%d\n",
