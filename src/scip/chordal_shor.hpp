@@ -49,7 +49,7 @@ inline double down(const R &value) {
     throw Refusal("negative overflow");
   if (out == std::numeric_limits<double>::infinity())
     out = std::numeric_limits<double>::max();
-  if (exact(out) > value)
+  while (exact(out) > value)
     out = std::nextafter(out, -std::numeric_limits<double>::infinity());
   if (!std::isfinite(out))
     throw Refusal("negative overflow");

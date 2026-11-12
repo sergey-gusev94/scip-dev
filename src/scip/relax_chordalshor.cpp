@@ -9,13 +9,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#if defined(__has_include)
-#if __has_include(<boost/multiprecision/cpp_int.hpp>)
-#define CHORDAL_SHOR_EXACT 1
+// Exact arithmetic is required; missing Boost is a build error.
 #include "scip/chordal_shor.hpp"
-#endif
-#endif
-#ifdef CHORDAL_SHOR_EXACT
 #include <cfenv>
 #ifdef __GLIBC__
 #include <gnu/libc-version.h>
@@ -168,6 +163,10 @@ void capture(SCIP *scip, Original &original, Budget &budget) {
     budget.take();
     Source row;
     auto cons = conss[k];
+    if (!SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) ||
+        SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) ||
+        SCIPconsIsDynamic(cons) || SCIPconsIsRemovable(cons))
+      throw Refusal("unsupported constraint flags");
     std::string handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
     if (handler == "linear") {
       row.linear = true;
@@ -691,7 +690,7 @@ Major majorantSource(SCIP *scip, const Source &source, const Original &original,
 }
 Affine allowance(SCIP *scip, const Source &source, const Original &original,
                  const std::vector<Interval> &bounds, int unknown,
-                 const R &side, Budget &budget) {
+                 const R & /* side */, Budget &budget) {
   auto m = majorantSource(scip, source, original, bounds, unknown, budget);
   // Includes absolute and relative tests, SCIPisGT comparison slack and the
   // term-magnitude mode, with outward arithmetic. Unsupported handlers refused.
@@ -1410,17 +1409,21 @@ SCIP_DECL_RELAXEXEC(execChordal) {
                        exact(SCIPgetTransObjscale(scip)) -
                    exact(SCIPgetTransObjoffset(scip));
       double bound = down(internal);
+      // A node bound that the LP cannot reproduce changes root separation
+      // and pseudocost scheduling. Consume this certificate only as a cutoff;
+      // ordinary LP/search bounds otherwise remain authoritative.
       if (!SCIPisInfinity(scip, std::abs(bound)) &&
-          bound > SCIPgetLocalLowerbound(scip)) {
-        *lowerbound = bound;
-        *result = SCIP_SUCCESS;
+          bound >= SCIPgetCutoffbound(scip)) {
+        *result = SCIP_CUTOFF;
         data->acted = true;
+      } else {
+        data->refusal = "checked bound does not reach cutoff";
       }
     }
   } catch (const Refusal &e) {
     data->refusal = e.what();
   } catch (const std::exception &) {
-    SCIPdebugMsg(scip, "chordalshor proposal/check failed\n");
+    data->refusal = "proposal/check exception";
   }
   data->original.reset();
   data->seconds +=
@@ -1465,23 +1468,3 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
                        &data->enabled, FALSE, FALSE, nullptr, nullptr));
   return SCIP_OKAY;
 }
-#else
-/* No fallback to SCIP's nonfunctional Rational stub. Missing Boost refuses. */
-static SCIP_DECL_RELAXEXEC(execChordalUnavailable) {
-  (void)scip;
-  (void)relax;
-  (void)lowerbound;
-  *result = SCIP_DIDNOTRUN;
-  return SCIP_OKAY;
-}
-extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
-  SCIP_RELAX *relax = nullptr;
-  SCIP_CALL(SCIPincludeRelaxBasic(scip, &relax, "chordalshor",
-                                  "unavailable: exact Boost headers missing", 0,
-                                  0, execChordalUnavailable, nullptr));
-  SCIP_CALL(SCIPaddBoolParam(scip, "relaxing/chordalshor/enabled",
-                             "exact Boost headers unavailable; attempts refuse",
-                             nullptr, FALSE, FALSE, nullptr, nullptr));
-  return SCIP_OKAY;
-}
-#endif
