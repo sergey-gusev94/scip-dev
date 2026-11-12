@@ -154,8 +154,12 @@ write(
 )
 write(
     "row_free_block",
-    [var("x"), var("z"), var("t", 1, True)],
-    [linear("link", "<x> +<z> == 1"), "  [nonlinear] <epi>: <x>*<z> -<t> <= 0;"],
+    [var("x"), var("z"), var("a"), var("b"), var("t", 1, True)],
+    [
+        linear("link_x", "<x> +<a> == 1"),
+        linear("link_z", "<z> +<b> == 1"),
+        "  [nonlinear] <epi>: <x>*<z> -<t> <= 0;",
+    ],
 )
 
 # Both reviewers' oversized dense-preparation models, generated rather than stored large.

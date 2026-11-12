@@ -5,8 +5,11 @@ OBJECTIVE
 VARIABLES
   [binary] <x>: obj=0, original bounds=[0,1]
   [binary] <z>: obj=0, original bounds=[0,1]
+  [binary] <a>: obj=0, original bounds=[0,1]
+  [binary] <b>: obj=0, original bounds=[0,1]
   [continuous] <t>: obj=1, original bounds=[-inf,+inf]
 CONSTRAINTS
-  [linear] <link>: <x> +<z> == 1;
+  [linear] <link_x>: <x> +<a> == 1;
+  [linear] <link_z>: <z> +<b> == 1;
   [nonlinear] <epi>: <x>*<z> -<t> <= 0;
 END
