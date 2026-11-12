@@ -213,8 +213,7 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         }
         continue;
       }
-      if (k > 5997 || out.rows.size() + k + 2 >= 6000 ||
-          (long)(k + 2) * (k + 2) + nonzeros > 1000000)
+      if (k > 5997)
         throw Refuse();
       int s = n + (int)out.lo.size();
       br.a[s] = 1;
@@ -223,13 +222,21 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         facets.push_back({4, 1, 0});
         if (k > 1)
           for (int t = 1; t <= k; ++t)
-            facets.push_back({4 * t + 2, 2 * t + 1, t * (t + 1)});
+            // Keep dyadic distances from either endpoint. Every retained facet
+            // is valid; O(log k) rows avoid quadratic child-sum repetition.
+            if ((t & (t - 1)) == 0 || ((k + 1 - t) & (k - t)) == 0)
+              facets.push_back({4 * t + 2, 2 * t + 1, t * (t + 1)});
         facets.push_back({4 * k + 4, 2 * k + 3, k * (k + 3)});
       } else
         for (int t = 0; t < k; ++t)
-          facets.push_back({0, 2 * t + 1, t * (t + 1)});
+          if (t == 0 || (t & (t - 1)) == 0 ||
+              ((k - t) & (k - t - 1)) == 0)
+            facets.push_back({0, 2 * t + 1, t * (t + 1)});
+      if (out.rows.size() + facets.size() >= 6000 ||
+          nonzeros + (long)facets.size() * (k + 2) > 1000000)
+        throw Refuse();
       int lip = 0;
-      Q low = 0, high = 0;
+      Q low = -e * (4 + k), high = 0;
       for (auto v : facets) {
         int alpha = std::get<0>(v), gamma = std::get<1>(v), nu = std::get<2>(v);
         Row row;
@@ -244,7 +251,7 @@ inline Lift certify(const std::map<Pair, Q> &poly,
           throw Refuse();
         out.rows.push_back(row);
         lip = std::max(lip, alpha + gamma * k);
-        low = std::min(low, -Q(nu) - e * (alpha + gamma * k));
+        low = std::max(low, -Q(nu) - e * (alpha + gamma * k));
         high =
             std::max(high, Q(alpha + gamma * k - nu) + e * (alpha + gamma * k));
       }

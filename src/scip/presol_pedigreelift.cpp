@@ -11,6 +11,7 @@
 #include "scip/pedigreelift.hpp"
 #include <algorithm>
 #include <cstring>
+#include <string>
 using namespace pedigreelift;
 struct PedigreeData {
   SCIP_Bool enabled = FALSE;
@@ -109,10 +110,13 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
       ids.emplace(v, 0);
     magnitude += abs(c);
   }
-  for (auto &p : ids) {
-    p.second = (int)vars.size();
+  for (auto &p : ids)
     vars.push_back(p.first);
-  }
+  std::sort(vars.begin(), vars.end(), [](SCIP_VAR *a, SCIP_VAR *b) {
+    return SCIPvarGetIndex(a) < SCIPvarGetIndex(b);
+  });
+  for (size_t i = 0; i < vars.size(); ++i)
+    ids[vars[i]] = (int)i;
   for (auto &t : terms)
     if (t.second != 0)
       poly[pair(ids[t.first.first], ids[t.first.second])] = t.second;
@@ -132,7 +136,7 @@ static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
                             std::vector<SCIP_VAR *> vars) {
   for (size_t i = 0; i < lift.lo.size(); ++i) {
     SCIP_VAR *v = nullptr;
-    SCIP_CALL(SCIPcreateVarBasic(scip, &v, "pedigree_epigraph", lift.lo[i],
+    SCIP_CALL(SCIPcreateVarBasic(scip, &v, ("pedigree_epigraph_" + std::to_string(i)).c_str(), lift.lo[i],
                                  lift.hi[i], 0, SCIP_VARTYPE_CONTINUOUS));
     SCIP_CALL(SCIPaddVar(scip, v));
     vars.push_back(v);
@@ -155,7 +159,7 @@ static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
     Q side =
         (i + 1 == lift.rows.size() ? lift.side : Q(row.side)) * rational(scale);
     SCIP_CONS *c = nullptr;
-    SCIP_CALL(SCIPcreateConsBasicLinear(scip, &c, "pedigree_lift",
+    SCIP_CALL(SCIPcreateConsBasicLinear(scip, &c, ("pedigree_lift_" + std::to_string(i)).c_str(),
                                         (int)vs.size(), vs.data(), co.data(),
                                         -SCIPinfinity(scip), upper(side)));
     SCIP_CALL(SCIPaddCons(scip, c));
@@ -179,7 +183,9 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
                                 SCIPgetConss(scip) + SCIPgetNConss(scip));
     for (auto c : cs) {
       if (strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)), "nonlinear") ||
-          SCIPisInfinity(scip, SCIPgetRhsNonlinear(c)))
+          !SCIPconsIsChecked(c) || !SCIPconsIsEnforced(c) ||
+          SCIPconsIsModifiable(c) || SCIPconsIsLocal(c) ||
+          SCIPisInfinity(scip, std::abs(SCIPgetRhsNonlinear(c))))
         continue;
       try {
         std::vector<SCIP_VAR *> vars;

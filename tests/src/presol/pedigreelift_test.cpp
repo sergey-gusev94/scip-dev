@@ -4,6 +4,8 @@
 #undef NDEBUG
 #include <cassert>
 #include <iostream>
+#include <random>
+#include <numeric>
 using namespace pedigreelift;
 static std::map<Pair, Q> family() {
   return {{{0, 0}, Q(1)},
@@ -21,7 +23,95 @@ static bool refuses(std::map<Pair, Q> p, Q b, Q e = Q(1, 1000000)) {
     return true;
   }
 }
+
+// Independently build the Gram matrix from parent columns, then permute it.
+// Exhaustive small cases exercise all facets; large cases check the sparse
+// subset as a relaxation, not as an exact replacement of the square hull.
+static void randomized() {
+  std::mt19937 gen(73129);
+  long accepted = 0, binary = 0, near = 0;
+  for (int trial = 0; trial < 300; ++trial) {
+    int nf = 3, nc = 1 + gen() % 4, n = nf + nc;
+    std::vector<int> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::shuffle(order.begin(), order.end(), gen);
+    Q scale = trial % 3 == 0 ? Q(3, 7) : (trial % 3 == 1 ? Q(1, 2) : Q(1));
+    std::map<Pair, Q> poly;
+    // Founder 2 has no children; children can share one or both parents.
+    std::vector<std::vector<int>> col(n, std::vector<int>(nf));
+    for (int f = 0; f < nf; ++f) col[f][f] = 2;
+    for (int c = nf; c < n; ++c) col[c][0] = col[c][1] = 1;
+    for (int i = 0; i < n; ++i)
+      for (int j = i; j < n; ++j) {
+        int gram = i == j && i >= nf ? 2 : 0;
+        for (int f = 0; f < nf; ++f) gram += col[i][f] * col[j][f];
+        if (gram) poly[pair(order[i], order[j])] = scale * Q(gram, i == j ? 4 : 2);
+      }
+    std::vector<bool> sel(n, true);
+    if (trial % 2) sel[order[0]] = false; // fixed-zero founder
+    if (trial % 3) sel[order[n-1]] = false; // fixed-zero child
+    Q e(1, 1000000), b = Q((gen() % 60), 4) - Q(1, 10);
+    if (trial % 13 == 0) b = -Q(1, 4);
+    Q rhs = b * scale;
+    if (trial % 7 == 0) poly[pair(order[0],order[1])] = scale / 8;
+    Lift l;
+    try { Budget w(10); l = certify(poly, sel, rhs, e, e, 0, w); }
+    catch (const Refuse &) { continue; }
+    ++accepted;
+    for (int mask = 0; mask < (1 << n); ++mask) {
+      std::vector<Q> x(n);
+      bool admissible = true;
+      for (int i = 0; i < n; ++i) {
+        x[i] = (mask >> i) & 1;
+        if (!sel[i] && x[i] != 0) admissible = false;
+      }
+      if (!admissible) continue;
+      Q q = 0;
+      for (auto v : poly) q += v.second * x[v.first.first] * x[v.first.second];
+      for (int perturb = 0; perturb < 4; ++perturb) {
+        auto y = x; Q qy = 0;
+        if (perturb) for (auto &v : y) v += Q(int(gen()%3)-1)*e;
+        for (auto v : poly) qy += v.second * y[v.first.first] * y[v.first.second];
+        y.resize(n+l.lo.size());
+        for (int j = 0; j < (int)l.lo.size(); ++j) {
+          bool first = true; Q best;
+          for (size_t r = 0; r+1 < l.rows.size(); ++r) {
+            auto &row=l.rows[r]; if (!row.a.count(n+j)) continue;
+            Q value = -Q(row.side);
+            for (auto a : row.a) if (a.first != n+j) value += a.second*y[a.first];
+            if (first || value > best) best=value;
+            first=false;
+          }
+          assert(!first);
+          y[n+j]=best;
+          assert(rational(l.lo[j]) <= best && best <= rational(l.hi[j]));
+        }
+        Q value=0;
+        for (auto a:l.rows.back().a) value+=a.second*y[a.first];
+        if (!perturb) {
+          ++binary; assert(value == 4*q/scale);
+          assert((value <= l.side) == (q <= rhs));
+        } else if (qy <= rhs+e) {
+          ++near; assert(value <= l.side);
+        }
+      }
+    }
+    for (size_t r=0;r<l.rows.size();++r) {
+      int largest=1, exponent;
+      for (auto a:l.rows[r].a) largest=std::max(largest,std::abs(a.second));
+      std::frexp(double(largest), &exponent); double factor=std::ldexp(1.,-exponent);
+      for (auto a:l.rows[r].a) assert(rational(a.second*factor)==a.second*rational(factor));
+      Q side=(r+1==l.rows.size()?l.side:Q(l.rows[r].side))*rational(factor);
+      assert(rational(upper(side)) >= side);
+    }
+  }
+  assert(accepted > 200 && binary > 3000 && near > 1000);
+  std::cout << "random exact certificates=" << accepted << " binary=" << binary << " tolerance=" << near << "\n";
+}
 int main() {
+  randomized();
+  try { rational(INFINITY); assert(false); } catch (const Refuse &) {}
+  try { rational(-INFINITY); assert(false); } catch (const Refuse &) {}
   Q e(1, 1000000);
   Budget w(10);
   auto l = certify(family(), {true, true, true}, Q(1), e, e, Q(0), w);
@@ -57,6 +147,31 @@ int main() {
     for (auto a : l.rows[i].a)
       v += a.second * y[a.first];
     assert(v <= (i + 1 == l.rows.size() ? l.side : Q(l.rows[i].side)));
+  }
+  // Dense families use a strict subset of middle facets. Every integer
+  // square remains above its envelope; endpoints and epigraph bounds hold.
+  for (int k : {8, 32, 147}) {
+    std::map<Pair, Q> poly;
+    for (int i = 0; i < k+2; ++i) poly[{i,i}]=1;
+    for (int i = 2; i < k+2; ++i) {
+      poly[{0,i}]=poly[{1,i}]=1;
+      for (int j=i+1;j<k+2;++j) poly[{i,j}]=1;
+    }
+    Budget b(10);
+    auto sparse=certify(poly, std::vector<bool>(k+2,true), Q(k*k+10), e,e,0,b);
+    assert(sparse.rows.size() < size_t(2*(k+2)+1));
+    assert(sparse.lo[0] > -0.01);
+    for (int count=0;count<=k;++count) for (int founder=0;founder<=1;++founder) {
+      Q envelope=-1;
+      for (auto &row:sparse.rows) if(row.a.count(k+2) && row.a.at(k+2)==-1) {
+        Q v=-Q(row.side);
+        if(row.a.count(0)) v+=row.a.at(0)*founder;
+        for(int j=2;j<2+count;++j) if(row.a.count(j)) v+=row.a.at(j);
+        envelope=std::max(envelope,v);
+      }
+      assert(envelope <= Q((2*founder+count)*(2*founder+count)));
+      assert(rational(sparse.lo[0]) <= envelope && envelope <= rational(sparse.hi[0]));
+    }
   }
   assert(refuses(family(), Q(1) - Q(1, 100000000000LL)));
   auto p = family();

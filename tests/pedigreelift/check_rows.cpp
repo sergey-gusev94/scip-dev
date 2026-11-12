@@ -1,0 +1,54 @@
+#include "scip/presol_pedigreelift.cpp"
+#include "scip/scipdefplugins.h"
+#include <iostream>
+#undef NDEBUG
+#include <cassert>
+// Checks actual stored constraints and the first LP after power-of-two export.
+static int currentk;
+static SCIP_DECL_EVENTEXEC(rowsInLP) {
+ int checked=0;
+ for(int i=0;i<SCIPgetNConss(scip);i++){
+  auto c=SCIPgetConss(scip)[i];if(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)),"linear"))continue;
+  auto row=SCIPgetRowLinear(scip,c);if(!row)continue;
+  auto rv=SCIProwGetVals(row);auto rc=SCIProwGetCols(row);int nn=SCIProwGetNNonz(row);
+  auto cv=SCIPgetValsLinear(scip,c);auto vs=SCIPgetVarsLinear(scip,c);int cn=SCIPgetNVarsLinear(scip,c);
+  if(nn!=cn)return SCIP_ERROR;
+  for(int j=0;j<nn;j++){bool found=false;for(int z=0;z<cn;z++)if(vs[z]==SCIPcolGetVar(rc[j]) && rational(rv[j])==rational(cv[z]))found=true;if(!found)return SCIP_ERROR;}
+  if(SCIProwGetConstant(row)!=0 || rational(SCIProwGetRhs(row))<rational(SCIPgetRhsLinear(scip,c)))return SCIP_ERROR;
+  checked++;
+ }
+ if(checked==0)return SCIP_ERROR;
+ std::cout<<"PASS LP readback k="<<currentk<<" rows="<<checked<<"\n";return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(catchRows) {SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
+static SCIP_DECL_PRESOLINITPRE(probe) {
+ int k=currentk;SCIP*s=scip;
+ std::vector<SCIP_VAR*> vs;for(int i=0;i<k+2;i++)vs.push_back(SCIPfindVar(s,("t_x"+std::to_string(i)).c_str()));
+ std::map<Pair,Q> p;for(int i=0;i<k+2;i++)p[{i,i}]=1;for(int i=2;i<k+2;i++){p[{0,i}]=1;p[{1,i}]=1;for(int j=i+1;j<k+2;j++)p[{i,j}]=1;}
+ Budget b(30);auto lift=certify(p,std::vector<bool>(k+2,true),Q(k*k/2+2),rational(1e-6),rational(1e-6),0,b);
+ SCIP_CALL(addLift(s,lift,vs));
+ auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size()))return SCIP_ERROR;
+ for(int i=0;i<nc;i++){
+  auto c=cs[i];SCIP_CONS*upgraded=nullptr;SCIP_CALL(SCIPupgradeConsLinear(s,c,&upgraded));if(upgraded){SCIP_CALL(SCIPreleaseCons(s,&upgraded));}
+  auto &row=lift.rows[i];auto sv=SCIPgetVarsLinear(s,c);auto co=SCIPgetValsLinear(s,c);int n=SCIPgetNVarsLinear(s,c);
+  if(n!=int(row.a.size())){std::cerr<<"DROPPED COEFFICIENT\n";return SCIP_ERROR;}
+  Q ratio=0;for(int j=0;j<n;j++){
+   int ix=-1;for(int a=0;a<int(vs.size());a++)if(sv[j]==vs[a])ix=a;
+   if(ix<0) ix=k+2+std::stoi(std::string(SCIPvarGetName(sv[j])).substr(18));
+   // All epigraph coefficients are +/-1: find by known original name or by the unique continuous column.
+   int val=row.a.at(ix);
+   Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio)return SCIP_ERROR;
+  }
+  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side)return SCIP_ERROR;
+ }
+ std::cout<<"PASS stored row coefficients and outward sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
+ return SCIP_OKAY;
+}
+static SCIP_RETCODE run(int k){
+ currentk=k;SCIP*s=nullptr;SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));SCIP_CALL(SCIPcreateProbBasic(s,"stored"));
+ for(int i=0;i<k+2;i++){SCIP_VAR*v;SCIP_CALL(SCIPcreateVarBasic(s,&v, ("x"+std::to_string(i)).c_str(),0,1,-1,SCIP_VARTYPE_BINARY));SCIP_CALL(SCIPaddVar(s,v));SCIP_CALL(SCIPreleaseVar(s,&v));}
+ SCIP_PRESOL*pr=nullptr;SCIP_CALL(SCIPincludePresolBasic(s,&pr,"probe","stored probe",10000000,0,SCIP_PRESOLTIMING_FAST,execPedigree,nullptr));SCIP_CALL(SCIPsetPresolInitpre(s,pr,probe));
+ SCIP_EVENTHDLR*eh=nullptr;SCIP_CALL(SCIPincludeEventhdlrBasic(s,&eh,"readback","row readback",rowsInLP,nullptr));SCIP_CALL(SCIPsetEventhdlrInit(s,eh,catchRows));
+ SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));SCIP_CALL(SCIPsetIntParam(s,"lp/threads",1));SCIP_CALL(SCIPsetRealParam(s,"limits/time",10));SCIP_CALL(SCIPsetLongintParam(s,"limits/nodes",1));SCIP_CALL(SCIPsetIntParam(s,"misc/usesymmetry",0));SCIP_CALL(SCIPsolve(s));SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
+}
+int main(){for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
