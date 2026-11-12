@@ -117,6 +117,40 @@ static void acceptance_test(bool encoded, bool implied = false)
    }
    require(SCIPfree(&scip) == SCIP_OKAY, "free fixture");
 }
+static void stored_duplicate_refusal()
+{
+   SCIP *scip = nullptr;
+   require(SCIPcreate(&scip) == SCIP_OKAY && SCIPincludeDefaultPlugins(scip) == SCIP_OKAY, "duplicate fixture");
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+   require(SCIPcreateProbBasic(scip, "duplicate") == SCIP_OKAY, "problem");
+   variable(scip, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   auto *m = variable(scip, "m", 0, 1, 1, SCIP_VARTYPE_INTEGER);
+   variable(scip, "a", 1, 1, 0, SCIP_VARTYPE_INTEGER);
+   row(scip, "[linear] <on>: <y> - <m> <= 0;");
+   row(scip, "[linear] <cap>: <m> - <y> <= 0;");
+   row(scip, "[linear] <width>: <a> <= 1;");
+   row(scip, "[nonlinear] <demand>: <m>*<a> >= 1;");
+   SCIP_VAR *vars[] = {m, m, m};
+   double coefs[] = {std::ldexp(1.0, 60), 1, -std::ldexp(1.0, 60)};
+   SCIP_CONS *cons = nullptr;
+   require(SCIPcreateConsBasicLinear(scip, &cons, "cancellation", 3, vars, coefs,
+                                    -SCIPinfinity(scip), 0) == SCIP_OKAY, "stored row");
+   require(SCIPgetNVarsLinear(scip, cons) == 3, "stored duplicate columns");
+   require(SCIPaddCons(scip, cons) == SCIP_OKAY && SCIPreleaseCons(scip, &cons) == SCIP_OKAY, "add row");
+   require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
+   bool refused = false;
+   try
+   {
+      trimloss::Budget budget(60);
+      trimloss::Source source(scip, budget);
+   }
+   catch (const trimloss::Refusal &)
+   {
+      refused = true;
+   }
+   require(refused, "stored floating cancellation refuses");
+   require(SCIPfree(&scip) == SCIP_OKAY, "free duplicate fixture");
+}
 static void zero_side_acceptance_test()
 {
    SCIP *scip = nullptr;
@@ -387,6 +421,7 @@ int main(int argc, char **argv)
          acceptance_test(false, true);
          acceptance_test(true, true);
          zero_side_acceptance_test();
+         stored_duplicate_refusal();
          std::cout << "native acceptance tests passed\n";
          require(SCIPfree(&scip) == SCIP_OKAY, "free");
          return 0;
@@ -436,6 +471,16 @@ int main(int argc, char **argv)
          refusal_tests(decoded);
          trimloss::Search search(decoded);
          require(!search.witness.empty(), "complete search witness");
+         if (std::string(argv[2]).find("tls12.nl") != std::string::npos)
+         {
+            auto savedbudget = budget;
+            budget.work = 10000000000ULL - 1000000;
+            budget.reserve = 0;
+            trimloss::Search partial(decoded);
+            require(partial.witness.empty() && partial.verdicts.empty() && partial.bound == search.bound,
+                    "witness-free active cell preserves only the safe floor");
+            budget = savedbudget;
+         }
          auto point = decoded.lift(search.witness);
          require(source.check(point) == search.bound, "exact original witness");
          trimloss::SolOwner owner(scip);
@@ -519,7 +564,26 @@ int main(int argc, char **argv)
          }
       }
       std::cout << "SCAN {\"accepted\":true,\"caps\":" << array(decoded.caps)
-                << ",\"patterns\":" << decoded.patterns.size() << ",\"work\":" << budget.work << "}\n";
+                << ",\"patterns\":" << decoded.patterns.size() << ",\"work\":" << budget.work
+                << ",\"weights\":" << array(decoded.weights) << ",\"demand\":" << array(decoded.demand)
+                << ",\"width\":" << decoded.width << ",\"knife\":" << decoded.knife
+                << ",\"pattern_vectors\":[";
+      for (std::size_t i = 0; i < decoded.patterns.size(); ++i)
+         std::cout << (i ? "," : "") << array(decoded.patterns[i]);
+      std::cout << "],\"content_domains\":[";
+      for (std::size_t i = 0; i < decoded.items.size(); ++i)
+      {
+         std::cout << (i ? ",[" : "[");
+         for (std::size_t j = 0; j < decoded.ms.size(); ++j)
+         {
+            trimloss::V values;
+            for (auto &entry : decoded.counts.at(decoded.items[i][j]).domain)
+               values.push_back(entry.first);
+            std::cout << (j ? "," : "") << array(values);
+         }
+         std::cout << ']';
+      }
+      std::cout << "]}\n";
    }
    catch (const std::exception &e)
    {

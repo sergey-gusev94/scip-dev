@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 
-probe, publication, directory, output = map(Path, sys.argv[1:])
+probe, publication, directory, output = (Path(x).resolve() for x in sys.argv[1:])
 output.mkdir(parents=True, exist_ok=True)
 env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
 
@@ -49,6 +49,33 @@ for name, (caps, patterns, rolls, slots) in targets.items():
     scan = json.loads(next(line[5:] for line in text.splitlines() if line.startswith("SCAN ")))
     assert scan["accepted"] and sorted(scan["caps"], reverse=True) == caps
     assert scan["patterns"] == patterns
+    widths, demands, lower, width, knife = {
+        "2": ([460, 570], [8, 7], 1700, 1900, 5),
+        "4": ([330, 360, 385, 415], [8, 7, 12, 11], 1700, 1900, 5),
+        "5": ([330, 360, 370, 415, 435], [12, 6, 15, 6, 9], 1800, 2000, 5),
+        "6": ([330, 360, 380, 430, 490, 530], [8, 16, 12, 7, 14, 16], 2100, 2200, 5),
+        "7": ([550, 630, 685, 720, 760, 810, 850], [8, 11, 15, 5, 8, 12, 6], 3200, 3400, 6),
+        "12": ([350, 450, 550, 650, 700, 740, 800, 840, 910, 960, 1010, 1060],
+               [10, 28, 48, 28, 40, 30, 21, 22, 8, 8, 9, 8], 2000, 2100, 5),
+    }[name[3:]]
+    assert scan["demand"] == demands and scan["knife"] == knife
+    assert (scan["weights"], scan["width"]) in ((widths, width), ([1] * len(widths), knife))
+    content_caps = {"2": [4, 3], "4": [4, 5, 4, 2], "5": [3, 5, 5, 4, 3],
+                      "6": [2, 3, 3, 5, 3, 4], "7": [6, 5, 4, 4, 4, 4, 4],
+                      "12": [6, 4, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1]}[name[3:]]
+    for i, domains in enumerate(scan["content_domains"]):
+        cap = content_caps[i] if name.startswith("tls") else knife
+        assert all(domain == list(range(cap + 1)) for domain in domains)
+    def compositions(length, remaining):
+        if length == 0:
+            yield ()
+        else:
+            for first in range(remaining + 1):
+                for rest in compositions(length - 1, remaining - first):
+                    yield (first, *rest)
+    expected = {p for p in compositions(len(widths), knife)
+                if lower <= sum(w * v for w, v in zip(widths, p)) <= width}
+    assert set(map(tuple, scan["pattern_vectors"])) == expected
     exact = F(rolls) + sum((F(j / 10) for j in range(1, slots + 1)), F(0))
     assert F(proof["cost"]) == exact
     assert proof["verdicts"][-1] == [rolls, slots, True]
@@ -73,6 +100,15 @@ for name, (caps, patterns, rolls, slots) in targets.items():
     if name in ("tls5", "tls6", "tls7", "tls12", "tln7", "tln12"):
         result = run(name + "-baseline", [publication, directory / (name + ".nl"), path, safe, 1, 1])
         assert re.search(r"result status=1 .*checked=1 stored=1 published=1", result)
+
+# A weakening larger than the native integral objective step must stay open.
+result = run("integral-wide-open", [publication, directory / "tls7.nl", output / "tls7.point",
+                                    float(F(proofs["tls7"]["cost"]) - F(15, 100)), 1, 1])
+assert "publication integral=1" in result and "result status=20 " in result
+# A safe frontier bound is not a fabricated feasible incumbent.
+result = run("witness-free-open", [publication, directory / "tls12.nl", output / "tls12.point",
+                                   proofs["tls12"]["baseline_bound"], 0, 1])
+assert "stored=0 published=1" in result and "result status=20 " in result
 
 control = proofs["tls7"]
 result = run("nonintegral-open", [publication, directory / "tls7.nl", output / "tls7.point", control["baseline_bound"], 1, 0])
