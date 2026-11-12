@@ -54,12 +54,12 @@ static double originalBoundToInternal(SCIP* scip,const Q& bound)
    Q internal=(bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
    return std::min(SCIPtransformObj(scip,down(bound)),down(internal));
 }
-static bool storedObjectiveAgrees(SCIP* scip,double stored,const Q& upper)
+static bool storedObjectiveCloses(SCIP* scip,double stored,const Q& bound)
 {
-   if(!std::isfinite(stored)) return false;
-   Q expected=(upper-Q(SCIPgetOrigObjoffset(scip)))/Q(SCIPgetTransObjscale(scip))-Q(SCIPgetTransObjoffset(scip));
-   return abs(Q(stored)-expected)<=Q(SCIPepsilon(scip));
+   return std::isfinite(stored)
+      && Q(stored)<=Q(originalBoundToInternal(scip,bound))+Q(SCIPepsilon(scip));
 }
+
 struct Work
 {
    std::chrono::steady_clock::time_point end;
@@ -886,7 +886,8 @@ struct SCIP_RelaxData
    facility::Q bound=0;
    std::vector<double> prices;
    double seconds=0;
-   int witnessrefusals=0;
+   int witnessrefusals=0, duplicatewitnesses=0, rejectedwitnesses=0;
+   double lastpublished=-SCIP_REAL_MAX;
    bool closed=false; int publications=0;
 };
 
@@ -894,7 +895,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
    if(!data->enabled) return SCIP_OKAY;
-   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->closed=false; data->publications=0; data->work.visits=0;
+   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
@@ -928,7 +929,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
-      std::string stop="structure"; bool closing=false; double gap=-1,masterseconds=0;
+      std::string stop="structure"; bool closing=false,finishattempt=false; double gap=-1,incumbentgap=-1,masterseconds=0;
       auto masterstart=start; bool masterrunning=false;
       if(data->structure)
       {
@@ -962,6 +963,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
                   if(certifiedgap/scale<=Q(SCIPepsilon(scip)))
                   {
+                     finishattempt=true;
                      struct OwnedSol { SCIP* scip; SCIP_SOL* sol=nullptr;
                         ~OwnedSol() { if(sol) (void)SCIPfreeSol(scip,&sol); } } owned{scip};
                      SCIP_SOL*& sol=owned.sol;
@@ -996,14 +998,15 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      if(orig && current && agrees && closes)
                      {
                         SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
-                        if(stored)
+                        if(!stored)
                         {
-                           double transformed=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
-                           closing=storedObjectiveAgrees(scip,transformed,finalupper);
-                           if(!closing) ++data->witnessrefusals;
+                           if(SCIPgetBestSol(scip)!=nullptr && SCIPareSolsEqual(scip,sol,SCIPgetBestSol(scip)))
+                              ++data->duplicatewitnesses;
+                           else ++data->rejectedwitnesses;
                         }
                         gap=up(finalupper-data->bound);
                      }
+                     else ++data->rejectedwitnesses;
 
                   }
                }
@@ -1017,6 +1020,17 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       }
       if(data->valid)
       {
+         // Any SCIP-accepted incumbent may supply the cutoff. The cutoff is
+         // no larger than this objective, so this single comparison bounds
+         // the published value by the certified D plus SCIP's epsilon.
+         try { if(SCIPgetBestSol(scip)!=nullptr) {
+            double stored=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
+            closing=storedObjectiveCloses(scip,stored,data->bound);
+            if(std::isfinite(stored)) incumbentgap=up(Q(stored)-Q(originalBoundToInternal(scip,data->bound)));
+         }
+         } catch(const std::exception&) { closing=false; stop="objective-map"; }
+         catch(...) { closing=false; stop="objective-map"; }
+         if(finishattempt && !closing) ++data->witnessrefusals;
          SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
          for(double p:data->prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
          SCIPinfoMessage(scip,nullptr,"\n");
@@ -1024,9 +1038,9 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       if(masterrunning) masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] master_seconds=%.9f\n",masterseconds);
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_objective_refusals=%d\n",stop.c_str(),gap,(int)closing,data->witnessrefusals);
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_objective_refusals=%d duplicate_witnesses=%d rejected_witnesses=%d incumbent_gap=%.17g\n",stop.c_str(),gap,(int)closing,data->witnessrefusals,data->duplicatewitnesses,data->rejectedwitnesses,incumbentgap);
       SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
-      if(closing) { data->closed=true; ++data->publications; *lowerbound=SCIPgetCutoffbound(scip); *result=SCIP_SUCCESS; return SCIP_OKAY; }
+      if(closing) { data->closed=true; ++data->publications; *lowerbound=SCIPgetCutoffbound(scip); data->lastpublished=*lowerbound; *result=SCIP_SUCCESS; return SCIP_OKAY; }
    }
    if(data->valid)
    {
@@ -1034,7 +1048,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       // SCIP's own original-to-transformed map, with outward arithmetic.
       try {
          *lowerbound=originalBoundToInternal(scip,data->bound);
-         ++data->publications; *result=SCIP_SUCCESS;
+         data->lastpublished=*lowerbound; ++data->publications; *result=SCIP_SUCCESS;
       } catch(const std::exception&) { } catch(...) { }
    }
    return SCIP_OKAY;
