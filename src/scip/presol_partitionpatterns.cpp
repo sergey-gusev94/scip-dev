@@ -290,6 +290,9 @@ Source read(SCIP *scip, Budget &budget) {
       if (it == s.obj.end() || it->second == 0)
          throw Refusal("carrier objective");
       s.carriercoef = it->second;
+      for (const auto &row : s.original)
+         if (row.raw.mt != 0 && !row.p.count({s.carrier}))
+            throw Refusal("raw carrier cancellation");
       for (int j = 0; j < (int)s.original.size(); ++j)
          for (const auto &t : s.original[j].p)
             if (std::find(t.first.begin(), t.first.end(), s.carrier) != t.first.end()) {

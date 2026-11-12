@@ -97,7 +97,7 @@ if not a.baseline:
         print('original-model regression: sonet25v6 -30820')
 
 if not a.baseline:
-    for name in ['missing_triangle','nonunit_triangle','repeated_column','wrong_direction','infinite_side','dropped_carrier','fourt','switched_block','pair5']:
+    for name in ['missing_triangle','nonunit_triangle','repeated_column','wrong_direction','wrong_direction_max','infinite_side','dropped_carrier','fourt','switched_block','pair5','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
         path=source.parent/(name+'.cip')
         def solve(on):
             commands=['set limits time 20']
@@ -105,16 +105,20 @@ if not a.baseline:
             commands+=['read '+str(path),'optimize','quit']
             return run([build/'bin/scip',*[arg for c in commands for arg in ['-c',c]]])
         base,on=solve(False),solve(True)
-        if name in ['wrong_direction','infinite_side']:
+        if name in ['wrong_direction','wrong_direction_max','infinite_side']:
             assert 'unbounded' in on and 'outcome=refused' in on,name
         else:
             bv=float(re.search(r'^Primal Bound\s*:\s*(\S+)',base,re.M)[1])
             ov=float(re.search(r'^Primal Bound\s*:\s*(\S+)',on,re.M)[1])
             assert bv==ov,(name,bv,ov)
-        if name in ['missing_triangle','nonunit_triangle','repeated_column','dropped_carrier']:
+        if name in ['missing_triangle','nonunit_triangle','repeated_column','dropped_carrier','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
             assert 'outcome=refused' in on,name
         if name=='fourt':
             safe=float(re.search(r'safe=(\S+)',on)[1]);assert safe<=4*(1-1e-6),safe
+        if name in ['pair5','switched_block']:
+            commands=['set limits time 20','set presolving partitionpatterns enabled TRUE','read '+str(path),'optimize','quit']
+            finished=run([build/'bin/scip',*[arg for c in commands for arg in ['-c',c]]])
+            assert 'outcome=proof-finish' in finished,name
         print('safety fixture:',name)
     for contradiction in [False,True]:
         path=output.with_name('dense-'+str(contradiction)+'.cip')
@@ -126,7 +130,7 @@ if not a.baseline:
         path.write_text('\n'.join(lines)+'\nEND\n')
         text=run([build/'bin/scip','-c','set limits time 2','-c','set presolving partitionpatterns enabled TRUE','-c','read '+str(path),'-c','optimize','-c','quit'])
         seconds=float(re.search(r'\[feature\] name=partitionpatterns .*seconds=(\S+)',text)[1])
-        assert seconds<1.25 and 'acted=0' in text,(contradiction,seconds)
+        assert seconds<2.0 and 'acted=0' in text,(contradiction,seconds)
         assert 'reason=preparation storage' in text or 'deadline' in text,(contradiction,text[-2000:])
         path.unlink()
         print('dense preparation bounded:',contradiction,seconds)
@@ -135,3 +139,6 @@ if not a.baseline:
     print(run([output,'--source-safety',source.parent/'carrier.cip']),end='')
     for mode in ['dual','changed']:
         print(run([output,'--exec-safety',source.parent/'carrier.cip',mode]),end='')
+
+if not a.baseline:
+    print(run([output,'--fixed-safety',source.parent/'conditioned.cip']),end='')

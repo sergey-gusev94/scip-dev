@@ -56,6 +56,13 @@ int main(int argc, char **argv) {
       SCIP_CALL_ABORT(SCIPpartitionpatternsScan(scip, &applicable));
       std::cout << "applicable=" << applicable << "\n";
 #endif
+   } else if(argc>2 && std::string(argv[1])=="--fixed-safety") {
+#ifdef PARTITION_CANDIDATE
+      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      Budget b(10);auto src=read(scip,b);bool found=false;
+      for(const auto&r:src.rows)if(r.p.size()<=2 && r.finalmargin==4*src.epsilon)found=true;
+      require(found);
+#endif
    } else if(argc>2 && std::string(argv[1])=="--source-safety") {
 #ifdef PARTITION_CANDIDATE
       SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));

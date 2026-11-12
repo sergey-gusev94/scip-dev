@@ -13,6 +13,7 @@ write('missing_triangle',vs,tri[1:])
 write('nonunit_triangle',vs,[tri[0].replace('<s0>','2<s0>',1)]+tri[1:])
 write('repeated_column',vs,tri+[linear('repeat','<s0> +<s0> +<s1> >= 1')])
 write('wrong_direction',[var('s'+str(i)) for i in range(3)]+[var('t',1,True)],tri+[linear('wrong','<t> -<s0> <= 0')])
+write('wrong_direction_max',[var('s'+str(i)) for i in range(3)]+[var('t',1,True)],tri+[linear('wrong','<t> >= 0')],sense='maximize')
 write('infinite_side',[var('s'+str(i)) for i in range(3)]+[var('t',1,True)],tri+[linear('wrong','<t> <= 0')])
 write('dropped_carrier',[var('s0',2**40),var('s1'),var('s2'),var('t',1,True)],tri+[linear('epi',f'<t> >= {2**40}')])
 write('fourt',[var('s'+str(i)) for i in range(3)]+[var('t',4,True)],tri+[linear('epi','<t> >= 1')])
@@ -22,6 +23,10 @@ for a,b,c in combinations(range(5),3):
  triple=[index[a,b],index[a,c],index[b,c]]
  for i in triple:rows.append(linear('t'+str(len(rows)),f'<e{i}> '+''.join(f'-<e{j}> ' for j in triple if j!=i)+'<= 0'))
 write('pair5',[var('e'+str(i),i+1) for i in range(10)],rows)
+amplified='1000000*({0}) -999999*({0})'
+write('ambiguous_triangle',vs,['  [nonlinear] <raw>: '+amplified.format('<s0>-<s1>-<s2>')+' <= 0;']+tri[1:])
+write('ambiguous_link',[var('x'),var('z'),var('y',-1)],['  [nonlinear] <raw>: '+amplified.format('<x>+<z>-1')+' == 0;',linear('switch','<y>-<x> <= 0')])
+write('ambiguous_switch',[var('x'),var('z'),var('y',-1)],[linear('link','<x>+<z> == 1'),'  [nonlinear] <raw>: '+amplified.format('<y>-<x>')+' <= 0;'])
 # Both reviewers' oversized dense-preparation models, generated rather than stored large.
 for name,contradiction,count in [('dense_storage',True,5000),('dense_deadline',False,10000)]:
  vv=[var('x'+str(i),-1 if i==62 else 0) for i in range(63)]
