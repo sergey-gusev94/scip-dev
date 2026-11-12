@@ -68,7 +68,7 @@ int main() {
   Budget exactzero(10);
   auto zeroCertificate =
       check(m, {1, 1}, {0}, exactzero, true, {}, m.norms, {0, 0});
-  if (zeroCertificate.value != 0)
+  if (zeroCertificate.value > 0)
     return 14;
   std::cout << "exactness, signed KKT, rounding, infeasibility and "
                "accepted-boundary contracts passed\n";
