@@ -169,6 +169,8 @@ int main(int argc, char **argv) {
       if (argc > 2 && std::string(argv[1]) == "--order-file") {
 #ifdef PARTITION_CANDIDATE
          SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/partitionpatterns/enabled", argc > 3));
+         if (argc > 4)
+            SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/partitionpatterns/searchlimit", 0));
 #endif
          SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 2.0));
          SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
