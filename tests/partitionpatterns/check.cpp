@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
    } else if (argc > 1 && std::string(argv[1]) == "--selftest") {
 #ifdef PARTITION_CANDIDATE
       using namespace partitionpatterns;
+      require(Q(1, 3) + Q(1, 6) == Q(1, 2));
+      require(exact(0.1) == Q(Big("3602879701896397"), Big("36028797018963968")));
       std::mt19937 rng(7124);
       for (int trial = 0; trial < 35; ++trial) {
          Budget budget(5);
