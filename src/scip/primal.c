@@ -1438,7 +1438,8 @@ SCIP_Bool solOfInterest(
 
    /* The cycle adapter certifies a price evaluated at this accepted point.
     * Its default-off guard leaves ordinary cache pricing unchanged. */
-   SCIPfrustratedcyclesRefreshPrice(set->scip, sol);
+   if( !SCIPfrustratedcyclesRefreshPrice(set->scip, sol) )
+      return FALSE;
 
    /* in exact solving mode, we need to compare the exact objective value with the exact cutoff bound */
    if( set->exact_enable )

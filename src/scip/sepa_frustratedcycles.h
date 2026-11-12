@@ -12,7 +12,8 @@ SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* auxiliary,
    SCIP_Real lower, SCIP_Real upper, SCIP_CONS** rows);
 SCIP_RETCODE SCIPfrustratedcyclesInventory(SCIP* scip);
 /* Private accepted-point pricing boundary for this certificate. */
-void SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol);
+SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol);
+SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip);
 #ifdef __cplusplus
 }
 #endif
