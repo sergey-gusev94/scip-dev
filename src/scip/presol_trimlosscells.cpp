@@ -259,11 +259,15 @@ struct Source
          throw Refusal("original objective scale");
       for (int i = 0; i < SCIPgetNOrigVars(s); ++i)
       {
+         b.charge(128);
          auto v = SCIPgetOrigVars(s)[i];
          SCIP_VAR *t = nullptr;
          SCIP_CALL_ABORT(SCIPgetTransformedVar(s, v, &t));
-         if (t == nullptr ||
-             (SCIPvarGetStatus(t) != SCIP_VARSTATUS_LOOSE && SCIPvarGetStatus(t) != SCIP_VARSTATUS_COLUMN))
+         bool declaredfixed = t != nullptr && SCIPvarGetStatus(t) == SCIP_VARSTATUS_FIXED &&
+                              SCIPvarGetLbOriginal(v) == SCIPvarGetUbOriginal(v) &&
+                              SCIPvarGetLbGlobal(t) == SCIPvarGetLbOriginal(v);
+         if (t == nullptr || (!declaredfixed && (SCIPvarGetStatus(t) != SCIP_VARSTATUS_LOOSE &&
+                                                 SCIPvarGetStatus(t) != SCIP_VARSTATUS_COLUMN)))
             throw Refusal("aggregation before capture");
          Variable x;
          x.var = v;
@@ -591,6 +595,7 @@ struct Decoded
          std::vector<int> amos;
          for (int t : linear)
          {
+            b.charge(64 * (s.rows[t].affine.size() + 1));
             auto &a = s.rows[t];
             if (!a.haslhs && a.hasrhs && a.rhs == 1 && a.affine == amo)
                amos.push_back(t);
@@ -636,6 +641,12 @@ struct Decoded
                c.levels.push_back(k);
             counts[x] = std::move(c);
          }
+      // Fixed conservative tariff for all definition, ownership and affine-use
+      // passes, including library scalar comparisons/copies and failed roles.
+      std::uint64_t entries = 0;
+      for (auto &row : s.rows)
+         entries += row.affine.size() + row.terms.size() + 1;
+      b.charge(256 * (counts.size() + 1) * entries);
       std::map<int, std::tuple<int, int, int>> links;
       for (auto &kv : counts)
       {
@@ -893,6 +904,13 @@ struct Decoded
             expected.insert({1, v});
          if (u < 1 || admitted != expected)
             throw Refusal("multiplicity holes");
+         for (auto it = c.domain.begin(); it != c.domain.end();)
+         {
+            if (it->first > u)
+               it = c.domain.erase(it);
+            else
+               ++it;
+         }
          caps.push_back(u);
       }
       for (auto x : content)
@@ -1332,8 +1350,11 @@ struct Search
          mass += Z(d.weights[i]) * d.demand[i];
          counts += d.demand[i];
          for (auto &p : d.patterns)
+         {
+            b.charge(64);
             if (Z(p[i]) * caps[0] > std::numeric_limits<long long>::max())
                throw Refusal("search arithmetic");
+         }
       }
       if (Z(d.width) * rolls > std::numeric_limits<long long>::max() ||
           mass + d.width > std::numeric_limits<long long>::max() ||
