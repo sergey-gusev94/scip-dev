@@ -199,4 +199,21 @@ endif()
 # Header-only rational certificate regressions do not need Criterion.
 add_executable(unittest-presol-mixfix EXCLUDE_FROM_ALL src/presol/mixfix_certificate.cpp)
 target_include_directories(unittest-presol-mixfix PRIVATE ${PROJECT_SOURCE_DIR}/src ${Boost_INCLUDE_DIRS})
+add_test(NAME mixfix-certificate-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix --parallel 4)
 add_test(NAME mixfix-certificate COMMAND unittest-presol-mixfix)
+set_tests_properties(mixfix-certificate-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-certificate PROPERTIES DEPENDS mixfix-certificate-build RESOURCE_LOCK libscip)
+
+# Inspect actual original-constraint flags through the native capture adapter.
+add_executable(unittest-presol-mixfix-capture EXCLUDE_FROM_ALL src/presol/mixfix_capture.cpp)
+target_include_directories(unittest-presol-mixfix-capture PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-presol-mixfix-capture PRIVATE cxx_std_14)
+target_link_libraries(unittest-presol-mixfix-capture PRIVATE libscip)
+add_test(NAME mixfix-capture-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix-capture --parallel 4)
+add_test(NAME mixfix-capture COMMAND unittest-presol-mixfix-capture)
+set_tests_properties(mixfix-capture-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-capture PROPERTIES DEPENDS mixfix-capture-build RESOURCE_LOCK libscip)

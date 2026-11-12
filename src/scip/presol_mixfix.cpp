@@ -229,6 +229,8 @@ class Capture {
       SCIP_CONS **conss = SCIPgetOrigConss(scip);
       for (int i = 0; i < m; ++i) {
          SCIP_CONS *cons = conss[i];
+         if (!SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons))
+            throw Refusal("original premise is unchecked, local, or modifiable");
          const char *name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
          if (std::strcmp(name, "linear") == 0) {
             Expansion ex;
