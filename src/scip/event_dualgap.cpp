@@ -29,7 +29,7 @@ struct DualGapData {
    std::unique_ptr<Engine> engine;
    std::vector<SCIP_VAR *> variables;
    SCIP_VAR *carrier = nullptr;
-   bool root = false, deferred = false, caught = false, ready = false;
+   bool root = false, deferred = false, caught = false, ready = false, setupDeferred = false;
    unsigned submissionSkipped = 0, fixingSkipped = 0;
    double seconds = 0, reported = 0, feastol = 0;
    std::string refusal, submissionRefusal, fixingRefusal;
@@ -729,10 +729,13 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
 }
 /** The same continuation is used by the event and the native regression. */
 static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
+   if (!state.ready && !state.setupDeferred)
+      return SCIP_OKAY;
    state.deferred = true;
    double start = now();
    try {
       if (!state.ready) {
+         state.setupDeferred = false;
          state.engine->setup(dyadic(SCIPfeastol(scip)), dyadic(SCIPfeastol(scip)));
          state.ready = true;
       }
@@ -756,7 +759,8 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);
-   if (!state.engine || !state.root || !acceptanceUnchanged(scip, state))
+   if (!state.engine || !state.root || (!state.ready && !state.setupDeferred) ||
+       !acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
    if (!state.deferred && !state.engine->finished && SCIPgetNTotalNodes(scip) >= 4096) {
       SCIP_CALL(runDeferred(scip, state));
@@ -796,6 +800,7 @@ SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
       // This is a scheduling limit; the structural scan keeps the full gate.
       size_t dimension = state.variables.size();
       if (!state.ready && dimension * dimension * dimension > 4096) {
+         state.setupDeferred = true;
          state.engine->reason = "dense setup deferred";
          state.seconds += now() - start;
          return SCIP_OKAY;

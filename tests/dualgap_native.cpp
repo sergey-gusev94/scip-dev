@@ -67,6 +67,29 @@ static SCIP_DECL_EVENTEXEC(regressionEvent) {
    callbackRan = true;
    state.root = true;
    state.feastol = SCIPfeastol(scip);
+   if (testMode == 8) {
+      state.engine->w.exactlimit = 0;
+      bool refused = false;
+      try {
+         state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
+      } catch (const Refuse &) {
+         refused = true;
+      }
+      require(refused, "setup exhaustion fixture did not refuse");
+      auto stages = state.engine->stages.size();
+      SCIP_CALL(runDeferred(scip, state));
+      require(!state.deferred && !state.ready && stages == state.engine->stages.size(),
+              "failed setup was retried on partially initialized state");
+      return SCIP_OKAY;
+   }
+   if (testMode == 9) {
+      state.setupDeferred = true;
+      SCIP_CALL(runDeferred(scip, state));
+      require(state.ready && !state.setupDeferred && state.deferred &&
+                  state.engine->counters.incumbents == 1,
+              "deliberately deferred setup did not initialize and submit");
+      return SCIP_OKAY;
+   }
    state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
    state.ready = true;
    state.engine->rootbudget();
@@ -216,7 +239,7 @@ static void integrationRegressions() {
       require(!mapping(scip, state), "mapping accepted a different presolve-fixed value");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
-   for (testMode = 0; testMode < 8; ++testMode) {
+   for (testMode = 0; testMode < 10; ++testMode) {
       SCIP *scip = nullptr;
       callbackRan = false;
       SCIP_CALL_ABORT(SCIPcreate(&scip));
