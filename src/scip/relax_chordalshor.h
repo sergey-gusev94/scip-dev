@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP* scip);
+SCIP_EXPORT SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif
