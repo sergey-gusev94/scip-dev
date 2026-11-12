@@ -504,7 +504,14 @@ static bool exactcurrent(SCIP *scip, DualGapData &state, SCIP_SOL *sol) {
    }
    return true;
 }
+static bool acceptanceUnchanged(SCIP *scip, const DualGapData &state) {
+   SCIP_Bool relative = FALSE;
+   return SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) == SCIP_OKAY && !relative &&
+          SCIPfeastol(scip) == state.feastol;
+}
 static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
+   if (!acceptanceUnchanged(scip, state))
+      return SCIP_OKAY;
    if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
        SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
@@ -588,15 +595,19 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    if (!stored || !exactlive || e.counters.ties || !SCIPallowWeakDualReds(scip) ||
        dyadic(SCIPgetPrimalbound(scip)) > e.finalcutoff())
       return SCIP_OKAY;
+   bool needed = false;
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[j], &var));
       double value = double(e.winner[j]), tau = SCIPfeastol(scip);
+      needed |= SCIPvarGetLbGlobal(var) != value || SCIPvarGetUbGlobal(var) != value;
       if (!SCIPisFeasGE(scip, value - tau, value) || !SCIPisFeasLE(scip, value + tau, value))
          return SCIP_OKAY;
       if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED && SCIPvarGetLbGlobal(var) != value)
          return SCIP_OKAY;
    }
+   if (!needed)
+      return SCIP_OKAY;
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[j], &var));
@@ -675,6 +686,8 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
       return SCIP_OKAY;
    auto &state = *data(scip);
    if (!state.engine || !state.root || !state.ready)
+      return SCIP_OKAY;
+   if (!acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
    if (!state.deferred && !state.engine->finished && SCIPgetNTotalNodes(scip) >= 4096) {
       state.deferred = true;
