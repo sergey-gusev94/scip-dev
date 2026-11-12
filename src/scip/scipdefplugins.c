@@ -32,6 +32,7 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/event_dualgap.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
@@ -278,6 +279,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeConcurrentScipSolvers(scip) );
    SCIP_CALL( SCIPincludeBendersDefault(scip) );
    SCIP_CALL( SCIPincludeRelaxBenders(scip) );
+   /* Event handlers append without sorting or a scheduling priority. */
+   SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
 
    return SCIP_OKAY;
 }

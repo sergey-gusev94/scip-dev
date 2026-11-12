@@ -28,6 +28,14 @@
 
 include(CTest)
 
+# Header-only arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-dualgap-certificate EXCLUDE_FROM_ALL dualgap_certificate.cpp)
+target_include_directories(unittest-dualgap-certificate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-dualgap-certificate PRIVATE cxx_std_17)
+add_test(NAME dualgap-certificate COMMAND unittest-dualgap-certificate)
+add_executable(dualgap-scan EXCLUDE_FROM_ALL dualgap_scan.cpp)
+target_link_libraries(dualgap-scan PRIVATE libscip)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
