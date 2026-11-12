@@ -1,20 +1,25 @@
-/** Original-model, acceptance-containing mixing delivery caps. */
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+/** @file presol_mixfix.cpp
+ *  @brief original-model mixing certificates, before any presolving round
+ *
+ *  Uses an event-handler initialization callback, never a presolver-array entry.
+ *  SPDX-License-Identifier: Apache-2.0
+ */
 #include "scip/presol_mixfix.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/mixfix_certificate.hpp"
 #include "scip/pub_expr.h"
-#include "scip/pub_presol.h"
+#include "scip/pub_event.h"
+#include "scip/scip_event.h"
 #include <chrono>
 #include <cstring>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <unordered_map>
 
-struct SCIP_PresolData {
-   SCIP_Bool enabled;
-   bool attempted;
-};
+struct SCIP_EventhdlrData { SCIP_Bool enabled; };
 namespace {
 using namespace mixfix;
 Q decimal(double value) {
@@ -65,14 +70,16 @@ class Capture {
    Budget &budget;
    std::unordered_map<SCIP_VAR *, int> ids;
    std::vector<Q> magnitude;
-   Poly add(Poly a, const Poly &b) {
-      budget.charge(a.size() + b.size());
+   Poly add(const Poly &input, const Poly &b) {
+      budget.charge(input.size() + b.size());
+      Poly a = input;
       for (const auto &t : b)
          a[t.first] += t.second;
       return a;
    }
-   Poly scale(Poly a, const Q &q) {
-      budget.charge(a.size());
+   Poly scale(const Poly &input, const Q &q) {
+      budget.charge(input.size());
+      Poly a = input;
       for (auto &t : a) {
          t.second *= q;
          budget.check(t.second);
@@ -145,7 +152,9 @@ class Capture {
          throw Refusal("evaluation magnitude limit");
       return out;
    }
-   void row(Problem &p, Expansion expansion, double lhs, double rhs, int visits) {
+   void row(Problem &p, const Expansion &input, double lhs, double rhs, int visits) {
+      budget.charge(3 * (input.ideal.size() + input.native.size()));
+      Expansion expansion = input;
       Row r;
       r.haslower = !SCIPisInfinity(scip, -lhs);
       r.hasupper = !SCIPisInfinity(scip, rhs);
@@ -184,7 +193,7 @@ class Capture {
          sideerror = maxq(sideerror, absq(Q(lhs) - r.lower));
       if (r.hasupper)
          sideerror = maxq(sideerror, absq(Q(rhs) - r.upper));
-      r.error = 2 * tau * scalevalue + diff + sideerror + Q(SCIPepsilon(scip));
+      r.error = (tau * scalevalue + rounding) / (1 - tau) + diff + sideerror + Q(SCIPepsilon(scip));
       for (const auto &t : expansion.ideal)
          if (t.second != 0)
             r.terms.insert(t);
@@ -194,12 +203,15 @@ class Capture {
  public:
    Capture(SCIP *s, Budget &b) : scip(s), budget(b) {}
    Problem run() {
+      if (std::numeric_limits<double>::digits != 53 || std::numeric_limits<double>::radix != 2)
+         throw Refusal("unsupported floating-point format");
       Problem p;
       int n = SCIPgetNOrigVars(scip), m = SCIPgetNOrigConss(scip);
       if (n > 32768 || m > 32768)
          throw Refusal("model work limit");
       SCIP_VAR **vars = SCIPgetOrigVars(scip);
       bool discrete = false;
+      budget.charge(2 * n + m);
       for (int j = 0; j < n; ++j) {
          ids[vars[j]] = j;
          discrete |= SCIPvarGetType(vars[j]) != SCIP_VARTYPE_CONTINUOUS;
@@ -238,6 +250,7 @@ class Capture {
             auto vs = SCIPgetVarsLinear(scip, cons);
             auto as = SCIPgetValsLinear(scip, cons);
             std::set<int> seen;
+            budget.charge(count);
             for (int k = 0; k < count; ++k) {
                auto it = ids.find(vs[k]);
                if (it == ids.end() || !seen.insert(it->second).second)
@@ -258,22 +271,29 @@ class Capture {
       return p;
    }
 };
-SCIP_DECL_PRESOLFREE(freeMixfix) {
-   delete SCIPpresolGetData(presol);
-   SCIPpresolSetData(presol, nullptr);
+bool installCap(SCIP *scip, SCIP_VAR *original, const Q &cap, SCIP_VAR *&target, double &value) {
+   target = nullptr;
+   if (SCIPgetTransformedVar(scip, original, &target) != SCIP_OKAY || target == nullptr ||
+       SCIPvarGetTransVar(original) != target ||
+       (SCIPvarGetStatus(target) != SCIP_VARSTATUS_LOOSE && SCIPvarGetStatus(target) != SCIP_VARSTATUS_COLUMN) ||
+       SCIPvarGetType(target) != SCIP_VARTYPE_CONTINUOUS) return false;
+   value = cap.convert_to<double>();
+   if (!std::isfinite(value)) return false;
+   if (Q(value) < cap) value = std::nextafter(value, INFINITY);
+   if (!std::isfinite(value) || Q(value) < cap) return false;
+   double lower = SCIPvarGetLbGlobal(target);
+   return std::isfinite(value) && value > lower && !SCIPisFeasEQ(scip, lower, value) &&
+          value < SCIPvarGetUbGlobal(target);
+}
+SCIP_DECL_EVENTFREE(freeMixfix) {
+   delete SCIPeventhdlrGetData(eventhdlr);
+   SCIPeventhdlrSetData(eventhdlr, nullptr);
    return SCIP_OKAY;
 }
-SCIP_DECL_PRESOLINIT(initMixfix) {
-   SCIPpresolGetData(presol)->attempted = false;
-   return SCIP_OKAY;
-}
-SCIP_DECL_PRESOLEXEC(execMixfix) {
-   *result = SCIP_DIDNOTRUN;
-   auto data = SCIPpresolGetData(presol);
-   if (!data->enabled || data->attempted || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip))
+SCIP_DECL_EVENTEXEC(eventMixfix) { return SCIP_OKAY; }
+SCIP_DECL_EVENTINIT(initMixfix) {
+   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip))
       return SCIP_OKAY;
-   data->attempted = true;
-   *result = SCIP_DIDNOTFIND;
    const auto start = std::chrono::steady_clock::now();
    bool applicable = false, acted = false;
    try {
@@ -290,37 +310,27 @@ SCIP_DECL_PRESOLEXEC(execMixfix) {
       Result proof = Certifier(p, budget).run();
       applicable = !proof.caps.empty() || proof.infeasible;
       if (proof.infeasible) {
-         *result = SCIP_CUTOFF;
+         SCIP_CONS *contradiction = nullptr;
+         SCIP_CALL(SCIPcreateConsBasicLinear(scip, &contradiction, "mixfix-certificate", 0,
+                                            nullptr, nullptr, 1.0, SCIPinfinity(scip)));
+         SCIP_CALL(SCIPaddCons(scip, contradiction));
+         SCIP_CALL(SCIPreleaseCons(scip, &contradiction));
          acted = true;
-         SCIPinfoMessage(scip, nullptr, "mixfix certificate capacity=%.17g demand=%.17g records=%d\n",
+         SCIPinfoMessage(scip, nullptr, "mixfix summary capacity=%.17g demand=%.17g total_records=%d\n",
                          proof.capacity.convert_to<double>(), proof.demand.convert_to<double>(),
                          proof.records);
+         SCIPinfoMessage(scip, nullptr, "%s", proof.audit.c_str());
       } else
          for (const auto &cap : proof.caps) {
             SCIP_VAR *original = SCIPgetOrigVars(scip)[cap.first];
             SCIP_VAR *target = nullptr;
-            SCIP_CALL(SCIPgetTransformedVar(scip, original, &target));
-            if (target == nullptr || SCIPvarGetTransVar(original) != target ||
-                (SCIPvarGetStatus(target) != SCIP_VARSTATUS_LOOSE &&
-                 SCIPvarGetStatus(target) != SCIP_VARSTATUS_COLUMN) ||
-                SCIPvarGetType(target) != SCIP_VARTYPE_CONTINUOUS)
-               continue;
-            double value = cap.second.convert_to<double>();
-            if (Q(value) < cap.second)
-               value = std::nextafter(value, INFINITY);
-            double lower = SCIPvarGetLbGlobal(target);
-            if (!std::isfinite(value) || value >= SCIPvarGetUbGlobal(target) ||
-                SCIPisEQ(scip, lower, value) || SCIPisFeasLT(scip, value, lower))
-               continue;
+            double value = 0;
+            if (!installCap(scip, original, cap.second, target, value)) continue;
             SCIP_Bool infeasible = FALSE, tightened = FALSE;
             SCIP_CALL(SCIPtightenVarUb(scip, target, value, FALSE, &infeasible, &tightened));
             if (infeasible)
                throw Refusal("installation conflict without network proof");
-            if (tightened) {
-               ++*nchgbds;
-               acted = true;
-               *result = SCIP_SUCCESS;
-            }
+            if (tightened) acted = true;
          }
    } catch (const Refusal &reason) {
       SCIPdebugMsg(scip, "mixfix refused: %s\n", reason.what());
@@ -332,28 +342,14 @@ SCIP_DECL_PRESOLEXEC(execMixfix) {
 }
 } // namespace
 SCIP_RETCODE SCIPincludePresolMixfix(SCIP *scip) {
-   // Capture the baseline's priority sort before inserting another element.
-   // Its unstable sort can otherwise permute existing tied-priority plugins.
-   int n = SCIPgetNPresols(scip);
-   auto old = SCIPgetPresols(scip);
-   std::vector<SCIP_PRESOL *> baseline(old, old + n);
-   SCIP_PRESOL *presol = nullptr;
-   auto data = new SCIP_PRESOLDATA{FALSE, false};
-   SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "mixfix", "acceptance-containing mixing delivery bounds",
-                                    10000000, 1, SCIP_PRESOLTIMING_FAST, execMixfix, data));
-   SCIP_CALL(SCIPsetPresolFree(scip, presol, freeMixfix));
-   SCIP_CALL(SCIPsetPresolInit(scip, presol, initMixfix));
+   SCIP_EVENTHDLR *handler = nullptr;
+   auto data = new SCIP_EVENTHDLRDATA{FALSE};
+   SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &handler, "mixfix",
+      "original-space mixing certificates before presolving", eventMixfix, data));
+   SCIP_CALL(SCIPsetEventhdlrFree(scip, handler, freeMixfix));
+   SCIP_CALL(SCIPsetEventhdlrInit(scip, handler, initMixfix));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/mixfix/enabled",
-                              "certify mixing delivery bounds and network infeasibility", &data->enabled,
-                              FALSE, FALSE, nullptr, nullptr));
-   auto sorted = SCIPgetPresols(scip);
-   std::map<SCIP_PRESOL *, int> rank;
-   for (int i = 0; i < n; ++i)
-      rank[baseline[i]] = i;
-   rank[presol] = -1;
-   std::stable_sort(sorted, sorted + n + 1, [&](SCIP_PRESOL *a, SCIP_PRESOL *b) {
-      int pa = SCIPpresolGetPriority(a), pb = SCIPpresolGetPriority(b);
-      return pa != pb ? pa > pb : rank[a] < rank[b];
-   });
+      "certify mixing delivery bounds and network infeasibility", &data->enabled,
+      FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
 }

@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <sstream>
 #include <tuple>
 #include <vector>
 namespace mixfix {
@@ -25,7 +26,7 @@ inline Q positive(const Q &q) { return q > 0 ? q : Q(0); }
 inline Q maxq(const Q &a, const Q &b) { return a > b ? a : b; }
 inline Q minq(const Q &a, const Q &b) { return a < b ? a : b; }
 struct Budget {
-   long remaining = 1L << 20;
+   long remaining = 1L << 22;
    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
    void charge(long n = 1) {
       remaining -= n;
@@ -95,8 +96,11 @@ struct Result {
    bool infeasible = false;
    Q capacity, demand;
    int records = 0;
+   std::string audit;
 };
 class Certifier {
+   friend struct CertificateChecks;
+   std::ostringstream inventoryaudit;
    Problem &p;
    Budget &work;
    std::map<int, Gate> gates;
@@ -125,6 +129,7 @@ class Certifier {
    bool match(int ri, int x, int stock, Q stockcoef, int sign, int ei, Record &r) {
       const auto &mass = p.rows[ri];
       const auto &volume = p.rows[ei];
+      work.charge(4 * volume.terms.size() + 3 * mass.terms.size());
       Coef ec = volume.linear();
       if (ec.count(x))
          return false;
@@ -186,6 +191,7 @@ class Certifier {
       int negative = -1;
       int idx = 0;
       for (const auto &item : groups) {
+         work.charge(item.second.members.size() * 3);
          const auto &g = item.second;
          if (g.constant < 0)
             return false;
@@ -230,6 +236,7 @@ class Certifier {
       r.beta = stockcoef * slack[stock];
       for (int k = 0; k < (int)r.groups.size(); ++k) {
          auto &g = r.groups[k];
+         work.charge(g.members.size());
          Q base = 0;
          for (const auto &a : g.members)
             if (a.second > 0)
@@ -239,6 +246,7 @@ class Certifier {
          else {
             Q a = base, b = absq(scale) * volume.error + r.beta;
             try {
+               for (const auto &other : r.groups) work.charge(other.members.size());
                for (const auto &c : g.members)
                   if (c.second < 0)
                      a -= c.second * off(c.first);
@@ -361,6 +369,7 @@ class Certifier {
                   continue;
                for (const auto &a : g.members)
                   if (a.second < 0 && !r.witnesses.count(a.first)) {
+                     work.charge(g.members.size());
                      Q extra = eta;
                      for (const auto &b : g.members)
                         if (b.second < 0 && b.first != a.first)
@@ -377,6 +386,7 @@ class Certifier {
       for (const auto &r : records)
          h.push_back({p.lower[r.quality], p.upper[r.quality]});
       for (int sweep = 0; sweep < 100; ++sweep) {
+         work.charge(h.size());
          auto next = h;
          for (int k = 0; k < (int)records.size(); ++k) {
             const auto &r = records[k];
@@ -393,6 +403,7 @@ class Certifier {
                if (g.source >= 0) {
                   Q lo = p.lower[g.source], hi = p.upper[g.source];
                   for (int parent : byquality[g.source]) {
+                     work.charge(g.members.size() + 1);
                      bool known = true;
                      for (const auto &a : g.members)
                         if (a.second > 0 && !records[parent].witnesses.count(a.first))
@@ -418,7 +429,7 @@ class Certifier {
       }
       return h;
    }
-   Q deficit(int k, const Q &h, int sign, std::set<int> visiting = {}) {
+   Q deficit(int k, const Q &h, int sign, const std::set<int> &ancestors = {}) {
       auto key = std::make_tuple(k, h, sign);
       auto found = deficits.find(key);
       if (found != deficits.end())
@@ -427,11 +438,14 @@ class Certifier {
       const auto &r = records[k];
       Q radius = positive(h - minq(Q(sign * p.boxlower[r.quality]), Q(sign * p.boxupper[r.quality])));
       Q box = radius * r.stockcoef * (p.boxupper[r.stock] + slack[r.stock]);
-      if (visiting.count(k))
+      if (ancestors.count(k) || ancestors.size() >= 64)
          return box;
+      work.charge(ancestors.size() + 1);
+      auto visiting = ancestors;
       visiting.insert(k);
       Q d = p.rows[r.mass].error + absq(h * r.scale) * p.rows[r.volume].error + radius * r.beta;
       for (const auto &g : r.groups) {
+         work.charge(g.members.size());
          auto bounds = range(g, p.boxlower, p.boxupper);
          Q lo = minq(Q(sign * bounds.first), Q(sign * bounds.second)),
            hi = maxq(Q(sign * bounds.first), Q(sign * bounds.second));
@@ -441,6 +455,7 @@ class Certifier {
          Q incoming = rad * positive(weight);
          if (g.source >= 0 && g.factor != 0)
             for (int parent : byquality[g.source]) {
+               work.charge(g.members.size() + 1);
                const auto &witnesses = records[parent].witnesses;
                bool known = true;
                Q kap = 0, eta = 0;
@@ -469,6 +484,7 @@ class Certifier {
       return d;
    }
    Q inventory(const std::set<int> &targets, const Coef &caps, bool &valid) {
+      inventoryaudit.str("");
       std::set<int> used, volumes;
       for (const auto &r : records)
          volumes.insert(r.volume);
@@ -481,6 +497,7 @@ class Certifier {
             continue;
          Coef a = row.linear();
          std::set<int> selected;
+         work.charge(2 * targets.size() + a.size());
          for (int j : targets)
             if (a.count(j))
                selected.insert(j);
@@ -495,6 +512,7 @@ class Certifier {
          used.insert(selected.begin(), selected.end());
          for (const auto &t : a)
             co[t.first] += scale * t.second;
+         inventoryaudit << "inventory row=" << i << " scale=" << scale << " allowance=" << absq(scale) * row.error << "\n";
          side += scale * (row.lower - row.constant());
          error += absq(scale) * row.error;
       }
@@ -512,6 +530,7 @@ class Certifier {
                if (it != caps.end())
                   endpoint = minq(endpoint, it->second);
             }
+            inventoryaudit << "inventory term=" << a.first << " coefficient=" << a.second << " endpoint=" << endpoint << "\n";
             value += a.second * endpoint;
          }
       return value;
@@ -540,6 +559,7 @@ class Certifier {
                if (component.insert(v).second)
                   todo.push_back(v);
          }
+         work.charge(component.size());
          if (!attempted.emplace(component, seed.h, seed.sign).second)
             continue;
          std::set<int> qualities;
@@ -549,6 +569,8 @@ class Certifier {
             continue;
          bool valid = true;
          Q error = 0;
+         std::ostringstream audit;
+         audit << "component h=" << seed.h << " sigma=" << seed.sign << " records=" << component.size() << "\n";
          std::map<int, Coef> outgoing;
          std::map<int, std::pair<int, Q>> sinks;
          auto radius = [&](int x) {
@@ -556,6 +578,7 @@ class Certifier {
          };
          for (int k : component) {
             const auto &r = records[k];
+            audit << "record=" << k << " quality=" << r.quality << " stock=" << r.stock << " stockcoef=" << r.stockcoef << " mass=" << r.mass << " volume=" << r.volume << " scale=" << r.scale << " beta=" << r.beta << " mass_error=" << p.rows[r.mass].error << " volume_error=" << absq(seed.h * r.scale) * p.rows[r.volume].error << " beta_error=" << radius(r.quality) * r.beta << "\n";
             error += p.rows[r.mass].error + absq(seed.h * r.scale) * p.rows[r.volume].error +
                      radius(r.quality) * r.beta;
             for (const auto &g : r.groups) {
@@ -576,6 +599,9 @@ class Certifier {
                   valid = false;
                   break;
                }
+               audit << "group source=" << g.source << " factor=" << g.factor << " constant=" << g.constant << " internal=" << internal << " radius=" << rad << " excess=" << excess << " gamma=" << g.gamma << " error=" << (excess + (internal ? rad : Q(0))) * g.gamma;
+               for (const auto &a : g.members) audit << " member=" << a.first << ":" << a.second;
+               audit << "\n";
                error += (excess + (internal ? rad : Q(0))) * g.gamma;
             }
             if (!valid)
@@ -596,6 +622,7 @@ class Certifier {
                      break;
                   }
                   sinks[a.first] = {r.quality, a.second};
+                  audit << "sink=" << a.first << " quality=" << r.quality << " coefficient=" << a.second << " slack_error=" << radius(r.quality) * a.second * slack[a.first] << "\n";
                   error += radius(r.quality) * a.second * slack[a.first];
                }
          }
@@ -612,6 +639,7 @@ class Certifier {
          std::set<int> w;
          for (const auto &a : gaps) {
             gap = minq(gap, a.second);
+            audit << "delivery=" << a.first << " gap=" << a.second << " e_w=" << off(a.first) << "\n";
             offsum += off(a.first);
             w.insert(a.first);
          }
@@ -621,6 +649,22 @@ class Certifier {
             result.infeasible = true;
             result.capacity = upper;
             result.demand = lower;
+            audit << "g=" << gap << " error=" << error << " offsum=" << offsum << " capacity=" << upper << " demand=" << lower << " margin=" << lower - upper << "\n" << inventoryaudit.str();
+            for (int j = 0; j < (int)p.lower.size(); ++j)
+               audit << "box column=" << j << " lower=" << p.boxlower[j] << " upper=" << p.boxupper[j] << " delta=" << p.delta << "\n";
+            for (int i = 0; i < (int)p.rows.size(); ++i) {
+               const auto &row = p.rows[i];
+               audit << "premise row=" << i << " lower=" << row.haslower << ":" << row.lower << " upper=" << row.hasupper << ":" << row.upper << " error=" << row.error;
+               for (const auto &t : row.terms) {
+                  audit << " term=" << t.second << ":";
+                  for (int j : t.first) audit << j << ",";
+               }
+               audit << "\n";
+            }
+            for (const auto &g : gates)
+               audit << "gate column=" << g.first << " literal=" << g.second.literal << " row=" << g.second.row << " scale=" << g.second.scale << " capacity=" << g.second.capacity << "\n";
+            for (const auto &pack : packing) audit << "packing row=" << pack.second << "\n";
+            result.audit = audit.str();
             return;
          }
       }

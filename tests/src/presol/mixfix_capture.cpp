@@ -1,6 +1,7 @@
 /* Native premise admission: c++14, SCIP headers and libscip; no Criterion needed. */
 #include "scip/presol_mixfix.cpp"
 #include "scip/scipdefplugins.h"
+#include "scip/pub_presol.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -49,3 +50,95 @@ int main() {
    }
    std::cout << checks << " native original-row admission checks passed\n";
 }
+
+static void nativeContracts() {
+   SCIP *s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
+   // Frozen-baseline order after the reviewer's tied-priority change.
+   SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/milp/priority",-2000));
+   const char *expected[]={"trivial","boundshift","inttobinary","convertinttobin","gateextraction","qpkktref","dualcomp","stuffing","domcol","tworowbnd","milp","dualinfer","implics","dualagg","sparsify","dualsparsify","implint","redvub"};
+   assert(SCIPgetNPresols(s)==18);
+   auto presols=SCIPgetPresols(s);for(int j=0;j<18;++j)assert(std::string(SCIPpresolGetName(presols[j]))==expected[j]);
+   // Enabling then disabling never adds an element to the presolver array.
+   SCIP_CALL_ABORT(SCIPsetBoolParam(s,"presolving/mixfix/enabled",TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(s,"presolving/mixfix/enabled",FALSE));
+   assert(SCIPgetNPresols(s)==18);
+   SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native-contracts"));
+   SCIP_VAR *x=nullptr,*z=nullptr;
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x,"x",0,2,0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL_ABORT(SCIPaddVar(s,x));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&z,"z",0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL_ABORT(SCIPaddVar(s,z));
+   SCIP_CONS *cons=nullptr;double coefficient=.3;
+   SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&cons,"decimal",1,&x,&coefficient,-SCIPinfinity(s),SCIPinfinity(s)));
+   SCIP_CALL_ABORT(SCIPaddCons(s,cons));
+   Budget b;auto p=Capture(s,b).run();
+   Q tau=Q(SCIPfeastol(s))+Q(1)/1000000000000LL;
+   assert(p.delta==tau/(1-tau)+Q(1)/1000000000000LL);
+   int index=0;while(SCIPgetOrigVars(s)[index]!=x)++index;
+   assert(p.boxupper[index]>=Q(20000015)/10000000);assert(p.boxlower[index]<0);
+   assert(!p.rows[0].haslower&&!p.rows[0].hasupper);
+   Q magnitude=maxq(absq(p.boxlower[index]),absq(p.boxupper[index]));
+   Q count=96, rounding=count/(Q(I(1)<<53)-count)*maxq(1,absq(Q(.3))*magnitude)+Q(1)/1000000000000LL;
+   Q reconstruction=absq(Q(.3)-Q(3)/10)*magnitude;
+   assert(decimal(.3)==Q(3)/10&&reconstruction>0);
+   assert(p.rows[0].error==(tau+rounding)/(1-tau)+reconstruction+Q(SCIPepsilon(s)));
+   SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+   // Repeat columns after creation: the original checker sums stored entries.
+   SCIP_VAR *duplicates[]={x,x};double repeated[]={1,.3};
+   SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&cons,"duplicate",2,duplicates,repeated,0,0));
+   SCIP_CALL_ABORT(SCIPaddCons(s,cons));
+   assert(SCIPgetNVarsLinear(s,cons)==2);
+   bool refused=false;try{Budget work;Capture(s,work).run();}catch(const Refusal&){refused=true;}assert(refused);
+   SCIP_CALL_ABORT(SCIPdelCons(s,cons));SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+   SCIP_CALL_ABORT(SCIPtransformProb(s));
+   SCIP_VAR *target=nullptr;double value=0;
+   assert(!installCap(s,x,Q(1)/10000000000LL,target,value));
+   assert(!installCap(s,x,Q(1)/10000000,target,value));
+   assert(installCap(s,x,Q(1)/10000,target,value)&&Q(value)>=Q(1)/10000);
+   assert(!installCap(s,z,Q(1)/2,target,value));
+   // A rational immediately above a binary64 grid point must publish upward.
+   Q cap=Q(.01)+Q(1)/(I(1)<<100);
+   assert(installCap(s,x,cap,target,value)&&Q(value)>=cap);
+   SCIP_CALL_ABORT(SCIPreleaseVar(s,&x));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));
+}
+struct RunNativeContracts {RunNativeContracts(){nativeContracts();}} runNativeContracts;
+
+static void scaledSuprema() {
+   for (int mode=0;mode<6;++mode) {
+      double massscale=mode==0?.001:mode==1?1000:1;
+      double gatescale=mode==2?.0001:mode==3?10000:1;
+      double specscale=mode==4?.0001:mode==5?10000:1;
+      SCIP *s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
+      SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"scaled-tolerance-supremum"));
+      SCIP_VAR *f,*stock,*x,*z;
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&f,"f",0,1,0,SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&stock,"stock",0,1,0,SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x,"quality",0,1,0,SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&z,"z",0,1,0,SCIP_VARTYPE_BINARY));
+      for(auto v:{f,stock,x,z})SCIP_CALL_ABORT(SCIPaddVar(s,v));
+      SCIP_CONS *cons=nullptr;
+      SCIP_VAR *vs[]={stock,f};double coefficients[]={1,-1};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&cons,"volume",2,vs,coefficients,0,0));SCIP_CALL_ABORT(SCIPaddCons(s,cons));SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+      SCIP_VAR *q1[]={stock},*q2[]={x};double qa[]={massscale},la[]={-.3*massscale};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicQuadraticNonlinear(s,&cons,"mass",1,&f,la,1,q1,q2,qa,0,0));SCIP_CALL_ABORT(SCIPaddCons(s,cons));SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+      vs[0]=stock;vs[1]=z;coefficients[0]=gatescale;coefficients[1]=-gatescale;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&cons,"gate",2,vs,coefficients,-SCIPinfinity(s),0));SCIP_CALL_ABORT(SCIPaddCons(s,cons));SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+      vs[0]=x;coefficients[0]=specscale;coefficients[1]=.8*specscale;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s,&cons,"spec",2,vs,coefficients,-SCIPinfinity(s),specscale));SCIP_CALL_ABORT(SCIPaddCons(s,cons));SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
+      Budget work;auto problem=Capture(s,work).run();auto proof=Certifier(problem,work).run();
+      int column=0;while(SCIPgetOrigVars(s)[column]!=stock)++column;
+      assert(proof.caps.count(column));
+      // Exact supremum of the model with absolute tau row bands (scaled
+      // original rows), |z-b|<=tau and expanded variable endpoints. In b=1,
+      // x is largest at z=1-tau; eliminating f gives this linear quotient.
+      // In b=0, the gate is tight at z=tau and x=.3 is feasible.
+      Q tau=Q(SCIPfeastol(s));Q mass=tau/decimal(massscale);
+      Q spec=tau*maxq(1,decimal(specscale))/decimal(specscale);
+      Q on=(mass+Q(3)/10*tau)/(Q(1)/10-spec-Q(4)/5*tau);
+      Q off=tau+tau/decimal(gatescale);
+      Q supremum=maxq(on,off);
+      assert(proof.caps.at(column)>=supremum);
+      // Positive near-tolerance flow, zero stock limit, and no zero fixing.
+      assert(proof.caps.at(column)>0);
+      for(auto v:{f,stock,x,z})SCIP_CALL_ABORT(SCIPreleaseVar(s,&v));SCIP_CALL_ABORT(SCIPfree(&s));
+   }
+}
+struct RunScaledSuprema {RunScaledSuprema(){scaledSuprema();}} runScaledSuprema;
