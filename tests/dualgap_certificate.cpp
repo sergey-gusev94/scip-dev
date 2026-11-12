@@ -111,6 +111,13 @@ int main() {
       require(accepted.hasbound && accepted.bound <= Q(9) / 16 - dyadic(.999e-6),
               "dual row allowance excludes an accepted point");
    }
+   {
+      Engine sized(quadratic(Q(1000), Q(999), Q(1001)));
+      sized.setup(dyadic(1e-6), dyadic(1e-6));
+      Q ulp = dyadic(std::nextafter(1001., INFINITY) - 1001.);
+      require(sized.integralityRadius() >= dyadic(1e-6) + ulp,
+              "integrality radius omitted the value-sized rounding allowance");
+   }
    Engine ties(quadratic(Q(1) / 2, 0, 1));
    ties.setup(dyadic(1e-6), dyadic(1e-6));
    ties.rootbudget();

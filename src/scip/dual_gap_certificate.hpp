@@ -734,6 +734,7 @@ class Engine {
       }
    }
    const Q &finalcutoff() const { return finalT; }
+   const Q &integralityRadius() const { return tau; }
    Q adjusted(const Proposal &proposal) {
       Q p = proposal.phi;
       for (size_t i = 0; i < sides.size(); ++i)

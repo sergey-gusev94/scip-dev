@@ -640,15 +640,26 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[j], &var));
-      double value = double(e.winner[j]), tau = SCIPfeastol(scip);
+      double value = double(e.winner[j]);
       needed |= SCIPvarGetLbGlobal(var) != value || SCIPvarGetUbGlobal(var) != value;
-      if (!SCIPisFeasGE(scip, value - tau, value) || !SCIPisFeasLE(scip, value + tau, value))
+      double lower = iv.enc(e.w.op('-', Q(e.winner[j]), e.integralityRadius())).lo;
+      double upper = iv.enc(e.w.op('+', Q(e.winner[j]), e.integralityRadius())).hi;
+      if (!SCIPisFeasGE(scip, lower, value) || !SCIPisFeasLE(scip, upper, value)) {
+         ++state.fixingSkipped;
+         state.fixingRefusal = "integrality tube";
          return SCIP_OKAY;
-      if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED && SCIPvarGetLbGlobal(var) != value)
+      }
+      if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED && SCIPvarGetLbGlobal(var) != value) {
+         ++state.fixingSkipped;
+         state.fixingRefusal = "different fixed value";
          return SCIP_OKAY;
+      }
    }
-   if (!needed)
+   if (!needed) {
+      ++state.fixingSkipped;
+      state.fixingRefusal = "bounds already fixed";
       return SCIP_OKAY;
+   }
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[j], &var));
