@@ -49,8 +49,10 @@ struct Model
 class Reader
 {
    SCIP* scip;
+   bool native;
    Model data;
    std::unordered_map<SCIP_VAR*,int> indices;
+   std::unordered_map<SCIP_VAR*,Polynomial> aliases;
    std::set<int> unboundedproducts;
    std::uint64_t operations = 0, visits = 0;
 
@@ -69,6 +71,7 @@ class Reader
       else poly[mono] = coefficient;
       if( poly.size() > 200000 ) throw Refusal("polynomial term budget");
    }
+   Polynomial copy(const Polynomial& poly) { charge(poly.size()); return poly; }
    Polynomial multiply(const Polynomial& a, const Polynomial& b)
    {
       Polynomial result;
@@ -82,7 +85,7 @@ class Reader
          else mono = std::minmax(left.first.first,right.first.first);
          if( d == 2 )
          {
-            if( mono.first == mono.second && !data.binary[mono.first] ) throw Refusal("continuous square");
+            if( !native && mono.first == mono.second && !data.binary[mono.first] ) throw Refusal("continuous square");
             for( int i : {mono.first,mono.second} )
                if( SCIPisInfinity(scip,-data.boxes[i].first) || SCIPisInfinity(scip,data.boxes[i].second) ) unboundedproducts.insert(i);
          }
@@ -104,6 +107,7 @@ class Reader
             if( constant != 0.0 ) result.emplace_back(nullptr,entry.second*Interval(constant));
             SCIP_EXPR** children = SCIPexprGetChildren(entry.first);
             SCIP_Real* coefficients = SCIPgetCoefsExprSum(entry.first);
+            charge(SCIPexprGetNChildren(entry.first));
             for( int i = SCIPexprGetNChildren(entry.first)-1; i >= 0; --i )
                todo.emplace_back(children[i],entry.second*Interval(coefficients[i]));
          }
@@ -130,6 +134,7 @@ class Reader
             { cache[expr][{-1,-1}] = Interval(SCIPgetValueExprValue(expr)).checked(); continue; }
             if( std::strcmp(name,"var") == 0 )
             {
+               if( native ) { cache[expr] = variable(SCIPgetVarExprVar(expr)); continue; }
                auto found = indices.find(SCIPgetVarExprVar(expr));
                if( found == indices.end() ) throw Refusal("foreign original variable");
                int i = found->second;
@@ -141,6 +146,7 @@ class Reader
             if( plan.operation == "sum" ) plan.children = terms(expr);
             else if( plan.operation == "prod" || plan.operation == "pow" )
             {
+               charge(SCIPexprGetNChildren(expr));
                for( int i = 0; i < SCIPexprGetNChildren(expr); ++i ) plan.children.emplace_back(SCIPexprGetChildren(expr)[i],Interval(1.0));
             }
             else throw Refusal(std::string("unsupported expression handler: ")+name);
@@ -163,7 +169,7 @@ class Reader
             double exponent = SCIPgetExponentExprPow(expr);
             if( plan.children.size() != 1 || (exponent != 0.0 && exponent != 1.0 && exponent != 2.0) ) throw Refusal("unsupported power");
             if( exponent == 0.0 ) result[{-1,-1}] = Interval(1.0);
-            else if( exponent == 1.0 ) result = cache.at(plan.children[0].first);
+            else if( exponent == 1.0 ) result = copy(cache.at(plan.children[0].first));
             else result = multiply(cache.at(plan.children[0].first),cache.at(plan.children[0].first));
          }
          else
@@ -178,7 +184,7 @@ class Reader
 
    void fold(Polynomial& poly)
    {
-      Polynomial original = poly;
+      Polynomial original = copy(poly);
       for( const auto& term : original ) if( degree(term.first) == 2 && term.first.first == term.first.second )
       { poly.erase(term.first); add(poly,{term.first.first,-1},term.second); }
    }
@@ -198,28 +204,99 @@ class Reader
    }
 
 public:
-   explicit Reader(SCIP* instance) : scip(instance)
+   explicit Reader(SCIP* instance, bool transformed = false) : scip(instance), native(transformed)
    {
-      SCIP_VAR** variables = SCIPgetOrigVars(scip);
-      for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+      SCIP_VAR** variables = native ? SCIPgetVars(scip) : SCIPgetOrigVars(scip);
+      int nvariables = native ? SCIPgetNVars(scip) : SCIPgetNOrigVars(scip);
+      for( int i = 0; i < nvariables; ++i )
       {
          SCIP_VAR* var = variables[i]; indices.emplace(var,i); data.variables.push_back(var);
-         double lo = SCIPvarGetLbOriginal(var), hi = SCIPvarGetUbOriginal(var);
+         double lo = native ? SCIPvarGetLbGlobal(var) : SCIPvarGetLbOriginal(var);
+         double hi = native ? SCIPvarGetUbGlobal(var) : SCIPvarGetUbOriginal(var);
          if( std::isnan(lo) || std::isnan(hi) || lo > hi ) throw Refusal("invalid original box");
          data.boxes.emplace_back(lo,hi);
          data.binary.push_back((SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER) && lo >= 0.0 && hi <= 1.0);
-         double objective = static_cast<int>(SCIPgetObjsense(scip))*SCIPvarGetObj(var);
+         double objective = native ? 0.0 : static_cast<int>(SCIPgetObjsense(scip))*SCIPvarGetObj(var);
          if( objective != 0.0 )
          {
             if( lo == hi ) add(data.objective,{-1,-1},Interval(objective)*Interval(lo));
             else add(data.objective,{i,-1},Interval(objective));
          }
       }
-      add(data.objective,{-1,-1},Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)));
+      if( !native ) add(data.objective,{-1,-1},Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)));
+   }
+
+   const Model& coordinates() const { return data; }
+   Polynomial expression(SCIP_EXPR* expr) { return expand(expr); }
+   void accumulate(Polynomial& target, Monomial mono, Interval coefficient) { add(target,mono,coefficient); }
+   Polynomial product(const Polynomial& left, const Polynomial& right) { return multiply(left,right); }
+
+   /** Exact affine presolve identities, with enclosing coefficient arithmetic. */
+   Polynomial variable(SCIP_VAR* var, int depth = 0)
+   {
+      if( !native || var == nullptr || depth > 64 ) throw Refusal("unsupported native variable chain");
+      charge();
+      auto known = aliases.find(var);
+      if( known != aliases.end() ) return copy(known->second);
+      Polynomial result;
+      switch( SCIPvarGetStatus(var) )
+      {
+      case SCIP_VARSTATUS_ORIGINAL:
+         result = variable(SCIPvarGetTransVar(var),depth+1); break;
+      case SCIP_VARSTATUS_LOOSE:
+      case SCIP_VARSTATUS_COLUMN:
+      {
+         auto found = indices.find(var);
+         if( found == indices.end() ) throw Refusal("foreign active variable");
+         result[{found->second,-1}] = Interval(1.0); break;
+      }
+      case SCIP_VARSTATUS_FIXED:
+         result[{-1,-1}] = Interval(SCIPvarGetLbGlobal(var)).checked(); break;
+      case SCIP_VARSTATUS_NEGATED:
+      case SCIP_VARSTATUS_AGGREGATED:
+      {
+         bool negated = SCIPvarGetStatus(var)==SCIP_VARSTATUS_NEGATED;
+         SCIP_VAR* child = negated ? SCIPvarGetNegationVar(var) : SCIPvarGetAggrVar(var);
+         Interval scale(negated ? -1.0 : SCIPvarGetAggrScalar(var));
+         result[{-1,-1}] = Interval(negated ? SCIPvarGetNegationConstant(var) : SCIPvarGetAggrConstant(var));
+         for( const auto& term : variable(child,depth+1) ) add(result,term.first,scale*term.second);
+         break;
+      }
+      case SCIP_VARSTATUS_MULTAGGR:
+      {
+         result[{-1,-1}] = Interval(SCIPvarGetMultaggrConstant(var));
+         SCIP_VAR** children = SCIPvarGetMultaggrVars(var);
+         SCIP_Real* scales = SCIPvarGetMultaggrScalars(var);
+         for( int i=0; i<SCIPvarGetMultaggrNVars(var); ++i )
+            for( const auto& term : variable(children[i],depth+1) ) add(result,term.first,Interval(scales[i])*term.second);
+         break;
+      }
+      default: throw Refusal("unsupported native variable status");
+      }
+      aliases.emplace(var,copy(result));
+      return result;
+   }
+
+   Polynomial compose(const Polynomial& polynomial, const std::vector<SCIP_VAR*>& variables)
+   {
+      Polynomial result;
+      for( const auto& term : polynomial )
+      {
+         Polynomial expansion;
+         if( degree(term.first)==0 ) expansion[{-1,-1}]=Interval(1.0);
+         else
+         {
+            expansion=variable(variables.at(term.first.first));
+            if( degree(term.first)==2 ) expansion=multiply(expansion,variable(variables.at(term.first.second)));
+         }
+         for( const auto& part : expansion ) add(result,part.first,term.second*part.second);
+      }
+      return result;
    }
 
    Model capture()
    {
+      if( native ) throw Refusal("original capture requested from native coordinates");
       SCIP_CONS** conss = SCIPgetOrigConss(scip);
       std::vector<int> nonlinear;
       for( int i = 0; i < SCIPgetNOrigConss(scip); ++i )
@@ -266,7 +343,7 @@ public:
          if( (!lower && !upper) || (lower && SCIPisInfinity(scip,-row.lhs)) || (upper && SCIPisInfinity(scip,row.rhs)) ) continue;
          if( data.carrier >= 0 ) throw Refusal("ambiguous objective carrier");
          data.carrier = i; data.carrierrow = r; data.multiplier = m;
-         data.polynomial = data.objective;
+         data.polynomial = copy(data.objective);
          add(data.polynomial,{-1,-1},m*Interval(lower ? row.lhs : row.rhs));
          for( const auto& t : row.polynomial ) add(data.polynomial,t.first,-m*t.second);
          // m*a=b is an exact symbolic identity, even when interval division
@@ -274,7 +351,7 @@ public:
          data.polynomial.erase({i,-1});
       }
       if( data.carrier < 0 ) throw Refusal("unsupported carrier orientation");
-      data.original = data.polynomial; fold(data.polynomial);
+      data.original = copy(data.polynomial); fold(data.polynomial);
       std::set<int> productvertices;
       for( const auto& term : data.polynomial ) if( degree(term.first) == 2 )
       { productvertices.insert(term.first.first); productvertices.insert(term.first.second); }
