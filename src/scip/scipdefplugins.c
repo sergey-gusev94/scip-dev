@@ -278,6 +278,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeConcurrentScipSolvers(scip) );
    SCIP_CALL( SCIPincludeBendersDefault(scip) );
    SCIP_CALL( SCIPincludeRelaxBenders(scip) );
+   SCIP_CALL( SCIPincludeRelaxChordalShor(scip) );
 
    return SCIP_OKAY;
 }
