@@ -87,6 +87,57 @@ static void acceptance_test(bool encoded)
    }
    require(SCIPfree(&scip) == SCIP_OKAY, "free fixture");
 }
+static void zero_side_acceptance_test()
+{
+   SCIP *scip = nullptr;
+   require(SCIPcreate(&scip) == SCIP_OKAY && SCIPincludeDefaultPlugins(scip) == SCIP_OKAY,
+           "zero-side fixture");
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+   require(SCIPsetBoolParam(scip, "constraints/linear/checkrelmaxabs", TRUE) == SCIP_OKAY,
+           "relative zero-side check");
+   require(SCIPcreateProbBasic(scip, "zero-side") == SCIP_OKAY, "problem");
+   auto *y = variable(scip, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   auto *b = variable(scip, "b", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   auto *a = variable(scip, "a", 2, 2, 0, SCIP_VARTYPE_INTEGER);
+   auto *x = variable(scip, "x", 0, 128, 7812.5, SCIP_VARTYPE_CONTINUOUS);
+   row(scip, "[linear] <on>: <y> - <b> <= 0;");
+   row(scip, "[linear] <cap>: <b> - <y> <= 0;");
+   row(scip, "[linear] <amo>: <b> <= 1;");
+   row(scip, "[linear] <width>: <a> <= 2;");
+   row(scip, "[linear] <lower>: <a> >= 2;");
+   SCIP_VAR *vars[] = {x, b};
+   double coefs[] = {1, -128};
+   SCIP_CONS *definition = nullptr;
+   require(SCIPcreateConsBasicLinear(scip, &definition, "definition", 2, vars, coefs, 0, 0) == SCIP_OKAY,
+           "definition");
+   require(SCIPaddCons(scip, definition) == SCIP_OKAY && SCIPreleaseCons(scip, &definition) == SCIP_OKAY,
+           "store definition");
+   row(scip, "[nonlinear] <demand>: 0.0078125*<x>*<a> >= 1;");
+   require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
+   {
+      trimloss::Budget budget(60);
+      trimloss::Source source(scip, budget);
+      trimloss::Decoded decoded(source);
+      trimloss::Certificate certificate(decoded);
+      trimloss::Search search(decoded);
+      require(!search.witness.empty() && search.bound == 1000000, "zero-side optimum");
+      trimloss::SolOwner owner(scip);
+      require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "accepted point");
+      require(SCIPsetSolVal(scip, owner.value, y, 1) == SCIP_OKAY, "point y");
+      require(SCIPsetSolVal(scip, owner.value, b, 1 - std::ldexp(1.0, -20)) == SCIP_OKAY, "point b");
+      require(SCIPsetSolVal(scip, owner.value, a, 2) == SCIP_OKAY, "point a");
+      require(SCIPsetSolVal(scip, owner.value, x, 128 * (1 - std::ldexp(1.0, -20)) - std::ldexp(1.0, -13)) ==
+                  SCIP_OKAY,
+              "point x");
+      SCIP_Bool ok = FALSE;
+      require(SCIPcheckSolOrig(scip, owner.value, &ok, FALSE, TRUE) == SCIP_OKAY && ok,
+              "zero-side native acceptance");
+      require(trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) >= search.bound - certificate.delta,
+              "scaled zero-side allowance");
+      require(SCIPgetSolOrigObj(scip, owner.value) < 999999, "nontrivial allowance");
+   }
+   require(SCIPfree(&scip) == SCIP_OKAY, "free fixture");
+}
 static void refusal_tests(trimloss::Decoded &d)
 {
    using namespace trimloss;
@@ -287,6 +338,7 @@ int main(int argc, char **argv)
       {
          acceptance_test(false);
          acceptance_test(true);
+         zero_side_acceptance_test();
          std::cout << "native acceptance tests passed\n";
          require(SCIPfree(&scip) == SCIP_OKAY, "free");
          return 0;

@@ -1220,7 +1220,16 @@ struct Certificate
          for (auto v : c.values)
             largest = std::max(largest, absq(Q(v)));
          Q error = gamma * (2 * largest + gsum + 1) / (1 - gamma);
-         eta[c.x] = b.exact(boundtau(row.rhs + row.constant) + error + rounding);
+         Q tau = boundtau(row.rhs + row.constant);
+         if (relativezero && row.linear && row.rhs + row.constant == 0)
+         {
+            // The native zero-side check scales with the largest term, which
+            // includes the unknown X itself. Solve that allowance outward
+            // before using X's envelope; selector rounding is separate.
+            Q magnitude = std::max(Q(1), std::max(largest, gsum)) + error + rounding;
+            tau = (tolerance + u) * magnitude / (1 - 2 * (tolerance + u));
+         }
+         eta[c.x] = b.exact(tau + error + rounding);
          auto mm = std::minmax_element(c.values.begin(), c.values.end());
          box[c.x] = {Q(*mm.first) - eta[c.x], Q(*mm.second) + eta[c.x]};
          auto &v = s.vars[c.x];
@@ -1587,7 +1596,7 @@ double downward(const Q &q)
 struct Data
 {
    SCIP_Bool enabled = FALSE;
-   int restartlimit = -1;
+   int restartlimit = -2;
    bool attempted = false, published = false, applicable = false, reported = false;
    std::unique_ptr<Budget> budget;
    std::unique_ptr<Source> source;
@@ -1999,7 +2008,7 @@ extern "C" void SCIPresetTrimLossCells(SCIP *scip)
    if (d != nullptr && d->attempted && !d->reported && d->budget)
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
                       d->applicable ? 1 : 0, d->budget->seconds());
-   if (d != nullptr && d->restartlimit >= 0)
+   if (d != nullptr && d->restartlimit >= -1)
    {
       int current = 0;
       if (SCIPgetIntParam(scip, "presolving/maxrestarts", &current) == SCIP_OKAY && current == 0)
