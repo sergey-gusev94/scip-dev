@@ -6,7 +6,8 @@
 #include <iostream>
 #include <random>
 
-static void check(bool value) { if(!value) throw std::runtime_error("facility regression failed"); }
+static void checkImpl(bool value,int line) { if(!value) throw std::runtime_error("facility regression failed at line "+std::to_string(line)); }
+#define check(value) checkImpl((value),__LINE__)
 static bool cutoffseen=false;
 static SCIP_DECL_RELAXEXEC(fixAssignmentByCutoff)
 {
@@ -83,6 +84,198 @@ static void cutoffRegression()
    for(auto& v:vv) check(SCIPreleaseVar(scip,&v)==SCIP_OKAY);
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
+struct ServiceFixture
+{
+   facility::Data d;
+   int y,ell,net=-1,aggregate,carrier;
+   std::vector<int> suppliers,z,items;
+   int var(bool binary=false, double upper=100)
+   {
+      int v=(int)d.vars.size(); d.vars.push_back(nullptr); d.lb.push_back(0); d.ub.push_back(upper);
+      if(binary) d.binaries.insert(v); return v;
+   }
+   ServiceFixture(bool flow)
+   {
+      using namespace facility;
+      y=var(true,1); suppliers={var(true,1),var(true,1)}; z={var(true,1),var(true,1)};
+      ell=var(false,10); items={var(),var()}; aggregate=var();
+      if(!flow) net=var(false,10);
+      d.linear[y]=1;
+      d.rows.push_back(row({{suppliers[0],1},{suppliers[1],1},{y,-1}},true,0));
+      Coeffs ag{{aggregate,1}};
+      for(int k=0;k<2;++k)
+      {
+         d.roots[items[k]]={1,0}; d.rows.push_back(row({{z[k],1}},true,1));
+         d.rows.push_back(row({{z[k],1},{y,-1}},false,0));
+         int w=var(),wp=var();
+         d.rows.push_back(row({{w,1},{wp,1},{ell,-1}},true,0));
+         d.rows.push_back(row({{w,1},{z[k],-10}},false,0));
+         d.rows.push_back(row({{wp,1},{z[k],10}},false,10));
+         d.rows.push_back(row({{items[k],-1},{w,1},{z[k],k+1}},false,0));
+         if(flow) ag[w]=k+1;
+         else
+         {
+            int nw=var(),np=var();
+            d.rows.push_back(row({{nw,1},{np,1},{net,-1}},true,0));
+            d.rows.push_back(row({{nw,1},{z[k],-10}},false,0));
+            d.rows.push_back(row({{np,1},{z[k],10}},false,10)); ag[nw]=-(k+1);
+            for(int x:suppliers)
+            {
+               int a=var(false,1); d.linear[a]=1;
+               d.rows.push_back(row({{a,1},{x,-1}},false,0));
+               d.rows.push_back(row({{a,1},{z[k],-1}},false,0));
+               d.rows.push_back(row({{x,1},{z[k],1},{a,-1}},false,1));
+            }
+         }
+      }
+      if(flow) for(int sys=0;sys<2;++sys)
+      {
+         Coeffs balance{{z[0],-(sys+1)},{z[1],-(sys+2)}};
+         int M=2*sys+3;
+         for(int i=0;i<2;++i)
+         {
+            int f=var(); balance[f]=1;
+            d.rows.push_back(row({{f,1},{suppliers[i],-M}},false,0));
+            if(sys==0) ag[f]=-(6+2*i);
+            else d.linear[f]=1;
+         }
+         int slack=var(); balance[slack]=1;
+         d.rows.push_back(row(balance,true,0));
+         d.rows.push_back(row({{slack,1},{y,M}},false,M));
+      }
+      else d.rows.push_back(row({{ell,-1},{net,-1},{suppliers[0],6},{suppliers[1],8}},false,0));
+      d.rows.push_back(row(ag,true,0)); d.roots[aggregate]={1,0};
+      carrier=var(false,1e20); d.carrier=carrier; d.lb[carrier]=-Q(1e20);
+   }
+};
+static SCIP* nativeFixture(ServiceFixture& f)
+{
+   using namespace facility;
+   SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   check(SCIPcreateProbBasic(scip,"service-fixture")==SCIP_OKAY);
+   for(int v=0;v<(int)f.d.vars.size();++v)
+   {
+      SCIP_VAR* var=nullptr; std::string name="v"+std::to_string(v);
+      check(SCIPcreateVarBasic(scip,&var,name.c_str(),down(f.d.lb[v]),up(f.d.ub[v]),v==f.carrier ? 1:down(get(f.d.linear,v)),f.d.binaries.count(v) ? SCIP_VARTYPE_BINARY:SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+      check(SCIPaddVar(scip,var)==SCIP_OKAY); f.d.vars[v]=var; check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
+   }
+   for(auto& r:f.d.rows)
+   {
+      std::vector<SCIP_VAR*> vars; std::vector<double> co;
+      for(auto& p:r.a) { vars.push_back(f.d.vars[p.first]); co.push_back(down(p.second)); }
+      SCIP_CONS* cons=nullptr;
+      check(SCIPcreateConsBasicLinear(scip,&cons,"row",(int)vars.size(),vars.data(),co.data(),r.eq ? down(r.rhs):-SCIPinfinity(scip),down(r.rhs))==SCIP_OKAY);
+      check(SCIPaddCons(scip,cons)==SCIP_OKAY); check(SCIPreleaseCons(scip,&cons)==SCIP_OKAY);
+   }
+   std::vector<SCIP_EXPR*> children; std::vector<double> coefficients;
+   for(auto& r:f.d.roots)
+   {
+      SCIP_EXPR* var=nullptr,*rootexpr=nullptr; check(SCIPcreateExprVar(scip,&var,f.d.vars[r.first],nullptr,nullptr)==SCIP_OKAY);
+      check(SCIPcreateExprPow(scip,&rootexpr,var,0.5,nullptr,nullptr)==SCIP_OKAY); check(SCIPreleaseExpr(scip,&var)==SCIP_OKAY);
+      children.push_back(rootexpr); coefficients.push_back(down(r.second.first));
+   }
+   SCIP_EXPR* carrier=nullptr,*expr=nullptr; check(SCIPcreateExprVar(scip,&carrier,f.d.vars[f.carrier],nullptr,nullptr)==SCIP_OKAY);
+   children.push_back(carrier); coefficients.push_back(-1);
+   check(SCIPcreateExprSum(scip,&expr,(int)children.size(),children.data(),coefficients.data(),0,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_CONS* c=nullptr; check(SCIPcreateConsBasicNonlinear(scip,&c,"objective",expr,-SCIPinfinity(scip),0)==SCIP_OKAY);
+   check(SCIPaddCons(scip,c)==SCIP_OKAY); check(SCIPreleaseCons(scip,&c)==SCIP_OKAY); check(SCIPreleaseExpr(scip,&expr)==SCIP_OKAY);
+   for(auto& e:children) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
+   return scip;
+}
+static bool restarted=false;
+static SCIP_DECL_RELAXEXEC(restartFixture)
+{
+   *result=SCIP_DIDNOTRUN;
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   if(state->valid && !restarted) { restarted=true; SCIP_CALL(SCIPrestartSolve(scip)); SCIP_CALL(SCIPinterruptSolve(scip)); *result=SCIP_SUSPENDED; }
+   return SCIP_OKAY;
+}
+static void serviceRegressions()
+{
+   using namespace facility;
+   for(bool flow:{false,true})
+   {
+      ServiceFixture f(flow); Work work; work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+      Structure s(f.d,work); auto& b=s.blocks[0]; check(b.options.size()==4);
+      for(auto& o:b.options)
+      {
+         std::vector<Q> lam{2,3}; auto value=s.price(b,o,lam).first; Q brute; bool found=false;
+         for(int mask=0;mask<4;++mask)
+         {
+            Q a=o.fixed,w=0;
+            for(int k=0;k<2;++k) if(mask&(1<<k)) { a+=o.alpha.at(k).first-lam[k]; w+=o.weights.at(k); }
+            Q cost=a+root(w).first; if(!found || cost<brute) { brute=cost; found=true; }
+         }
+         check(value==brute);
+      }
+      // Supplier and endpoint search independently enumerated on a fine grid.
+      auto limited=master(s,1);
+      check(limited.stop=="iterations" && limited.lower>s.certify({0,0}) && limited.lower==s.certify(limited.prices));
+      auto m=master(s); auto w=witness(s,m.witness); check(w.upper-m.lower<Q(1)/1000000000);
+      double endpoint=up(w.upper);
+      for(int i=0;i<2;++i) for(int t=0;t<=100;++t)
+      {
+         double ell=(6+2*i)*t/100.0,nu=6+2*i-ell;
+         double value=1+(flow ? 5:2)+std::sqrt(ell+1)+std::sqrt(ell+2)+std::sqrt(3*nu);
+         check(endpoint<=value+1e-12);
+      }
+      auto bad=f.d; bad.ub[f.items[0]]=Q(std::nextafter(7.0,0.0));
+      bool refused=false; try { Structure no(bad,work); } catch(const Refuse&) { refused=true; } check(refused);
+      bad=f.d; bad.ub[f.aggregate]=0; Structure capped(bad,work);
+      refused=false; try { witness(capped,{{0,0,{0,1},0}}); } catch(const Refuse&) { refused=true; } check(refused);
+      // Tied suppliers, fixed supplier and endpoint clamps are input premises.
+      bad=f.d; bad.lb[f.suppliers[1]]=bad.ub[f.suppliers[1]]=1;
+      Structure fixed(bad,work); for(auto& o:fixed.blocks[0].options) check(o.supplier==f.suppliers[1]);
+      bad=f.d; bad.lb[f.ell]=9; Structure clamp(bad,work);
+      check(clamp.blocks[0].options[0].ell==9 && clamp.blocks[0].options[0].nu==0);
+      bad=f.d;
+      for(auto& r:bad.rows) if(r.a.count(f.suppliers[1]) && abs(get(r.a,f.suppliers[1]))==8) r.a[f.suppliers[1]]=get(r.a,f.suppliers[1])<0 ? -6:6;
+      Structure ties(bad,work); check(ties.blocks[0].options[0].ell==ties.blocks[0].options[2].ell);
+      // Capture rejects flags, repeated stored columns, ranged and infinite sides.
+      for(int kind=0;kind<4;++kind)
+      {
+         SCIP* scip=nativeFixture(f); SCIP_CONS* c=SCIPgetOrigConss(scip)[0];
+         if(kind==0) check(SCIPsetConsModifiable(scip,c,TRUE)==SCIP_OKAY);
+         if(kind==1) {
+            SCIP_VAR* vv[2]={f.d.vars[f.y],f.d.vars[f.y]}; double cc[2]={1,2}; SCIP_CONS* repeated=nullptr;
+            check(SCIPcreateConsBasicLinear(scip,&repeated,"repeated",2,vv,cc,-SCIPinfinity(scip),3)==SCIP_OKAY);
+            check(SCIPaddCons(scip,repeated)==SCIP_OKAY); check(SCIPreleaseCons(scip,&repeated)==SCIP_OKAY);
+         }
+         if(kind==2) check(SCIPchgLhsLinear(scip,c,-0.5)==SCIP_OKAY);
+         if(kind==3) { check(SCIPchgLhsLinear(scip,c,SCIPinfinity(scip))==SCIP_OKAY); check(SCIPchgRhsLinear(scip,c,SCIPinfinity(scip))==SCIP_OKAY); }
+         refused=false; try { capture(scip,work); } catch(const Refuse&) { refused=true; } check(refused);
+         check(SCIPfree(&scip)==SCIP_OKAY);
+      }
+   }
+   ServiceFixture f(false); SCIP* scip=nativeFixture(f);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   check(state->closed && state->valid && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+   int fixed=0,multi=0;
+   for(auto var:f.d.vars) { SCIP_VAR* tr=nullptr; check(SCIPgetTransformedVar(scip,var,&tr)==SCIP_OKAY); if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_FIXED) ++fixed; if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_MULTAGGR) ++multi; }
+   check(fixed>0 && multi>0);
+   double trans=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
+   Q upper=Q(SCIPgetPrimalbound(scip));
+   check(storedObjectiveAgrees(scip,trans,upper));
+   check(!storedObjectiveAgrees(scip,trans,upper+Q(1)/1000));
+   check(SCIPfree(&scip)==SCIP_OKAY);
+   ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
+   scip=nativeFixture(capped);
+   check(SCIPsetIntParam(scip,"presolving/maxrestarts",2)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   SCIP_RELAX* restart=nullptr;
+   check(SCIPincludeRelaxBasic(scip,&restart,"restartfixture","restart after a bound-only publication",1,0,restartFixture,nullptr)==SCIP_OKAY);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   if(SCIPgetStatus(scip)==SCIP_STATUS_USERINTERRUPT) check(SCIPsolve(scip)==SCIP_OKAY);
+   std::cerr<<"restart test requested="<<restarted<<" runs="<<SCIPgetNRuns(scip)<<" publications="<<state->publications<<std::endl;
+   check(restarted && SCIPgetNRuns(scip)>=2 && state->publications>=2);
+   check(SCIPfree(&scip)==SCIP_OKAY);
+}
+
 int main()
 {
    using namespace facility;
@@ -188,6 +381,7 @@ int main()
    check(SCIPreleaseVar(scip,&x)==SCIP_OKAY); check(SCIPreleaseVar(scip,&fixed)==SCIP_OKAY);
    check(SCIPfree(&scip)==SCIP_OKAY);
    cutoffRegression();
+   serviceRegressions();
    std::cout << "facility regression checks passed\n";
    return 0;
 }

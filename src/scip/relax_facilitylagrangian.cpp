@@ -54,14 +54,20 @@ static double originalBoundToInternal(SCIP* scip,const Q& bound)
    Q internal=(bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
    return std::min(SCIPtransformObj(scip,down(bound)),down(internal));
 }
+static bool storedObjectiveAgrees(SCIP* scip,double stored,const Q& upper)
+{
+   if(!std::isfinite(stored)) return false;
+   Q expected=(upper-Q(SCIPgetOrigObjoffset(scip)))/Q(SCIPgetTransObjscale(scip))-Q(SCIPgetTransObjoffset(scip));
+   return abs(Q(stored)-expected)<=Q(SCIPepsilon(scip));
+}
 struct Work
 {
    std::chrono::steady_clock::time_point end;
-   long long visits = 0;
+   long long visits = 0, maxvisits = 20000000;
    void charge(long long n=1)
    {
       visits += n;
-      if( visits > 20000000 ) throw Refuse("work-visits");
+      if( visits > maxvisits ) throw Refuse("work-visits");
       if( std::chrono::steady_clock::now() >= end ) throw Refuse("safety-cap");
    }
 };
@@ -161,6 +167,7 @@ static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& lin
 static Data capture(SCIP* scip, Work& work)
 {
    require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetOrigObjscale(scip)==1.0);
+   require(SCIPgetNActivePricers(scip)==0);
    auto cons=SCIPgetOrigConss(scip); int nc=SCIPgetNOrigConss(scip);
    int nonlinear=0;
    for(int i=0;i<nc;++i)
@@ -181,8 +188,12 @@ static Data capture(SCIP* scip, Work& work)
       double c=SCIPvarGetObj(vars[i]); if(c!=0) d.linear[i]=Q(c);
    }
    long long entries=0; bool carrierfound=false;
-   for( int i=0;i<nc;++i )
+   std::vector<int> order;
+   for(int pass=0;pass<2;++pass) for(int i=0;i<nc;++i)
+      if((strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons[i])),"nonlinear")==0)==(pass==0)) order.push_back(i);
+   for( int i:order )
    {
+      require(SCIPconsIsChecked(cons[i]) && !SCIPconsIsModifiable(cons[i]) && !SCIPconsIsLocal(cons[i]));
       const char* name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons[i]));
       if( strcmp(name,"linear")==0 )
       {
@@ -191,7 +202,7 @@ static Data capture(SCIP* scip, Work& work)
          Coeffs a;
          for(int t=0;t<n;++t) { auto it=d.index.find(vv[t]); require(it!=d.index.end() && !a.count(it->second)); a[it->second]=Q(cc[t]); }
          double l=SCIPgetLhsLinear(scip,cons[i]), u=SCIPgetRhsLinear(scip,cons[i]);
-         bool lf=!SCIPisInfinity(scip,-l), uf=!SCIPisInfinity(scip,u);
+         bool lf=!SCIPisInfinity(scip,std::abs(l)), uf=!SCIPisInfinity(scip,std::abs(u));
          if(lf && uf && l==u) d.rows.push_back(row(a,true,Q(l)));
          else
          {
@@ -641,11 +652,11 @@ struct MasterResult
    std::vector<double> prices;
    std::vector<Pattern> witness;
    int iterations=0,columns=0;
-   const char* stop="iterations";
+   std::string stop="iterations";
    bool phaseoneused=false;
 };
 static void lpicall(SCIP_RETCODE code) { if(code!=SCIP_OKAY) throw Refuse("master-error"); }
-static MasterResult master(Structure& s)
+static MasterResult master(Structure& s, int maxiterations=1000)
 {
    struct LP { SCIP_LPI* p=nullptr; ~LP() { if(p) (void)SCIPlpiFree(&p); } } lp;
    lpicall(SCIPlpiCreate(&lp.p,nullptr,"facility-patterns",SCIP_OBJSEN_MINIMIZE));
@@ -686,7 +697,15 @@ static MasterResult master(Structure& s)
    MasterResult result; result.prices.assign(K,0); result.lower=s.certify(result.prices);
    int loaded=0,artificialbase=-1; bool phaseone=false;
    auto realid=[&](int i) { return i+(artificialbase>=0 && i>=artificialbase ? J+K:0); };
-   for(int iteration=0;iteration<1000;++iteration)
+   auto finalend=s.work->end; auto finalvisits=s.work->maxvisits;
+   struct Restore { Work* w; std::chrono::steady_clock::time_point end; long long visits;
+      ~Restore() { w->end=end; w->maxvisits=visits; } } restore{s.work,finalend,finalvisits};
+   auto now=std::chrono::steady_clock::now();
+   s.work->end=now+(finalend-now)*3/5;
+   s.work->maxvisits=s.work->visits+(finalvisits-s.work->visits)*3/5;
+   std::vector<double> checkpoint=result.prices;
+   double checkpointscore=down(result.lower);
+   try { for(int iteration=0;iteration<maxiterations;++iteration)
    {
       s.work->charge(); result.iterations=iteration+1;
       std::vector<double> obj,lo,hi,val; std::vector<int> beg,ind;
@@ -761,9 +780,11 @@ static MasterResult master(Structure& s)
       if(integral && (int)candidate.size()==J)
       { std::sort(candidate.begin(),candidate.end(),[](const Pattern&a,const Pattern&b){return a.block<b.block;}); result.witness=candidate; }
       int old=(int)cols.size();
+      double estimate=down(s.d.constant); for(double p:result.prices) estimate+=p;
       for(int j=0;j<J;++j)
       {
          auto& b=s.blocks[j];
+         double blockestimate=b.closed ? down(b.closedcost.first):INFINITY;
          for(int oi=0;oi<(int)b.options.size();++oi)
          {
             auto& o=b.options[oi]; std::map<int,double> aa,bb;
@@ -786,12 +807,23 @@ static MasterResult master(Structure& s)
                chosen.push_back(k); av+=aa[k]; bv+=bb[k]; double value=av+q*std::sqrt(eps+bv);
                if(value<best) { best=value; bestset=chosen; }
             }
+            blockestimate=std::min(blockestimate,best);
             if(best<dual[j]-1e-7) add(j,oi,bestset);
          }
+         estimate+=blockestimate;
       }
+      if(std::isfinite(estimate) && estimate>checkpointscore) { checkpoint=result.prices; checkpointscore=estimate; }
       if((int)cols.size()==old) { result.stop="converged"; break; }
    }
-   Q checked=s.certify(result.prices);
+   } catch(const Refuse& e) {
+      // Stable strings only: e.what() belongs to a temporary exception.
+      result.stop=e.what();
+   }
+   s.work->end=finalend; s.work->maxvisits=finalvisits;
+   if(std::string(result.stop)!="converged") result.prices=checkpoint;
+   Q checked=result.lower;
+   try { checked=s.certify(result.prices); }
+   catch(const Refuse&) { result.prices.assign(K,0); result.stop="certificate-cap"; }
    if(checked>=result.lower) result.lower=checked;
    else result.prices.assign(K,0);
    result.columns=(int)cols.size(); return result;
@@ -855,13 +887,14 @@ struct SCIP_RelaxData
    std::vector<double> prices;
    double seconds=0;
    int witnessrefusals=0;
+   bool closed=false; int publications=0;
 };
 
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
    if(!data->enabled) return SCIP_OKAY;
-   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->work.visits=0;
+   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->closed=false; data->publications=0; data->work.visits=0;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
@@ -869,6 +902,8 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    try { data->structure=new facility::Structure(facility::capture(scip,data->work),data->work); }
    catch(const facility::Refuse& e) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=%s\n",e.what()); }
    catch(const std::bad_alloc&) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=memory\n"); }
+   catch(const std::exception&) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=exception\n"); }
+   catch(...) { SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] capture=exception\n"); }
    data->seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
    // Capture is measured even if presolve finishes before the first root call.
    SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=0 seconds=%.9f\n",data->structure!=nullptr,data->seconds);
@@ -924,24 +959,13 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                   auto w=witness(s,m.witness);
                   Q certifiedgap=std::max(w.upper,w.submittedupper)-data->bound;
                   gap=up(certifiedgap);
-                  bool exactmap=true;
-                  for(auto v:s.d.vars)
-                  {
-                     SCIP_VAR* transformed=nullptr;
-                     SCIP_CALL(SCIPgetTransformedVar(scip,v,&transformed));
-                     if(transformed==nullptr) exactmap=false;
-                     else
-                     {
-                        auto status=SCIPvarGetStatus(transformed);
-                        if(status!=SCIP_VARSTATUS_COLUMN && status!=SCIP_VARSTATUS_LOOSE)
-                           exactmap=false;
-                     }
-                  }
-                  if(!exactmap) { ++data->witnessrefusals; throw Refuse("witness-mapping"); }
                   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
                   if(certifiedgap/scale<=Q(SCIPepsilon(scip)))
                   {
-                     SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
+                     struct OwnedSol { SCIP* scip; SCIP_SOL* sol=nullptr;
+                        ~OwnedSol() { if(sol) (void)SCIPfreeSol(scip,&sol); } } owned{scip};
+                     SCIP_SOL*& sol=owned.sol;
+                     SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
                      // Set the NL objective epigraph outward at the submitted
                      // point. Its value excludes original linear coefficients.
                      Q carrier=w.submittedupper-Q(SCIPgetOrigObjoffset(scip));
@@ -972,9 +996,15 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      if(orig && current && agrees && closes)
                      {
                         SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
-                        closing=stored; gap=up(finalupper-data->bound);
+                        if(stored)
+                        {
+                           double transformed=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
+                           closing=storedObjectiveAgrees(scip,transformed,finalupper);
+                           if(!closing) ++data->witnessrefusals;
+                        }
+                        gap=up(finalupper-data->bound);
                      }
-                     SCIP_CALL(SCIPfreeSol(scip,&sol));
+
                   }
                }
                catch(const Refuse&) { }
@@ -982,6 +1012,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          }
          catch(const Refuse& e) { stop=e.what(); }
          catch(const std::bad_alloc&) { stop="memory"; delete data->structure; data->structure=nullptr; }
+         catch(const std::exception&) { stop="exception"; }
+         catch(...) { stop="exception"; }
       }
       if(data->valid)
       {
@@ -992,16 +1024,18 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       if(masterrunning) masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] master_seconds=%.9f\n",masterseconds);
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_mapping_refusals=%d\n",stop.c_str(),gap,(int)closing,data->witnessrefusals);
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_objective_refusals=%d\n",stop.c_str(),gap,(int)closing,data->witnessrefusals);
       SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
-      if(closing) { *lowerbound=SCIPgetCutoffbound(scip); *result=SCIP_SUCCESS; return SCIP_OKAY; }
+      if(closing) { data->closed=true; ++data->publications; *lowerbound=SCIPgetCutoffbound(scip); *result=SCIP_SUCCESS; return SCIP_OKAY; }
    }
    if(data->valid)
    {
       // SCIP's transformation is orig / scale - transoffset.
       // SCIP's own original-to-transformed map, with outward arithmetic.
-      *lowerbound=originalBoundToInternal(scip,data->bound);
-      *result=SCIP_SUCCESS;
+      try {
+         *lowerbound=originalBoundToInternal(scip,data->bound);
+         ++data->publications; *result=SCIP_SUCCESS;
+      } catch(const std::exception&) { } catch(...) { }
    }
    return SCIP_OKAY;
 }
