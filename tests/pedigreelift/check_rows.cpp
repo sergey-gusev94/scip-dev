@@ -35,7 +35,7 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
   Q ratio=0;for(int j=0;j<n;j++){
    int ix=-1;for(int a=0;a<int(vs.size());a++)if(sv[j]==vs[a])ix=a;
    if(ix<0) ix=k+2+std::stoi(std::string(SCIPvarGetName(sv[j])).substr(18));
-   // All epigraph coefficients are +/-1: find by known original name or by the unique continuous column.
+   // Match each epigraph by its generated index, including the budget row.
    int val=row.a.at(ix);
    Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio)return SCIP_ERROR;
   }
@@ -51,4 +51,23 @@ static SCIP_RETCODE run(int k){
  SCIP_EVENTHDLR*eh=nullptr;SCIP_CALL(SCIPincludeEventhdlrBasic(s,&eh,"readback","row readback",rowsInLP,nullptr));SCIP_CALL(SCIPsetEventhdlrInit(s,eh,catchRows));
  SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));SCIP_CALL(SCIPsetIntParam(s,"lp/threads",1));SCIP_CALL(SCIPsetRealParam(s,"limits/time",10));SCIP_CALL(SCIPsetLongintParam(s,"limits/nodes",1));SCIP_CALL(SCIPsetIntParam(s,"misc/usesymmetry",0));SCIP_CALL(SCIPsolve(s));SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
 }
-int main(){for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
+static SCIP_RETCODE filter(int flag) {
+ SCIP *s=nullptr;SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));
+ SCIP_CALL(SCIPcreateProbBasic(s,"filter"));
+ for(int i=0;i<3;++i){SCIP_VAR *v;SCIP_CALL(SCIPcreateVarBasic(s,&v,("x"+std::to_string(i)).c_str(),0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL(SCIPaddVar(s,v));SCIP_CALL(SCIPreleaseVar(s,&v));}
+ SCIP_EXPR *expr=nullptr;
+ SCIP_CALL(SCIPparseExpr(s,&expr,"<x0>^2+<x1>^2+<x2>^2+<x0>*<x2>+<x1>*<x2>",nullptr,nullptr,nullptr));
+ SCIP_CONS *c=nullptr;SCIP_CALL(SCIPcreateConsBasicNonlinear(s,&c,"q",expr,-SCIPinfinity(s),1));
+ if(flag==1) SCIP_CALL(SCIPsetConsChecked(s,c,FALSE));
+ if(flag==2) SCIP_CALL(SCIPsetConsEnforced(s,c,FALSE));
+ if(flag==3) SCIP_CALL(SCIPsetConsModifiable(s,c,TRUE));
+ if(flag==4) SCIP_CALL(SCIPsetConsLocal(s,c,TRUE));
+ SCIP_CALL(SCIPaddCons(s,c));SCIP_CALL(SCIPreleaseCons(s,&c));SCIP_CALL(SCIPreleaseExpr(s,&expr));
+ SCIP_CALL(SCIPsetBoolParam(s,"presolving/pedigreelift/enabled",TRUE));
+ SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPpresolve(s));
+ int added=0;for(int i=0;i<SCIPgetNConss(s);++i) if(std::string(SCIPconsGetName(SCIPgetConss(s)[i])).find("pedigree_lift_")==0)++added;
+ if((added>0)!=(flag==0))return SCIP_ERROR;
+ std::cout<<"PASS constraint filter flag="<<flag<<" rows="<<added<<"\n";
+ SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
+}
+int main(){for(int flag=0;flag<5;++flag)if(filter(flag)!=SCIP_OKAY)return 1;for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}

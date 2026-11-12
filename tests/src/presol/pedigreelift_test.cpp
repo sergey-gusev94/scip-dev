@@ -169,7 +169,7 @@ int main() {
         for(int j=2;j<2+count;++j) if(row.a.count(j)) v+=row.a.at(j);
         envelope=std::max(envelope,v);
       }
-      assert(envelope <= Q((2*founder+count)*(2*founder+count)));
+      assert(envelope == Q((2*founder+count)*(2*founder+count)));
       assert(rational(sparse.lo[0]) <= envelope && envelope <= rational(sparse.hi[0]));
     }
   }

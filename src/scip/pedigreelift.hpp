@@ -222,15 +222,15 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         facets.push_back({4, 1, 0});
         if (k > 1)
           for (int t = 1; t <= k; ++t)
-            // Keep dyadic distances from either endpoint. Every retained facet
-            // is valid; O(log k) rows avoid quadratic child-sum repetition.
-            if ((t & (t - 1)) == 0 || ((k + 1 - t) & (k - t)) == 0)
+            // Adjacent square chords cover pairs of integer child counts.
+            // Even middle indices and endpoints retain every integer value,
+            // while avoiding half the repeated dense child sums.
+            if (t % 2 == 0)
               facets.push_back({4 * t + 2, 2 * t + 1, t * (t + 1)});
         facets.push_back({4 * k + 4, 2 * k + 3, k * (k + 3)});
       } else
         for (int t = 0; t < k; ++t)
-          if (t == 0 || (t & (t - 1)) == 0 ||
-              ((k - t) & (k - t - 1)) == 0)
+          if (t % 2 == 0 || t == k - 1)
             facets.push_back({0, 2 * t + 1, t * (t + 1)});
       if (out.rows.size() + facets.size() >= 6000 ||
           nonzeros + (long)facets.size() * (k + 2) > 1000000)
