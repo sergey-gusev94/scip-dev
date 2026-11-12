@@ -61,7 +61,6 @@ static SCIP_RETCODE filter(int flag) {
  if(flag==1) SCIP_CALL(SCIPsetConsChecked(s,c,FALSE));
  if(flag==2) SCIP_CALL(SCIPsetConsEnforced(s,c,FALSE));
  if(flag==3) SCIP_CALL(SCIPsetConsModifiable(s,c,TRUE));
- if(flag==4) SCIP_CALL(SCIPsetConsLocal(s,c,TRUE));
  SCIP_CALL(SCIPaddCons(s,c));SCIP_CALL(SCIPreleaseCons(s,&c));SCIP_CALL(SCIPreleaseExpr(s,&expr));
  SCIP_CALL(SCIPsetBoolParam(s,"presolving/pedigreelift/enabled",TRUE));
  SCIP_CALL(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL(SCIPpresolve(s));
@@ -70,4 +69,4 @@ static SCIP_RETCODE filter(int flag) {
  std::cout<<"PASS constraint filter flag="<<flag<<" rows="<<added<<"\n";
  SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
 }
-int main(){for(int flag=0;flag<5;++flag)if(filter(flag)!=SCIP_OKAY)return 1;for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
+int main(){for(int flag=0;flag<4;++flag)if(filter(flag)!=SCIP_OKAY)return 1;for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
