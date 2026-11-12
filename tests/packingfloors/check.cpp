@@ -254,6 +254,7 @@ static void syntheticChecks()
       assert(blocks.empty() == gateRefuses);
       if(!gateRefuses)
       {
+         assert(blocks.size() == 1 && blocks[0].x.size() == 4); // retain fixed coordinates
          assert(SCIPpresolve(scip) == SCIP_OKAY);
          Budget numeric(2000000);
          bool refused = false;
