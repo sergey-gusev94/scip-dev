@@ -127,6 +127,51 @@ static void factorTests(bool negate)
    call(SCIPreleaseVar(scip,&x)); call(SCIPreleaseVar(scip,&w)); call(SCIPfree(&scip));
 }
 
+static SCIP_VAR* pricevariables[5];
+static SCIP_DECL_EVENTEXEC(priceInjection)
+{
+   SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[0],1));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[4],1));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[0],0));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[3],1));
+   check(SCIPgetSolOrigObj(scip,sol)==0,"cache regression did not exercise cancellation");
+   SCIP_Bool feasible=FALSE,stored=FALSE;
+   SCIP_CALL(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+   check(feasible,"cache regression point was not natively feasible");
+   SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
+   check(SCIPgetSolOrigObj(scip,sol)==1,"admitted point retained its trial-history price");
+   check(SCIPgetPrimalbound(scip)>=1,"cache corrupted the primal cutoff");
+   SCIP_CALL(SCIPfreeSol(scip,&sol));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(priceStart)
+{ SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr)); return SCIP_OKAY; }
+static SCIP_DECL_EVENTEXITSOL(priceStop)
+{ SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,-1)); return SCIP_OKAY; }
+static void pricingTest()
+{
+   SCIP* scip=nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"point pricing"));
+   call(SCIPsetIntParam(scip,"display/verblevel",0));
+   call(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",TRUE));
+   call(SCIPsetIntParam(scip,"presolving/maxrounds",0));
+   pricevariables[0]=variable(scip,"large_cost",0,1,SCIP_VARTYPE_CONTINUOUS);
+   call(SCIPchgVarObj(scip,pricevariables[0],std::ldexp(1.0,60)));
+   for(int i=1;i<=3;++i) pricevariables[i]=variable(scip,("b"+std::to_string(i)).c_str(),0,1,SCIP_VARTYPE_BINARY);
+   pricevariables[4]=variable(scip,"z",0,2,SCIP_VARTYPE_CONTINUOUS); call(SCIPchgVarObj(scip,pricevariables[4],1));
+   SCIP_VAR* linear[4]={pricevariables[1],pricevariables[2],pricevariables[3],pricevariables[4]};
+   double lincoef[4]={1,1,1,1},quadcoef[3]={-1,-1,-1};
+   SCIP_VAR* left[3]={pricevariables[1],pricevariables[1],pricevariables[2]};
+   SCIP_VAR* right[3]={pricevariables[2],pricevariables[3],pricevariables[3]};
+   SCIP_CONS* cons=nullptr;
+   call(SCIPcreateConsBasicQuadraticNonlinear(scip,&cons,"carrier",4,linear,lincoef,3,left,right,quadcoef,2,SCIPinfinity(scip)));
+   call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   SCIP_EVENTHDLR* handler=nullptr; call(SCIPincludeEventhdlrBasic(scip,&handler,"priceinjection","candidate construction",priceInjection,nullptr));
+   call(SCIPsetEventhdlrInitsol(scip,handler,priceStart)); call(SCIPsetEventhdlrExitsol(scip,handler,priceStop));
+   call(SCIPsolve(scip)); check(SCIPgetPrimalbound(scip)>=1,"incorrect optimum from a stale cache");
+   for(SCIP_VAR*& var:pricevariables) call(SCIPreleaseVar(scip,&var)); call(SCIPfree(&scip));
+}
+
 int main(int argc,char** argv)
 {
    try
@@ -143,7 +188,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { graphTests(); andTests(); factorTests(false); factorTests(true); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
