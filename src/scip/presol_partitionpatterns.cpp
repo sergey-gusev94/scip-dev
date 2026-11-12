@@ -3,7 +3,7 @@
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
-#include "scip/partition_certificate.hpp"
+#include "scip/partition_scip_adapter.hpp"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
@@ -14,14 +14,10 @@
 #include <sstream>
 #include <string>
 using namespace partitionpatterns;
-namespace {
+using namespace partitionpatterns::scipadapter;
+namespace partitionpatterns {
+namespace scipadapter {
 constexpr int PRIORITY = 210000000;
-struct Raw {
-   Poly p;
-   Q m{0}, h{0}, mb{0}, mt{0};
-   int degree = 0;
-   uint64_t visits = 1;
-};
 Raw capture(SCIP_EXPR *expr, const std::map<SCIP_VAR *, int> &ids, int carrier, Budget &b, int depth = 0) {
    b.tick();
    if (depth > 256)
@@ -97,24 +93,6 @@ Raw capture(SCIP_EXPR *expr, const std::map<SCIP_VAR *, int> &ids, int carrier, 
    }
    throw Refusal("expression operator");
 }
-struct SourceRow {
-   SCIP_CONS *cons;
-   Poly p;
-   Q lo{0}, hi{0};
-   bool haslo = false, hashi = false;
-   Raw raw;
-};
-struct Source {
-   std::vector<SCIP_VAR *> vars;
-   std::vector<std::pair<Q, Q>> bounds;
-   std::vector<SourceRow> original;
-   std::vector<Row> rows;
-   Poly obj, binaryobj, lift;
-   int carrier = -1;
-   Q carriercoef{0}, epsilon{0};
-   Raw epiraw;
-   Q episide{0}, epicoef{0};
-};
 Q margin(const Raw &raw, const Q &side, const Q &eps) {
    Q eta = eps;
    Q h = raw.h * (1 + eta), m = raw.m * (1 + eta) * (1 + eta);
@@ -473,16 +451,6 @@ Q publicationBound(const Source &source, const Pool &pool, const Structure &st, 
       throw Refusal("publication ambiguity");
    return safeBound(source, optimum);
 }
-struct Plan {
-   bool enabled = false, attempted = false, applicable = false, acted = false, ready = false, printed = false;
-   double seconds = 0, enumeration = 0, search = 0;
-   uint64_t columns = 0, scans = 0;
-   std::string outcome = "refused", reason = "none";
-   Q exactbound{0}, acceptedbound{0};
-   Source source;
-   std::chrono::steady_clock::time_point deadline;
-   std::vector<Q> winner;
-};
 void marker(SCIP *scip, Plan &p) {
    if (p.printed || !p.enabled || SCIPgetSubscipDepth(scip) > 0)
       return;
@@ -525,12 +493,8 @@ SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> 
       SCIP_CALL(SCIPcheckSol(scip, *output, FALSE, TRUE, TRUE, TRUE, TRUE, feasible));
    return SCIP_OKAY;
 }
-} // namespace
-struct SCIP_PresolData {
-   SCIP_Bool enabled = FALSE;
-   int searchlimit = 200000000;
-   Plan plan;
-};
+} // namespace scipadapter
+} // namespace partitionpatterns
 namespace {
 SCIP_DECL_PRESOLCOPY(copyPatterns) {
    SCIP_CALL(SCIPincludePresolPartitionpatterns(scip));

@@ -1,0 +1,12 @@
+STATISTICS
+  Problem name : row_free_block
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+  [continuous] <t>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [linear] <link>: <x> +<z> == 1;
+  [nonlinear] <epi>: <x>*<z> -<t> <= 0;
+END

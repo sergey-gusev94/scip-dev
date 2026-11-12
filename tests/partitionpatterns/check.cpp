@@ -5,24 +5,11 @@
 #include "scip/set.h"
 #include "scip/struct_scip.h"
 #ifdef PARTITION_CANDIDATE
-#include "scip/partition_certificate.hpp"
+#include "scip/cons_linear.h"
+#include "scip/partition_scip_adapter.hpp"
 #include "scip/presol_partitionpatterns.h"
-#define SCIPincludePresolPartitionpatterns SCIPincludePresolPartitionpatternsProbe
-#define SCIPpartitionpatternsScan SCIPpartitionpatternsScanProbe
-SCIP_RETCODE SCIPincludePresolPartitionpatternsProbe(SCIP*);
-SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
-// This test translation unit inspects the private adapter as well as the plugin.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wsubobject-linkage"
-#endif
-#include "scip/presol_partitionpatterns.cpp"
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-#undef SCIPincludePresolPartitionpatterns
-#undef SCIPpartitionpatternsScan
-#include "scip/presol_partitionpatterns.h"
+using namespace partitionpatterns;
+using namespace partitionpatterns::scipadapter;
 #endif
 #include <iostream>
 #include <random>
@@ -30,18 +17,22 @@ SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
 #include <string>
 #ifdef PARTITION_CANDIDATE
 SCIP_DECL_PRESOLINITPRE(invalidWinner) {
-   auto &p=SCIPpresolGetData(SCIPfindPresol(scip,"partitionpatterns"))->plan;
-   Budget b(10);p.source=read(scip,b);p.winner.assign(p.source.vars.size(),Q(0));
-   p.winner[0]=1;p.winner[p.source.carrier]=Q(1,2);
-   p.exactbound=value(p.source.obj,p.winner);p.ready=true;
-   p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+   auto &p = SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
+   Budget b(10);
+   p.source = read(scip, b);
+   p.winner.assign(p.source.vars.size(), Q(0));
+   p.winner[0] = 1;
+   p.winner[p.source.carrier] = Q(1, 2);
+   p.exactbound = value(p.source.obj, p.winner);
+   p.ready = true;
+   p.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLINITPRE(changePremise) {
-   SCIP_CONS *original=SCIPgetOrigConss(scip)[0], *transformed=nullptr;
-   SCIP_CALL(SCIPgetTransformedCons(scip,original,&transformed));
-   SCIP_CALL(SCIPchgRhsLinear(scip,original,.25));
-   SCIP_CALL(SCIPchgRhsLinear(scip,transformed,.25));
+   SCIP_CONS *original = SCIPgetOrigConss(scip)[0], *transformed = nullptr;
+   SCIP_CALL(SCIPgetTransformedCons(scip, original, &transformed));
+   SCIP_CALL(SCIPchgRhsLinear(scip, original, .25));
+   SCIP_CALL(SCIPchgRhsLinear(scip, transformed, .25));
    return SCIP_OKAY;
 }
 #endif
@@ -72,41 +63,78 @@ int main(int argc, char **argv) {
       SCIP_CALL_ABORT(SCIPpartitionpatternsScan(scip, &applicable));
       std::cout << "applicable=" << applicable << "\n";
 #endif
-   } else if(argc>2 && std::string(argv[1])=="--fixed-safety") {
+   } else if (argc > 2 && std::string(argv[1]) == "--fixed-safety") {
 #ifdef PARTITION_CANDIDATE
-      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));SCIP_CALL_ABORT(SCIPtransformProb(scip));
-      Budget b(10);auto src=read(scip,b);bool found=false;
-      for(const auto&r:src.rows)if(r.p.size()<=2 && r.finalmargin==4*src.epsilon)found=true;
+      SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      Budget b(10);
+      auto src = read(scip, b);
+      bool found = false;
+      for (const auto &r : src.rows)
+         if (r.p.size() <= 2 && r.finalmargin == 4 * src.epsilon)
+            found = true;
       require(found);
 #endif
-   } else if(argc>2 && std::string(argv[1])=="--source-safety") {
+   } else if (argc > 2 && std::string(argv[1]) == "--source-safety") {
 #ifdef PARTITION_CANDIDATE
-      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));
-      SCIP_CALL_ABORT(SCIPtransformProb(scip));Budget b(10);Source source=read(scip,b);
-      std::vector<Q> x(source.vars.size());x[source.carrier]=Q(1,2);
-      SCIP_Bool feasible;SCIP_SOL* sol=nullptr;
-      SCIP_CALL_ABORT(checkWinner(scip,source,x,value(source.obj,x)+1,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
-      auto invalid=source;invalid.original[0].p={{{},Q(1)}};invalid.original[0].hashi=true;invalid.original[0].hi=0;
-      SCIP_CALL_ABORT(checkWinner(scip,invalid,x,value(source.obj,x),&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
-      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],1));
-      SCIP_CALL_ABORT(checkWinner(scip,source,x,value(source.obj,x),&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
-      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],-SCIPinfinity(scip)));
-      SCIP_CONS* extra=nullptr;SCIP_VAR* v=source.vars[0];double a=1;
-      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(scip,&extra,"extra",1,&v,&a,-SCIPinfinity(scip),0));
-      SCIP_CALL_ABORT(SCIPaddCons(scip,extra));SCIP_CALL_ABORT(SCIPreleaseCons(scip,&extra));
-      bool refused=false;try{Budget c(10);(void)read(scip,c);}catch(const Refusal&){refused=true;}require(refused);
-#endif
-   } else if(argc>3 && std::string(argv[1])=="--exec-safety") {
-#ifdef PARTITION_CANDIDATE
-      SCIP_CALL_ABORT(SCIPsetBoolParam(scip,"presolving/partitionpatterns/enabled",TRUE));
-      if(std::string(argv[3])=="dual")SCIP_CALL_ABORT(SCIPsetBoolParam(scip,"misc/allowstrongdualreds",FALSE));
-      else {
-         SCIP_PRESOL* changer=nullptr;
-         SCIP_CALL_ABORT(SCIPincludePresolBasic(scip,&changer,"changer","test premise mutation",200000001,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
-         SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip,changer,std::string(argv[3])=="invalid" ? invalidWinner : changePremise));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      Budget b(10);
+      Source source = read(scip, b);
+      std::vector<Q> x(source.vars.size());
+      x[source.carrier] = Q(1, 2);
+      SCIP_Bool feasible;
+      SCIP_SOL *sol = nullptr;
+      SCIP_CALL_ABORT(checkWinner(scip, source, x, value(source.obj, x) + 1, &feasible, &sol));
+      if (sol)
+         SCIPfreeSol(scip, &sol);
+      require(!feasible);
+      auto invalid = source;
+      invalid.original[0].p = {{{}, Q(1)}};
+      invalid.original[0].hashi = true;
+      invalid.original[0].hi = 0;
+      SCIP_CALL_ABORT(checkWinner(scip, invalid, x, value(source.obj, x), &feasible, &sol));
+      if (sol)
+         SCIPfreeSol(scip, &sol);
+      require(!feasible);
+      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip, source.vars[source.carrier], 1));
+      SCIP_CALL_ABORT(checkWinner(scip, source, x, value(source.obj, x), &feasible, &sol));
+      if (sol)
+         SCIPfreeSol(scip, &sol);
+      require(!feasible);
+      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip, source.vars[source.carrier], -SCIPinfinity(scip)));
+      SCIP_CONS *extra = nullptr;
+      SCIP_VAR *v = source.vars[0];
+      double a = 1;
+      SCIP_CALL_ABORT(
+          SCIPcreateConsBasicLinear(scip, &extra, "extra", 1, &v, &a, -SCIPinfinity(scip), 0));
+      SCIP_CALL_ABORT(SCIPaddCons(scip, extra));
+      SCIP_CALL_ABORT(SCIPreleaseCons(scip, &extra));
+      bool refused = false;
+      try {
+         Budget c(10);
+         (void)read(scip, c);
+      } catch (const Refusal &) {
+         refused = true;
       }
-      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));SCIP_CALL_ABORT(SCIPsolve(scip));
-      require(!SCIPpresolGetData(SCIPfindPresol(scip,"partitionpatterns"))->plan.acted);
+      require(refused);
+#endif
+   } else if (argc > 3 && std::string(argv[1]) == "--exec-safety") {
+#ifdef PARTITION_CANDIDATE
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/partitionpatterns/enabled", TRUE));
+      if (std::string(argv[3]) == "dual")
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+      else {
+         SCIP_PRESOL *changer = nullptr;
+         SCIP_CALL_ABORT(SCIPincludePresolBasic(scip, &changer, "changer", "test premise mutation",
+                                                200000001, 0, SCIP_PRESOLTIMING_FAST, nullptr,
+                                                nullptr));
+         SCIP_CALL_ABORT(SCIPsetPresolInitpre(
+             scip, changer, std::string(argv[3]) == "invalid" ? invalidWinner : changePremise));
+      }
+      SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      require(!SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"))->plan.acted);
 #endif
    } else if (argc > 1 && std::string(argv[1]) == "--selftest") {
 #ifdef PARTITION_CANDIDATE
@@ -118,39 +146,113 @@ int main(int argc, char **argv) {
       require(exact(down(rounding)) <= rounding);
       require(exact(down(-rounding)) <= -rounding);
       {
-         Source s; s.epsilon=Q(1,1000000);s.vars.resize(2);s.carrier=1;
-         s.obj={{{0},Q(4)},{{1},Q(4)}};s.binaryobj={{{0},Q(4)}};
-         s.lift={{{0},Q(1)}};s.carriercoef=4;s.epicoef=-1;
-         s.epiraw.visits=3;s.epiraw.h=2;s.epiraw.mt=1;s.epiraw.mb=1;
-         Q safe=safeBound(s,Q(4));require(safe<=4*(1-s.epsilon));
-         Budget pb(10);Pool pool(pb,1);Structure st;pool.pubok=false;
-         bool refused=false;try{(void)publicationBound(s,pool,st,Q(4));}catch(const Refusal&){refused=true;}require(refused);
-         pool.pubok=true;st.publication=false;refused=false;
-         try{(void)publicationBound(s,pool,st,Q(4));}catch(const Refusal&){refused=true;}require(refused);
-         Source linear=s;linear.carrier=-1;linear.obj={{{0},Q(4)}};linear.binaryobj=linear.obj;
-         Q H=linear.epsilon*4;Q ku(Big(4*linear.vars.size()+16),Big(1)<<53);
-         require(safeBound(linear,Q(4))==Q(4)-H-ku/(1-ku)*(absq(Q(4)-H)+8*(1+linear.epsilon)));
-         Raw raw;raw.m=raw.h=1;raw.visits=2;
-         require(margin(raw,Q(0),linear.epsilon)>4*linear.epsilon);
+         Source s;
+         s.epsilon = Q(1, 1000000);
+         s.vars.resize(2);
+         s.carrier = 1;
+         s.obj = {{{0}, Q(4)}, {{1}, Q(4)}};
+         s.binaryobj = {{{0}, Q(4)}};
+         s.lift = {{{0}, Q(1)}};
+         s.carriercoef = 4;
+         s.epicoef = -1;
+         s.epiraw.visits = 3;
+         s.epiraw.h = 2;
+         s.epiraw.mt = 1;
+         s.epiraw.mb = 1;
+         Q safe = safeBound(s, Q(4));
+         require(safe <= 4 * (1 - s.epsilon));
+         Budget pb(10);
+         Pool pool(pb, 1);
+         Structure st;
+         pool.pubok = false;
+         bool refused = false;
+         try {
+            (void)publicationBound(s, pool, st, Q(4));
+         } catch (const Refusal &) {
+            refused = true;
+         }
+         require(refused);
+         pool.pubok = true;
+         st.publication = false;
+         refused = false;
+         try {
+            (void)publicationBound(s, pool, st, Q(4));
+         } catch (const Refusal &) {
+            refused = true;
+         }
+         require(refused);
+         Source linear = s;
+         linear.carrier = -1;
+         linear.obj = {{{0}, Q(4)}};
+         linear.binaryobj = linear.obj;
+         Q H = linear.epsilon * 4;
+         Q ku(Big(4 * linear.vars.size() + 16), Big(1) << 53);
+         require(safeBound(linear, Q(4)) ==
+                 Q(4) - H - ku / (1 - ku) * (absq(Q(4) - H) + 8 * (1 + linear.epsilon)));
+         Raw raw;
+         raw.m = raw.h = 1;
+         raw.visits = 2;
+         require(margin(raw, Q(0), linear.epsilon) > 4 * linear.epsilon);
       }
       {
          std::vector<Row> triangle;
-         for(int i=0;i<3;++i){Poly p;for(int j=0;j<3;++j)term(p,{j},Q(i==j?1:-1));triangle.push_back({p,Q(0),Q(0)});}
-         auto refuses=[&](int n,const Poly&obj,const std::vector<Row>&rows){Budget b(10);try{recognize(n,obj,rows,b);return false;}catch(const Refusal&){return true;}};
-         Budget b(10);require(recognize(3,{},triangle,b).kind=='P');
-         for(int i=0;i<3;++i){auto rows=triangle;rows.erase(rows.begin()+i);require(refuses(3,{},rows));}
-         auto nonunit=triangle;nonunit[0].p[{0}]=2;require(refuses(3,{},nonunit));
-         auto ambiguous=triangle;ambiguous[0].finalmargin=1;require(refuses(3,{},ambiguous));
-         std::vector<Row> links={{{{{0},Q(1)},{{1},Q(1)},{ {},Q(-1)}},Q(0),Q(0)},
-             {{{{0},Q(-1)},{{1},Q(-1)},{{},Q(1)}},Q(0),Q(0)}};
-         auto badlink=links;badlink[0].finalmargin=1;require(refuses(2,{},badlink));
-         links.push_back({{{{2},Q(1)},{{0},Q(-1)}},Q(0),Q(0)});
-         Budget e(10);auto st=recognize(3,{{{2},Q(-1)}},links,e);require(st.kind=='E');
-         links.back().finalmargin=1;require(refuses(3,{{{2},Q(-1)}},links));
+         for (int i = 0; i < 3; ++i) {
+            Poly p;
+            for (int j = 0; j < 3; ++j)
+               term(p, {j}, Q(i == j ? 1 : -1));
+            triangle.push_back({p, Q(0), Q(0)});
+         }
+         auto refuses = [&](int n, const Poly &obj, const std::vector<Row> &rows) {
+            Budget b(10);
+            try {
+               recognize(n, obj, rows, b);
+               return false;
+            } catch (const Refusal &) {
+               return true;
+            }
+         };
+         Budget b(10);
+         require(recognize(3, {}, triangle, b).kind == 'P');
+         for (int i = 0; i < 3; ++i) {
+            auto rows = triangle;
+            rows.erase(rows.begin() + i);
+            require(refuses(3, {}, rows));
+         }
+         auto nonunit = triangle;
+         nonunit[0].p[{0}] = 2;
+         require(refuses(3, {}, nonunit));
+         auto ambiguous = triangle;
+         ambiguous[0].finalmargin = 1;
+         require(refuses(3, {}, ambiguous));
+         std::vector<Row> links = {{{{{0}, Q(1)}, {{1}, Q(1)}, {{}, Q(-1)}}, Q(0), Q(0)},
+                                   {{{{0}, Q(-1)}, {{1}, Q(-1)}, {{}, Q(1)}}, Q(0), Q(0)}};
+         auto badlink = links;
+         badlink[0].finalmargin = 1;
+         require(refuses(2, {}, badlink));
+         links.push_back({{{{2}, Q(1)}, {{0}, Q(-1)}}, Q(0), Q(0)});
+         Budget e(10);
+         auto st = recognize(3, {{{2}, Q(-1)}}, links, e);
+         require(st.kind == 'E');
+         links.back().finalmargin = 1;
+         require(refuses(3, {{{2}, Q(-1)}}, links));
       }
       {
-         Budget b(10);Structure st;st.n=1;Group g;g.support={1,1};g.reverse={0,1};g.omit=true;st.groups={g};Pool pool(b,1);
-         bool rejected=false;try{pool.generate(st,Big(1));}catch(const Refusal&){rejected=true;}require(rejected);
+         Budget b(10);
+         Structure st;
+         st.n = 1;
+         Group g;
+         g.support = {1, 1};
+         g.reverse = {0, 1};
+         g.omit = true;
+         st.groups = {g};
+         Pool pool(b, 1);
+         bool rejected = false;
+         try {
+            pool.generate(st, Big(1));
+         } catch (const Refusal &) {
+            rejected = true;
+         }
+         require(rejected);
       }
       std::mt19937 rng(7124);
       for (int trial = 0; trial < 35; ++trial) {
@@ -287,7 +389,8 @@ int main(int argc, char **argv) {
          SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
          SCIP_CALL_ABORT(SCIPsolve(scip));
       }
-      std::cout << "counts presolvers=" << SCIPgetNPresols(scip) << " constraints=" << SCIPgetNConshdlrs(scip)
+      std::cout << "counts presolvers=" << SCIPgetNPresols(scip)
+                << " constraints=" << SCIPgetNConshdlrs(scip)
                 << " heuristics=" << SCIPgetNHeurs(scip) << " separators=" << SCIPgetNSepas(scip)
                 << " propagators=" << SCIPgetNProps(scip) << "\n";
       auto names = order(scip);
@@ -304,8 +407,9 @@ int main(int argc, char **argv) {
       SCIP_Bool valid;
       SCIP *copy = nullptr;
       SCIP_CALL_ABORT(SCIPcreate(&copy));
-      SCIP_CALL_ABORT(SCIPcopyPlugins(scip, copy, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
-                                      TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, &valid));
+      SCIP_CALL_ABORT(SCIPcopyPlugins(scip, copy, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
+                                      TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
+                                      TRUE, TRUE, &valid));
       names = order(copy);
       std::cout << "copy";
       for (const auto &name : names)

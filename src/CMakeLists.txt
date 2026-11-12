@@ -739,6 +739,7 @@ set(scipheaders
     scip/presol_boundshift.h
     scip/presol_partitionpatterns.h
     scip/partition_certificate.hpp
+    scip/partition_scip_adapter.hpp
     scip/presol_milp.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
