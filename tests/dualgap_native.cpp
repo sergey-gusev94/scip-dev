@@ -95,20 +95,36 @@ static SCIP_DECL_EVENTEXEC(regressionEvent) {
               "changed tolerance permitted publication");
       return SCIP_OKAY;
    }
-   if (testMode == 3) {
+   if (testMode == 3 || testMode == 6) {
       state.deferred = true;
       state.engine->deferredbudget();
       state.engine->run();
-      state.engine->hasbound = false;
+      if (testMode == 3)
+         state.engine->hasbound = false;
+      else {
+         SCIP_SOL *seed = nullptr;
+         SCIP_CALL(SCIPcreateSol(scip, &seed, nullptr));
+         for (size_t j = 0; j < state.variables.size(); ++j)
+            SCIP_CALL(SCIPsetSolVal(scip, seed, state.variables[j], double(state.engine->winner[j])));
+         Arithmetic iv{state.engine->w};
+         SCIP_CALL(SCIPsetSolVal(scip, seed, state.carrier, iv.enc(state.engine->winnervalue).hi));
+         SCIP_Bool stored = FALSE;
+         SCIP_CALL(SCIPtrySol(scip, seed, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         SCIP_CALL(SCIPfreeSol(scip, &seed));
+         require(stored, "duplicate-submission fixture did not seed incumbent");
+      }
       SCIP_CALL(publish(scip, state));
-      require(state.engine->counters.published == 0, "incumbent-only fixture published a bound");
-      SCIPinfoMessage(scip, nullptr, "[dualgap-test] incumbent-only\n");
+      if (testMode == 3)
+         require(state.engine->counters.published == 0, "incumbent-only fixture published a bound");
+      if (testMode == 3)
+         SCIPinfoMessage(scip, nullptr, "[dualgap-test] incumbent-only\n");
    } else {
       SCIP_CALL(runDeferred(scip, state));
    }
    require(state.deferred && state.engine->finished, "deferred call did not complete");
-   require(state.engine->counters.incumbents == 1, "deferred call did not store incumbent");
-   if (testMode == 1 || testMode == 3 || testMode == 5) {
+   require(state.engine->counters.incumbents == (testMode == 6 ? 0 : 1),
+           "deferred call stored the wrong number of incumbents");
+   if (testMode == 1 || testMode == 3 || testMode == 5 || testMode == 6 || testMode == 7) {
       require(state.engine->counters.fixings == 0 && state.fixingSkipped > 0,
               "weak dual reductions off permitted fixing");
    } else {
@@ -116,6 +132,11 @@ static SCIP_DECL_EVENTEXEC(regressionEvent) {
    }
    if (testMode == 5)
       require(state.engine->counters.ties, "tied optima did not block native fixing");
+   if (testMode == 6)
+      require(state.fixingRefusal == "submission not stored", "duplicate storage permitted fixing");
+   if (testMode == 7)
+      require(state.fixingRefusal == "incumbent above cutoff",
+              "incumbent above shrunk cutoff permitted fixing");
    // A presolve/dual fixing to another tied value must refuse before setSolVal.
    auto winner = state.engine->winner;
    ++state.engine->winner[0];
@@ -195,7 +216,7 @@ static void integrationRegressions() {
       require(!mapping(scip, state), "mapping accepted a different presolve-fixed value");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
-   for (testMode = 0; testMode < 6; ++testMode) {
+   for (testMode = 0; testMode < 8; ++testMode) {
       SCIP *scip = nullptr;
       callbackRan = false;
       SCIP_CALL_ABORT(SCIPcreate(&scip));
@@ -212,8 +233,11 @@ static void integrationRegressions() {
                                                 nullptr));
       SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, regressionInit));
       SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, regressionExit));
-      SCIP_CALL_ABORT(SCIPreadProb(
-          scip, testMode == 5 ? DUALGAP_DATA_DIR "/ties.cip" : DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPreadProb(scip,
+                                   testMode == 5   ? DUALGAP_DATA_DIR "/ties.cip"
+                                   : testMode == 7 ? DUALGAP_DATA_DIR "/cutoff.cip"
+                                                   : DUALGAP_DATA_DIR "/deferred.cip",
+                                   nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       require(callbackRan, "native regression event did not run");
       SCIP_CALL_ABORT(SCIPfree(&scip));

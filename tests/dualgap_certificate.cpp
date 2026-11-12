@@ -94,6 +94,23 @@ int main() {
       require(accepted.hasbound && accepted.bound <= objective,
               "row allowance excludes accepted near-integer epigraph point");
    }
+   {
+      Source source = quadratic(Q(1) / 4);
+      Work work;
+      Row premise;
+      premise.p = sum(constant(0), variable(0), dyadic(1e-6), work);
+      premise.haslo = true;
+      premise.lo = dyadic(1.5e-6);
+      source.rows.push_back(premise);
+      Engine accepted(source);
+      accepted.setup(dyadic(1e-6), dyadic(1e-6));
+      accepted.rootbudget();
+      accepted.run();
+      // x=1 meets the original small-coefficient row within native tolerance.
+      // Its positive source multiplier makes the signed eta correction matter.
+      require(accepted.hasbound && accepted.bound <= Q(9) / 16 - dyadic(.999e-6),
+              "dual row allowance excludes an accepted point");
+   }
    Engine ties(quadratic(Q(1) / 2, 0, 1));
    ties.setup(dyadic(1e-6), dyadic(1e-6));
    ties.rootbudget();
