@@ -3,6 +3,7 @@
 #include "scip/frustratedcycles_model.hpp"
 #include "scip/frustratedcycles_acceptance.hpp"
 #include "scip/frustratedcycles_native.hpp"
+#include "scip/frustratedcycles_lattice.hpp"
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
 #include "scip/set.h"
@@ -129,12 +130,12 @@ SCIP_DECL_EVENTEXEC(focus)
       {
          Graph graph(s.model->atoms); std::size_t prefix=0;
          s.supports=graph.shortPacking(s.wedges);
-         s.bound=graph.certify(s.model->constant,s.supports,prefix).lo();
+         s.bound=latticeBound(*s.model,graph.certify(s.model->constant,s.supports,prefix).lo());
          s.supports.resize(prefix); s.shortsupports=s.supports;
          s.packed=true;
          SCIP_CALL( publish(scip,s) );
          Packing longpacking=graph.longPacking(s.arcs);
-         double longbound=graph.certify(s.model->constant,longpacking,prefix).lo();
+         double longbound=latticeBound(*s.model,graph.certify(s.model->constant,longpacking,prefix).lo());
          if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
          s.packed=true;
       }
