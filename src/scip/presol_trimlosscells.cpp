@@ -1637,6 +1637,8 @@ Q certify_map(SCIP *scip, Data &data)
    auto &c = *data.certificate;
    if (Q(SCIPfeastol(scip)) > c.tolerance)
       throw Refusal("changed acceptance tolerance");
+   if (SCIPgetNVars(scip) > 200000 || SCIPgetNConss(scip) > 200000)
+      throw Refusal("current model budget");
    struct Expansion
    {
       A coefficients;
@@ -1907,34 +1909,64 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
                SCIP_CALL(SCIPfreeSol(scip, &current));
                throw trimloss::Refusal("current witness column");
             }
-         // Complete only relaxation-only auxiliaries from their native
-         // expression values; they are not part of the original witness.
+         // Bound the full current check before native evaluation. Presolve
+         // can expand expressions and introduce other constraint handlers.
+         std::vector<SCIP_EXPR *> roots, pending, expressions;
+         std::set<SCIP_EXPR *> seen;
          for (int r = 0; r < SCIPgetNConss(scip); ++r)
          {
+            d.budget->charge(128);
             SCIP_CONS *cons = SCIPgetConss(scip)[r];
-            if (std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cons))) != "nonlinear")
-               continue;
-            SCIP_EXPR *root = SCIPgetExprNonlinear(cons);
-            SCIP_CALL(SCIPevalExpr(scip, root, current, SCIPgetExprNewSoltag(scip)));
-            std::vector<SCIP_EXPR *> queue{root};
-            std::set<SCIP_EXPR *> seen;
-            while (!queue.empty())
+            int nvars = 0;
+            SCIP_Bool known = FALSE;
+            SCIP_CALL(SCIPgetConsNVars(scip, cons, &nvars, &known));
+            if (!known || nvars < 0 || nvars > 200000 ||
+                d.budget->nodes + static_cast<unsigned>(nvars) + 1 > 200000)
+               throw trimloss::Refusal("current row budget");
+            d.budget->nodes += static_cast<unsigned>(nvars) + 1;
+            d.budget->charge(128 * (static_cast<std::uint64_t>(nvars) + 1));
+            if (std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cons))) == "nonlinear")
             {
-               d.budget->charge(128);
-               SCIP_EXPR *expr = queue.back();
-               queue.pop_back();
-               if (!seen.insert(expr).second)
-                  continue;
-               SCIP_VAR *aux = SCIPgetExprAuxVarNonlinear(expr);
-               if (aux != nullptr && SCIPvarIsRelaxationOnly(aux))
-               {
-                  double value = SCIPexprGetEvalValue(expr);
-                  if (!std::isfinite(value) || value == SCIP_INVALID)
-                     throw trimloss::Refusal("auxiliary witness evaluation");
-                  SCIP_CALL(SCIPsetSolVal(scip, current, aux, value));
-               }
-               for (int k = 0; k < SCIPexprGetNChildren(expr); ++k)
-                  queue.push_back(SCIPexprGetChildren(expr)[k]);
+               auto *root = SCIPgetExprNonlinear(cons);
+               roots.push_back(root);
+               pending.push_back(root);
+            }
+         }
+         while (!pending.empty())
+         {
+            d.budget->charge(128);
+            auto *expr = pending.back();
+            pending.pop_back();
+            if (!seen.insert(expr).second)
+               continue;
+            if (++d.budget->nodes > 200000)
+               throw trimloss::Refusal("current expression budget");
+            expressions.push_back(expr);
+            int n = SCIPexprGetNChildren(expr);
+            d.budget->charge(64 * static_cast<std::uint64_t>(n));
+            if (n > 200000 || pending.size() + static_cast<unsigned>(n) > 200000)
+               throw trimloss::Refusal("current expression queue");
+            for (int k = 0; k < n; ++k)
+               pending.push_back(SCIPexprGetChildren(expr)[k]);
+         }
+         // Complete only relaxation-only auxiliaries from the bounded native
+         // graph. One tag shares evaluations while the point stays unchanged.
+         auto tag = SCIPgetExprNewSoltag(scip);
+         for (auto *root : roots)
+         {
+            d.budget->check();
+            SCIP_CALL(SCIPevalExpr(scip, root, current, tag));
+         }
+         for (auto *expr : expressions)
+         {
+            d.budget->charge(128);
+            SCIP_VAR *aux = SCIPgetExprAuxVarNonlinear(expr);
+            if (aux != nullptr && SCIPvarIsRelaxationOnly(aux))
+            {
+               double value = SCIPexprGetEvalValue(expr);
+               if (!std::isfinite(value) || value == SCIP_INVALID)
+                  throw trimloss::Refusal("auxiliary witness evaluation");
+               SCIP_CALL(SCIPsetSolVal(scip, current, aux, value));
             }
          }
          d.budget->charge(4096 * (d.budget->nodes + d.source->vars.size() + SCIPgetNConss(scip)));
