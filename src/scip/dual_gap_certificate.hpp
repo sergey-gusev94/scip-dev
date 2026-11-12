@@ -388,28 +388,41 @@ class Engine {
    }
    std::vector<double> qp() {
       int n = q.size();
+      auto asdouble = [&](const Q &v) {
+         w.charge(v);
+         w.fp();
+         return v.convert_to<double>();
+      };
       std::vector<double> start(n);
       for (int j = 0; j < n; ++j) {
-         w.fp(2);
-         start[j] = -b[j].convert_to<double>() / 2;
+         w.fp();
+         start[j] = -asdouble(b[j]) / 2;
       }
       auto h = solvefloat(start);
-      std::vector<std::vector<double>> directions;
-      std::vector<double> diagonal;
+      std::vector<std::vector<double>> directions, normals;
+      std::vector<double> diagonal, right;
       for (const auto &side : sides) {
-         std::vector<double> a(n);
+         std::vector<double> a(n), half(n);
+         // Box normals are constructed unit vectors, not converted rationals.
+         if (side.kind == 0) {
+            for (int j = 0; j < n; ++j)
+               a[j] = asdouble(side.a[j]);
+         } else
+            a[side.index] = side.kind == 1 ? 1. : -1.;
          for (int j = 0; j < n; ++j) {
-            w.fp(2);
-            a[j] = side.a[j].convert_to<double>() / 2;
+            w.fp();
+            half[j] = a[j] / 2;
          }
-         auto v = solvefloat(a);
+         auto v = solvefloat(half);
          double dd = 0;
          for (int j = 0; j < n; ++j) {
-            w.fp(3);
-            dd += side.a[j].convert_to<double>() * v[j];
+            w.fp(2);
+            dd += a[j] * v[j];
          }
          if (!std::isfinite(dd) || dd <= 0)
             throw Refuse("QP direction");
+         normals.push_back(a);
+         right.push_back(asdouble(side.rhs));
          directions.push_back(v);
          diagonal.push_back(dd);
       }
@@ -422,10 +435,8 @@ class Engine {
             w.fp(6 * n + 12);
             double activity = 0;
             for (int j = 0; j < n; ++j)
-               activity += sides[i].a[j].convert_to<double>() * h[j];
-            double delta =
-                std::max(0., weights[i] + (sides[i].rhs.convert_to<double>() - activity) / diagonal[i]) -
-                weights[i];
+               activity += normals[i][j] * h[j];
+            double delta = std::max(0., weights[i] + (right[i] - activity) / diagonal[i]) - weights[i];
             if (!std::isfinite(delta))
                throw Refuse("QP nonfinite");
             weights[i] += delta;
@@ -460,6 +471,7 @@ class Engine {
       std::vector<double> rhs(n);
       for (int i = 0; i < n; ++i) {
          w.fp(2);
+         w.charge(p[i]);
          rhs[i] = -p[i].convert_to<double>() / 2;
       }
       auto approximate = solvefloat(rhs);
