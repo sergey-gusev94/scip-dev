@@ -79,6 +79,9 @@ static void nativeContracts() {
    Q count=96, rounding=count/(Q(I(1)<<53)-count)*maxq(1,absq(Q(.3))*magnitude)+Q(1)/1000000000000LL;
    Q reconstruction=absq(Q(.3)-Q(3)/10)*magnitude;
    assert(decimal(.3)==Q(3)/10&&reconstruction>0);
+   assert(decimal(1e-7)==Q(1)/10000000);
+   Q large=1;for(int j=0;j<100;++j)large*=10;
+   assert(decimal(-1e100)==-large);
    assert(p.rows[0].error==(tau+rounding)/(1-tau)+reconstruction+Q(SCIPepsilon(s)));
    SCIP_CALL_ABORT(SCIPreleaseCons(s,&cons));
    // Repeat columns after creation: the original checker sums stored entries.

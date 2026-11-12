@@ -31,7 +31,18 @@ Q decimal(double value) {
    int exponent = 0;
    auto e = s.find_first_of("eE");
    if (e != std::string::npos) {
-      exponent = std::stoi(s.substr(e + 1));
+      const std::string power = s.substr(e + 1);
+      size_t k = 0;
+      const bool negativepower = !power.empty() && power[0] == '-';
+      if (!power.empty() && (power[0] == '+' || power[0] == '-')) ++k;
+      if (k == power.size()) throw Refusal("invalid decimal exponent");
+      for (; k < power.size(); ++k) {
+         if (power[k] < '0' || power[k] > '9' || exponent > 1000)
+            throw Refusal("invalid decimal exponent");
+         exponent = 10 * exponent + (power[k] - '0');
+      }
+      if (exponent > 1000) throw Refusal("decimal exponent limit");
+      if (negativepower) exponent = -exponent;
       s.resize(e);
    }
    bool negative = false;
