@@ -57,3 +57,23 @@ numeric budget across all blocks and supported links. A restart renews both
 attempt budgets; it does not recapture the original model. Exhaustion may retain
 a complete certificate or a certified partial-cover fallback, never an
 unfinished minimum. A later block receives only the remaining work.
+
+Check every area certificate in the declared affected set against the public
+MINLPLib best-known primal objectives (no prefix or discovery-name filter):
+
+```
+~/agent-tools/slot.sh python3 tests/packingfloors/check_area.py SCRATCH/scip-check A_FILE NLDIR INSTANCEDATA_CSV
+```
+
+The runner calls `scip-check area FILE BEST_KNOWN_OBJECTIVE` after presolve for
+every model in A. It requires 26 finite area certificates across all 33 affected
+models and checks each against its original objective, including any offset.
+The mixed-radius cases pin the upper-height endpoints in both cell tests:
+using the lower height in either test produces an excessive c7a or c8a floor.
+
+The synthetic checks also cover a square container with a known feasible 2×2
+placement. The multi-block check calls `SCIPsolve` and observes the production
+loop's exhausted budget and one attempted block before the second is skipped.
+These counters exist only in assertion-enabled test builds. The restart check
+requires an actual published carrier lower bound above 2.5 in both root runs,
+as well as a valid bound below the known feasible objective 2.75.

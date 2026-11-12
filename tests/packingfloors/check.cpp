@@ -211,7 +211,8 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
       double sideHi = variant == "unbounded" ? SCIPinfinity(scip) : 6;
       double sideLo = variant == "negative sides" ? -2 : 1;
       addVariable(scip, prefix + "W", sideLo, sideHi);
-      addVariable(scip, prefix + "H", sideLo, sideHi);
+      if(variant != "square")
+         addVariable(scip, prefix + "H", sideLo, sideHi);
       addVariable(scip, prefix + "A", 0, 100);
       std::vector<std::string> rows;
       for(int i = 0; i < n; ++i)
@@ -233,8 +234,17 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
       rows.push_back("<z> - <" + prefix + (variant == "infinite row side" ? "A> <= 1e20" : "A> == -1.25"));
       if(variant == "permuted")
          std::reverse(rows.begin(), rows.end());
-      for(const auto& row : rows)
+      for(auto row : rows)
+      {
+         if(variant == "square")
+         {
+            const std::string height = "<" + prefix + "H>";
+            size_t position;
+            while((position = row.find(height)) != std::string::npos)
+               row.replace(position, height.size(), "<" + prefix + "W>");
+         }
          addRow(scip, row);
+      }
    }
    return scip;
 }
@@ -242,7 +252,7 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
 static void syntheticChecks()
 {
    for(const std::string variant :
-       {"ordinary", "permuted", "incomplete", "nonunit", "unbounded", "infinite row side", "negative sides",
+       {"ordinary", "square", "permuted", "incomplete", "nonunit", "unbounded", "infinite row side", "negative sides",
         "max objective", "scaled objective", "fixed coordinate", "fixed carrier"})
    {
       SCIP* scip = synthetic(variant);
@@ -255,6 +265,8 @@ static void syntheticChecks()
       if(!gateRefuses)
       {
          assert(blocks.size() == 1 && blocks[0].x.size() == 4); // retain fixed coordinates
+         if(variant == "square")
+            assert(blocks[0].W == blocks[0].H);
          assert(SCIPpresolve(scip) == SCIP_OKAY);
          Budget numeric(2000000);
          bool refused = false;
@@ -279,24 +291,10 @@ static void syntheticChecks()
       SCIPfree(&scip);
    }
    SCIP* scip = synthetic("ordinary", 2, 8);
-   Reader reader(scip);
-   std::vector<Row> rows;
-   auto blocks = capture(reader, rows);
-   assert(blocks.size() == 2);
-   SCIPpresolve(scip);
-   Budget numeric(2000000);
-   for(const Block& block : blocks)
-   {
-      try
-      {
-         Envelope env(reader);
-         certificate(reader, rows, block, env, numeric);
-      }
-      catch(Refuse&)
-      {
-      }
-   }
-   assert(numeric.left == 0);
+   assert(SCIPsolve(scip) == SCIP_OKAY);
+   auto* data = reinterpret_cast<Data*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "packingfloors")));
+   assert(data->blocks.size() == 2 && data->done);
+   assert(data->numericremaining == 0 && data->numericblocks == 1); // exhaustion stops before block two
    SCIPfree(&scip);
    std::cout << "synthetic gates, finite and signed domains, fixed variables and shared multiple-block budget passed\n";
 }
@@ -317,6 +315,7 @@ static SCIP_DECL_EVENTEXEC(forceRestart)
    {
       Map m = mapping(scip, data->reader->vars[block.carrier]);
       assert(m.scalar == 1 && m.constant == 0);
+      assert(SCIPvarGetLbGlobal(m.var) > 2.5); // pin actual publication in both runs
       assert(SCIPvarGetLbGlobal(m.var) <= 4 - 1.25);
    }
    if(probe->roots++ == 0)
@@ -537,6 +536,35 @@ int main(int argc, char** argv)
       }
       assert(aggregated > 0);
       std::cout << "aggregated variables=" << aggregated << " published carrier floor=" << c.lower << "\n";
+      SCIPfree(&s);
+      return 0;
+   }
+   if(std::string(argv[1]) == "area")
+   {
+      assert(argc == 4);
+      if(!SCIPfindEventhdlr(s, "packingfloors"))
+         SCIPincludeEventhdlrPackingfloors(s);
+      SCIPsetBoolParam(s, "constraints/packingfloors/enabled", TRUE);
+      assert(SCIPreadProb(s, argv[2], nullptr) == SCIP_OKAY);
+      assert(SCIPpresolve(s) == SCIP_OKAY);
+      auto* data = reinterpret_cast<Data*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(s, "packingfloors")));
+      const double reference = std::stod(argv[3]);
+      assert(std::isfinite(reference));
+      int areas = 0;
+      Budget numeric(2000000);
+      data->reader->budget = Budget(100000);
+      for(const Block& block : data->blocks)
+      {
+         if(block.mode != 1)
+            continue;
+         ++areas;
+         Envelope envelope(*data->reader);
+         Certificate bound = certificate(*data->reader, data->rows, block, envelope, numeric);
+         const double floor = bound.lower + SCIPgetOrigObjoffset(s);
+         std::cout << "area floor=" << floor << " reference=" << reference << std::endl;
+         assert(std::isfinite(floor) && floor <= reference);
+      }
+      std::cout << "area certificates=" << areas << std::endl;
       SCIPfree(&s);
       return 0;
    }

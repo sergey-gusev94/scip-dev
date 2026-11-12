@@ -1459,6 +1459,10 @@ struct Data
    SCIP_Bool enabled = FALSE;
    int filter = -1;
    bool done = false;
+#ifdef PACKINGFLOORS_TEST
+   int numericremaining = -1; // observe the outer production-loop budget in tests
+   int numericblocks = 0;
+#endif
    std::unique_ptr<Reader> reader;
    std::vector<Row> rows;
    std::vector<Block> blocks;
@@ -1501,6 +1505,9 @@ SCIP_DECL_EVENTEXEC(execute)
    // has one fresh conversion budget and one numeric budget shared by all blocks.
    d->reader->budget = Budget(100000);
    Budget budget(2000000);
+#ifdef PACKINGFLOORS_TEST
+   d->numericblocks = 0;
+#endif
    for(const Block& b : d->blocks)
    {
       if(budget.left <= 0 || d->reader->budget.left <= 0)
@@ -1508,6 +1515,9 @@ SCIP_DECL_EVENTEXEC(execute)
       try
       {
          Envelope env(*d->reader);
+#ifdef PACKINGFLOORS_TEST
+         ++d->numericblocks;
+#endif
          Certificate c = certificate(*d->reader, d->rows, b, env, budget);
          if(b.mode == 1 && c.lower + SCIPgetOrigObjoffset(scip) <= SCIPgetDualbound(scip))
             continue;
@@ -1558,6 +1568,9 @@ SCIP_DECL_EVENTEXEC(execute)
 #endif
       }
    }
+#ifdef PACKINGFLOORS_TEST
+   d->numericremaining = budget.left;
+#endif
    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
    SCIPinfoMessage(scip, nullptr, "[feature] name=packingfloors applicable=%d acted=%d seconds=%.9f\n",
                    !d->blocks.empty(), acted, seconds);
