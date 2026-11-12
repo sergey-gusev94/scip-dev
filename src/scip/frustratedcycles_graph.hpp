@@ -13,13 +13,14 @@
 #include <map>
 #include <queue>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace frustratedcycles
 {
-struct Refusal : std::runtime_error { explicit Refusal(const char* why) : std::runtime_error(why) {} };
+struct Refusal : std::runtime_error { explicit Refusal(std::string why) : std::runtime_error(std::move(why)) {} };
 
 struct Interval
 {

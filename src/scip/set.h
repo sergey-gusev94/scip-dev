@@ -683,7 +683,6 @@ SCIP_SEPA* SCIPsetFindSepa(
    const char*           name                /**< name of separator */
    );
 
-/** sorts separators by priorities */
 /** retain the old separators' sort history when including a unique-priority separator */
 SCIP_RETCODE SCIPsetKeepSepaProjection(
    SCIP_SET*             set,                /**< global SCIP settings */
@@ -692,6 +691,7 @@ SCIP_RETCODE SCIPsetKeepSepaProjection(
    SCIP_Bool             namesorted          /**< old name-sort state before including the separator */
    );
 
+/** sorts separators by priorities */
 void SCIPsetSortSepas(
    SCIP_SET*             set                 /**< global SCIP settings */
    );
