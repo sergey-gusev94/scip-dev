@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/presol_partitionpatterns.h"
 #include "scip/debug.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -274,6 +275,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeNlpSolverAll(scip) );
    SCIP_CALL( SCIPincludeDispDefault(scip) );
    SCIP_CALL( SCIPincludeTableDefault(scip) );
+   SCIP_CALL( SCIPincludePresolPartitionpatterns(scip) );
+
    /* include advanced features */
    SCIP_CALL( SCIPincludeConcurrentScipSolvers(scip) );
    SCIP_CALL( SCIPincludeBendersDefault(scip) );

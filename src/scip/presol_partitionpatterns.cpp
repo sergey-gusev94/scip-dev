@@ -1,0 +1,121 @@
+/* Copyright (c) 2026. Licensed under the Apache License, Version 2.0. */
+#include "scip/presol_partitionpatterns.h"
+#include "scip/partition_certificate.hpp"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_expr.h"
+#include "scip/pub_presol.h"
+#include "scip/pub_var.h"
+#include "lpi/lpi.h"
+#include <cstring>
+#include <memory>
+#include <string>
+using namespace partitionpatterns;
+namespace {
+constexpr int PRIORITY=210000000;
+struct Raw {Poly p;Q m{0},h{0},mb{0},mt{0};int degree=0;uint64_t visits=1;};
+Raw capture(SCIP_EXPR* expr,const std::map<SCIP_VAR*,int>& ids,int carrier,Budget& b,int depth=0){
+ b.tick();if(depth>256)throw Refusal("expression depth");const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));Raw r;int count=SCIPexprGetNChildren(expr);auto children=SCIPexprGetChildren(expr);
+ if(!strcmp(name,"val")){Q v=exact(SCIPgetValueExprValue(expr));term(r.p,{},v);r.m=r.mb=absq(v);return r;}
+ if(!strcmp(name,"var")){auto it=ids.find(SCIPgetVarExprVar(expr));if(it==ids.end())throw Refusal("foreign variable");term(r.p,{it->second},Q(1));r.m=r.h=1;r.degree=1;if(it->second==carrier)r.mt=1;else r.mb=1;return r;}
+ if(!strcmp(name,"sum")){Q constant=exact(SCIPgetConstantExprSum(expr));term(r.p,{},constant);r.m=r.mb=absq(constant);for(int i=0;i<count;++i){Raw c=capture(children[i],ids,carrier,b,depth+1);Q a=exact(SCIPgetCoefsExprSum(expr)[i]);for(const auto& t:c.p)term(r.p,t.first,checked(a*t.second));r.m=checked(r.m+absq(a)*c.m);r.mb=checked(r.mb+absq(a)*c.mb);r.mt=checked(r.mt+absq(a)*c.mt);r.h=checked(r.h+absq(a)*c.h);r.visits+=c.visits+1;r.degree=std::max(r.degree,c.degree);}return r;}
+ if(!strcmp(name,"prod")||!strcmp(name,"pow")){
+  int exponent=1;if(!strcmp(name,"pow")){double e=SCIPgetExponentExprPow(expr);if(count!=1||e!=std::floor(e)||e<0||e>2)throw Refusal("power");exponent=static_cast<int>(e);}
+  Q factor=!strcmp(name,"prod")?exact(SCIPgetCoefExprProduct(expr)):Q(1);term(r.p,{},factor);r.m=r.mb=absq(factor);
+  for(int i=0;i<count;++i){Raw c=capture(children[i],ids,carrier,b,depth+1);int times=!strcmp(name,"prod")?1:exponent;
+   for(int j=0;j<times;++j){if(r.degree+c.degree>2||(r.mt!=0&&c.degree!=0)||(c.mt!=0&&r.degree!=0))throw Refusal("degree or carrier product");r.p=product(r.p,c.p,b,carrier);r.h=checked(r.h*c.m+r.m*c.h);r.mt=checked(r.mt*c.mb+r.mb*c.mt);r.mb=checked(r.mb*c.mb);r.m=checked(r.m*c.m);r.degree+=c.degree;}
+   r.visits+=c.visits+times+1;
+  }return r;
+ }
+ throw Refusal("expression operator");
+}
+struct SourceRow {SCIP_CONS* cons;Poly p;Q lo{0},hi{0};bool haslo=false,hashi=false;Raw raw;};
+struct Source {std::vector<SCIP_VAR*> vars;std::vector<std::pair<Q,Q>> bounds;std::vector<SourceRow> original;std::vector<Row> rows;Poly obj,binaryobj,lift;int carrier=-1;Q carriercoef{0},epsilon{0};Raw epiraw;Q episide{0},epicoef{0};};
+Q margin(const Raw& raw,const Q& side,const Q& eps){Q eta=eps;Q h=raw.h*(1+eta),m=raw.m*(1+eta)*(1+eta);Q ku=Q(Big(8*raw.visits+64),Big(1)<<53);if(ku>=1)throw Refusal("evaluation range");Q phi=ku/(1-ku)*(m+absq(side));Q tau=eps*std::max(Q(1),std::max(absq(side),h*(1+eta)))/(1-eps);return 2*(tau+phi+eta*h);}
+Source read(SCIP* scip,Budget& budget){Source s;s.epsilon=exact(SCIPfeastol(scip));if(s.epsilon<=0||s.epsilon>=Q(1,100))throw Refusal("feasibility tolerance");
+ int nv=SCIPgetNVars(scip);if(nv==0)throw Refusal("no variables");std::map<SCIP_VAR*,int> ids;
+ for(int i=0;i<nv;++i){budget.tick();SCIP_VAR* v=SCIPgetVars(scip)[i];double lo=SCIPvarGetLbGlobal(v),hi=SCIPvarGetUbGlobal(v);auto type=SCIPvarGetType(v);
+  bool binary=(type==SCIP_VARTYPE_BINARY||type==SCIP_VARTYPE_INTEGER)&&(lo==0||lo==1)&&(hi==0||hi==1)&&lo<=hi;
+  if(!binary){if(s.carrier>=0||type!=SCIP_VARTYPE_CONTINUOUS||!SCIPisInfinity(scip,-lo)||!SCIPisInfinity(scip,hi))throw Refusal("domain");s.carrier=i;}
+  ids[v]=i;s.vars.push_back(v);s.bounds.emplace_back(binary?exact(lo):Q(0),binary?exact(hi):Q(0));term(s.obj,{i},exact(SCIPvarGetObj(v)));
+ }
+ term(s.obj,{},exact(SCIPgetTransObjoffset(scip)));s.binaryobj=s.obj;
+ for(int j=0;j<SCIPgetNConss(scip);++j){budget.tick();SCIP_CONS* c=SCIPgetConss(scip)[j];if(!SCIPconsIsActive(c)||!SCIPconsIsEnabled(c)||!SCIPconsIsChecked(c)||!SCIPconsIsEnforced(c)||SCIPconsIsLocal(c)||SCIPconsIsModifiable(c))throw Refusal("constraint flags");
+  SourceRow row;row.cons=c;const char* handler=SCIPconshdlrGetName(SCIPconsGetHdlr(c));double lo,hi;
+  if(!strcmp(handler,"linear")){lo=SCIPgetLhsLinear(scip,c);hi=SCIPgetRhsLinear(scip,c);std::set<SCIP_VAR*> seen;for(int k=0;k<SCIPgetNVarsLinear(scip,c);++k){budget.tick();auto v=SCIPgetVarsLinear(scip,c)[k];if(!seen.insert(v).second||!ids.count(v))throw Refusal("repeated or foreign linear column");Q a=exact(SCIPgetValsLinear(scip,c)[k]);term(row.p,{ids.at(v)},a);row.raw.m+=absq(a);row.raw.h+=absq(a);if(ids.at(v)==s.carrier)row.raw.mt+=absq(a);else row.raw.mb+=absq(a);row.raw.visits+=2;}row.raw.p=row.p;}
+  else if(!strcmp(handler,"nonlinear")){lo=SCIPgetLhsNonlinear(c);hi=SCIPgetRhsNonlinear(c);row.raw=capture(SCIPgetExprNonlinear(c),ids,s.carrier,budget);row.p=row.raw.p;}
+  else throw Refusal("constraint handler");
+  row.haslo=!SCIPisInfinity(scip,-lo);row.hashi=!SCIPisInfinity(scip,hi);if(row.haslo)row.lo=exact(lo);if(row.hashi)row.hi=exact(hi);if(!row.haslo&&!row.hashi)throw Refusal("row without finite side");s.original.push_back(row);
+ }
+ int epi=-1;if(s.carrier>=0){auto it=s.obj.find({s.carrier});if(it==s.obj.end()||it->second<=0)throw Refusal("carrier objective");s.carriercoef=it->second;
+  for(int j=0;j<(int)s.original.size();++j)for(const auto& t:s.original[j].p)if(std::find(t.first.begin(),t.first.end(),s.carrier)!=t.first.end()){if(t.first!=Key{s.carrier}||epi>=0&&epi!=j)throw Refusal("carrier ownership");epi=j;}
+  if(epi<0)throw Refusal("carrier row");const auto& r=s.original[epi];Q a=r.p.at({s.carrier});bool equality=r.haslo&&r.hashi&&r.lo==r.hi;Q side;
+  if(a<0&&r.hashi&&!r.haslo)side=r.hi;else if(a>0&&r.haslo&&!r.hashi)side=r.lo;else if(equality)side=r.lo;else throw Refusal("carrier direction");
+  s.epiraw=r.raw;s.episide=side;s.epicoef=a;s.lift=r.p;s.lift.erase({s.carrier});term(s.lift,{},-side);for(auto& t:s.lift)t.second=checked(-t.second/a);
+  s.binaryobj.erase({s.carrier});for(const auto& t:s.lift)term(s.binaryobj,t.first,checked(s.carriercoef*t.second));
+ }
+ std::map<int,Poly> maps;int at=0;for(int i=0;i<nv;++i)if(i!=s.carrier)maps[i]={{{at++},Q(1)}};
+ for(int j=0;j<(int)s.original.size();++j)if(j!=epi){const auto& r=s.original[j];if(r.hashi){Poly p=r.p;term(p,{},-r.hi);Q a=margin(r.raw,r.hi,s.epsilon);s.rows.push_back({substitute(p,maps),a,a});}if(r.haslo){Poly p=negate(r.p);term(p,{},r.lo);Q a=margin(r.raw,r.lo,s.epsilon);s.rows.push_back({substitute(p,maps),a,a});}}
+ at=0;for(int i=0;i<nv;++i)if(i!=s.carrier){if(s.bounds[i].first==s.bounds[i].second){Q bit=s.bounds[i].first;Poly p;term(p,{at},bit==0?Q(1):Q(-1));if(bit!=0)term(p,{},bit);Q a=4*s.epsilon;s.rows.push_back({p,a,a});}++at;}
+ s.binaryobj=substitute(s.binaryobj,maps);return s;
+}
+void supported(SCIP* scip){if(SCIPisExact(scip)||SCIPgetNActivePricers(scip)||SCIPgetNActiveBenders(scip)||SCIPinProbing(scip)||SCIPgetSubscipDepth(scip))throw Refusal("unsupported solver mode");SCIP_Bool reopt=FALSE;SCIPgetBoolParam(scip,"reoptimization/enable",&reopt);if(reopt)throw Refusal("reoptimization");
+ const std::set<std::string> known{"integral","fixedvar","components","countsols","benders","benderslp","exactsol"};for(int j=0;j<SCIPgetNConshdlrs(scip);++j){auto h=SCIPgetConshdlrs(scip)[j];if(!SCIPconshdlrNeedsCons(h)&&!known.count(SCIPconshdlrGetName(h)))throw Refusal("implicit handler");}SCIP_Bool counting=FALSE;SCIPgetBoolParam(scip,"constraints/countsols/active",&counting);if(counting)throw Refusal("counting");}
+std::vector<I> lpProposal(SCIP* scip,const Pool& pool,int n,double seconds){
+ uint64_t memberships=0;for(const auto& c:pool.data())memberships+=size(c.cover);if(memberships*64+pool.data().size()*160>160*1024*1024)return {};
+ SCIP_LPI* lpi=nullptr;if(SCIPlpiCreate(&lpi,SCIPgetMessagehdlr(scip),"partitionpatterns",SCIP_OBJSEN_MINIMIZE)!=SCIP_OKAY)return {};
+ std::vector<I> answer;std::vector<double> obj,lb,ub,vals,sides(n,1),dual(n);std::vector<int> beg,ind;
+ for(const auto& c:pool.data()){beg.push_back(ind.size());obj.push_back(static_cast<double>(c.cost));lb.push_back(0);ub.push_back(SCIPlpiInfinity(lpi));for(Mask b=c.cover;b;b&=b-1){ind.push_back(first(b));vals.push_back(1);}}
+ SCIP_RETCODE code=SCIPlpiLoadColLP(lpi,SCIP_OBJSEN_MINIMIZE,obj.size(),obj.data(),lb.data(),ub.data(),nullptr,n,sides.data(),sides.data(),nullptr,ind.size(),beg.data(),ind.data(),vals.data());
+ if(code==SCIP_OKAY)code=SCIPlpiSetIntpar(lpi,SCIP_LPPAR_LPINFO,0);if(code==SCIP_OKAY)code=SCIPlpiSetRealpar(lpi,SCIP_LPPAR_LPTILIM,seconds);if(code==SCIP_OKAY)code=SCIPlpiSolveDual(lpi);
+ if(code==SCIP_OKAY&&SCIPlpiIsDualFeasible(lpi)&&SCIPlpiGetSol(lpi,nullptr,nullptr,dual.data(),nullptr,nullptr)==SCIP_OKAY){bool valid=true;for(double v:dual){if(!std::isfinite(v)||std::abs(v)>std::ldexp(1.,90)){valid=false;break;}answer.push_back(static_cast<I>(std::round(v)));}if(!valid)answer.clear();}
+ SCIPlpiFree(&lpi);return answer;
+}
+Q safeBound(const Source& source,Q bound){Q eta=source.epsilon,H(0);for(const auto& t:source.binaryobj)if(!t.first.empty())H+=absq(t.second)*Q(Big(t.first.size()))*(t.first.size()==2?1+eta:Q(1));bound-=eta*H;
+ if(source.carrier>=0){Q M(0);for(const auto& t:source.lift)M+=absq(t.second)*(t.first.size()==2?(1+eta)*(1+eta):t.first.size()==1?1+eta:Q(1));Q ku(Big(8*source.epiraw.visits+64),Big(1)<<53);if(ku>=1)throw Refusal("epigraph evaluation");Q gamma=ku/(1-ku);Q norm=absq(source.epicoef);Q tau=eta*std::max(Q(1),std::max(absq(source.episide),source.epiraw.h*(1+eta)*(1+eta)))/(1-eta);
+  Q alpha=gamma*source.epiraw.mt/norm+eta/(1-eta);Q beta=(tau+gamma*source.epiraw.mb*(1+eta)*(1+eta))/norm;if(alpha>=1)throw Refusal("epigraph allowance");Q E=(beta+2*alpha*M)/(1-alpha);bound-=source.carriercoef*E;
+ }
+ Q MB(0);for(const auto& t:source.obj)if(t.first!=Key{source.carrier})MB+=absq(t.second)*(t.first.empty()?Q(1):1+eta);Q ku(Big(4*source.vars.size()+16),Big(1)<<53);if(ku>=1)throw Refusal("objective evaluation");bound-=ku/(1-ku)*(absq(bound)+2*MB);return bound;
+}
+struct Plan {bool enabled=false,attempted=false,applicable=false,acted=false,ready=false,printed=false;double seconds=0,enumeration=0,search=0;uint64_t columns=0,scans=0;std::string outcome="refused",reason="none";Source source;std::vector<Q> winner;};
+void marker(SCIP* scip,Plan& p){if(p.printed||!p.enabled)return;p.printed=true;SCIPinfoMessage(scip,nullptr,"[feature] name=partitionpatterns applicable=%d acted=%d seconds=%.9f\n",p.applicable,p.acted,p.seconds);SCIPinfoMessage(scip,nullptr,"[partitionpatterns] outcome=%s columns=%llu scans=%llu enumeration=%.9f search=%.9f reason=%s\n",p.outcome.c_str(),(unsigned long long)p.columns,(unsigned long long)p.scans,p.enumeration,p.search,p.reason.c_str());}
+SCIP_RETCODE checkWinner(SCIP* scip,const Source& source,const std::vector<Q>& x,SCIP_Bool* feasible,SCIP_SOL** output){
+ *feasible=FALSE;for(size_t i=0;i<x.size();++i){if(exact(number(x[i]))!=x[i])return SCIP_OKAY;if(int(i)!=source.carrier&&(x[i]<source.bounds[i].first||x[i]>source.bounds[i].second))return SCIP_OKAY;}
+ for(const auto& row:source.original){Q v=value(row.p,x);if(row.haslo&&v<row.lo||row.hashi&&v>row.hi)return SCIP_OKAY;}
+ SCIP_CALL(SCIPcreateSol(scip,output,nullptr));for(size_t i=0;i<x.size();++i)SCIP_CALL(SCIPsetSolVal(scip,*output,source.vars[i],number(x[i])));
+ SCIP_CALL(SCIPcheckSolOrig(scip,*output,feasible,FALSE,TRUE));if(*feasible)SCIP_CALL(SCIPcheckSol(scip,*output,FALSE,TRUE,TRUE,TRUE,TRUE,feasible));return SCIP_OKAY;
+}
+}
+struct SCIP_PresolData {SCIP_Bool enabled=FALSE;Plan plan;};
+namespace {
+SCIP_DECL_PRESOLCOPY(copyPatterns){SCIP_CALL(SCIPincludePresolPartitionpatterns(scip));return SCIP_OKAY;}
+SCIP_DECL_PRESOLFREE(freePatterns){delete SCIPpresolGetData(presol);SCIPpresolSetData(presol,nullptr);return SCIP_OKAY;}
+SCIP_DECL_PRESOLINIT(initPatterns){auto& p=SCIPpresolGetData(presol)->plan;p=Plan();p.enabled=SCIPpresolGetData(presol)->enabled;return SCIP_OKAY;}
+SCIP_DECL_PRESOLINITPRE(initprePatterns){auto& p=SCIPpresolGetData(presol)->plan;if(!p.enabled||p.attempted)return SCIP_OKAY;p.attempted=true;double limit;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));Budget budget(std::min(30.,std::max(0.,limit-SCIPgetSolvingTime(scip))/2));
+ try{supported(scip);for(int j=0;j<SCIPgetNPresols(scip);++j)if(SCIPgetPresols(scip)[j]!=presol&&SCIPpresolGetPriority(SCIPgetPresols(scip)[j])==PRIORITY)throw Refusal("plugin priority collision");
+  Source source=read(scip,budget);Structure st=recognize(source.vars.size()-(source.carrier>=0),source.binaryobj,source.rows,budget);p.applicable=true;Big den=1;for(const auto& g:st.groups)den=lcm(den,denominator(g.cost));Pool pool(budget,st.n);pool.generate(st,den);p.columns=pool.data().size();p.enumeration=pool.enumseconds;
+  double proposalend=budget.elapsed()+std::max(0.,budget.seconds-budget.elapsed())/4;std::vector<std::vector<I>> proposals;auto pi=lpProposal(scip,pool,st.n,std::max(.001,proposalend-budget.elapsed()));if(!pi.empty())proposals.push_back(pi);proposals.push_back(pool.ascent(std::max(0.,proposalend-budget.elapsed())));
+  Proof proof=pool.prove(proposals);p.scans=pool.searchscans;p.search=pool.searchseconds;Q optimum=st.offset+Q(Big(proof.bound),den*65536);
+  if(proof.complete){std::vector<Q> binary(source.vars.size()-(source.carrier>=0),Q(0));if(st.kind=='P'){std::vector<int> labels(st.n,-1);int label=0;for(size_t j:proof.winner){for(Mask b=pool.data()[j].cover;b;b&=b-1)labels[first(b)]=label;++label;}for(const auto& e:st.ends)binary[e.first]=Q(labels[e.second.first]!=labels[e.second.second]);}
+   else for(size_t j:proof.winner){const auto& c=pool.data()[j];const auto& g=st.groups[c.group];for(int i=0;i<(int)g.reverse.size();++i)if(c.pattern>>i&1)binary[g.reverse[i]]=1;}
+   std::vector<Q> x(source.vars.size());int at=0;for(int i=0;i<(int)x.size();++i)if(i!=source.carrier)x[i]=binary[at++];if(source.carrier>=0)x[source.carrier]=value(source.lift,x);if(value(source.obj,x)!=optimum)throw Refusal("objective identity");
+   SCIP_Bool feasible;SCIP_SOL* sol=nullptr;SCIP_RETCODE code=checkWinner(scip,source,x,&feasible,&sol);if(sol)SCIP_CALL(SCIPfreeSol(scip,&sol));SCIP_CALL(code);if(!feasible)throw Refusal("native winner check");budget.check();p.source=std::move(source);p.winner=std::move(x);p.ready=true;
+  }else{if(!pool.pubok||!st.publication)throw Refusal("publication ambiguity");Q rhs=safeBound(source,optimum);double largest=0;for(auto v:source.vars)largest=std::max(largest,std::fabs(SCIPvarGetObj(v)));int exponent=0;std::frexp(largest,&exponent);double scale=std::ldexp(1.,-exponent);Q side=(rhs-exact(SCIPgetTransObjoffset(scip)))*exact(scale);double lower=down(side);std::vector<double> coefs;for(auto v:source.vars)coefs.push_back(SCIPvarGetObj(v)*scale);SCIP_CONS* cons=nullptr;
+   SCIP_CALL(SCIPcreateConsLinear(scip,&cons,"partitionpatterns_bound",source.vars.size(),source.vars.data(),coefs.data(),lower,SCIPinfinity(scip),TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE));SCIP_CALL(SCIPaddCons(scip,cons));SCIP_CALL(SCIPreleaseCons(scip,&cons));p.acted=true;p.outcome="bound-L";
+  }
+ }catch(const Refusal& e){p.reason=e.what();}catch(const std::bad_alloc&){p.reason="allocation";}p.seconds=budget.elapsed();return SCIP_OKAY;}
+SCIP_DECL_PRESOLEXEC(execPatterns){*result=SCIP_DIDNOTRUN;auto& p=SCIPpresolGetData(presol)->plan;if(!p.enabled||!p.ready)return SCIP_OKAY;*result=SCIP_DIDNOTFIND;p.ready=false;
+ try{if(!SCIPallowStrongDualReds(scip)||SCIPisStopped(scip))throw Refusal("dual reductions unavailable");Budget budget(1.);Source current=read(scip,budget);if(current.vars!=p.source.vars||current.obj!=p.source.obj||current.bounds!=p.source.bounds||current.original.size()!=p.source.original.size())throw Refusal("changed presolve state");for(size_t j=0;j<current.original.size();++j){const auto& a=current.original[j];const auto& b=p.source.original[j];if(a.cons!=b.cons||a.p!=b.p||a.haslo!=b.haslo||a.hashi!=b.hashi||a.lo!=b.lo||a.hi!=b.hi)throw Refusal("changed rows");}
+  SCIP_Bool feasible;SCIP_SOL* sol=nullptr;SCIP_RETCODE code=checkWinner(scip,current,p.winner,&feasible,&sol);if(code!=SCIP_OKAY){if(sol)SCIPfreeSol(scip,&sol);return code;}if(!feasible){if(sol)SCIPfreeSol(scip,&sol);throw Refusal("changed winner feasibility");}
+  SCIP_Bool stored=FALSE;SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));SCIP_CALL(SCIPfreeSol(scip,&sol));if(!stored&&SCIPgetBestSol(scip)==nullptr)throw Refusal("winner submission");
+  for(size_t i=0;i<current.vars.size();++i){SCIP_Bool infeasible,fixed;SCIP_CALL(SCIPfixVar(scip,current.vars[i],number(p.winner[i]),&infeasible,&fixed));if(infeasible)return SCIP_ERROR;if(fixed)++*nfixedvars;}
+  p.acted=true;p.outcome="proof-finish";*result=SCIP_SUCCESS;
+ }catch(const Refusal& e){p.reason=e.what();}return SCIP_OKAY;}
+SCIP_DECL_PRESOLEXITPRE(exitprePatterns){marker(scip,SCIPpresolGetData(presol)->plan);return SCIP_OKAY;}
+}
+SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP* scip){
+ auto* data=new SCIP_PRESOLDATA();SCIP_PRESOL* p=nullptr;SCIP_CALL(SCIPincludePresolBasic(scip,&p,"partitionpatterns","certified binary partition patterns",PRIORITY,1,SCIP_PRESOLTIMING_FAST,execPatterns,data));
+ SCIP_CALL(SCIPsetPresolCopy(scip,p,copyPatterns));SCIP_CALL(SCIPsetPresolFree(scip,p,freePatterns));SCIP_CALL(SCIPsetPresolInit(scip,p,initPatterns));SCIP_CALL(SCIPsetPresolInitpre(scip,p,initprePatterns));SCIP_CALL(SCIPsetPresolExitpre(scip,p,exitprePatterns));
+ // SCIP parameters use SCIP_Bool storage, which is unsigned int on supported builds.
+ SCIP_CALL(SCIPaddBoolParam(scip,"presolving/partitionpatterns/enabled","enable certified partition pattern proof",&data->enabled,FALSE,FALSE,nullptr,nullptr));return SCIP_OKAY;
+}

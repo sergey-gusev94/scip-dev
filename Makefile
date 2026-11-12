@@ -889,7 +889,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
+			scip/presol_milp.o \
 			scip/certificate.o \
 			scip/rational.o
 

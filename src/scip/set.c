@@ -4401,7 +4401,32 @@ void SCIPsetSortPresols(
 
    if( !set->presolssorted )
    {
-      SCIPsortPtr((void**)set->presols, SCIPpresolComp, set->npresols);
+      /* The extra plugin must not perturb legacy equal-priority ties under
+       * the unstable sort. Sort exactly the legacy input, then insert it. */
+      SCIP_PRESOL* additional = NULL;
+      int count = set->npresols;
+      int i;
+      for( i = 0; i < count; ++i )
+      {
+         if( strcmp(SCIPpresolGetName(set->presols[i]), "partitionpatterns") == 0 )
+         {
+            additional = set->presols[i];
+            memmove(set->presols + i, set->presols + i + 1,
+               (size_t)(count - i - 1) * sizeof(*set->presols));
+            --count;
+            break;
+         }
+      }
+      SCIPsortPtr((void**)set->presols, SCIPpresolComp, count);
+      if( additional != NULL )
+      {
+         for( i = 0; i < count; ++i )
+            if( SCIPpresolGetPriority(additional) > SCIPpresolGetPriority(set->presols[i]) )
+               break;
+         memmove(set->presols + i + 1, set->presols + i,
+            (size_t)(count - i) * sizeof(*set->presols));
+         set->presols[i] = additional;
+      }
       set->presolssorted = TRUE;
       set->presolsnamesorted = FALSE;
    }
