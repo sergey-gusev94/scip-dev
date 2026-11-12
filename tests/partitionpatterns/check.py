@@ -1,23 +1,89 @@
-"""Build the focused checks from the same objects as the SCIP CLI, then run them.
+"""Build and run certificate, solver-integration and presolver-order regressions.
 
 Usage: python3 tests/partitionpatterns/check.py BUILD_DIR OUTPUT [--baseline]
 The output is also the bounded production structural-scan helper (--scan FILE).
+Set MINLPLIB_NL_DIR to add the sonet25v6 original-model optimum regression.
 """
-import argparse, pathlib, shlex, subprocess
-p=argparse.ArgumentParser();p.add_argument('build',type=pathlib.Path);p.add_argument('output',type=pathlib.Path);p.add_argument('--baseline',action='store_true');a=p.parse_args()
-root=pathlib.Path(__file__).resolve().parents[2];build=a.build.resolve();output=a.output.resolve()
-link=shlex.split((build/'src/CMakeFiles/scip.dir/link.txt').read_text())
-source=root/'tests/partitionpatterns/check.cpp';obj=output.with_suffix('.o')
-flags=['-std=c++17','-I'+str(root/'src'),'-I'+str(build),'-I/home/sgusev/minlp-bench-data/conda/scip-deps/include']
-if not a.baseline:flags+=['-DPARTITION_CANDIDATE']
-subprocess.run([link[0],*flags,'-c',str(source),'-o',str(obj)],check=True)
-cmd=[];i=0
-while i<len(link):
-    arg=link[i]
-    if arg.startswith('-Wl,--dependency-file='):i+=1;continue
-    if arg.endswith('main.c.o'):arg=str(obj)
-    if arg=='-o':cmd.extend(['-o',str(output)]);i+=2;continue
-    cmd.append(arg);i+=1
-subprocess.run(cmd,cwd=build/'src',check=True)
-subprocess.run([str(output),'--selftest'],check=True)
-subprocess.run([str(output)],check=True)
+import argparse
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+
+p = argparse.ArgumentParser()
+p.add_argument('build', type=pathlib.Path)
+p.add_argument('output', type=pathlib.Path)
+p.add_argument('--baseline', action='store_true')
+a = p.parse_args()
+root = pathlib.Path(__file__).resolve().parents[2]
+build, output = a.build.resolve(), a.output.resolve()
+link = shlex.split((build / 'src/CMakeFiles/scip.dir/link.txt').read_text())
+source, obj = root / 'tests/partitionpatterns/check.cpp', output.with_suffix('.o')
+flags = ['-std=c++17', '-I' + str(root / 'src'), '-I' + str(build),
+         '-I/home/sgusev/minlp-bench-data/conda/scip-deps/include']
+if not a.baseline:
+    flags += ['-DPARTITION_CANDIDATE']
+subprocess.run([link[0], *flags, '-c', str(source), '-o', str(obj)], check=True)
+cmd, i = [], 0
+while i < len(link):
+    arg = link[i]
+    if arg.startswith('-Wl,--dependency-file='):
+        i += 1
+        continue
+    if arg.endswith('main.c.o'):
+        arg = str(obj)
+    if arg == '-o':
+        cmd.extend(['-o', str(output)])
+        i += 2
+        continue
+    cmd.append(arg)
+    i += 1
+subprocess.run(cmd, cwd=build / 'src', check=True)
+wrapper = pathlib.Path.home() / 'agent-tools/solver.sh'
+
+def run(command):
+    result = subprocess.run([str(wrapper), '90', *map(str, command)], check=True,
+                            capture_output=True, text=True, timeout=95)
+    return result.stdout
+
+print(run([output, '--selftest']), end='')
+print(run([output]), end='')
+if not a.baseline:
+    def orders(text):
+        return [line for line in text.splitlines()
+                if line.startswith(('priority ', 'after-name ', 'copy '))]
+
+    fixtures = [('carrier', 9, True), ('carrier_max', 14, True),
+                ('conditioned', -1, True), ('cubic_cost', -10, True),
+                ('ambiguous', 9, False), ('nonrepresentable', 25 / 3, False)]
+    for name, optimum, finishes in fixtures:
+        path = source.parent / (name + '.cip')
+        expected = orders(run([output, '--order-file', path]))
+        for mode in [[], ['on'], ['on', 'bound']]:
+            assert orders(run([output, '--order-file', path, *mode])) == expected, (name, mode)
+        for bound_only in (False, True):
+            commands = ['set limits time 60', 'set presolving partitionpatterns enabled TRUE']
+            if bound_only:
+                commands += ['set presolving partitionpatterns advanced searchlimit 0']
+            commands += ['read ' + str(path), 'optimize', 'display statistics', 'quit']
+            text = run([build / 'bin/scip', *[arg for c in commands for arg in ['-c', c]]])
+            assert '[optimal solution found]' in text, (name, text[-2000:])
+            value = float(re.search(r'^Primal Bound\s*:\s*(\S+)', text, re.M)[1])
+            assert abs(value - optimum) < 1e-9, (name, value)
+            if name == 'ambiguous' or (name == 'nonrepresentable' and not bound_only):
+                assert 'outcome=refused' in text and 'acted=0' in text, name
+            elif bound_only:
+                assert 'outcome=bound-' in text and 'outcome=proof-finish' not in text, name
+            elif finishes:
+                assert 'outcome=proof-finish' in text and 'acted=1' in text, name
+        print('integration and order:', name)
+    nlroot = os.environ.get('MINLPLIB_NL_DIR')
+    if nlroot:
+        text = run([build / 'bin/scip', '-c', 'set limits time 60', '-c',
+                    'set presolving partitionpatterns enabled TRUE', '-c',
+                    'read ' + str(pathlib.Path(nlroot) / 'sonet25v6.nl'),
+                    '-c', 'optimize', '-c', 'quit'])
+        assert '[optimal solution found]' in text and 'outcome=proof-finish' in text
+        assert float(re.search(r'^Primal Bound\s*:\s*(\S+)', text, re.M)[1]) == -30820
+        print('original-model regression: sonet25v6 -30820')
