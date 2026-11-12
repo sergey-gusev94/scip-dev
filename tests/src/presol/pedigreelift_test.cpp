@@ -25,8 +25,8 @@ static bool refuses(std::map<Pair, Q> p, Q b, Q e = Q(1, 1000000)) {
 }
 
 // Independently build the Gram matrix from parent columns, then permute it.
-// Exhaustive small cases exercise all facets; large cases check the sparse
-// subset as a relaxation, not as an exact replacement of the square hull.
+// Exhaustive small cases exercise all facets, definitions and tolerance
+// extensions; large cases check the complete envelope and linear output size.
 static void randomized() {
   std::mt19937 gen(73129);
   long accepted = 0, binary = 0, near = 0;
