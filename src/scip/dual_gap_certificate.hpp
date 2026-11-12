@@ -428,7 +428,7 @@ class Engine {
       }
       std::vector<double> weights(sides.size());
       for (int sweep = 0; sweep < 512; ++sweep) {
-         if (w.floating + sides.size() * (6 * n + 12) > w.floatlimit - 200000)
+         if (w.floating + sides.size() * (6 * n + 12) > w.floatlimit - 1000000)
             break;
          double largest = 0;
          for (size_t i = 0; i < sides.size(); ++i) {
