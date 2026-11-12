@@ -43,7 +43,7 @@ struct State
 };
 State* state(SCIP* scip)
 {
-   SCIP_SEPA* sepa = SCIPfindSepa(scip,"frustratedcycles");
+   SCIP_SEPA* sepa = scip->set->projectionsepa;
    return sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
 }
 SCIP_DECL_SEPAINIT(initialize)
@@ -175,7 +175,17 @@ SCIP_RETCODE addCycle(SCIP* scip,SCIP_SEPA* sepa,Native& native,const Cycle& cyc
       SCIP_ROW* row=nullptr;
       SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&row,sepa,name,data.second,SCIPinfinity(scip),FALSE,FALSE,TRUE) );
       for(const auto& q:data.first) { SCIP_CALL( SCIPaddVarToRow(scip,row,q.first,q.second) ); }
-      if(SCIPisCutEfficacious(scip,nullptr,row))
+      // Admission uses the stored row. Refuse an unexpected mutation before
+      // the row reaches the LP; all planned native snaps/drops were prepaid.
+      bool identical=SCIProwGetConstant(row)==0 && SCIProwGetNNonz(row)==static_cast<int>(data.first.size()) && SCIProwGetLhs(row)==data.second;
+      std::map<SCIP_VAR*,double> expected;
+      for(const auto& q:data.first) expected.emplace(q.first,q.second);
+      for(int i=0;i<SCIProwGetNNonz(row) && identical;++i)
+      {
+         auto found=expected.find(SCIPcolGetVar(SCIProwGetCols(row)[i]));
+         identical=found!=expected.end() && found->second==SCIProwGetVals(row)[i];
+      }
+      if(identical && SCIPisCutEfficacious(scip,nullptr,row))
       {
          SCIP_Bool infeasible=FALSE; SCIP_CALL( SCIPaddRow(scip,row,FALSE,&infeasible) );
          cutoff=infeasible; added=true;

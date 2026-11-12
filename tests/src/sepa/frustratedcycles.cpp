@@ -173,6 +173,20 @@ static SCIP_DECL_EVENTEXEC(priceInjection)
    SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
    check(SCIPgetSolOrigObj(scip,sol)==1,"admitted point retained its trial-history price");
    check(SCIPgetPrimalbound(scip)>=1,"cache corrupted the primal cutoff");
+   SCIP_VAR* activevar=nullptr; SCIP_CALL(SCIPgetTransformedVar(scip,pricevariables[0],&activevar));
+   for(double coefficient:{3e-10,1.-5e-10})
+   {
+      SCIP_ROW* row=nullptr;
+      SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"native_storage",0,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+      SCIP_CALL(SCIPaddVarToRow(scip,row,activevar,coefficient));
+      double stored=nativeRowCoefficient(scip,coefficient);
+      check(SCIProwGetNNonz(row)==(stored==0 ? 0 : 1),"native row dropped an unpriced coefficient");
+      if(stored!=0) check(SCIProwGetVals(row)[0]==stored,"native integer snap was not predicted");
+      Interval box=stored==0 ? Interval(0,1e10) : Interval(-1e10,0);
+      Interval payment=(Interval(stored)-Interval(coefficient))*box;
+      check(payment.lo()<-2.9,"native storage change was not paid over the column box");
+      SCIP_CALL(SCIPreleaseRow(scip,&row));
+   }
    SCIP_CALL(SCIPfreeSol(scip,&sol));
    return SCIP_OKAY;
 }

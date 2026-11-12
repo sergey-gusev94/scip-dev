@@ -10,6 +10,12 @@
 #include <unordered_set>
 namespace frustratedcycles
 {
+/** Match SCIPvarAddToRow/rowAddCoef before computing the row allowance. */
+inline double nativeRowCoefficient(SCIP* scip,double value)
+{
+   if(SCIPisZero(scip,value)) return 0;
+   return SCIPisIntegral(scip,value) ? SCIPround(scip,value) : value;
+}
 struct Factor
 {
    SCIP_VAR* auxiliary; SCIP_VAR* factor;
@@ -327,7 +333,10 @@ public:
       for(const auto& q:row)
       {
          if(degree(q.first)!=1) throw Refusal("nonaffine cycle map");
-         Interval coefficient=q.second/Interval(scale); double rounded=coefficient.lo();
+         Interval coefficient=q.second/Interval(scale); double rounded=nativeRowCoefficient(scip,coefficient.lo());
+         SCIP_VAR* var=reader.coordinates().variables.at(q.first.first);
+         if(rounded!=0 && SCIPvarGetStatus(var)==SCIP_VARSTATUS_LOOSE && SCIPisEQ(scip,SCIPvarGetLbGlobal(var),SCIPvarGetUbGlobal(var)))
+            throw Refusal("row builder would fold a nearly fixed loose column");
          Interval uncertainty=Interval(rounded)-coefficient;
          if(!uncertainty.zero() && boxes.at(q.first.first).magnitude()>=SCIPinfinity(scip))
             throw Refusal("uncertain cycle coefficient on an unbounded column");
