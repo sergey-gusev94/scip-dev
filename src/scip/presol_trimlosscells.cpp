@@ -251,8 +251,9 @@ struct Source
    }
    explicit Source(SCIP *s, Budget &budget) : scip(s), b(budget)
    {
-      if (SCIPgetNOrigVars(s) < 1 || SCIPgetNOrigVars(s) > 20000 || SCIPgetNOrigConss(s) > 20000 ||
-          SCIPgetObjsense(s) != SCIP_OBJSENSE_MINIMIZE || SCIPgetSubscipDepth(s) > 0 || SCIPisExact(s))
+      if (SCIPgetNOrigVars(s) < 1 || SCIPgetNOrigBinVars(s) < 1 || SCIPgetNOrigVars(s) > 20000 ||
+          SCIPgetNOrigConss(s) > 20000 || SCIPgetObjsense(s) != SCIP_OBJSENSE_MINIMIZE ||
+          SCIPgetSubscipDepth(s) > 0 || SCIPisExact(s))
          throw Refusal("source gate");
       if (SCIPgetOrigObjscale(s) != 1)
          throw Refusal("original objective scale");
@@ -1744,8 +1745,9 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
       if (SCIPgetNRuns(scip) != 1)
          throw trimloss::Refusal("pending restart");
       auto error = trimloss::certify_map(scip, d);
-      SCIP_SOL *original = nullptr;
-      SCIP_SOL *current = nullptr;
+      trimloss::SolOwner originalowner(scip), currentowner(scip);
+      SCIP_SOL *&original = originalowner.value;
+      SCIP_SOL *&current = currentowner.value;
       for (int i = 0; i < SCIPgetNSols(scip); ++i)
          if (!trimloss::adoption(scip, SCIPgetSols(scip)[i], &d))
             throw trimloss::Refusal("existing incumbent");
@@ -1773,6 +1775,37 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
                SCIP_CALL(SCIPfreeSol(scip, &current));
                throw trimloss::Refusal("current witness column");
             }
+         // Complete only relaxation-only auxiliaries from their native
+         // expression values; they are not part of the original witness.
+         for (int r = 0; r < SCIPgetNConss(scip); ++r)
+         {
+            SCIP_CONS *cons = SCIPgetConss(scip)[r];
+            if (std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cons))) != "nonlinear")
+               continue;
+            SCIP_EXPR *root = SCIPgetExprNonlinear(cons);
+            SCIP_CALL(SCIPevalExpr(scip, root, current, SCIPgetExprNewSoltag(scip)));
+            std::vector<SCIP_EXPR *> queue{root};
+            std::set<SCIP_EXPR *> seen;
+            while (!queue.empty())
+            {
+               d.budget->charge(128);
+               SCIP_EXPR *expr = queue.back();
+               queue.pop_back();
+               if (!seen.insert(expr).second)
+                  continue;
+               SCIP_VAR *aux = SCIPgetExprAuxVarNonlinear(expr);
+               if (aux != nullptr && SCIPvarIsRelaxationOnly(aux))
+               {
+                  double value = SCIPexprGetEvalValue(expr);
+                  if (!std::isfinite(value) || value == SCIP_INVALID)
+                     throw trimloss::Refusal("auxiliary witness evaluation");
+                  SCIP_CALL(SCIPsetSolVal(scip, current, aux, value));
+               }
+               for (int k = 0; k < SCIPexprGetNChildren(expr); ++k)
+                  queue.push_back(SCIPexprGetChildren(expr)[k]);
+            }
+         }
+         d.budget->charge(4096 * (d.budget->nodes + d.source->vars.size() + SCIPgetNConss(scip)));
          SCIP_Bool ok = FALSE;
          SCIP_CALL(SCIPcheckSolOrig(scip, original, &ok, FALSE, TRUE));
          if (ok)
