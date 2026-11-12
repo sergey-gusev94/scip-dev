@@ -44,6 +44,10 @@ int main(int argc, char **argv) {
       using namespace partitionpatterns;
       require(Q(1, 3) + Q(1, 6) == Q(1, 2));
       require(exact(0.1) == Q(Big("3602879701896397"), Big("36028797018963968")));
+      Q rounding(Big("924469783038570200784205102888070928"),
+                 Big("977688836271092461118074721781750604"));
+      require(exact(down(rounding)) <= rounding);
+      require(exact(down(-rounding)) <= -rounding);
       std::mt19937 rng(7124);
       for (int trial = 0; trial < 35; ++trial) {
          Budget budget(5);

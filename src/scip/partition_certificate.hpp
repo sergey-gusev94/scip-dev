@@ -48,7 +48,7 @@ inline double down(const Q &q) {
    double v = number(q);
    if (!std::isfinite(v))
       throw Refusal("bound range");
-   if (exact(v) > q)
+   while (exact(v) > q)
       v = std::nextafter(v, -INFINITY);
    return v;
 }
