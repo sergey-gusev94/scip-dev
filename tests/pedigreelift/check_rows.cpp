@@ -73,4 +73,30 @@ static SCIP_RETCODE filter(int flag) {
  std::cout<<"PASS constraint filter flag="<<flag<<" rows="<<added<<"\n";
  SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
 }
-int main(){for(int flag=0;flag<4;++flag)if(filter(flag)!=SCIP_OKAY)return 1;for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
+static SCIP_VAR *halfCounts[2];
+static SCIP_DECL_PRESOLINITPRE(halfProbe) {
+ std::vector<SCIP_VAR*> vars;
+ for(int i=0;i<4;++i)vars.push_back(SCIPfindVar(scip,("t_x"+std::to_string(i)).c_str()));
+ std::map<Pair,Q> p;
+ for(int i=0;i<4;++i)p[{i,i}]=1;
+ for(int i=2;i<4;++i)p[{0,i}]=p[{1,i}]=1;
+ p[{2,3}]=1;Budget b(10);
+ auto lift=certify(p,{true,true,true,true},4,rational(1e-6),rational(1e-6),0,b);
+ SCIP_CALL(addLift(scip,lift,vars));
+ int j=0;
+ for(auto count:lift.counts){halfCounts[j]=SCIPfindVar(scip,("pedigree_count_"+std::to_string(count.first-4)).c_str());SCIP_CALL(SCIPcaptureVar(scip,halfCounts[j]));++j;}
+ if(j!=2)return SCIP_ERROR;
+ return SCIP_OKAY;
+}
+static SCIP_RETCODE halfWitness() {
+ SCIP *s=nullptr;SCIP_CALL(SCIPcreate(&s));SCIP_CALL(SCIPincludeDefaultPlugins(s));SCIP_CALL(SCIPcreateProbBasic(s,"half witness"));
+ for(int i=0;i<4;++i){SCIP_VAR *v;double bound=i==2?1:0;SCIP_CALL(SCIPcreateVarBasic(s,&v,("x"+std::to_string(i)).c_str(),bound,bound,0,SCIP_VARTYPE_BINARY));SCIP_CALL(SCIPaddVar(s,v));SCIP_CALL(SCIPreleaseVar(s,&v));}
+ SCIP_PRESOL *p=nullptr;SCIP_CALL(SCIPincludePresolBasic(s,&p,"halfprobe","half-integer count witness",10000000,0,SCIP_PRESOLTIMING_FAST,execPedigree,nullptr));SCIP_CALL(SCIPsetPresolInitpre(s,p,halfProbe));
+ // Full default presolve must retain the half-integer count, even if fixed.
+ SCIP_CALL(SCIPsolve(s));
+ if(SCIPgetStatus(s)!=SCIP_STATUS_OPTIMAL || !SCIPgetBestSol(s))return SCIP_ERROR;
+ for(int i=0;i<2;++i){if(SCIPvarGetType(halfCounts[i])!=SCIP_VARTYPE_CONTINUOUS || SCIPgetSolVal(s,SCIPgetBestSol(s),halfCounts[i])!=0.5)return SCIP_ERROR;SCIP_CALL(SCIPreleaseVar(s,&halfCounts[i]));}
+ std::cout<<"PASS half-integer count witness through default presolve\n";
+ SCIP_CALL(SCIPfree(&s));return SCIP_OKAY;
+}
+int main(){if(halfWitness()!=SCIP_OKAY)return 1;for(int flag=0;flag<4;++flag)if(filter(flag)!=SCIP_OKAY)return 1;for(int k:{1,2,10,100,300})if(run(k)!=SCIP_OKAY)return 1;}
