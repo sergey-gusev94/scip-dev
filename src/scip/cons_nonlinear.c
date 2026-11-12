@@ -54,6 +54,7 @@
 
 #include <ctype.h>
 #include "scip/cons_nonlinear.h"
+#include "scip/pump_floors.h"
 #include "scip/nlhdlr.h"
 #include "scip/expr_var.h"
 #include "scip/expr_varidx.h"
@@ -11194,6 +11195,8 @@ SCIP_DECL_CONSFREE(consFreeNonlinear)
    SCIP_CONSHDLRDATA* conshdlrdata;
    int i;
 
+   SCIP_CALL( SCIPfreePumpFloors(scip) );
+
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
 
@@ -12616,6 +12619,8 @@ SCIP_RETCODE SCIPincludeConshdlrNonlinear(
 {
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_DIALOG* parentdialog;
+
+   SCIP_CALL( SCIPincludePumpFloors(scip) );
 
    /* create nonlinear constraint handler data */
    SCIP_CALL( SCIPallocClearBlockMemory(scip, &conshdlrdata) );

@@ -65,6 +65,7 @@
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
+#include "scip/pump_floors.h"
 #include "scip/prop.h"
 #include "scip/pub_branch.h"
 #include "scip/pub_compr.h"
@@ -253,6 +254,8 @@ SCIP_RETCODE SCIPtransformProb(
       SCIPerrorMessage("no node selector available\n");
       return SCIP_PLUGINNOTFOUND;
    }
+
+   SCIP_CALL( SCIPapplyPumpFloors(scip) );
 
    /* remember number of constraints */
    SCIPprobMarkNConss(scip->origprob);

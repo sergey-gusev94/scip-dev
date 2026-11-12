@@ -377,6 +377,7 @@ set(scipsources
     scip/scip_reopt.c
     scip/scip_sepa.c
     scip/scip_sol.c
+    scip/pump_floors.cpp
     scip/scip_solve.c
     scip/scip_solvingstats.c
     scip/scip_table.c
