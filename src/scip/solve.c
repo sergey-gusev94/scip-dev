@@ -4530,7 +4530,15 @@ SCIP_RETCODE solveNode(
             *afternodeheur = TRUE; /* the AFTERNODE heuristics should not be called again after the node */
             if( set->dualgap_enabled && !(*cutoff) )
             {
-               SCIP_CALL( SCIPdualGapRoot(set->scip) );
+               SCIP_Bool changed;
+               SCIP_CALL( SCIPdualGapRoot(set->scip, &changed) );
+               if( changed )
+               {
+                  propagateagain = TRUE;
+                  solvelpagain = TRUE;
+                  solverelaxagain = TRUE;
+                  markRelaxsUnsolved(set, relaxation);
+               }
             }
          }
          else if( lpsolved || SCIPrelaxationIsSolValid(relaxation) )

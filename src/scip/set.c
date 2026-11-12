@@ -1330,6 +1330,7 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->certificate_filename = NULL;
    (*set)->nlp_solver = NULL;
    (*set)->nlp_disable = FALSE;
+   (*set)->dualgap_enabled = FALSE;
    (*set)->num_relaxfeastol = SCIP_INVALID;
    (*set)->misc_debugsol = NULL;
 
