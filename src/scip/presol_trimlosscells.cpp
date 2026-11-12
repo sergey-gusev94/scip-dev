@@ -1946,8 +1946,12 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
       SCIP_SOL *&original = originalowner.value;
       SCIP_SOL *&current = currentowner.value;
       for (int i = 0; i < SCIPgetNSols(scip); ++i)
+      {
+         d.budget->charge(4096 * (d.source->nodes.size() + d.source->vars.size() + d.source->rows.size() + 1));
+         d.budget->check();
          if (!trimloss::adoption(scip, SCIPgetSols(scip)[i], &d))
             throw trimloss::Refusal("existing incumbent");
+      }
       if (!d.point.empty())
       {
          SCIP_CALL(SCIPcreateOrigSol(scip, &original, nullptr));
