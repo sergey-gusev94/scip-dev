@@ -1,7 +1,71 @@
 #include "scip/chordal_shor.hpp"
 #include <iostream>
 using namespace chordalshor;
+static void kernels() {
+  auto must = [](bool v) {
+    if (!v)
+      throw std::runtime_error("kernel regression");
+  };
+  Model m;
+  m.nvars = 1;
+  m.bounds.resize(1);
+  m.objective = {{{0, 0}, 3}, {{0}, 1}, {{}, 2}};
+  Budget b(10);
+  auto c = check(m, {}, {}, b, false, m.bounds, {}, {});
+  must(c.value <= R(23) / 12 &&
+       c.value > R(23) / 12 - R(1) / (cpp_int(1) << 40));
+  m.bounds[0] = {{true, 1}, {true, 2}};
+  Budget bb(10);
+  must(check(m, {}, {}, bb, false, m.bounds, {}, {}).value == 6);
+  Model p;
+  p.norms = {{{1}, {1}}, {{1}, {1}}};
+  p.order = {0, 1};
+  p.cliques = {{0, 1}};
+  p.supports = {{0, 1}, {1}};
+  Row row;
+  row.equality = true;
+  row.matrix = {{{0, 0}, 2}, {{1, 1}, 2},        {{2, 2}, 3},
+                {{3, 3}, 3}, {{0, 2}, R(1) / 4}, {{1, 3}, R(1) / 4}};
+  p.rows = {row};
+  double t = 1e-9, a = std::sqrt(.25 + t), z = .25 / a,
+         d = std::sqrt(.25 + t - z * z);
+  R r0 = R(1) / 4 + exact(t) - exact(a) * exact(a),
+    r1 = R(1) / 4 - exact(a) * exact(z);
+  R r2 = R(1) / 4 + exact(t) - exact(z) * exact(z) - exact(d) * exact(d);
+  R expected = R(9) / 2 - 2 * exact(t) - absr(r0) - 2 * absr(r1) - absr(r2);
+  Budget cb(10);
+  c = check(p, {1}, {R(7) / 4, R(11) / 4}, cb, true, {}, p.norms, {0});
+  must(r1 != 0 && c.value == expected && c.value < R(9) / 2 &&
+       c.value > R(9) / 2 - R(1) / 1000000);
+  row.matrix.clear();
+  row.equality = false;
+  row.side = 1;
+  p.rows = {row};
+  Budget db(10), eb(10);
+  must(check(p, {-1}, {0, 0}, db, true, {}, p.norms, {0}).value ==
+       check(p, {0}, {0, 0}, eb, true, {}, p.norms, {0}).value);
+  m.bounds[0] = {};
+  m.objective = {{{0}, 1}};
+  bool refused = false;
+  try {
+    Budget x(10);
+    check(m, {}, {}, x, false, m.bounds, {}, {});
+  } catch (const Refusal &) {
+    refused = true;
+  }
+  must(refused);
+  m.objective = {{{0, 0}, -1}};
+  refused = false;
+  try {
+    Budget x(10);
+    check(m, {}, {}, x, false, m.bounds, {}, {});
+  } catch (const Refusal &) {
+    refused = true;
+  }
+  must(refused);
+}
 int main() {
+  kernels();
   if (exact(0.) != 0 || exact(-0.) != 0 || R(1) - R(1) != 0)
     return 12;
   Poly zero;

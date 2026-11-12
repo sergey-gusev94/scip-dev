@@ -1,6 +1,36 @@
 /* Native original-row adapter tests. This includes the implementation, as the
  * existing SCIP white-box unit tests do, without adding a public solver API. */
+#include "scip/scip_nlpi.h"
+// Control only the untrusted numerical proposal in the delivery tests. The
+// real solve, original capture, exact checker and execChordal callback run.
+static bool fixedProposal = false;
+static SCIP_DECL_NLPISOLVE(testNlpSolve) {
+  return fixedProposal ? SCIP_OKAY
+                       : SCIPsolveNlpiParam(scip, nlpi, problem, param);
+}
+static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
+  if (!fixedProposal)
+    return SCIPgetNlpiSolution(scip, nlpi, problem, primalvalues,
+                               consdualvalues, varlbdualvalues, varubdualvalues,
+                               objval);
+  static double duals[] = {.5, .5, 1};
+  if (primalvalues)
+    *primalvalues = nullptr;
+  if (consdualvalues)
+    *consdualvalues = duals;
+  if (varlbdualvalues)
+    *varlbdualvalues = nullptr;
+  if (varubdualvalues)
+    *varubdualvalues = nullptr;
+  if (objval)
+    *objval = 0;
+  return SCIP_OKAY;
+}
+#define SCIPsolveNlpiParam testNlpSolve
+#define SCIPgetNlpiSolution testNlpSolution
 #include "scip/relax_chordalshor.cpp"
+#undef SCIPsolveNlpiParam
+#undef SCIPgetNlpiSolution
 #include "scip/scipdefplugins.h"
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <iostream>
@@ -109,6 +139,194 @@ static void trigTest() {
   ok(SCIPreleaseVar(scip, &angle));
   ok(SCIPfree(&scip));
 }
+static void moreNative() {
+  auto must = [](bool v) {
+    if (!v)
+      throw std::runtime_error("native allowance regression");
+  };
+  // Unchecked, local and modifiable constraints cannot be premises.
+  for (int flag = 0; flag < 4; ++flag) {
+    SCIP *scip = network(.05);
+    auto cons = SCIPfindCons(scip, "norm-a");
+    if (flag == 0)
+      ok(SCIPsetConsChecked(scip, cons, FALSE));
+    if (flag == 1)
+      ok(SCIPsetConsEnforced(scip, cons, FALSE));
+    if (flag == 2)
+      ok(SCIPsetConsLocal(scip, cons, TRUE));
+    if (flag == 3)
+      ok(SCIPsetConsModifiable(scip, cons, TRUE));
+    bool refused = false;
+    try {
+      Original x;
+      Budget b(10);
+      capture(scip, x, b);
+    } catch (const Refusal &) {
+      refused = true;
+    }
+    must(refused);
+    ok(SCIPfree(&scip));
+  }
+  SCIP *scip = network(0);
+  Original x;
+  Budget b(10);
+  capture(scip, x, b);
+  recognize(x, b);
+  auto d = acceptance(scip, x, b);
+  int y = x.index.at(SCIPfindVar(scip, "y"));
+  must(d.bounds[y].lo.value < 1 && d.bounds[y].hi.value > 4);
+  double eps = .5 * SCIPfeastol(scip);
+  must(feasibleWitness(scip, x, {1, 0, 1 - eps, 0, 1 - eps}));
+  must(d.bounds[y].lo.value <= exact(1 - eps));
+  // Norm gamma and the positive row allowance both enlarge the interval.
+  must(d.norms[0].second > 1 + 2 * exact(SCIPfeastol(scip)));
+  row(scip, "singleton", "<y>", 1, 1);
+  Original z;
+  Budget bz(10);
+  capture(scip, z, bz);
+  recognize(z, bz);
+  auto dz = acceptance(scip, z, bz);
+  must(dz.bounds[y].lo.value <= exact(1. - .5 * SCIPfeastol(scip)) &&
+       dz.bounds[y].hi.value >= exact(1. + .5 * SCIPfeastol(scip)));
+  must(feasibleWitness(scip, z, {1, 0, 1 - eps, 0, 1 - eps}));
+  ok(SCIPfree(&scip));
+  // A free flow's outer box must include the flow-row allowance, beyond
+  // the expanded norm-only product bound.
+  scip = network(0);
+  ok(SCIPchgVarLb(scip, SCIPfindVar(scip, "y"), -SCIPinfinity(scip)));
+  ok(SCIPchgVarUb(scip, SCIPfindVar(scip, "y"), SCIPinfinity(scip)));
+  Original flow;
+  Budget fb(10);
+  capture(scip, flow, fb);
+  recognize(flow, fb);
+  auto fd = acceptance(scip, flow, fb);
+  must(fd.bounds[y].hi.value > fd.norms[0].second);
+  double q = std::sqrt(1 + eps);
+  must(feasibleWitness(scip, flow, {q, 0, 1, 0, q}));
+  // A lower norm row must permit its native absolute tolerance.
+  row(scip, "norm-lower", "<e>^2+<f>^2", 1, SCIPinfinity(scip));
+  Original lower;
+  Budget lb(10);
+  capture(scip, lower, lb);
+  recognize(lower, lb);
+  auto ld = acceptance(scip, lower, lb);
+  double v = std::sqrt(1. - .5 * SCIPfeastol(scip));
+  must(ld.norms[0].first <= exact(v) * exact(v));
+  must(feasibleWitness(scip, lower, {v, 0, 1, 0, v}));
+  ok(SCIPfree(&scip));
+  scip = network(0, true);
+  Original epi;
+  Budget eb(10);
+  capture(scip, epi, eb);
+  recognize(epi, eb);
+  auto ed = acceptance(scip, epi, eb);
+  int t = epi.index.at(SCIPfindVar(scip, "t"));
+  must(ed.epigraph >= 0 && ed.bounds[t].lo.value < -ed.bounds[t].hi.value);
+  must(feasibleWitness(scip, epi, {1, 0, 1, 0, 1, 1 - eps}));
+  ok(SCIPfree(&scip));
+  scip = network(0);
+  for (const char *name : {"theta", "alpha"}) {
+    SCIP_VAR *v = nullptr;
+    ok(SCIPcreateVarBasic(scip, &v, name, -1, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+    ok(SCIPaddVar(scip, v));
+    ok(SCIPreleaseVar(scip, &v));
+  }
+  row(scip, "trig", "cos(<theta>-<alpha>)", -SCIPinfinity(scip), 1);
+  Original tr;
+  Budget tb(10);
+  capture(scip, tr, tb);
+  auto maj = majorantSource(scip, tr.sources.back(), tr, tr.declared, -1, tb);
+  must(exact(maj.error.b) >= R(4) / (cpp_int(1) << 52));
+  auto allowanceValue =
+      allowance(scip, tr.sources.back(), tr, tr.declared, -1, R(1), tb);
+  R tau =
+      exact(up(SCIPfeastol(scip) + SCIPepsilon(scip) + std::ldexp(1., -40)));
+  must(exact(allowanceValue.b) >=
+       tau / (1 - tau) * (1 + exact(maj.terms.b)) + exact(maj.error.b));
+  row(scip, "bad-trig", "cos(2*<theta>-2*<alpha>)", -SCIPinfinity(scip), 1);
+  bool refused = false;
+  try {
+    Original z;
+    Budget b(10);
+    capture(scip, z, b);
+  } catch (const Refusal &) {
+    refused = true;
+  }
+  must(refused);
+  ok(SCIPfree(&scip));
+  scip = network(0);
+  row(scip, "concave", "-<y>^2", -SCIPinfinity(scip), 1);
+  refused = false;
+  try {
+    Original z;
+    Budget b(10);
+    capture(scip, z, b);
+    recognize(z, b);
+  } catch (const Refusal &) {
+    refused = true;
+  }
+  must(refused);
+  ok(SCIPfree(&scip));
+  scip = network(0);
+  SCIP_CONS *repeated = nullptr;
+  SCIP_VAR *vars[] = {SCIPfindVar(scip, "y"), SCIPfindVar(scip, "y")};
+  double coefs[] = {1, 1};
+  ok(SCIPcreateConsBasicLinear(scip, &repeated, "repeated", 2, vars, coefs,
+                               -SCIPinfinity(scip), 2));
+  ok(SCIPaddCons(scip, repeated));
+  refused = false;
+  try {
+    Original z;
+    Budget b(10);
+    capture(scip, z, b);
+  } catch (const Refusal &) {
+    refused = true;
+  }
+  must(refused);
+  ok(SCIPreleaseCons(scip, &repeated));
+  ok(SCIPfree(&scip));
+  fixedProposal = true;
+  // Exercise execChordal itself, including the maximum-objective offset map.
+  scip = network(0);
+  ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
+  ok(SCIPaddOrigObjoffset(scip, 1000.25));
+  SCIP_VAR *fixed = nullptr;
+  ok(SCIPcreateVarBasic(scip, &fixed, "fixed-cost", 2, 2, 2,
+                        SCIP_VARTYPE_CONTINUOUS));
+  ok(SCIPaddVar(scip, fixed));
+  ok(SCIPreleaseVar(scip, &fixed));
+  ok(SCIPsetObjlimit(scip, 1005.75)); // native maximum is 1005.25
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/trivial/maxrounds", 1));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetRealParam(scip, "limits/time", 60));
+  ok(SCIPsolve(scip));
+  auto plugin = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  std::cout << "attempted=" << plugin->attempted << " acted=" << plugin->acted
+            << " offset=" << SCIPgetTransObjoffset(scip) << "\n";
+  must(plugin->attempted && plugin->acted && SCIPgetNSols(scip) == 0);
+  must(SCIPgetTransObjoffset(scip) != 0);
+  ok(SCIPfree(&scip));
+  // A finite objective limit must not enable the objective-free claim.
+  scip = network(.05);
+  ok(SCIPsetObjlimit(scip, 1e9));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+  ok(SCIPsetRealParam(scip, "limits/time", 60));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsolve(scip));
+  plugin = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(plugin->attempted && !plugin->acted);
+  ok(SCIPfree(&scip));
+  fixedProposal = false;
+}
 int main() {
   try {
     for (double gap : {0., 5e-7, .05}) {
@@ -206,6 +424,7 @@ int main() {
       return 6;
     ok(SCIPfree(&scip));
     trigTest();
+    moreNative();
     std::cout << "native original rows, accepted boundary, witness veto, "
                  "epigraph offset and scaled norms passed\n";
   } catch (const std::exception &e) {
