@@ -204,6 +204,58 @@ static void labelled_oracle(trimloss::Decoded &d)
                }
    require(tested == 288, "oracle count");
 }
+static bool adoption_checked = false;
+static SCIP_DECL_RELAXEXEC(adoption_callback)
+{
+   *result = SCIP_DIDNOTRUN;
+   *lowerbound = -SCIPinfinity(scip);
+   if (adoption_checked)
+      return SCIP_OKAY;
+   try
+   {
+      auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+      require(d && d->published && scip->set->trimlosscellscheck, "persistent acceptance hook");
+      {
+         trimloss::SolOwner owner(scip);
+         require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "unchecked fixture");
+         for (std::size_t i = 0; i < d->point.size(); ++i)
+            require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var,
+                                  d->point[i].convert_to<double>()) == SCIP_OKAY,
+                    "original lift");
+         bool eliminated = false, improved = false;
+         for (std::size_t i = 0; i < d->source->vars.size(); ++i)
+         {
+            SCIP_VAR *t = nullptr;
+            require(SCIPgetTransformedVar(scip, d->source->vars[i].var, &t) == SCIP_OKAY, "transformed map");
+            if (!eliminated && d->source->vars[i].binary && SCIPvarGetStatus(t) == SCIP_VARSTATUS_MULTAGGR)
+            {
+               require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
+                       "eliminated bound violation");
+               eliminated = true;
+            }
+            if (!improved && trimloss::get(d->source->objective, static_cast<int>(i)) > 0 && d->point[i] > 0)
+            {
+               require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
+                       "improved unchecked objective");
+               improved = true;
+            }
+         }
+         require(eliminated && improved, "binary aggregation fixture");
+         require(!trimloss::adoption(scip, owner.value, d), "original restrictions survive aggregation");
+         SCIP_Bool stored = FALSE;
+         require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
+                 "unchecked adoption is guarded");
+      }
+      adoption_checked = true;
+      SCIPinterruptSolve(scip);
+   }
+   catch (const std::exception &e)
+   {
+      std::cerr << e.what() << "\n";
+      return SCIP_ERROR;
+   }
+   return SCIP_OKAY;
+}
 template <class T> static std::string array(const T &items)
 {
    std::ostringstream out;
@@ -241,43 +293,12 @@ int main(int argc, char **argv)
       {
          require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
          require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
-         require(SCIPsolve(scip) == SCIP_OKAY && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL,
-                 "native closure");
-         auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
-         require(d && d->published && scip->set->trimlosscellscheck, "persistent acceptance hook");
-         {
-            trimloss::SolOwner owner(scip);
-            require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "unchecked fixture");
-            for (std::size_t i = 0; i < d->point.size(); ++i)
-               require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var,
-                                     d->point[i].convert_to<double>()) == SCIP_OKAY,
-                       "original lift");
-            bool eliminated = false, improved = false;
-            for (std::size_t i = 0; i < d->source->vars.size(); ++i)
-            {
-               SCIP_VAR *t = nullptr;
-               require(SCIPgetTransformedVar(scip, d->source->vars[i].var, &t) == SCIP_OKAY,
-                       "transformed map");
-               if (!eliminated && d->source->vars[i].binary && SCIPvarGetStatus(t) == SCIP_VARSTATUS_MULTAGGR)
-               {
-                  require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
-                          "eliminated bound violation");
-                  eliminated = true;
-               }
-               if (!improved && trimloss::get(d->source->objective, static_cast<int>(i)) > 0 &&
-                   d->point[i] > 0)
-               {
-                  require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
-                          "improved unchecked objective");
-                  improved = true;
-               }
-            }
-            require(eliminated && improved, "binary aggregation fixture");
-            require(!trimloss::adoption(scip, owner.value, d), "original restrictions survive aggregation");
-            SCIP_Bool stored = FALSE;
-            require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
-                    "unchecked adoption is guarded");
-         }
+         require(SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) == SCIP_OKAY, "open-gap fixture");
+         SCIP_RELAX *relax = nullptr;
+         require(SCIPincludeRelaxBasic(scip, &relax, "adoptiontest", "test callback", 1000000, 1,
+                                       adoption_callback, nullptr) == SCIP_OKAY,
+                 "callback");
+         require(SCIPsolve(scip) == SCIP_OKAY && adoption_checked, "adoption callback ran");
          require(SCIPfree(&scip) == SCIP_OKAY, "free");
          std::cout << "aggregated binary and unchecked adoption tests passed\n";
          return 0;
