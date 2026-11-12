@@ -116,3 +116,17 @@ if not a.baseline:
         if name=='fourt':
             safe=float(re.search(r'safe=(\S+)',on)[1]);assert safe<=4*(1-1e-6),safe
         print('safety fixture:',name)
+    for contradiction in [False,True]:
+        path=output.with_name('dense-'+str(contradiction)+'.cip')
+        lines=['STATISTICS',' Problem name : dense','OBJECTIVE',' Sense : minimize','VARIABLES']
+        lines += [f' [binary] <x{i}>: obj={-1 if i==62 else 0}, original bounds=[0,1]' for i in range(63)]
+        lines += ['CONSTRAINTS',' [linear] <link>: <x0> == 1;']
+        lines += [f' [linear] <s{i}>: <x{i}> -<x0> <= 0;' for i in range(1,63)]
+        lines += [f' [linear] <r{i}>: '+(f'{i+2}<x0> >= {i+3};' if contradiction else f'<x61> +{i+2}<x62> <= 1000000;') for i in range(5000 if contradiction else 10000)]
+        path.write_text('\n'.join(lines)+'\nEND\n')
+        text=run([build/'bin/scip','-c','set limits time 2','-c','set presolving partitionpatterns enabled TRUE','-c','read '+str(path),'-c','optimize','-c','quit'])
+        seconds=float(re.search(r'\[feature\] name=partitionpatterns .*seconds=(\S+)',text)[1])
+        assert seconds<1.25 and 'acted=0' in text,(contradiction,seconds)
+        assert 'reason=preparation storage' in text or 'deadline' in text,(contradiction,text[-2000:])
+        path.unlink()
+        print('dense preparation bounded:',contradiction,seconds)

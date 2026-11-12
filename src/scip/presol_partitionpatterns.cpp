@@ -637,15 +637,15 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
                                         TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE));
          // SCIP may delete small coefficients while constructing a linear row.
          // Certify the stored row, not merely the proposed coefficients.
-         std::map<SCIP_VAR *, Q> expected, storedrow;
+         std::map<SCIP_VAR *, double> expected, storedrow;
          for (size_t i = 0; i < coefs.size(); ++i)
-            if (coefs[i] != 0) expected[source.vars[i]] = exact(coefs[i]);
-         bool validrow = exact(SCIPgetLhsLinear(scip, cons)) == exact(lower) &&
+            if (coefs[i] != 0) expected[source.vars[i]] = coefs[i];
+         bool validrow = SCIPgetLhsLinear(scip, cons) == lower &&
              SCIPisInfinity(scip, SCIPgetRhsLinear(scip, cons));
          for (int i = 0; i < SCIPgetNVarsLinear(scip, cons); ++i) {
             auto v = SCIPgetVarsLinear(scip, cons)[i];
             if (storedrow.count(v)) validrow = false;
-            storedrow[v] = exact(SCIPgetValsLinear(scip, cons)[i]);
+            storedrow[v] = SCIPgetValsLinear(scip, cons)[i];
          }
          if (!validrow || storedrow != expected) {
             SCIP_CALL(SCIPreleaseCons(scip, &cons));

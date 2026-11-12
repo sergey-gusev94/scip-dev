@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <limits>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -19,6 +20,9 @@ using Big = boost::multiprecision::cpp_int;
 using Q = boost::rational<Big>;
 using I = __int128_t;
 using Mask = uint64_t;
+static_assert(std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53,
+              "partition certificates require IEEE binary64");
+static_assert(sizeof(I) == 16 && sizeof(Mask) == 8, "partition certificate integer widths");
 using Key = std::vector<int>;
 using Poly = std::map<Key, Q>;
 struct Refusal : std::runtime_error {
