@@ -21,7 +21,7 @@ build, output = a.build.resolve(), a.output.resolve()
 link = shlex.split((build / 'src/CMakeFiles/scip.dir/link.txt').read_text())
 source, obj = root / 'tests/partitionpatterns/check.cpp', output.with_suffix('.o')
 flags = ['-std=c++17', '-I' + str(root / 'src'), '-I' + str(build),
-         '-I/home/sgusev/minlp-bench-data/conda/scip-deps/include']
+         *shlex.split(re.search(r'^CXX_INCLUDES = (.*)$', (build/'src/CMakeFiles/scip.dir/flags.make').read_text(), re.M)[1])]
 if not a.baseline:
     flags += ['-DPARTITION_CANDIDATE']
 subprocess.run([link[0], *flags, '-c', str(source), '-o', str(obj)], check=True)
@@ -95,3 +95,24 @@ if not a.baseline:
         assert '[optimal solution found]' in text and 'outcome=proof-finish' in text
         assert float(re.search(r'^Primal Bound\s*:\s*(\S+)', text, re.M)[1]) == -30820
         print('original-model regression: sonet25v6 -30820')
+
+if not a.baseline:
+    for name in ['missing_triangle','nonunit_triangle','repeated_column','wrong_direction','infinite_side','dropped_carrier','fourt','switched_block','pair5']:
+        path=source.parent/(name+'.cip')
+        def solve(on):
+            commands=['set limits time 20']
+            if on:commands+=['set presolving partitionpatterns enabled TRUE','set presolving partitionpatterns advanced searchlimit 0']
+            commands+=['read '+str(path),'optimize','quit']
+            return run([build/'bin/scip',*[arg for c in commands for arg in ['-c',c]]])
+        base,on=solve(False),solve(True)
+        if name in ['wrong_direction','infinite_side']:
+            assert 'unbounded' in on and 'outcome=refused' in on,name
+        else:
+            bv=float(re.search(r'^Primal Bound\s*:\s*(\S+)',base,re.M)[1])
+            ov=float(re.search(r'^Primal Bound\s*:\s*(\S+)',on,re.M)[1])
+            assert bv==ov,(name,bv,ov)
+        if name in ['missing_triangle','nonunit_triangle','repeated_column','dropped_carrier']:
+            assert 'outcome=refused' in on,name
+        if name=='fourt':
+            safe=float(re.search(r'safe=(\S+)',on)[1]);assert safe<=4*(1-1e-6),safe
+        print('safety fixture:',name)

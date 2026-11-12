@@ -385,7 +385,8 @@ std::vector<I> lpProposal(SCIP *scip, const Pool &pool, int n, double seconds) {
    uint64_t memberships = 0;
    for (const auto &c : pool.data())
       memberships += size(c.cover);
-   if (memberships * 64 + pool.data().size() * 160 > 160 * 1024 * 1024)
+   if (memberships * 64 + pool.data().size() * 160 > 160 * 1024 * 1024 ||
+       pool.storageBytes() + memberships * 64 + pool.data().size() * 160 > 256 * 1024 * 1024)
       return {};
    SCIP_LPI *lpi = nullptr;
    if (SCIPlpiCreate(&lpi, SCIPgetMessagehdlr(scip), "partitionpatterns", SCIP_OBJSEN_MINIMIZE) != SCIP_OKAY)

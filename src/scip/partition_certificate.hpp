@@ -643,6 +643,10 @@ class Pool {
          throw Refusal("ground set storage");
    }
    const std::vector<Column> &data() const { return columns; }
+   uint64_t storageBytes() const {
+      return budget.work * 512 + 8 * 1024 * 1024 + columns.capacity() * sizeof(Column) +
+          columns.size() * 80 + memberships * sizeof(size_t);
+   }
    void generate(const Structure &st, const Big &costden) {
       double t = budget.elapsed();
       // Source trees, exact maps, and recognition copies are retained during enumeration.

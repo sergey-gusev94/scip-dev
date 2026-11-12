@@ -6,6 +6,7 @@
 #include "scip/struct_scip.h"
 #ifdef PARTITION_CANDIDATE
 #include "scip/partition_certificate.hpp"
+#include "scip/presol_partitionpatterns.h"
 #define SCIPincludePresolPartitionpatterns SCIPincludePresolPartitionpatternsProbe
 #define SCIPpartitionpatternsScan SCIPpartitionpatternsScanProbe
 SCIP_RETCODE SCIPincludePresolPartitionpatternsProbe(SCIP*);
