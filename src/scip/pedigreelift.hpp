@@ -55,11 +55,13 @@ using Pair = std::pair<int, int>;
 inline Pair pair(int a, int b) { return std::minmax(a, b); }
 struct Row {
   std::map<int, int> a;
-  int side;
+  Q side;
 };
 struct Lift {
   std::vector<Row> rows;
   std::vector<double> lo, hi;
+  std::vector<bool> integral;
+  std::map<int, std::vector<int>> counts;
   Q side, delta;
   std::vector<int> parents;
 };
@@ -215,26 +217,39 @@ inline Lift certify(const std::map<Pair, Q> &poly,
       }
       if (k > 5997)
         throw Refuse();
-      int s = n + (int)out.lo.size();
-      br.a[s] = 1;
       std::vector<std::tuple<int, int, int>> facets;
       if (selected[f]) {
         facets.push_back({4, 1, 0});
         if (k > 1)
           for (int t = 1; t <= k; ++t)
-            // Adjacent square chords cover pairs of integer child counts.
-            // Even middle indices and endpoints retain every integer value,
-            // while avoiding half the repeated dense child sums.
-            if (t % 2 == 0)
-              facets.push_back({4 * t + 2, 2 * t + 1, t * (t + 1)});
+            facets.push_back({4 * t + 2, 2 * t + 1, t * (t + 1)});
         facets.push_back({4 * k + 4, 2 * k + 3, k * (k + 3)});
       } else
         for (int t = 0; t < k; ++t)
-          if (t % 2 == 0 || t == k - 1)
-            facets.push_back({0, 2 * t + 1, t * (t + 1)});
-      if (out.rows.size() + facets.size() >= 6000 ||
-          nonzeros + (long)facets.size() * (k + 2) > 1000000)
+          facets.push_back({0, 2 * t + 1, t * (t + 1)});
+      bool countcolumn = k >= 2;
+      long links = countcolumn ? 2 * (k + 1) : 0;
+      if (out.rows.size() + facets.size() + (countcolumn ? 2 : 0) >= 6000 ||
+          nonzeros + links + (long)facets.size() * (countcolumn ? 3 : k + 2) > 1000000)
         throw Refuse();
+      int count = -1;
+      if (countcolumn) {
+        // An explicit integer count with exact integer box bounds. For a
+        // tolerated original y choose N=sum rounded(y_c), not sum y_c.
+        // The padded links permit that extension, including every child.
+        count = n + (int)out.lo.size();
+        out.lo.push_back(0); out.hi.push_back(k); out.integral.push_back(true);
+        out.counts[count] = kids[f];
+        Row link; link.side = k * e; link.a[count] = 1;
+        for (int c : kids[f]) link.a[c] = -1;
+        out.rows.push_back(link);
+        for (auto &v : link.a) v.second = -v.second;
+        out.rows.push_back(link);
+        nonzeros += links;
+        if (k * e >= 1) throw Refuse();
+      }
+      int s = n + (int)out.lo.size();
+      br.a[s] = 1;
       int lip = 0;
       Q low = -e * (4 + k), high = 0;
       for (auto v : facets) {
@@ -243,8 +258,8 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         row.a[s] = -1;
         if (alpha)
           row.a[f] = alpha;
-        for (int c : kids[f])
-          row.a[c] = gamma;
+        if (countcolumn) row.a[count] = gamma;
+        else for (int c : kids[f]) row.a[c] = gamma;
         row.side = nu;
         nonzeros += row.a.size();
         if (nonzeros > 1000000 || out.rows.size() >= 5999)
@@ -256,6 +271,7 @@ inline Lift certify(const std::map<Pair, Q> &poly,
             std::max(high, Q(alpha + gamma * k - nu) + e * (alpha + gamma * k));
       }
       out.delta += e * lip;
+      out.integral.push_back(false);
       out.lo.push_back(-upper(-low));
       out.hi.push_back(upper(high));
     }

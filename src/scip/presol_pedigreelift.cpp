@@ -136,9 +136,14 @@ static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
                             std::vector<SCIP_VAR *> vars) {
   for (size_t i = 0; i < lift.lo.size(); ++i) {
     SCIP_VAR *v = nullptr;
-    SCIP_CALL(SCIPcreateVarBasic(scip, &v, ("pedigree_epigraph_" + std::to_string(i)).c_str(), lift.lo[i],
-                                 lift.hi[i], 0, SCIP_VARTYPE_CONTINUOUS));
+    SCIP_CALL(SCIPcreateVarBasic(scip, &v, ((lift.integral[i] ? "pedigree_count_" : "pedigree_epigraph_") + std::to_string(i)).c_str(), lift.lo[i],
+                                 lift.hi[i], 0, lift.integral[i] ? SCIP_VARTYPE_INTEGER : SCIP_VARTYPE_CONTINUOUS));
     SCIP_CALL(SCIPaddVar(scip, v));
+    if (lift.integral[i]) {
+      // Keep dense child sums out of the facet rows after presolve as well.
+      SCIP_CALL(SCIPmarkDoNotAggrVar(scip, v));
+      SCIP_CALL(SCIPmarkDoNotMultaggrVar(scip, v));
+    }
     vars.push_back(v);
     SCIP_CALL(SCIPreleaseVar(scip, &v));
   }

@@ -34,7 +34,7 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
   if(n!=int(row.a.size())){std::cerr<<"DROPPED COEFFICIENT\n";return SCIP_ERROR;}
   Q ratio=0;for(int j=0;j<n;j++){
    int ix=-1;for(int a=0;a<int(vs.size());a++)if(sv[j]==vs[a])ix=a;
-   if(ix<0) ix=k+2+std::stoi(std::string(SCIPvarGetName(sv[j])).substr(18));
+   if(ix<0) ix=k+2+std::stoi(std::string(SCIPvarGetName(sv[j])).substr(std::string(SCIPvarGetName(sv[j])).rfind('_')+1));
    // Match each epigraph by its generated index, including the budget row.
    int val=row.a.at(ix);
    Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio)return SCIP_ERROR;
