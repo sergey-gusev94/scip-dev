@@ -468,6 +468,11 @@ Q safeBound(const Source &source, Q bound) {
    bound -= ku / (1 - ku) * (absq(bound) + 2 * MB);
    return bound;
 }
+Q publicationBound(const Source &source, const Pool &pool, const Structure &st, const Q &optimum) {
+   if (!pool.pubok || !st.publication)
+      throw Refusal("publication ambiguity");
+   return safeBound(source, optimum);
+}
 struct Plan {
    bool enabled = false, attempted = false, applicable = false, acted = false, ready = false, printed = false;
    double seconds = 0, enumeration = 0, search = 0;
@@ -496,9 +501,11 @@ void marker(SCIP *scip, Plan &p) {
                       exactvalue.str().c_str(), number(p.acceptedbound));
    }
 }
-SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> &x, SCIP_Bool *feasible,
+SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> &x, const Q &optimum, SCIP_Bool *feasible,
                          SCIP_SOL **output) {
    *feasible = FALSE;
+   if (value(source.obj, x) != optimum)
+      return SCIP_OKAY;
    for (size_t i = 0; i < x.size(); ++i) {
       if (exact(number(x[i])) != x[i])
          return SCIP_OKAY;
@@ -603,11 +610,10 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
                x[i] = binary[at++];
          if (source.carrier >= 0)
             x[source.carrier] = value(source.lift, x);
-         if (value(source.obj, x) != optimum)
-            throw Refusal("objective identity");
+         p.exactbound = optimum;
          SCIP_Bool feasible;
          SCIP_SOL *sol = nullptr;
-         SCIP_RETCODE code = checkWinner(scip, source, x, &feasible, &sol);
+         SCIP_RETCODE code = checkWinner(scip, source, x, optimum, &feasible, &sol);
          if (sol)
             SCIP_CALL(SCIPfreeSol(scip, &sol));
          SCIP_CALL(code);
@@ -618,9 +624,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          p.winner = std::move(x);
          p.ready = true;
       } else {
-         if (!pool.pubok || !st.publication)
-            throw Refusal("publication ambiguity");
-         Q rhs = safeBound(source, optimum);
+         Q rhs = publicationBound(source, pool, st, optimum);
          p.exactbound = optimum;
          double largest = 0;
          for (auto v : source.vars)
@@ -696,7 +700,7 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
       }
       SCIP_Bool feasible;
       SCIP_SOL *sol = nullptr;
-      SCIP_RETCODE code = checkWinner(scip, current, p.winner, &feasible, &sol);
+      SCIP_RETCODE code = checkWinner(scip, current, p.winner, p.exactbound, &feasible, &sol);
       if (code != SCIP_OKAY) {
          if (sol)
             SCIPfreeSol(scip, &sol);

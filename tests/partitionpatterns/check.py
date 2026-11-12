@@ -97,7 +97,7 @@ if not a.baseline:
         print('original-model regression: sonet25v6 -30820')
 
 if not a.baseline:
-    for name in ['missing_triangle','nonunit_triangle','repeated_column','wrong_direction','wrong_direction_max','infinite_side','dropped_carrier','fourt','switched_block','pair5','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
+    for name in ['missing_triangle','nonunit_triangle','repeated_column','wrong_direction','wrong_direction_max','infinite_side','dropped_carrier','fourt','switched_block','not_a_switch','nonstar_row','counterfeit_triangle','extra_star_orientations','pair5','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
         path=source.parent/(name+'.cip')
         def solve(on):
             commands=['set limits time 20']
@@ -111,11 +111,11 @@ if not a.baseline:
             bv=float(re.search(r'^Primal Bound\s*:\s*(\S+)',base,re.M)[1])
             ov=float(re.search(r'^Primal Bound\s*:\s*(\S+)',on,re.M)[1])
             assert bv==ov,(name,bv,ov)
-        if name in ['missing_triangle','nonunit_triangle','repeated_column','dropped_carrier','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
+        if name in ['missing_triangle','nonunit_triangle','repeated_column','dropped_carrier','nonstar_row','counterfeit_triangle','ambiguous_triangle','ambiguous_link','ambiguous_switch']:
             assert 'outcome=refused' in on,name
         if name=='fourt':
             safe=float(re.search(r'safe=(\S+)',on)[1]);assert safe<=4*(1-1e-6),safe
-        if name in ['pair5','switched_block']:
+        if name in ['pair5','switched_block','not_a_switch','extra_star_orientations']:
             commands=['set limits time 20','set presolving partitionpatterns enabled TRUE','read '+str(path),'optimize','quit']
             finished=run([build/'bin/scip',*[arg for c in commands for arg in ['-c',c]]])
             assert 'outcome=proof-finish' in finished,name
@@ -124,7 +124,10 @@ if not a.baseline:
         path=output.with_name('dense-'+str(contradiction)+'.cip')
         lines=['STATISTICS',' Problem name : dense','OBJECTIVE',' Sense : minimize','VARIABLES']
         lines += [f' [binary] <x{i}>: obj={-1 if i==62 else 0}, original bounds=[0,1]' for i in range(63)]
-        lines += ['CONSTRAINTS',' [linear] <link>: <x0> == 1;']
+        if contradiction:
+            lines=[line.replace('obj=-1','obj=1').replace('obj=0','obj=1') for line in lines]
+            lines+=[' [binary] <y>: obj=1, original bounds=[0,1]']
+        lines += ['CONSTRAINTS',' [linear] <link>: '+('<x0> +<y> == 1;' if contradiction else '<x0> == 1;')]
         lines += [f' [linear] <s{i}>: <x{i}> -<x0> <= 0;' for i in range(1,63)]
         lines += [f' [linear] <r{i}>: '+(f'{i+2}<x0> >= {i+3};' if contradiction else f'<x61> +{i+2}<x62> <= 1000000;') for i in range(5000 if contradiction else 10000)]
         path.write_text('\n'.join(lines)+'\nEND\n')
@@ -137,7 +140,7 @@ if not a.baseline:
 
 if not a.baseline:
     print(run([output,'--source-safety',source.parent/'carrier.cip']),end='')
-    for mode in ['dual','changed']:
+    for mode in ['dual','changed','invalid']:
         print(run([output,'--exec-safety',source.parent/'carrier.cip',mode]),end='')
 
 if not a.baseline:

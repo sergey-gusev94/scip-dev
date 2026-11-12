@@ -39,6 +39,10 @@ int main() {
       for(int i=0;i<n;++i){term(g.cost,{i},Q(draw(-5,5)));for(int j=0;j<i;++j)term(g.cost,{i,j},Q(draw(-4,4)));}
       if(n>=3)term(g.cost,{0,1,2},Q(draw(-7,7)));
       st.groups={g};Budget pb(20);Pool proofpool(pb,n);proofpool.generate(st,Big(1));
+      for(const auto&c:proofpool.data()) {
+         std::vector<Q>x(n);for(int i=0;i<n;++i)x[i]=Q((c.pattern>>i)&1);
+         if(Q(Big(c.cost))!=value(g.cost,x))return 4;
+      }
       std::vector<I>dp(all+1,I(1)<<100);dp[0]=0;
       for(Mask mask=1;mask<=all;++mask)for(const auto&c:proofpool.data())
          if((c.cover&mask)==c.cover)dp[mask]=std::min(dp[mask],dp[mask^c.cover]+c.cost);

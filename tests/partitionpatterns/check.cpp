@@ -11,7 +11,15 @@
 #define SCIPpartitionpatternsScan SCIPpartitionpatternsScanProbe
 SCIP_RETCODE SCIPincludePresolPartitionpatternsProbe(SCIP*);
 SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
+// This test translation unit inspects the private adapter as well as the plugin.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"
+#endif
 #include "scip/presol_partitionpatterns.cpp"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #undef SCIPincludePresolPartitionpatterns
 #undef SCIPpartitionpatternsScan
 #include "scip/presol_partitionpatterns.h"
@@ -21,6 +29,14 @@ SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
 #include <set>
 #include <string>
 #ifdef PARTITION_CANDIDATE
+SCIP_DECL_PRESOLINITPRE(invalidWinner) {
+   auto &p=SCIPpresolGetData(SCIPfindPresol(scip,"partitionpatterns"))->plan;
+   Budget b(10);p.source=read(scip,b);p.winner.assign(p.source.vars.size(),Q(0));
+   p.winner[0]=1;p.winner[p.source.carrier]=Q(1,2);
+   p.exactbound=value(p.source.obj,p.winner);p.ready=true;
+   p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+   return SCIP_OKAY;
+}
 SCIP_DECL_PRESOLINITPRE(changePremise) {
    SCIP_CONS *original=SCIPgetOrigConss(scip)[0], *transformed=nullptr;
    SCIP_CALL(SCIPgetTransformedCons(scip,original,&transformed));
@@ -69,10 +85,11 @@ int main(int argc, char **argv) {
       SCIP_CALL_ABORT(SCIPtransformProb(scip));Budget b(10);Source source=read(scip,b);
       std::vector<Q> x(source.vars.size());x[source.carrier]=Q(1,2);
       SCIP_Bool feasible;SCIP_SOL* sol=nullptr;
+      SCIP_CALL_ABORT(checkWinner(scip,source,x,value(source.obj,x)+1,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
       auto invalid=source;invalid.original[0].p={{{},Q(1)}};invalid.original[0].hashi=true;invalid.original[0].hi=0;
-      SCIP_CALL_ABORT(checkWinner(scip,invalid,x,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
+      SCIP_CALL_ABORT(checkWinner(scip,invalid,x,value(source.obj,x),&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
       SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],1));
-      SCIP_CALL_ABORT(checkWinner(scip,source,x,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
+      SCIP_CALL_ABORT(checkWinner(scip,source,x,value(source.obj,x),&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
       SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],-SCIPinfinity(scip)));
       SCIP_CONS* extra=nullptr;SCIP_VAR* v=source.vars[0];double a=1;
       SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(scip,&extra,"extra",1,&v,&a,-SCIPinfinity(scip),0));
@@ -86,7 +103,7 @@ int main(int argc, char **argv) {
       else {
          SCIP_PRESOL* changer=nullptr;
          SCIP_CALL_ABORT(SCIPincludePresolBasic(scip,&changer,"changer","test premise mutation",200000001,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
-         SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip,changer,changePremise));
+         SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip,changer,std::string(argv[3])=="invalid" ? invalidWinner : changePremise));
       }
       SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));SCIP_CALL_ABORT(SCIPsolve(scip));
       require(!SCIPpresolGetData(SCIPfindPresol(scip,"partitionpatterns"))->plan.acted);
@@ -106,6 +123,10 @@ int main(int argc, char **argv) {
          s.lift={{{0},Q(1)}};s.carriercoef=4;s.epicoef=-1;
          s.epiraw.visits=3;s.epiraw.h=2;s.epiraw.mt=1;s.epiraw.mb=1;
          Q safe=safeBound(s,Q(4));require(safe<=4*(1-s.epsilon));
+         Budget pb(10);Pool pool(pb,1);Structure st;pool.pubok=false;
+         bool refused=false;try{(void)publicationBound(s,pool,st,Q(4));}catch(const Refusal&){refused=true;}require(refused);
+         pool.pubok=true;st.publication=false;refused=false;
+         try{(void)publicationBound(s,pool,st,Q(4));}catch(const Refusal&){refused=true;}require(refused);
          Source linear=s;linear.carrier=-1;linear.obj={{{0},Q(4)}};linear.binaryobj=linear.obj;
          Q H=linear.epsilon*4;Q ku(Big(4*linear.vars.size()+16),Big(1)<<53);
          require(safeBound(linear,Q(4))==Q(4)-H-ku/(1-ku)*(absq(Q(4)-H)+8*(1+linear.epsilon)));
@@ -126,6 +147,10 @@ int main(int argc, char **argv) {
          links.push_back({{{{2},Q(1)},{{0},Q(-1)}},Q(0),Q(0)});
          Budget e(10);auto st=recognize(3,{{{2},Q(-1)}},links,e);require(st.kind=='E');
          links.back().finalmargin=1;require(refuses(3,{{{2},Q(-1)}},links));
+      }
+      {
+         Budget b(10);Structure st;st.n=1;Group g;g.support={1,1};g.reverse={0,1};g.omit=true;st.groups={g};Pool pool(b,1);
+         bool rejected=false;try{pool.generate(st,Big(1));}catch(const Refusal&){rejected=true;}require(rejected);
       }
       std::mt19937 rng(7124);
       for (int trial = 0; trial < 35; ++trial) {

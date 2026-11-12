@@ -17,16 +17,30 @@ write('wrong_direction_max',[var('s'+str(i)) for i in range(3)]+[var('t',1,True)
 write('infinite_side',[var('s'+str(i)) for i in range(3)]+[var('t',1,True)],tri+[linear('wrong','<t> <= 0')])
 write('dropped_carrier',[var('s0',2**40),var('s1'),var('s2'),var('t',1,True)],tri+[linear('epi',f'<t> >= {2**40}')])
 write('fourt',[var('s'+str(i)) for i in range(3)]+[var('t',4,True)],tri+[linear('epi','<t> >= 1')])
+write('not_a_switch',[var('x'),var('z'),var('y',-1)],[linear('link','<x> +<z> == 1'),linear('private','<y> +<x> <= 1')])
 write('switched_block',[var('x'),var('z'),var('y',-1)],[linear('link','<x> +<z> == 1'),linear('switch','<y> -<x> <= 0'),linear('cap','10<y> -9<x> <= 5')])
 edges=list(combinations(range(5),2));index={e:i for i,e in enumerate(edges)};rows=[]
 for a,b,c in combinations(range(5),3):
  triple=[index[a,b],index[a,c],index[b,c]]
  for i in triple:rows.append(linear('t'+str(len(rows)),f'<e{i}> '+''.join(f'-<e{j}> ' for j in triple if j!=i)+'<= 0'))
 write('pair5',[var('e'+str(i),i+1) for i in range(10)],rows)
+write('nonstar_row',[var('e'+str(i),i+1) for i in range(10)],rows+[linear('coupling','<e0> +<e9> <= 0')])
 amplified='1000000*({0}) -999999*({0})'
 write('ambiguous_triangle',vs,['  [nonlinear] <raw>: '+amplified.format('<s0>-<s1>-<s2>')+' <= 0;']+tri[1:])
 write('ambiguous_link',[var('x'),var('z'),var('y',-1)],['  [nonlinear] <raw>: '+amplified.format('<x>+<z>-1')+' == 0;',linear('switch','<y>-<x> <= 0')])
 write('ambiguous_switch',[var('x'),var('z'),var('y',-1)],[linear('link','<x>+<z> == 1'),'  [nonlinear] <raw>: '+amplified.format('<y>-<x>')+' <= 0;'])
+real=[index[0,1],index[0,2],index[1,2]];fake=[index[0,1],index[0,2],index[0,3]]
+def orientations(inds,prefix):return [linear(prefix+str(i),f'<e{i}> '+''.join(f'-<e{j}> ' for j in inds if j!=i)+'<= 0') for i in inds]
+counterfeit=[]
+for a,b,c in combinations(range(5),3):
+    triple=[index[a,b],index[a,c],index[b,c]]
+    rr=orientations(triple,'cycle'+str(len(counterfeit)))
+    counterfeit+=rr[:2] if c<4 else rr
+for center in range(4):
+    inds=[index[tuple(sorted((center,v)))] for v in range(4) if v!=center]
+    counterfeit+=orientations(inds,'star'+str(center))
+write('counterfeit_triangle',[var('e'+str(i),i+1) for i in range(10)],counterfeit)
+write('extra_star_orientations',[var('e'+str(i),i+1) for i in range(10)],rows+orientations(fake,'star')[:2])
 # Both reviewers' oversized dense-preparation models, generated rather than stored large.
 for name,contradiction,count in [('dense_storage',True,5000),('dense_deadline',False,10000)]:
  vv=[var('x'+str(i),-1 if i==62 else 0) for i in range(63)]
