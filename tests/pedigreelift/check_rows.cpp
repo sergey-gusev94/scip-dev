@@ -1,5 +1,6 @@
 #include "scip/presol_pedigreelift.cpp"
 #include "scip/scipdefplugins.h"
+#include "scip/var.h"
 #include <iostream>
 #undef NDEBUG
 #include <cassert>
@@ -15,6 +16,7 @@ static SCIP_DECL_EVENTEXEC(rowsInLP) {
   if(nn!=cn)return SCIP_ERROR;
   for(int j=0;j<nn;j++){bool found=false;for(int z=0;z<cn;z++)if(vs[z]==SCIPcolGetVar(rc[j]) && rational(rv[j])==rational(cv[z]))found=true;if(!found)return SCIP_ERROR;}
   if(SCIProwGetConstant(row)!=0 || rational(SCIProwGetRhs(row))<rational(SCIPgetRhsLinear(scip,c)))return SCIP_ERROR;
+  if(SCIPgetLhsLinear(scip,c)==SCIPgetRhsLinear(scip,c) && SCIProwGetLhs(row)!=SCIProwGetRhs(row))return SCIP_ERROR;
   checked++;
  }
  if(checked==0)return SCIP_ERROR;
@@ -29,7 +31,7 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
  SCIP_CALL(addLift(s,lift,vs));
  for(auto count:lift.counts){
   auto v=SCIPfindVar(s,("pedigree_count_"+std::to_string(count.first-(k+2))).c_str());
-  if(!v || SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS || SCIPvarGetLbGlobal(v)>-upper(Q(count.second.size())*rational(1e-6)/2) || SCIPvarGetUbGlobal(v)<upper(Q(count.second.size())*(1+rational(1e-6))/2))return SCIP_ERROR;
+  if(!v || !SCIPvarDoNotAggr(v) || !SCIPvarDoNotMultaggr(v) || SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS || SCIPvarGetLbGlobal(v)>-upper(Q(count.second.size())*rational(1e-6)/2) || SCIPvarGetUbGlobal(v)<upper(Q(count.second.size())*(1+rational(1e-6))/2))return SCIP_ERROR;
  }
  auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size())){std::cerr<<"row count "<<nc<<" vs "<<lift.rows.size()<<"\n";return SCIP_ERROR;}
  for(int i=0;i<nc;i++){
@@ -43,7 +45,9 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
    int val=row.a.at(ix);
    Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio){std::cerr<<"coefficient ratio k="<<k<<" row="<<i<<" col="<<j<<" value="<<r<<" expected="<<ratio<<"\n";return SCIP_ERROR;}
   }
-  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side){std::cerr<<"invalid side k="<<k<<" row="<<i<<"\n";return SCIP_ERROR;}
+  Q side=i+1==nc?lift.side:Q(row.side);
+  if(row.equality && (SCIPgetLhsLinear(s,c)!=SCIPgetRhsLinear(s,c) || rational(SCIPgetLhsLinear(s,c))!=ratio*side))return SCIP_ERROR;
+  if(rational(SCIPgetRhsLinear(s,c)) < ratio*side){std::cerr<<"invalid side k="<<k<<" row="<<i<<"\n";return SCIP_ERROR;}
  }
  std::cout<<"PASS stored coefficients and outward sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
  return SCIP_OKAY;

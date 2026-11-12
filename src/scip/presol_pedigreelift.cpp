@@ -166,7 +166,8 @@ static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
     SCIP_CONS *c = nullptr;
     SCIP_CALL(SCIPcreateConsBasicLinear(scip, &c, ("pedigree_lift_" + std::to_string(i)).c_str(),
                                         (int)vs.size(), vs.data(), co.data(),
-                                        -SCIPinfinity(scip), upper(side)));
+                                        row.equality ? -upper(-side) : -SCIPinfinity(scip),
+                                        upper(side)));
     SCIP_CALL(SCIPaddCons(scip, c));
     SCIP_CALL(SCIPreleaseCons(scip, &c));
   }

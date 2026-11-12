@@ -56,6 +56,7 @@ inline Pair pair(int a, int b) { return std::minmax(a, b); }
 struct Row {
   std::map<int, int> a;
   Q side;
+  bool equality = false;
 };
 struct Lift {
   std::vector<Row> rows;
@@ -64,6 +65,12 @@ struct Lift {
   Q side, delta;
   std::vector<int> parents;
 };
+// Keep the exported budget strictly below the next even lattice level.
+inline Q budgetSide(Q grid, Q delta) {
+  if (delta >= 2)
+    throw Refuse();
+  return checked(grid + delta);
+}
 /* Input coefficients are polynomial coefficients (off diagonal twice A_ij).
  * Every input variable has an explicit square; selected says binary vs fixed
  * zero. beta bounds captured floating evaluator error in original row units. */
@@ -227,8 +234,8 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         for (int t = 0; t < k; ++t)
           facets.push_back({0, 2 * t + 1, t * (t + 1)});
       bool countcolumn = k >= 2;
-      long links = countcolumn ? 2 * (k + 1) : 0;
-      if (out.rows.size() + facets.size() + (countcolumn ? 2 : 0) >= 6000 ||
+      long links = countcolumn ? k + 1 : 0;
+      if (out.rows.size() + facets.size() + (countcolumn ? 1 : 0) >= 6000 ||
           nonzeros + links + (long)facets.size() * (countcolumn ? 3 : k + 2) > 1000000)
         throw Refuse();
       int count = -1;
@@ -240,10 +247,8 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         out.lo.push_back(-upper(Q(k)*e/2));
         out.hi.push_back(upper(Q(k)*(1+e)/2));
         out.counts[count] = kids[f];
-        Row link; link.side = 0; link.a[count] = 2;
+        Row link; link.side = 0; link.equality = true; link.a[count] = 2;
         for (int c : kids[f]) link.a[c] = -1;
-        out.rows.push_back(link);
-        for (auto &v : link.a) v.second = -v.second;
         out.rows.push_back(link);
         nonzeros += links;
       }
@@ -273,9 +278,7 @@ inline Lift certify(const std::map<Pair, Q> &poly,
       out.lo.push_back(-upper(-low));
       out.hi.push_back(upper(high));
     }
-  if (out.delta >= 2)
-    throw Refuse();
-  out.side = checked(B + out.delta);
+  out.side = budgetSide(B, out.delta);
   nonzeros += br.a.size();
   if (nonzeros > 1000000)
     throw Refuse();

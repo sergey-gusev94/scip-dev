@@ -103,6 +103,7 @@ static void randomized() {
           for (size_t r=0;r+1<l.rows.size();++r) {
             Q activity=0; for(auto a:l.rows[r].a) activity+=a.second*y[a.first];
             assert(activity<=l.rows[r].side);
+            if (l.rows[r].equality) assert(activity==l.rows[r].side);
           }
         }
       }
@@ -119,7 +120,70 @@ static void randomized() {
   assert(accepted > 200 && binary > 3000 && near > 1000);
   std::cout << "random exact certificates=" << accepted << " binary=" << binary << " tolerance=" << near << "\n";
 }
+static void exactGuardThreshold() {
+  auto poly = family();
+  Q lambda(3, 2), e(1, 1024), tau(3, 131072), beta(5, 2097152);
+  for (auto &term : poly) term.second *= lambda;
+  // 4A/lambda has column sums (6,6,8). Founder 1 is fixed zero:
+  // selected-column mass is 14, whereas the full mass is 20.
+  Q R = 28 * e + 20 * e * e + Q(8, 3) * (tau + beta);
+  Q gap = Q(1, Int(1) << 60);
+  for (bool strictRoom : {false, true}) {
+    Q margin = R + (strictRoom ? gap : Q(0));
+    Q b = (2 - margin) / 4; // 0 < 2b < 1, hence B = 0 exactly.
+    assert(0 < 2*b && 2*b < 1);
+    bool accepted = false;
+    try {
+      Budget work(10);
+      auto lift = certify(poly, {true,false,true}, lambda*b, e, tau, beta, work);
+      accepted = true;
+      assert(lift.side == lift.delta);
+    } catch (const Refuse &) {}
+    assert(accepted == strictRoom);
+  }
+  std::cout << "exact R threshold: equality refused, 2^-60 room accepted\n";
+}
+static Q epigraphMinimum(const Lift &l, const std::vector<Q> &x, int col) {
+  bool first = true; Q best;
+  for (auto &row : l.rows) {
+    auto it=row.a.find(col);
+    if (it==row.a.end() || it->second!=-1) continue;
+    Q value=-row.side;
+    for(auto a:row.a) if(a.first!=col) value+=a.second*x[a.first];
+    if(first || value>best) best=value;
+    first=false;
+  }
+  assert(!first);return best;
+}
+static void strengthContracts() {
+  std::map<Pair,Q> poly={{{0,0},1},{{1,1},1},{{2,2},1},{{3,3},1},
+    {{0,2},1},{{1,2},1},{{0,3},1},{{1,3},1},{{2,3},1}};
+  Budget work(10);Q e(1,1000000);
+  auto l=certify(poly,{true,true,true,true},10,e,e,0,work);
+  // At this fractional hull point, the t=k=2 middle facet is essential.
+  std::vector<Q> x={Q(2,3),0,1,0,Q(1,2),0,Q(1,2),0};
+  assert(epigraphMinimum(l,x,5)==Q(17,3));
+  // Lowering a count while satisfying every facet must violate a definition.
+  x[0]=0;x[4]-=Q(1,4);
+  x[5]=epigraphMinimum(l,x,5);x[7]=epigraphMinimum(l,x,7);
+  int violations=0;
+  for(size_t j=0;j<l.rows.size();++j){
+    Q activity=0;for(auto a:l.rows[j].a)activity+=a.second*x[a.first];
+    if(activity>(j+1==l.rows.size()?l.side:l.rows[j].side) ||
+       (l.rows[j].equality && activity<l.rows[j].side))++violations;
+  }
+  assert(violations==1);
+  Q step(1,Int(1)<<60);
+  assert(budgetSide(6,2-step)==8-step);
+  for(Q d:{Q(2),2+step}){
+    bool refused=false;try{budgetSide(6,d);}catch(const Refuse &){refused=true;}
+    assert(refused);
+  }
+  std::cout << "count lower definition, last middle facet and Delta threshold passed\n";
+}
 int main() {
+  exactGuardThreshold();
+  strengthContracts();
   randomized();
   try { rational(INFINITY); assert(false); } catch (const Refuse &) {}
   try { rational(-INFINITY); assert(false); } catch (const Refuse &) {}
