@@ -28,6 +28,17 @@
 
 include(CTest)
 
+# The feature's C++ interval and native acceptance checks need no Criterion.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
+target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_dependencies(unittests unittest-frustratedcycles)
+add_test(NAME frustratedcycles-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
+add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
+set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #

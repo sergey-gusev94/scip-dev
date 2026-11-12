@@ -1,0 +1,150 @@
+/* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Licensed under Apache-2.0. */
+/** @file frustratedcycles.cpp
+ *  @brief Native acceptance and certificate regressions, without Criterion.
+ */
+#include "scip/frustratedcycles_model.hpp"
+#include "scip/frustratedcycles_acceptance.hpp"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_and.h"
+#include "scip/cons_varbound.h"
+#include <iostream>
+#include <iomanip>
+
+using namespace frustratedcycles;
+static void check(bool ok, const char* reason) { if( !ok ) throw std::runtime_error(reason); }
+static void call(SCIP_RETCODE result) { if( result != SCIP_OKAY ) throw std::runtime_error("SCIP API failed"); }
+static SCIP_VAR* variable(SCIP* scip,const char* name,double lo,double hi,SCIP_VARTYPE type)
+{
+   SCIP_VAR* var = nullptr;
+   call(SCIPcreateVarBasic(scip,&var,name,lo,hi,0.0,type)); call(SCIPaddVar(scip,var));
+   return var;
+}
+
+static void graphTests()
+{
+   std::vector<Atom> atoms{{0,1,.5,true},{1,2,.5,true},{0,2,.5,true}};
+   Graph graph(atoms); std::uint64_t scans = 0; std::size_t prefix = 0;
+   Packing shortpack = graph.shortPacking(scans);
+   check(scans <= 50000000 && shortpack.size()==1,"short packing work or support");
+   check(graph.certify(Interval(-1.5),shortpack,prefix).lo()==-1.0,"short bound");
+   Packing overloaded{{{0,1,2},16.0}};
+   check(graph.certify(Interval(-1.5),overloaded,prefix).lo()==-1.0,"load repair");
+   bool refused = false;
+   try { graph.certify(Interval(-1.5),Packing{{{0,1},1.0}},prefix); }
+   catch( const Refusal& ) { refused = true; }
+   check(refused,"corrupt support accepted");
+   scans = 0; Packing longpack = graph.longPacking(scans,10000);
+   check(scans <= 10000,"long arc budget");
+   check(graph.certify(Interval(-1.5),longpack,prefix).lo()<=-1.0,"inward long certificate");
+   for( int pattern=0; pattern<8; ++pattern )
+   {
+      double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
+      double value = -x[0]-x[1]-x[2]+x[0]*x[1]+x[0]*x[2]+x[1]*x[2];
+      check(value>=-1.0,"full-box corner oracle");
+   }
+}
+
+static void andTests()
+{
+   SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"AND acceptance"));
+   SCIP_VAR* x = variable(scip,"x",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* y = variable(scip,"y",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* w = variable(scip,"w",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* operands[2] = {x,y}; SCIP_CONS* cons = nullptr;
+   call(SCIPcreateConsBasicAnd(scip,&cons,"product",w,2,operands)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
+   int checked = 0;
+   for( int a=0; a<2; ++a ) for( int b=0; b<2; ++b )
+      for( double dx : {-rho,0.0,rho} ) for( double dy : {-rho,0.0,rho} )
+      {
+         double vx=a+dx, vy=b+dy;
+         double lower=std::max(-rho,vx+vy-1.0-rho), upper=std::min(1.0+rho,std::min(vx,vy)+rho);
+         if( lower>upper ) continue;
+         for( double vw : {lower,(lower+upper)/2.0,upper} )
+         {
+            SCIP_SOL* sol = nullptr; call(SCIPcreateOrigSol(scip,&sol,nullptr));
+            call(SCIPsetSolVal(scip,sol,x,vx)); call(SCIPsetSolVal(scip,sol,y,vy)); call(SCIPsetSolVal(scip,sol,w,vw));
+            SCIP_Bool feasible = FALSE;
+            call(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+            if( feasible )
+            {
+               Interval deviation = andDeviation(rho,rho,rho,eps);
+               Interval actual = Interval(vw)-Interval(vx)*Interval(vy);
+               check(actual.magnitude()<=deviation.hi(),"accepted AND point outside enclosure"); ++checked;
+            }
+            call(SCIPfreeSol(scip,&sol));
+         }
+      }
+   check(checked>=40,"AND tolerance corners not exercised");
+   call(SCIPreleaseVar(scip,&x)); call(SCIPreleaseVar(scip,&y)); call(SCIPreleaseVar(scip,&w)); call(SCIPfree(&scip));
+}
+
+static void factorTests(bool negate)
+{
+   SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"factor acceptance"));
+   double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
+   std::vector<double> coefficients{-35.0,40.0,-56.0,10.0/3.0,23.0/3.0,31.0};
+   double a=0.0,b=0.0;
+   for( double c : coefficients ) { a+=std::min(c,0.0); b+=std::max(c,0.0); }
+   SCIP_VAR* x = variable(scip,"factor",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* w = variable(scip,"auxiliary",a,b,SCIP_VARTYPE_CONTINUOUS);
+   std::vector<SCIP_VAR*> partners;
+   for( int i=0; i<6; ++i ) partners.push_back(variable(scip,("v"+std::to_string(i)).c_str(),0,1,SCIP_VARTYPE_BINARY));
+   SCIP_CONS* cons = nullptr;
+   call(SCIPcreateConsBasicVarbound(scip,&cons,"upper",w,x,-b,-SCIPinfinity(scip),0.0)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   call(SCIPcreateConsBasicVarbound(scip,&cons,"lower",w,x,-a,0.0,SCIPinfinity(scip))); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   for( int side=0; side<2; ++side )
+   {
+      std::vector<SCIP_VAR*> vars=partners; vars.push_back(w); vars.push_back(x);
+      std::vector<double> coefs=coefficients; coefs.push_back(-1.0); coefs.push_back(side==0 ? a : b);
+      double lhs=side==0 ? a : -SCIPinfinity(scip), rhs=side==0 ? SCIPinfinity(scip) : b;
+      if( negate && side==0 )
+      { for( double& c : coefs ) c=-c; double old=lhs; lhs=-rhs; rhs=-old; }
+      call(SCIPcreateConsBasicLinear(scip,&cons,side==0 ? "bigM_lower" : "bigM_upper",static_cast<int>(vars.size()),vars.data(),coefs.data(),lhs,rhs));
+      call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   }
+   std::vector<double> values{0.0,1.0,0.0,0.0,1.0,1.0};
+   double sum=0.0; for( int i=0; i<6; ++i ) sum+=coefficients[i]*values[i];
+   double e0=relativeAllowance(0,eps).hi(), e1=std::max(relativeAllowance(a,eps).hi(),relativeAllowance(b,eps).hi());
+   Interval deviation=factorDeviation(a,b,coefficients,rho,std::vector<double>(6,rho),e0,e1);
+   for( int rounded : {0,1} )
+   {
+      double vx=rounded==0 ? rho : 1.0-rho;
+      // Each point lies just inside an actual defining-row tolerance endpoint.
+      double vw=rounded==0 ? b*vx+rho : sum+a*(vx-1.0)+relativeAllowance(a,eps).lo()*(1.0-1e-7);
+      SCIP_SOL* sol=nullptr; call(SCIPcreateOrigSol(scip,&sol,nullptr));
+      call(SCIPsetSolVal(scip,sol,x,vx)); call(SCIPsetSolVal(scip,sol,w,vw));
+      for( int i=0; i<6; ++i ) call(SCIPsetSolVal(scip,sol,partners[i],values[i]));
+      SCIP_Bool feasible=FALSE; call(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+      check(feasible,"factorized endpoint was not natively accepted");
+      Interval actual=Interval(vw)-Interval(vx)*Interval(sum);
+      check(actual.magnitude()<=deviation.hi(),"accepted factorized point outside enclosure");
+      if( rounded==1 ) check(actual.magnitude()>200.0*eps,"big-M endpoint did not exercise amplified tolerance");
+      call(SCIPfreeSol(scip,&sol));
+   }
+   check(relativeAllowance(a,eps).lo()==relativeAllowance(-a,eps).lo(),"negation changed the relative allowance");
+   for( SCIP_VAR*& var : partners ) call(SCIPreleaseVar(scip,&var));
+   call(SCIPreleaseVar(scip,&x)); call(SCIPreleaseVar(scip,&w)); call(SCIPfree(&scip));
+}
+
+int main(int argc,char** argv)
+{
+   try
+   {
+      if( argc==3 && std::strcmp(argv[1],"--capture")==0 )
+      {
+         SCIP* scip=nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip));
+         call(SCIPsetIntParam(scip,"display/verblevel",0)); call(SCIPreadProb(scip,argv[2],nullptr));
+         try
+         {
+            Model data=Reader(scip).capture();
+            std::cout<<std::setprecision(17)<<"frustrated-cycles applicable=1 atoms="<<data.atoms.size()<<" K="<<data.constant.lo()<<" H="<<data.half.hi()<<"\n";
+         }
+         catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
+         call(SCIPfree(&scip));
+      }
+      else { graphTests(); andTests(); factorTests(false); factorTests(true); std::cout<<"frustrated-cycle native tests passed\n"; }
+      return 0;
+   }
+   catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
+}
