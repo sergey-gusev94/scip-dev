@@ -441,3 +441,108 @@ Test(pumpfloors, unequal_prices_keep_tight_station_witness) {
   SCIP_CALL_ABORT(SCIPfree(&s));
   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+
+Test(pumpfloors, accepted_points_require_each_pump_allowance)
+{
+   // A-H isolate scaled head/power checks, a derived head bound, binary
+   // movement, their combination, lower/off flow bands and a square lift.
+   for( char kind : std::string("ABCDEFGH") )
+   {
+      SCIP* s = nullptr;
+      SCIP_CALL_ABORT( SCIPcreate(&s) );
+      SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(s) );
+      SCIP_CALL_ABORT( SCIPcreateProbBasic(s, "accepted pump premise") );
+      const bool gated = kind == 'D' || kind == 'E' || kind == 'F' || kind == 'G';
+      const bool derived = kind == 'C' || kind == 'E' || kind == 'H';
+      const bool plushead = kind == 'D' || kind == 'E' || kind == 'G';
+      const double nominal = kind == 'F' ? 4 : (plushead ? 2 : 1);
+      variable(s, "q", gated ? 0 : .1, 1, 0);
+      variable(s, "w", kind == 'F' ? 1 : .5, plushead ? 1 : 2, 0);
+      variable(s, "H", 0, 10, 0);
+      variable(s, "P", 0, kind == 'F' ? 20 : 10, 1);
+      variable(s, "D", derived ? 0 : nominal, derived ? 10 : nominal, 0);
+      if( kind == 'C' || kind == 'E' )
+      {
+         variable(s, "Z", kind == 'C' ? .001 : .002, 1, 0);
+         constraint(s, "[linear] <derived>: <D> -1000<Z> == 0;");
+      }
+      if( kind == 'H' )
+      {
+         variable(s, "L", -10, 10, 0);
+         variable(s, "V", -1, 1, 0);
+         variable(s, "X", 0, 1, 0);
+         variable(s, "T", 1, 1, 0);
+         constraint(s, "[nonlinear] <square>: <V> - <X>^2 == 0;");
+         constraint(s, "[linear] <loss>: <L> -1000<V> == 0;");
+         constraint(s, "[linear] <network>: <D> -<L> -<T> == 0;");
+      }
+      if( gated )
+      {
+         variable(s, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+         constraint(s, kind == 'F' ? "[linear] <lo>: 0.001<q> -0.0005<y> >= 0;"
+            : "[linear] <lo>: <q> -0.25<y> >= 0;");
+         constraint(s, kind == 'G' ? "[linear] <hi>: 0.001<q> -0.001<y> <= 0;"
+            : "[linear] <hi>: <q> -<y> <= 0;");
+      }
+      std::string hs = kind == 'A' || kind == 'E' ? "0.001" : "1";
+      std::string ps = kind == 'B' || kind == 'E' ? "0.001" : "1";
+      std::string headrow = "[nonlinear] <head>: " + hs + "*<H> - " + hs + "*<w>^2";
+      if( kind != 'F' )
+         headrow += (plushead ? " - " : " + ") + hs + "*<q>^2";
+      constraint(s, headrow + " <= 0;");
+      constraint(s, "[nonlinear] <power>: " + ps + "*<P> - " + ps + "*<q>*<w>^2"
+         + (plushead || kind == 'F' ? " - " : " + ") + ps + "*<q>^3 >= 0;");
+      if( plushead )
+         constraint(s, kind == 'G' ? "[linear] <link>: <H> -<D> -10<y> >= -10;"
+            : "[linear] <link>: <H> -<D> -2000<y> >= -2000;");
+      else
+         constraint(s, "[linear] <link>: <H> -<D> >= 0;");
+
+      double q = .5, d = nominal, h = nominal, actual = nominal;
+      std::map<std::string, double> point;
+      if( kind == 'A' )
+         actual -= .0009;
+      if( kind == 'C' || kind == 'H' )
+         d = h = actual = .9991;
+      if( kind == 'D' || kind == 'E' )
+      {
+         q = 1;
+         d = kind == 'E' ? 1.9991 : 2;
+         h = d - .0037;
+         actual = h - (kind == 'E' ? .0009 : 0);
+      }
+      double w = std::sqrt(actual + (plushead ? -q*q : q*q));
+      if( kind == 'F' )
+      {
+         q = .4991;
+         w = 2;
+      }
+      if( kind == 'G' )
+      {
+         q = .0009;
+         w = .5;
+         h = w*w + q*q;
+      }
+      point["q"] = q;
+      point["w"] = w;
+      point["H"] = h;
+      point["D"] = d;
+      point["P"] = q*w*w + (plushead || kind == 'F' ? q*q*q : -q*q*q)
+         - (kind == 'B' || kind == 'E' ? .0009 : 0);
+      if( gated )
+         point["y"] = kind == 'G' ? 0 : (kind == 'D' || kind == 'E' ? 1-9e-7 : 1);
+      if( kind == 'C' || kind == 'E' )
+         point["Z"] = (kind == 'C' ? .001 : .002) - 9e-7;
+      if( kind == 'H' )
+      {
+         point["L"] = -.0009;
+         point["V"] = -9e-7;
+         point["X"] = 0;
+         point["T"] = 1;
+      }
+      SCIP_CALL_ABORT( SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", TRUE) );
+      storedWitness(s, point, 1);
+      SCIP_CALL_ABORT( SCIPfree(&s) );
+      cr_assert_eq(BMSgetMemoryUsed(), 0);
+   }
+}
