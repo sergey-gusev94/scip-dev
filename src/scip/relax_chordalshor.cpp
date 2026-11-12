@@ -44,7 +44,6 @@ struct Original {
   std::vector<Interval> declared;
   R originaloffset = 0;
   int sense = 1;
-  std::string refusal;
   ~Original() = default;
 };
 inline Bound endpoint(SCIP *scip, double x) {
@@ -705,46 +704,76 @@ Affine allowance(SCIP *scip, const Source &source, const Original &original,
   threshold = plus(threshold, rounding(threshold));
   return threshold;
 }
-bool literalNorm(SCIP *scip, SCIP_EXPR *expr, const Original &original,
-                 IJ pair) {
-  if (SCIPisExprValue(scip, expr))
-    return true;
-  int nc = SCIPexprGetNChildren(expr);
-  auto ch = SCIPexprGetChildren(expr);
-  if (SCIPisExprPower(scip, expr) && SCIPgetExponentExprPow(expr) == 2. &&
-      SCIPisExprVar(scip, ch[0])) {
-    int a = original.index.at(SCIPgetVarExprVar(ch[0]));
-    return a == pair.first || a == pair.second;
-  }
-  if (SCIPisExprSum(scip, expr)) {
-    auto c = SCIPgetCoefsExprSum(expr);
-    for (int i = 0; i < nc; ++i)
-      if ((c[i] < 0 && !SCIPisExprValue(scip, ch[i])) ||
-          !literalNorm(scip, ch[i], original, pair))
-        return false;
-    return true;
-  }
-  if (SCIPisExprProduct(scip, expr) && SCIPgetCoefExprProduct(expr) > 0) {
-    std::vector<SCIP_EXPR *> nonconstant;
-    for (int k = 0; k < nc; ++k) {
-      if (SCIPisExprValue(scip, ch[k])) {
-        if (SCIPgetValueExprValue(ch[k]) < 0)
-          return false;
-      } else
-        nonconstant.push_back(ch[k]);
+bool literalNorm(SCIP *scip, SCIP_EXPR *root, const Original &original, IJ pair,
+                 Budget &budget) {
+  std::map<SCIP_EXPR *, bool> memo;
+  std::vector<std::pair<SCIP_EXPR *, bool>> pending{{root, false}};
+  while (!pending.empty()) {
+    auto item = pending.back();
+    pending.pop_back();
+    auto expr = item.first;
+    if (memo.count(expr))
+      continue;
+    budget.take();
+    int nc = SCIPexprGetNChildren(expr);
+    auto ch = SCIPexprGetChildren(expr);
+    if (nc && !item.second) {
+      budget.take(nc);
+      pending.emplace_back(expr, true);
+      for (int k = 0; k < nc; ++k)
+        pending.emplace_back(ch[k], false);
+      continue;
     }
-    if (nonconstant.size() == 1)
-      return literalNorm(scip, nonconstant[0], original, pair);
-    if (nonconstant.size() == 2 && SCIPisExprVar(scip, nonconstant[0]) &&
-        SCIPisExprVar(scip, nonconstant[1]) &&
-        SCIPgetVarExprVar(nonconstant[0]) ==
-            SCIPgetVarExprVar(nonconstant[1])) {
-      int a = original.index.at(SCIPgetVarExprVar(nonconstant[0]));
-      return a == pair.first || a == pair.second;
+    bool valid = SCIPisExprValue(scip, expr);
+    if (SCIPisExprPower(scip, expr) && SCIPgetExponentExprPow(expr) == 2. &&
+        SCIPisExprVar(scip, ch[0])) {
+      int a = original.index.at(SCIPgetVarExprVar(ch[0]));
+      valid = a == pair.first || a == pair.second;
+    } else if (SCIPisExprSum(scip, expr)) {
+      valid = true;
+      auto c = SCIPgetCoefsExprSum(expr);
+      for (int k = 0; k < nc; ++k)
+        valid &= memo.at(ch[k]) && (c[k] >= 0 || SCIPisExprValue(scip, ch[k]));
+    } else if (SCIPisExprProduct(scip, expr) &&
+               SCIPgetCoefExprProduct(expr) > 0) {
+      std::vector<SCIP_EXPR *> nonconstant;
+      R coefficient = exact(SCIPgetCoefExprProduct(expr));
+      bool exactconstants = true;
+      for (int k = 0; k < nc; ++k) {
+        if (SCIPisExprValue(scip, ch[k])) {
+          double c = SCIPgetValueExprValue(ch[k]);
+          if (c < 0) {
+            exactconstants = false;
+            break;
+          }
+          coefficient *= exact(c);
+          double rounded = coefficient.convert_to<double>();
+          // A rounded coefficient-only product could lose the norm's leading
+          // term before the variable is read (in particular by underflow).
+          exactconstants &=
+              std::isfinite(rounded) && exact(rounded) == coefficient;
+        } else
+          nonconstant.push_back(ch[k]);
+      }
+      if (exactconstants) {
+        if (nonconstant.size() == 1)
+          valid = memo.at(nonconstant[0]);
+        else if (nonconstant.size() == 2 &&
+                 SCIPisExprVar(scip, nonconstant[0]) &&
+                 SCIPisExprVar(scip, nonconstant[1]) &&
+                 SCIPgetVarExprVar(nonconstant[0]) ==
+                     SCIPgetVarExprVar(nonconstant[1])) {
+          int a = original.index.at(SCIPgetVarExprVar(nonconstant[0]));
+          valid = a == pair.first || a == pair.second;
+        } else
+          valid = nonconstant.empty();
+      }
     }
+    memo[expr] = valid;
   }
-  return false;
+  return memo.at(root);
 }
+
 struct Domain {
   std::vector<Interval> bounds;
   std::vector<std::pair<R, R>> norms;
@@ -823,7 +852,8 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
         auto &raw = original.sources[rid];
         if (!raw.sides.hi.finite)
           continue;
-        if (raw.linear || !literalNorm(scip, raw.expression, original, pair))
+        if (raw.linear ||
+            !literalNorm(scip, raw.expression, original, pair, budget))
           throw Refusal("nonliteral norm bootstrap");
         auto zero = domain.bounds;
         zero[pair.first] = {{true, 0}, {true, 0}};
@@ -1261,6 +1291,7 @@ struct Plugin {
   bool applicable = false, acted = false, printed = false, attempted = false;
   double seconds = 0, grant = 0;
   long work = 2000000;
+  std::string refusal;
 };
 void marker(SCIP *scip, Plugin &data) {
   if (data.enabled && !data.printed) {
@@ -1268,9 +1299,9 @@ void marker(SCIP *scip, Plugin &data) {
         scip, nullptr,
         "[feature] name=chordalshor applicable=%d acted=%d seconds=%.9f\n",
         int(data.applicable), int(data.acted), std::max(0., data.seconds));
-    if (data.original && !data.original->refusal.empty())
+    if (!data.refusal.empty())
       SCIPinfoMessage(scip, nullptr, "[chordalshor] refused: %s\n",
-                      data.original->refusal.c_str());
+                      data.refusal.c_str());
     data.printed = true;
   }
 }
@@ -1281,6 +1312,7 @@ SCIP_DECL_RELAXINIT(initChordal) {
   data->original.reset(new Original);
   data->applicable = data->acted = data->printed = data->attempted = false;
   data->seconds = 0;
+  data->refusal.clear();
   data->work = 2000000;
   double limit = SCIPinfinity(scip);
   SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
@@ -1298,10 +1330,12 @@ SCIP_DECL_RELAXINIT(initChordal) {
     data->applicable = true;
     data->work = 2000000;
   } catch (const Refusal &e) {
-    data->original->refusal = e.what();
+    data->refusal = e.what();
   } catch (const std::exception &) {
-    data->original->refusal = "capture failed";
+    data->refusal = "capture failed";
   }
+  if (!data->applicable)
+    data->original.reset();
   data->seconds +=
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();
@@ -1368,10 +1402,11 @@ SCIP_DECL_RELAXEXEC(execChordal) {
       }
     }
   } catch (const Refusal &e) {
-    data->original->refusal = e.what();
+    data->refusal = e.what();
   } catch (const std::exception &) {
     SCIPdebugMsg(scip, "chordalshor proposal/check failed\n");
   }
+  data->original.reset();
   data->seconds +=
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();

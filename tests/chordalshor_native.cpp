@@ -146,6 +146,14 @@ int main() {
                    d.norms, d.errors);
     if (c.value > 4)
       return 4;
+    // The original t upper end is infinite: a multiplier just above one
+    // must be cancelled exactly, even though this is an inequality row.
+    lam[d.epigraph] = exact(std::nextafter(1., 2.));
+    auto exactEpigraph = check(source.model, lam, std::vector<R>(2, 0), b,
+                               false, source.model.bounds, source.model.norms,
+                               std::vector<R>(source.model.rows.size(), 0));
+    if (exactEpigraph.value > 4 || exactEpigraph.value < R(3999) / 1000)
+      return 7;
     ok(SCIPfree(&scip));
     scip = network(.05, false, 1e-12);
     Original scaled;
@@ -155,6 +163,28 @@ int main() {
     auto sd = acceptance(scip, scaled, sb);
     if (sd.norms[0].second < exact(1.05))
       return 5;
+    ok(SCIPfree(&scip));
+    scip = network(0.);
+    ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
+    ok(SCIPaddOrigObjoffset(scip, 3.));
+    Original maximization;
+    Budget mb(10);
+    capture(scip, maximization, mb);
+    recognize(maximization, mb);
+    auto md = acceptance(scip, maximization, mb);
+    auto mc = check(maximization.model,
+                    std::vector<R>(maximization.model.rows.size(), 1),
+                    std::vector<R>(2, R(-1) / 2), mb, false, md.bounds,
+                    md.norms, md.errors);
+    ok(SCIPtransformProb(scip));
+    R internal = (mc.value - maximization.sense * maximization.originaloffset) /
+                     exact(SCIPgetTransObjscale(scip)) -
+                 exact(SCIPgetTransObjoffset(scip));
+    R external = -exact(SCIPgetTransObjscale(scip)) *
+                     (internal + exact(SCIPgetTransObjoffset(scip))) +
+                 maximization.originaloffset;
+    if (external < 4 || external > R(4001) / 1000)
+      return 8;
     ok(SCIPfree(&scip));
     scip = network(.05);
     SCIP_RELAX *relax = nullptr;
