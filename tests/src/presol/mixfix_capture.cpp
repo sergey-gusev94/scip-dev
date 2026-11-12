@@ -97,6 +97,9 @@ static void nativeContracts() {
    // A rational immediately above a binary64 grid point must publish upward.
    Q cap=Q(.01)+Q(1)/(I(1)<<100);
    assert(installCap(s,x,cap,target,value)&&Q(value)>=cap);
+   SCIP_CALL_ABORT(SCIPchgVarLbGlobal(s,SCIPvarGetTransVar(x),.25));
+   assert(!installCap(s,x,Q(1)/5,target,value));
+   assert(!installCap(s,x,Q(1)/4-Q(1)/10000000,target,value));
    SCIP_CALL_ABORT(SCIPreleaseVar(s,&x));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));
 }
 struct RunNativeContracts {RunNativeContracts(){nativeContracts();}} runNativeContracts;
