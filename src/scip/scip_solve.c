@@ -2433,6 +2433,8 @@ SCIP_RETCODE SCIPpresolve(
    SCIP_Bool infeasible;
    SCIP_Bool vanished;
 
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
+
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
 
    /* start solving timer */
