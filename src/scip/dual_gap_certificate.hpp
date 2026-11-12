@@ -538,6 +538,24 @@ class Engine {
             q[i][j] = q[j][i] = i == j ? item.second : w.op('/', item.second, Q(2));
          }
       }
+      // Outward binary64 pivots reject definite failures before exact LDL.
+      // An interval touching zero is inconclusive and uses the exact budget.
+      {
+         Arithmetic screen{w};
+         std::vector<std::vector<I>> a(n, std::vector<I>(n));
+         for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j)
+               a[i][j] = a[j][i] = screen.enc(q[i][j]);
+         for (int k = n - 1; k >= 0; --k) {
+            if (a[k][k].hi <= 0)
+               throw Refuse("nonpositive interval pivot");
+            if (a[k][k].lo <= 0)
+               break;
+            for (int i = 0; i < k; ++i)
+               for (int j = 0; j <= i; ++j)
+                  a[i][j] = a[j][i] = screen.sub(a[i][j], screen.div(screen.mul(a[k][i], a[k][j]), a[k][k]));
+         }
+      }
       factor();
       stages.push_back({"factor", w.exact});
       Arithmetic iv{w};
