@@ -95,9 +95,10 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
          double reserve=(Interval(gammaBound(16))*magnitude).hi();
          double cutoffepsilon=(Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
          if( reserve>cutoffepsilon ) throw Refusal("objective conversion excursion exceeds cutoff epsilon");
+         if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon ) throw Refusal("restarted acceptance floor weakened");
+         if( s.published>-SCIP_INVALID ) s.publishedrun=SCIPgetNRuns(scip);
          if( endpoint>=(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi() )
          {
-            if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon ) throw Refusal("restarted acceptance floor weakened");
             double effective=internal.lo();
             if(SCIPisObjIntegral(scip))
             {
@@ -106,8 +107,9 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
                if(static_cast<double>(integer)>effective) --integer;
                effective=static_cast<double>(integer);
             }
-            SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) );
             Interval mapped=Interval(SCIPgetTransObjscale(scip))*(Interval(effective)+Interval(SCIPgetTransObjoffset(scip)))+Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip));
+            if(mapped.lo()<(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi()) return SCIP_OKAY;
+            SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) );
             s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
             SCIPinfoMessage(scip,nullptr,"frustratedcycles publication: safe_endpoint=%.17g published_original=%.17g internal=%.17g obj_integral=%d conversion_allowance=%.17g cutoff_epsilon=%.17g\n",endpoint,s.published,effective,SCIPisObjIntegral(scip),reserve,cutoffepsilon);
          }
