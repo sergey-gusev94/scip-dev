@@ -1040,6 +1040,8 @@ struct Decoded
    void enumerate(std::size_t i, long long load, long long knives, const std::vector<V> &domains, V &pattern)
    {
       b.charge(64);
+      if (i > 768)
+         throw Refusal("pattern stack budget");
       if (load > width || (knife > 0 && knives > knife))
          return;
       if (i == domains.size())
@@ -1516,7 +1518,7 @@ struct Search
    bool cell(long long rolls, int k)
    {
       // Bound both explicit recursion frames and column copies before allocation.
-      if (static_cast<std::uint64_t>(k + 1) * (d.weights.size() * 16 + 512) > 8ULL * 1024 * 1024)
+      if (k > 768 || static_cast<std::uint64_t>(k + 1) * (d.weights.size() * 16 + 512) > 1024ULL * 1024)
          throw Limit("search stack/storage");
       long long mass = 0;
       for (std::size_t i = 0; i < d.demand.size(); ++i)
@@ -1593,6 +1595,11 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
    auto &d = *static_cast<Data *>(ptr);
    if (!d.source || !d.certificate)
+      return FALSE;
+   SCIP_Bool relativezero = FALSE;
+   if (Q(SCIPfeastol(scip)) > d.certificate->tolerance ||
+       SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relativezero) != SCIP_OKAY ||
+       (relativezero && !d.certificate->relativezero))
       return FALSE;
    SCIP_Bool feasible = FALSE;
    if (SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY || !feasible)

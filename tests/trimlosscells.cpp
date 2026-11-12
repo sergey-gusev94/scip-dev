@@ -1,0 +1,394 @@
+/* Standalone native adapter regression and production census driver.
+ * Include the private implementation to exercise its source representation;
+ * link against the benchmark's libscip. No test-only production interface.
+ */
+#include "../src/scip/presol_trimlosscells.cpp"
+#include "scip/scipdefplugins.h"
+#include <functional>
+#include <iostream>
+#include <sstream>
+
+static void require(bool ok, const char *message)
+{
+   if (!ok)
+      throw std::runtime_error(message);
+}
+static SCIP_VAR *variable(SCIP *scip, const char *name, double lb, double ub, double obj, SCIP_VARTYPE type)
+{
+   SCIP_VAR *v = nullptr;
+   require(SCIPcreateVarBasic(scip, &v, name, lb, ub, obj, type) == SCIP_OKAY, "create variable");
+   require(SCIPaddVar(scip, v) == SCIP_OKAY, "add variable");
+   SCIP_VAR *stored = v;
+   require(SCIPreleaseVar(scip, &v) == SCIP_OKAY, "release variable");
+   return stored;
+}
+static void row(SCIP *scip, const char *text)
+{
+   SCIP_CONS *c = nullptr;
+   SCIP_Bool ok = FALSE;
+   require(SCIPparseCons(scip, &c, text, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE,
+                         &ok) == SCIP_OKAY &&
+               ok,
+           "parse row");
+   require(SCIPaddCons(scip, c) == SCIP_OKAY, "add row");
+   require(SCIPreleaseCons(scip, &c) == SCIP_OKAY, "release row");
+}
+static void acceptance_test(bool encoded)
+{
+   SCIP *scip = nullptr;
+   require(SCIPcreate(&scip) == SCIP_OKAY && SCIPincludeDefaultPlugins(scip) == SCIP_OKAY, "fixture");
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+   require(SCIPcreateProbBasic(scip, "acceptance") == SCIP_OKAY, "problem");
+   auto *y = variable(scip, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   auto *m = variable(scip, "m", 0, 1, 1000000, SCIP_VARTYPE_INTEGER);
+   auto *a = variable(scip, "a", 1, 1, 0, SCIP_VARTYPE_INTEGER);
+   row(scip, "[linear] <on>: <y> - <m> <= 0;");
+   row(scip, "[linear] <cap>: <m> - <y> <= 0;");
+   row(scip, "[linear] <width>: <a> <= 2;");
+   row(scip, "[linear] <lower>: <a> >= 1;");
+   SCIP_VAR *xm = nullptr;
+   if (encoded)
+   {
+      xm = variable(scip, "xm", 1, 4, 0, SCIP_VARTYPE_INTEGER);
+      variable(scip, "xa", 4, 4, 0, SCIP_VARTYPE_CONTINUOUS);
+      row(scip, "[linear] <amo_m>: <m> <= 1;");
+      row(scip, "[linear] <amo_a>: <a> <= 1;");
+      row(scip, "[nonlinear] <define_m>: <xm> - 3*<m> == 1;");
+      row(scip, "[nonlinear] <define_a>: <xa> - 3*<a> == 1;");
+      row(scip, "[nonlinear] <demand>: (<xm>*<xa>)^0.5 - <m> - <a> >= 2;");
+   }
+   else
+      row(scip, "[nonlinear] <demand>: <m>*<a> >= 1;");
+   require(SCIPtransformProb(scip) == SCIP_OKAY, "fixture transform");
+   {
+      trimloss::Budget budget(60);
+      trimloss::Source source(scip, budget);
+      trimloss::Decoded decoded(source);
+      trimloss::Certificate certificate(decoded);
+      trimloss::Search search(decoded);
+      require(!search.witness.empty() && search.bound == 1000000, "fixture optimum");
+      trimloss::SolOwner owner(scip);
+      require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "accepted point");
+      double epsilon = std::ldexp(1.0, encoded ? -23 : -21);
+      require(SCIPsetSolVal(scip, owner.value, y, 1) == SCIP_OKAY, "point y");
+      require(SCIPsetSolVal(scip, owner.value, m, 1 - epsilon) == SCIP_OKAY, "point m");
+      require(SCIPsetSolVal(scip, owner.value, a, 1) == SCIP_OKAY, "point a");
+      if (encoded)
+      {
+         require(SCIPsetSolVal(scip, owner.value, xm, 4 - 3 * epsilon) == SCIP_OKAY, "point xm");
+         require(SCIPsetSolVal(scip, owner.value, SCIPfindVar(scip, "xa"), 4) == SCIP_OKAY, "point xa");
+      }
+      SCIP_Bool ok = FALSE;
+      require(SCIPcheckSolOrig(scip, owner.value, &ok, FALSE, TRUE) == SCIP_OKAY && ok,
+              "near-tolerance original acceptance");
+      require(trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) >= search.bound - certificate.delta,
+              "accepted objective allowance");
+      require(SCIPgetSolOrigObj(scip, owner.value) < 1000000, "nonzero acceptance loss");
+   }
+   require(SCIPfree(&scip) == SCIP_OKAY, "free fixture");
+}
+static void refusal_tests(trimloss::Decoded &d)
+{
+   using namespace trimloss;
+   auto refuses = [&](Source &source)
+   {
+      bool refused = false;
+      try
+      {
+         Decoded bad(source);
+      }
+      catch (const Refusal &)
+      {
+         refused = true;
+      }
+      require(refused, "mutated source must refuse");
+   };
+   if (d.ys.size() > 1)
+   {
+      Source shared = d.s;
+      for (auto &r : shared.rows)
+      {
+         auto t = r.affine.find(d.ys[1]);
+         if (t != r.affine.end())
+         {
+            auto q = t->second;
+            r.affine.erase(t);
+            r.affine[d.ys[0]] += q;
+         }
+      }
+      refuses(shared);
+      Source cross = d.s;
+      auto r = cross.rows.front();
+      r.affine = {{d.ms[0], 1}, {d.ms[1], 1}};
+      r.terms.clear();
+      r.haslhs = false;
+      r.hasrhs = true;
+      r.rhs = 100;
+      r.constant = 0;
+      cross.rows.push_back(r);
+      refuses(cross);
+   }
+   for (auto &kv : d.counts)
+      if (kv.second.selectors.size() > 1)
+      {
+         Source hole = d.s;
+         hole.vars[kv.second.selectors.front()].ub = 0;
+         refuses(hole);
+         Source pairing = d.s;
+         bool changed = false;
+         for (auto &n : pairing.nodes)
+            if (n.op == 'r' && n.value == Q(1) / 2)
+            {
+               n.value = 1;
+               changed = true;
+               break;
+            }
+         require(changed, "native sqrt representation");
+         refuses(pairing);
+         break;
+      }
+}
+static void labelled_oracle(trimloss::Decoded &d)
+{
+   using namespace trimloss;
+   int tested = 0;
+   for (int slots = 1; slots <= 3; ++slots)
+      for (int cap = 1; cap <= 2; ++cap)
+         for (int first = 1; first <= 4; ++first)
+            for (int second = 1; second <= 4; ++second)
+               for (int fee = -1; fee <= 1; ++fee)
+               {
+                  d.b = Budget(60);
+                  d.caps.assign(slots, cap);
+                  d.order.resize(slots);
+                  std::iota(d.order.begin(), d.order.end(), 0);
+                  d.fees.assign(slots, Q(fee));
+                  d.alpha = Q(1);
+                  d.offset = Q(1) / 3;
+                  d.weights = {1, 1};
+                  d.demand = {first, second};
+                  d.width = 2;
+                  d.knife = 0;
+                  d.patterns = {{0, 1}, {0, 2}, {1, 0}, {1, 1}, {2, 0}};
+                  bool found = false;
+                  Q optimum = 0;
+                  std::function<void(int, long long, long long, Q)> visit =
+                      [&](int j, long long a, long long c, Q z)
+                  {
+                     if (j == slots)
+                     {
+                        if (a >= first && c >= second && (!found || z < optimum))
+                        {
+                           found = true;
+                           optimum = z;
+                        }
+                        return;
+                     }
+                     visit(j + 1, a, c, z);
+                     for (int m = 1; m <= cap; ++m)
+                        for (auto &p : d.patterns)
+                           visit(j + 1, a + m * p[0], c + m * p[1], z + m + fee);
+                  };
+                  visit(0, 0, 0, d.offset);
+                  try
+                  {
+                     Search search(d);
+                     require(found && !search.witness.empty() && search.bound == optimum,
+                             "labelled oracle mismatch");
+                  }
+                  catch (const Refusal &)
+                  {
+                     require(!found, "feasible oracle refused");
+                  }
+                  ++tested;
+               }
+   require(tested == 288, "oracle count");
+}
+template <class T> static std::string array(const T &items)
+{
+   std::ostringstream out;
+   out << '[';
+   bool first = true;
+   for (auto x : items)
+   {
+      if (!first)
+         out << ',';
+      first = false;
+      out << x;
+   }
+   return out.str() + ']';
+}
+int main(int argc, char **argv)
+{
+   SCIP *scip = nullptr;
+   if (SCIPcreate(&scip) != SCIP_OKAY || SCIPincludeDefaultPlugins(scip) != SCIP_OKAY)
+      return 2;
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+   int exitcode = 0;
+   try
+   {
+      if (argc == 2 && std::string(argv[1]) == "--selftest")
+      {
+         acceptance_test(false);
+         acceptance_test(true);
+         std::cout << "native acceptance tests passed\n";
+         require(SCIPfree(&scip) == SCIP_OKAY, "free");
+         return 0;
+      }
+      require(argc == 3, "usage: trimlosscells-test --scan|--test FILE.nl");
+      require(SCIPreadProb(scip, argv[2], nullptr) == SCIP_OKAY, "read");
+      if (std::string(argv[1]) == "--adoption")
+      {
+         require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
+         require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
+         require(SCIPsolve(scip) == SCIP_OKAY && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL,
+                 "native closure");
+         auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+         require(d && d->published && scip->set->trimlosscellscheck, "persistent acceptance hook");
+         {
+            trimloss::SolOwner owner(scip);
+            require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "unchecked fixture");
+            for (std::size_t i = 0; i < d->point.size(); ++i)
+               require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var,
+                                     d->point[i].convert_to<double>()) == SCIP_OKAY,
+                       "original lift");
+            bool eliminated = false, improved = false;
+            for (std::size_t i = 0; i < d->source->vars.size(); ++i)
+            {
+               SCIP_VAR *t = nullptr;
+               require(SCIPgetTransformedVar(scip, d->source->vars[i].var, &t) == SCIP_OKAY,
+                       "transformed map");
+               if (!eliminated && d->source->vars[i].binary && SCIPvarGetStatus(t) == SCIP_VARSTATUS_MULTAGGR)
+               {
+                  require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
+                          "eliminated bound violation");
+                  eliminated = true;
+               }
+               if (!improved && trimloss::get(d->source->objective, static_cast<int>(i)) > 0 &&
+                   d->point[i] > 0)
+               {
+                  require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var, -1) == SCIP_OKAY,
+                          "improved unchecked objective");
+                  improved = true;
+               }
+            }
+            require(eliminated && improved, "binary aggregation fixture");
+            require(!trimloss::adoption(scip, owner.value, d), "original restrictions survive aggregation");
+            SCIP_Bool stored = FALSE;
+            require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
+                    "unchecked adoption is guarded");
+         }
+         require(SCIPfree(&scip) == SCIP_OKAY, "free");
+         std::cout << "aggregated binary and unchecked adoption tests passed\n";
+         return 0;
+      }
+      require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
+      trimloss::Budget budget(60);
+      trimloss::Source source(scip, budget);
+      trimloss::Decoded decoded(source);
+      trimloss::Certificate certificate(decoded);
+      if (std::string(argv[1]) == "--test")
+      {
+         require(trimloss::Q(0.1) * 10 != 1, "stored dyadic exactness");
+         refusal_tests(decoded);
+         trimloss::Search search(decoded);
+         require(!search.witness.empty(), "complete search witness");
+         auto point = decoded.lift(search.witness);
+         require(source.check(point) == search.bound, "exact original witness");
+         trimloss::SolOwner owner(scip);
+         require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "original solution");
+         for (std::size_t i = 0; i < point.size(); ++i)
+            require(SCIPsetSolVal(scip, owner.value, source.vars[i].var, point[i].convert_to<double>()) ==
+                        SCIP_OKAY,
+                    "set point");
+         SCIP_Bool ok = FALSE;
+         require(SCIPcheckSolOrig(scip, owner.value, &ok, FALSE, TRUE) == SCIP_OKAY && ok,
+                 "native original witness");
+         require(trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) >= search.bound - certificate.delta,
+                 "native objective envelope");
+         std::cout << "PROOF {\"cost\":\"" << search.bound << "\",\"delta\":\"" << certificate.delta
+                   << "\",\"work\":" << budget.work << ",\"seconds\":" << budget.seconds() << ",\"point\":[";
+         for (std::size_t i = 0; i < point.size(); ++i)
+         {
+            if (i)
+               std::cout << ',';
+            std::cout << '"' << point[i] << '"';
+         }
+         std::cout << "],\"names\":[";
+         for (std::size_t i = 0; i < source.vars.size(); ++i)
+         {
+            if (i)
+               std::cout << ',';
+            std::cout << '"' << SCIPvarGetName(source.vars[i].var) << '"';
+         }
+         std::cout << "],\"verdicts\":[";
+         bool first = true;
+         for (auto v : search.verdicts)
+         {
+            if (!first)
+               std::cout << ',';
+            first = false;
+            std::cout << '[' << std::get<0>(v) << ',' << std::get<1>(v) << ','
+                      << (std::get<2>(v) ? "true" : "false") << ']';
+         }
+         std::cout << "]}\n";
+         // Every original row, bound and type is checked independently again
+         // after deliberately corrupting a lifted coordinate.
+         point[decoded.ms.front()] = source.vars[decoded.ms.front()].ub + 1;
+         bool refused = false;
+         try
+         {
+            (void)source.check(point);
+         }
+         catch (const trimloss::Refusal &)
+         {
+            refused = true;
+         }
+         require(refused, "corrupt lift refusal");
+         auto saved = source.vars[decoded.ms.front()].ub;
+         source.vars[decoded.ms.front()].ub = 0;
+         refused = false;
+         try
+         {
+            trimloss::Decoded bad(source);
+         }
+         catch (const trimloss::Refusal &)
+         {
+            refused = true;
+         }
+         source.vars[decoded.ms.front()].ub = saved;
+         require(refused, "declared cap refusal");
+         trimloss::Budget cancelled(0);
+         refused = false;
+         try
+         {
+            cancelled.charge();
+         }
+         catch (const trimloss::Limit &)
+         {
+            refused = true;
+         }
+         require(refused, "time refusal");
+         if (std::string(argv[2]).find("tln2.nl") != std::string::npos)
+         {
+            auto toy = decoded;
+            labelled_oracle(toy);
+         }
+      }
+      std::cout << "SCAN {\"accepted\":true,\"caps\":" << array(decoded.caps)
+                << ",\"patterns\":" << decoded.patterns.size() << ",\"work\":" << budget.work << "}\n";
+   }
+   catch (const std::exception &e)
+   {
+      if (argc > 1 && std::string(argv[1]) != "--scan")
+         exitcode = 1;
+      std::string message = e.what();
+      for (char &c : message)
+         if (c == '"' || c == '\\' || c == '\n')
+            c = ' ';
+      std::cout << "SCAN {\"accepted\":false,\"reason\":\"" << message << "\"}\n";
+   }
+   if (SCIPfree(&scip) != SCIP_OKAY)
+      return 2;
+   return exitcode;
+}
