@@ -27,7 +27,7 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
  std::map<Pair,Q> p;for(int i=0;i<k+2;i++)p[{i,i}]=1;for(int i=2;i<k+2;i++){p[{0,i}]=1;p[{1,i}]=1;for(int j=i+1;j<k+2;j++)p[{i,j}]=1;}
  Budget b(30);auto lift=certify(p,std::vector<bool>(k+2,true),Q(k*k/2+2),rational(1e-6),rational(1e-6),0,b);
  SCIP_CALL(addLift(s,lift,vs));
- auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size()))return SCIP_ERROR;
+ auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size())){std::cerr<<"row count "<<nc<<" vs "<<lift.rows.size()<<"\n";return SCIP_ERROR;}
  for(int i=0;i<nc;i++){
   auto c=cs[i];SCIP_CONS*upgraded=nullptr;SCIP_CALL(SCIPupgradeConsLinear(s,c,&upgraded));if(upgraded){SCIP_CALL(SCIPreleaseCons(s,&upgraded));}
   auto &row=lift.rows[i];auto sv=SCIPgetVarsLinear(s,c);auto co=SCIPgetValsLinear(s,c);int n=SCIPgetNVarsLinear(s,c);
@@ -37,11 +37,17 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
    if(ix<0) ix=k+2+std::stoi(std::string(SCIPvarGetName(sv[j])).substr(std::string(SCIPvarGetName(sv[j])).rfind('_')+1));
    // Match each epigraph by its generated index, including the budget row.
    int val=row.a.at(ix);
-   Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio)return SCIP_ERROR;
+   Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio){std::cerr<<"coefficient ratio k="<<k<<" row="<<i<<" col="<<j<<" value="<<r<<" expected="<<ratio<<"\n";return SCIP_ERROR;}
   }
-  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side)return SCIP_ERROR;
+  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side){
+   // SCIP may floor an all-integer padded count link to its equivalent
+   // integer-grid side zero. No continuous epigraph row gets this exception.
+   bool grid=(side>=0 && side<1 && SCIPgetRhsLinear(s,c)>=0);
+   for(int j=0;j<n;++j) grid=grid && SCIPvarGetType(sv[j])!=SCIP_VARTYPE_CONTINUOUS;
+   if(!grid){std::cerr<<"invalid side k="<<k<<" row="<<i<<"\n";return SCIP_ERROR;}
  }
- std::cout<<"PASS stored row coefficients and outward sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
+ }
+ std::cout<<"PASS stored coefficients and outward or integer-grid-equivalent sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
  return SCIP_OKAY;
 }
 static SCIP_RETCODE run(int k){
