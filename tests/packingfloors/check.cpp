@@ -230,7 +230,7 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
          }
       }
       rows.push_back("<" + prefix + "A> - <" + prefix + "W>*<" + prefix + "H> == 0");
-      rows.push_back("<z> - <" + prefix + "A> == -1.25");
+      rows.push_back("<z> - <" + prefix + (variant == "infinite row side" ? "A> <= 1e20" : "A> == -1.25"));
       if(variant == "permuted")
          std::reverse(rows.begin(), rows.end());
       for(const auto& row : rows)
@@ -241,15 +241,16 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
 
 static void syntheticChecks()
 {
-   for(const std::string variant : {"ordinary", "permuted", "incomplete", "nonunit", "unbounded", "negative sides",
-                                    "max objective", "scaled objective", "fixed coordinate", "fixed carrier"})
+   for(const std::string variant :
+       {"ordinary", "permuted", "incomplete", "nonunit", "unbounded", "infinite row side", "negative sides",
+        "max objective", "scaled objective", "fixed coordinate", "fixed carrier"})
    {
       SCIP* scip = synthetic(variant);
       Reader reader(scip);
       std::vector<Row> rows;
       auto blocks = capture(reader, rows);
-      bool gateRefuses =
-         variant == "incomplete" || variant == "nonunit" || variant == "max objective" || variant == "scaled objective";
+      bool gateRefuses = variant == "incomplete" || variant == "nonunit" || variant == "infinite row side" ||
+                         variant == "max objective" || variant == "scaled objective";
       assert(blocks.empty() == gateRefuses);
       if(!gateRefuses)
       {
