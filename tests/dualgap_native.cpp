@@ -239,6 +239,20 @@ static void integrationRegressions() {
       require(!mapping(scip, state), "mapping accepted a different presolve-fixed value");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
+   // Carrier normalization is an admission premise, even when ordinary
+   // solving could divide the epigraph by the carrier coefficient.
+   {
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/nonunit.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_Bool applicable = TRUE;
+      SCIP_CALL_ABORT(SCIPdualGapScan(scip, &applicable));
+      require(!applicable && !data(scip)->engine, "nonunit carrier coefficient was admitted");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
    for (testMode = 0; testMode < 10; ++testMode) {
       SCIP *scip = nullptr;
       callbackRan = false;
