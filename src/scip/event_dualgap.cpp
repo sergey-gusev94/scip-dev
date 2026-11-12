@@ -81,6 +81,8 @@ static Poly parse(SCIP_EXPR *expr, const std::unordered_map<SCIP_VAR *, int> &in
    throw Refuse("unsupported source expression");
 }
 static void preflight(SCIP *scip) {
+   if (SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
+      throw Refuse("pricing or decomposition");
 #ifdef __FAST_MATH__
    throw Refuse("fast-math build");
 #endif
@@ -503,6 +505,9 @@ static bool exactcurrent(SCIP *scip, DualGapData &state, SCIP_SOL *sol) {
    return true;
 }
 static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
+       SCIPgetNActiveBenders(scip))
+      return SCIP_OKAY;
    Engine &e = *state.engine;
    Arithmetic iv{e.w};
    if (e.hasbound) {
@@ -640,12 +645,13 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
    SCIPinfoMessage(scip, nullptr, "[feature] name=dual-gap-budgets applicable=%d acted=%d seconds=%.9f\n",
                    int(c.applicable), int(c.published || c.fixings), state.seconds - state.reported);
    state.reported = state.seconds;
-   SCIPinfoMessage(scip, nullptr,
-                   "[dual-gap-budgets] lp_attempts=%llu lp_certified=%llu lp_fallback=%llu lp_selected=%llu "
-                   "root=%d deferred=%d discovery_node=%lld submission_node=%lld fixing_node=%lld\n",
-                   (unsigned long long)c.lpattempts, (unsigned long long)c.lpcertified,
-                   (unsigned long long)c.lpfallback, (unsigned long long)c.lpselected, int(state.root),
-                   int(state.deferred), c.discoverynode, c.submissionnode, c.fixingnode);
+   SCIPinfoMessage(
+       scip, nullptr,
+       "[dual-gap-budgets] lp_attempts=%llu lp_certified=%llu lp_fallback=%llu lp_selected=%llu "
+       "root=%d deferred=%d discovery_node=%lld submission_node=%lld fixing_node=%lld cached_bound=%.17g\n",
+       (unsigned long long)c.lpattempts, (unsigned long long)c.lpcertified, (unsigned long long)c.lpfallback,
+       (unsigned long long)c.lpselected, int(state.root), int(state.deferred), c.discoverynode,
+       c.submissionnode, c.fixingnode, state.external);
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] completed=%llu published=%llu incumbents=%llu fixing_attempts=%llu "
                    "fixings=%llu ties=%d ambiguous=%llu values=%llu exact=%llu floating=%llu reason=%s\n",
@@ -664,6 +670,9 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(execDualgap) {
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
+       SCIPgetNActiveBenders(scip))
+      return SCIP_OKAY;
    auto &state = *data(scip);
    if (!state.engine || !state.root || !state.ready)
       return SCIP_OKAY;
@@ -700,6 +709,9 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
 }
 SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
    *changed = FALSE;
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
+       SCIPgetNActiveBenders(scip))
+      return SCIP_OKAY;
    auto &state = *data(scip);
    if (state.root || !state.engine || SCIPisStopped(scip))
       return SCIP_OKAY;

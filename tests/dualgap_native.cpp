@@ -42,6 +42,10 @@ static void require(bool v, const char *text) {
       for (int i = 0; i < n(a); ++i)                                                                         \
          require(!std::strcmp(name(get(a)[i]), name(get(b)[i])), "plugin order changed");                    \
    } while (false)
+static SCIP_DECL_PRICERREDCOST(noPricing) {
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
 int main() {
    SCIP *a = nullptr, *b = nullptr;
    SCIP_CALL_ABORT(SCIPcreate(&a));
@@ -126,5 +130,18 @@ int main() {
    require(SCIPvarGetLbGlobal(fixed) == 1 && SCIPvarGetUbGlobal(fixed) == 1,
            "global single-tuple reduction missing");
    require(SCIPgetStatus(b) == SCIP_STATUS_OPTIMAL, "root repropagation did not finish");
+   SCIP_CALL_ABORT(SCIPfree(&b));
+   SCIP_CALL_ABORT(SCIPcreate(&b));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(b));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPreadProb(b, DUALGAP_DATA_DIR "/root.cip", nullptr));
+   SCIP_PRICER *pricer = nullptr;
+   SCIP_CALL_ABORT(SCIPincludePricerBasic(b, &pricer, "refusal-test", "pricing refusal", 123457, FALSE,
+                                          noPricing, nullptr, nullptr));
+   SCIP_CALL_ABORT(SCIPactivatePricer(b, pricer));
+   SCIP_CALL_ABORT(SCIPtransformProb(b));
+   applicable = TRUE;
+   SCIP_CALL_ABORT(SCIPdualGapScan(b, &applicable));
+   require(!applicable, "active pricing must refuse source certification");
    SCIP_CALL_ABORT(SCIPfree(&b));
 }
