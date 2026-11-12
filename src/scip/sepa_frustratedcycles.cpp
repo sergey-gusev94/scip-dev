@@ -6,6 +6,9 @@
 #include "scip/cons_varbound.h"
 #include "scip/set.h"
 #include "scip/struct_scip.h"
+#include "scip/struct_sol.h"
+#include "scip/struct_prob.h"
+#include "scip/sol.h"
 #include "scip/struct_set.h"
 #include <chrono>
 #include <memory>
@@ -123,6 +126,28 @@ SCIP_DECL_SEPAEXECLP(separate)
    *result=SCIP_DIDNOTRUN;
    return SCIP_OKAY;
 }
+}
+extern "C" void SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
+{
+   // One fresh dot at admission bounds the actual price's rounding error.
+   // Incremental caches can retain an error from arbitrary trial values.
+   SCIP_SEPA* sepa=scip->set->projectionsepa;
+   State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
+   if( !s || !s->enabled || !s->model || SCIPsolIsExact(sol) ) return;
+   auto started=Clock::now();
+   if( SCIPsolIsOriginal(sol) ) SCIPsolRecomputeObj(sol,scip->set,scip->stat,scip->origprob);
+   else
+   {
+      double objective=0;
+      for( int i=0;i<scip->transprob->nvars;++i )
+      {
+         SCIP_VAR* var=scip->transprob->vars[i];
+         double coefficient=SCIPvarGetUnchangedObj(var);
+         if( coefficient!=0 ) objective+=coefficient*SCIPsolGetVal(sol,scip->set,scip->stat,var);
+      }
+      sol->obj=objective;
+   }
+   s->seconds+=std::chrono::duration<double>(Clock::now()-started).count();
 }
 extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* auxiliary,
    SCIP_VAR* factor, SCIP_VAR** partners, SCIP_Real* coefficients, int n,
