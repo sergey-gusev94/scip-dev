@@ -4,6 +4,8 @@
  */
 #include "scip/frustratedcycles_model.hpp"
 #include "scip/frustratedcycles_acceptance.hpp"
+#include "scip/frustratedcycles_native.hpp"
+#include <boost/multiprecision/cpp_int.hpp>
 #include "scip/scipdefplugins.h"
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
@@ -41,6 +43,28 @@ static void graphTests()
       double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
       double value = -x[0]-x[1]-x[2]+x[0]*x[1]+x[0]*x[2]+x[1]*x[2];
       check(value>=-1.0,"full-box corner oracle");
+   }
+}
+
+static void arithmeticTests()
+{
+   using boost::multiprecision::cpp_rational;
+   using boost::multiprecision::cpp_int;
+   cpp_rational huge(cpp_int(1)<<60);
+   check(huge+1-huge==1,"header-only exact arithmetic lost a unit");
+   check(cpp_rational(0.1)*10!=1,"binary64-to-rational conversion was rounded");
+   checkPlatform();
+   Envelope tiny=times(Envelope(Interval(std::numeric_limits<double>::denorm_min())),Envelope(Interval(.5)));
+   Envelope amplified=times(tiny,Envelope(Interval(std::ldexp(1.,1000))));
+   Envelope error=evaluationError(amplified,8);
+   cpp_rational exact=cpp_rational(std::numeric_limits<double>::denorm_min())/2*cpp_rational(std::ldexp(1.,1000));
+   check(cpp_rational(error.absolute.hi())>=exact,"scaled underflow escaped the evaluation enclosure");
+   cpp_rational eps(SCIP_DEFAULT_FEASTOL);
+   for(double side:{0.,-91.,82.,std::ldexp(1.,60)})
+   {
+      Interval payment=relativeAllowance(side,SCIP_DEFAULT_FEASTOL);
+      cpp_rational exactpayment=eps*std::max(cpp_rational(1),cpp_rational(abs(cpp_rational(side))))/(1-eps);
+      check(cpp_rational(payment.hi())>=exactpayment,"relative allowance rounded inward");
    }
 }
 
@@ -169,7 +193,8 @@ static void pricingTest()
    SCIP_EVENTHDLR* handler=nullptr; call(SCIPincludeEventhdlrBasic(scip,&handler,"priceinjection","candidate construction",priceInjection,nullptr));
    call(SCIPsetEventhdlrInitsol(scip,handler,priceStart)); call(SCIPsetEventhdlrExitsol(scip,handler,priceStop));
    call(SCIPsolve(scip)); check(SCIPgetPrimalbound(scip)>=1,"incorrect optimum from a stale cache");
-   for(SCIP_VAR*& var:pricevariables) call(SCIPreleaseVar(scip,&var)); call(SCIPfree(&scip));
+   for(SCIP_VAR*& var:pricevariables) call(SCIPreleaseVar(scip,&var));
+   call(SCIPfree(&scip));
 }
 
 int main(int argc,char** argv)
@@ -188,7 +213,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

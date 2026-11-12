@@ -14,6 +14,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -234,6 +235,62 @@ public:
          }
       }
       return support;
+   }
+
+   std::vector<Cycle> shortSeparate(const std::vector<double>& values,std::uint64_t& scans,
+      std::uint64_t limit=100000000,std::size_t rowlimit=500) const
+   {
+      std::vector<Cycle> result;
+      if(values.size()!=atoms.size()) throw Refusal("short LP value layout");
+      std::uint64_t wedges=0;
+      for(const auto& list:adjacency)
+      {
+         std::uint64_t d=list.size();
+         if(d && d>50000000/d) return result;
+         wedges+=d*d; if(wedges>50000000) return result;
+      }
+      std::map<std::pair<int,int>,int> index;
+      for(std::size_t e=0;e<endpoints.size();++e) index.emplace(std::minmax(endpoints[e].first,endpoints[e].second),static_cast<int>(e));
+      auto inspect=[&](const std::vector<int>& edges)
+      {
+         for(unsigned mask=1;mask<(1U<<edges.size());++mask)
+         {
+            if(scans>=limit || result.size()>=rowlimit) return;
+            ++scans; bool odd=false; double cost=0;
+            for(std::size_t j=0;j<edges.size();++j)
+            { bool bit=(mask&(1U<<j))!=0; odd^=bit; double t=std::max(0.0,std::min(1.0,values[edges[j]])); cost+=bit ? 1-t : t; }
+            if(odd && cost<1-1e-6)
+            { Cycle row; for(std::size_t j=0;j<edges.size();++j) row.push_back({edges[j],(mask&(1U<<j))!=0}); result.push_back(std::move(row)); }
+         }
+      };
+      for(int u=0;u<nvertices();++u)
+      {
+         for(const auto& a:adjacency[u]) if(a.first>u)
+            for(const auto& b:adjacency[a.first])
+            {
+               if(scans>=limit || result.size()>=rowlimit) return result;
+               ++scans; if(b.first<=a.first) continue;
+               auto closing=index.find({u,b.first});
+               if(closing!=index.end()) inspect({a.second,b.second,closing->second});
+            }
+         std::map<int,std::vector<std::tuple<int,int,int>>> paths;
+         for(const auto& a:adjacency[u]) if(a.first>u)
+            for(const auto& b:adjacency[a.first])
+            {
+               if(scans>=limit || result.size()>=rowlimit) return result;
+               ++scans; if(b.first<=u || index.count({u,b.first})) continue;
+               auto& list=paths[b.first];
+               for(const auto& path:list)
+               {
+                  if(scans>=limit || result.size()>=rowlimit) return result;
+                  ++scans; int middle=std::get<0>(path);
+                  if(middle==a.first || index.count(std::minmax(middle,a.first))) continue;
+                  inspect({a.second,b.second,std::get<2>(path),std::get<1>(path)});
+               }
+               list.emplace_back(a.first,a.second,b.second);
+            }
+      }
+      return result;
    }
 
    Packing longPacking(std::uint64_t& scans, std::uint64_t limit = 100000000) const

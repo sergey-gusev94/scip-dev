@@ -2,6 +2,7 @@
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/frustratedcycles_model.hpp"
 #include "scip/frustratedcycles_acceptance.hpp"
+#include "scip/frustratedcycles_native.hpp"
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
 #include "scip/set.h"
@@ -17,27 +18,26 @@ using namespace frustratedcycles;
 namespace
 {
 using Clock = std::chrono::steady_clock;
-struct Factor
-{
-   SCIP_VAR* auxiliary;
-   SCIP_VAR* factor;
-   std::vector<SCIP_VAR*> partners;
-   std::vector<double> coefficients;
-   double lower;
-   double upper;
-   SCIP_CONS* rows[4];
-};
 struct State
 {
    SCIP_Bool enabled = FALSE;
+   SCIP_Bool bounds = TRUE, cuts = TRUE;
+   int publishedrun=0;
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
-   Packing supports;
+   Packing supports,shortsupports;
    double bound = -SCIP_INVALID;
    double seconds = 0.0;
    std::uint64_t arcs = 0, wedges = 0;
+   std::uint64_t rootarcs=0,shortscans=0;
+   int shortrows=0,longrows=0,opportunities=0,rootrounds=0;
+   bool supported=false;
+   std::vector<double> previousroot;
+
+   bool runtimefailed = false;
    bool packed = false;
    bool acted = false;
+   double published = -SCIP_INVALID;
    SCIP_EVENTHDLR* events = nullptr;
 };
 State* state(SCIP* scip)
@@ -50,7 +50,7 @@ SCIP_DECL_SEPAINIT(initialize)
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    if( !s.enabled ) return SCIP_OKAY;
    auto started=Clock::now();
-   try { s.model.reset(new Model(Reader(scip).capture())); }
+   try { checkPlatform(); s.model.reset(new Model(Reader(scip).capture())); }
    catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles refusal: %s\n",refusal.what()); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
@@ -61,7 +61,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    if( s.enabled && s.model )
       {
          SCIPinfoMessage(scip,nullptr,"[feature] name=frustrated-cycles applicable=1 acted=%d seconds=%.9f\n",s.acted?1:0,s.seconds);
-         SCIPinfoMessage(scip,nullptr,"frustratedcycles counters: atoms=%zu bound=%.17g arcs=%llu wedges=%llu\n",s.model->atoms.size(),s.bound,static_cast<unsigned long long>(s.arcs),static_cast<unsigned long long>(s.wedges));
+         SCIPinfoMessage(scip,nullptr,"frustratedcycles counters: atoms=%zu bound=%.17g arcs=%llu wedges=%llu short_scans=%llu short_rows=%d long_rows=%d opportunities=%d root_rounds=%d\n",s.model->atoms.size(),s.bound,static_cast<unsigned long long>(s.arcs),static_cast<unsigned long long>(s.wedges),static_cast<unsigned long long>(s.shortscans),s.shortrows,s.longrows,s.opportunities,s.rootrounds);
       }
    for( Factor& f : s.factors )
    {
@@ -70,8 +70,10 @@ SCIP_DECL_SEPAEXIT(deinitialize)
       SCIP_CALL( SCIPreleaseVar(scip,&f.factor) );
       SCIP_CALL( SCIPreleaseVar(scip,&f.auxiliary) );
    }
-   s.factors.clear(); s.model.reset(); s.supports.clear(); s.packed=false;
-   s.acted=false; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
+   s.factors.clear(); s.model.reset(); s.supports.clear();s.shortsupports.clear(); s.packed=false;
+   s.runtimefailed=false;
+   s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
+   s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -81,10 +83,45 @@ SCIP_DECL_SEPAFREE(destroy)
    SCIPsepaSetData(sepa,nullptr);
    return SCIP_OKAY;
 }
+SCIP_RETCODE publish(SCIP* scip,State& s)
+{
+   if(!s.packed || !s.bounds) return SCIP_OKAY;
+      try
+      {
+         double endpoint=Native(scip,*s.model,s.factors).endpoint(s.bound);
+         Interval internal=(Interval(endpoint)-Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)))/Interval(SCIPgetTransObjscale(scip))-Interval(SCIPgetTransObjoffset(scip));
+         Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::abs(endpoint))+Interval(internal.magnitude())*Interval(SCIPgetTransObjscale(scip));
+         double reserve=(Interval(gammaBound(16))*magnitude).hi();
+         double cutoffepsilon=(Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
+         if( reserve>cutoffepsilon ) throw Refusal("objective conversion excursion exceeds cutoff epsilon");
+         if( endpoint>s.model->half.hi()+SCIPfeastol(scip) )
+         {
+            if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon ) throw Refusal("restarted acceptance floor weakened");
+            double effective=internal.lo();
+            if(SCIPisObjIntegral(scip))
+            {
+               if(std::abs(effective)>=std::ldexp(1.0,53)) throw Refusal("integral seed magnitude");
+               long long integer=static_cast<long long>(effective);
+               if(static_cast<double>(integer)>effective) --integer;
+               effective=static_cast<double>(integer);
+            }
+            SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) );
+            Interval mapped=Interval(SCIPgetTransObjscale(scip))*(Interval(effective)+Interval(SCIPgetTransObjoffset(scip)))+Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip));
+            s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
+            SCIPinfoMessage(scip,nullptr,"frustratedcycles publication: safe_endpoint=%.17g published_original=%.17g internal=%.17g obj_integral=%d conversion_allowance=%.17g cutoff_epsilon=%.17g\n",endpoint,s.published,effective,SCIPisObjIntegral(scip),reserve,cutoffepsilon);
+         }
+      }
+      catch( const Refusal& refusal )
+      {
+         SCIPinfoMessage(scip,nullptr,"frustratedcycles publication refusal: %s\n",refusal.what());
+         if( s.published>-SCIP_INVALID && s.publishedrun!=SCIPgetNRuns(scip) ) return SCIP_INVALIDDATA;
+      }
+   return SCIP_OKAY;
+}
 SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
-   if( !s.enabled || !s.model || SCIPgetDepth(scip)!=0 ) return SCIP_OKAY;
+   if( !s.enabled || (!s.bounds && !s.cuts) || !s.model || SCIPgetDepth(scip)!=0 ) return SCIP_OKAY;
    auto started=Clock::now();
    if( !s.packed )
    {
@@ -93,7 +130,9 @@ SCIP_DECL_EVENTEXEC(focus)
          Graph graph(s.model->atoms); std::size_t prefix=0;
          s.supports=graph.shortPacking(s.wedges);
          s.bound=graph.certify(s.model->constant,s.supports,prefix).lo();
-         s.supports.resize(prefix);
+         s.supports.resize(prefix); s.shortsupports=s.supports;
+         s.packed=true;
+         SCIP_CALL( publish(scip,s) );
          Packing longpacking=graph.longPacking(s.arcs);
          double longbound=graph.certify(s.model->constant,longpacking,prefix).lo();
          if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
@@ -102,6 +141,7 @@ SCIP_DECL_EVENTEXEC(focus)
       catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
       SCIP_CALL( SCIPfrustratedcyclesInventory(scip) );
    }
+   SCIP_CALL( publish(scip,s) );
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
 }
@@ -121,19 +161,135 @@ SCIP_DECL_SEPAEXITSOL(stopsolving)
    }
    return SCIP_OKAY;
 }
-SCIP_DECL_SEPAEXECLP(separate)
+SCIP_RETCODE addCycle(SCIP* scip,SCIP_SEPA* sepa,Native& native,const Cycle& cycle,
+   int serial,bool& added,bool& cutoff)
 {
-   *result=SCIP_DIDNOTRUN;
+   added=false; cutoff=false;
+   try
+   {
+      auto data=native.cycleRow(cycle);
+      char name[64]; SCIPsnprintf(name,64,"frustratedcycle_%d",serial);
+      SCIP_ROW* row=nullptr;
+      SCIP_CALL( SCIPcreateEmptyRowSepa(scip,&row,sepa,name,data.second,SCIPinfinity(scip),FALSE,FALSE,TRUE) );
+      for(const auto& q:data.first) { SCIP_CALL( SCIPaddVarToRow(scip,row,q.first,q.second) ); }
+      if(SCIPisCutEfficacious(scip,nullptr,row))
+      {
+         SCIP_Bool infeasible=FALSE; SCIP_CALL( SCIPaddRow(scip,row,FALSE,&infeasible) );
+         cutoff=infeasible; added=true;
+      }
+      SCIP_CALL( SCIPreleaseRow(scip,&row) );
+   }
+   catch(const Refusal&) {}
    return SCIP_OKAY;
 }
+SCIP_DECL_SEPAEXECLP(separate)
+{
+   State& s=*reinterpret_cast<State*>(SCIPsepaGetData(sepa));
+   *result=SCIP_DIDNOTRUN;
+   if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)%5!=0) return SCIP_OKAY;
+   ++s.opportunities;
+   auto started=Clock::now();
+   try
+   {
+      Native native(scip,*s.model,s.factors);
+      std::vector<Atom> partial;
+      std::vector<int> originalids;
+      std::vector<double> values;
+      for(std::size_t i=0;i<s.model->atoms.size();++i)
+      {
+         try
+         {
+            double payment=0; Polynomial p=native.disagreement(s.model->atoms[i],payment);
+            values.push_back(native.lpValue(p)); originalids.push_back(static_cast<int>(i)); partial.push_back(s.model->atoms[i]);
+         }
+         catch(const Refusal&) {}
+      }
+      if(!partial.empty())
+      {
+         *result=SCIP_DIDNOTFIND;
+         Graph graph(partial); bool root=SCIPgetDepth(scip)==0;
+         bool unchanged=root && values==s.previousroot;
+         if(!unchanged)
+         {
+            if(root) {s.previousroot=values;++s.rootrounds;}
+            std::set<std::vector<std::pair<int,bool>>> seen;
+            auto submit=[&](Cycle cycle,bool isshort,int& delivered)->SCIP_RETCODE
+            {
+               for(auto& step:cycle) step.edge=originalids.at(step.edge);
+               std::vector<std::pair<int,bool>> signature;
+               for(const auto& step:cycle) signature.emplace_back(step.edge,step.odd);
+               std::sort(signature.begin(),signature.end());
+               if(!seen.insert(signature).second) return SCIP_OKAY;
+               bool added=false,cutoff=false;
+               SCIP_CALL(addCycle(scip,sepa,native,cycle,s.shortrows+s.longrows,added,cutoff));
+               if(added) {++delivered;if(isshort) ++s.shortrows;else ++s.longrows;s.acted=true;*result=cutoff ? SCIP_CUTOFF : SCIP_SEPARATED;}
+               return SCIP_OKAY;
+            };
+            if(root && !s.supported)
+            {
+               s.supported=true; int cap=std::min(1000,SCIPgetNLPRows(scip)/4),delivered=0;
+               std::map<int,int> local;
+               for(std::size_t i=0;i<originalids.size();++i) local.emplace(originalids[i],static_cast<int>(i));
+               for(const Support& support:s.shortsupports)
+               {
+                  if(delivered>=cap || *result==SCIP_CUTOFF || s.shortrows>=2000) break;
+                  if(support.edges.size()>4) continue;
+                  Cycle cycle; bool complete=true;
+                  for(int edge:support.edges)
+                  {auto known=local.find(edge);if(known==local.end()){complete=false;break;}cycle.push_back({known->second,s.model->atoms[edge].odd});}
+                  if(complete) {SCIP_CALL(submit(std::move(cycle),true,delivered));}
+               }
+            }
+            if(root && s.shortrows<2000 && s.shortscans<100000000 && *result!=SCIP_CUTOFF)
+            {
+               auto rows=graph.shortSeparate(values,s.shortscans,100000000,std::min(500,2000-s.shortrows));
+               int delivered=0;
+               for(const auto& row:rows) {SCIP_CALL(submit(row,true,delivered));if(*result==SCIP_CUTOFF) break;}
+            }
+            std::uint64_t nodearcs=0;
+            std::uint64_t& scans=root ? s.rootarcs : nodearcs;
+            std::uint64_t limit=root ? 200000000 : 2000000;
+            std::uint64_t before=scans;
+            int delivered=0,cap=std::min(root ? 2*graph.nvertices() : 100,10000-s.longrows);
+            for(int vertex=0;vertex<graph.nvertices() && delivered<cap && scans<limit && *result!=SCIP_CUTOFF;++vertex)
+            {
+               Cycle row=graph.shortest(vertex,values,true,1-1e-6,scans,limit);
+               if(row.size()<3 || row.size()>32) continue;
+               SCIP_CALL(submit(std::move(row),false,delivered));
+            }
+            s.arcs+=scans-before;
+         }
+      }
+   }
+   catch(const Refusal& refusal)
+   { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles cut refusal: %s\n",refusal.what()); }
+   s.seconds+=std::chrono::duration<double>(Clock::now()-started).count();
+   return SCIP_OKAY;
 }
-extern "C" void SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
+
+}
+extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
+{
+   SCIP_SEPA* sepa=scip->set->projectionsepa;
+   State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
+   return s && s->enabled && (s->bounds || s->cuts) && s->model;
+}
+extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
 {
    // One fresh dot at admission bounds the actual price's rounding error.
    // Incremental caches can retain an error from arbitrary trial values.
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   if( !s || !s->enabled || !s->model || SCIPsolIsExact(sol) ) return;
+   if( !s || !s->enabled || (!s->bounds && !s->cuts) || !s->model || SCIPsolIsExact(sol) ) return TRUE;
+   if(s->runtimefailed) return FALSE;
+   try {checkPlatform();}
+   catch(const Refusal& reason)
+   {
+      s->runtimefailed=true;
+      SCIPinfoMessage(scip,nullptr,"frustratedcycles arithmetic refusal at admission: %s\n",reason.what());
+      SCIP_CALL_ABORT(SCIPinterruptSolve(scip));
+      return FALSE;
+   }
    auto started=Clock::now();
    if( SCIPsolIsOriginal(sol) ) SCIPsolRecomputeObj(sol,scip->set,scip->stat,scip->origprob);
    else
@@ -148,6 +304,7 @@ extern "C" void SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
       sol->obj=objective;
    }
    s->seconds+=std::chrono::duration<double>(Clock::now()-started).count();
+   return TRUE;
 }
 extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* auxiliary,
    SCIP_VAR* factor, SCIP_VAR** partners, SCIP_Real* coefficients, int n,
@@ -191,6 +348,8 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","publish independently checked bounds",&s->bounds,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows",&s->cuts,TRUE,TRUE,nullptr,nullptr) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows",&s->enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
