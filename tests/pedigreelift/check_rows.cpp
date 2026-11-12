@@ -29,7 +29,7 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
  SCIP_CALL(addLift(s,lift,vs));
  for(auto count:lift.counts){
   auto v=SCIPfindVar(s,("pedigree_count_"+std::to_string(count.first-(k+2))).c_str());
-  if(!v || SCIPvarGetType(v)!=SCIP_VARTYPE_INTEGER || SCIPvarGetLbGlobal(v)!=0 || SCIPvarGetUbGlobal(v)!=double(count.second.size()))return SCIP_ERROR;
+  if(!v || SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS || SCIPvarGetLbGlobal(v)>-upper(Q(count.second.size())*rational(1e-6)/2) || SCIPvarGetUbGlobal(v)<upper(Q(count.second.size())*(1+rational(1e-6))/2))return SCIP_ERROR;
  }
  auto cs=SCIPgetConss(s);int nc=SCIPgetNConss(s);if(nc!=int(lift.rows.size())){std::cerr<<"row count "<<nc<<" vs "<<lift.rows.size()<<"\n";return SCIP_ERROR;}
  for(int i=0;i<nc;i++){
@@ -43,15 +43,9 @@ static SCIP_DECL_PRESOLINITPRE(probe) {
    int val=row.a.at(ix);
    Q r=rational(co[j])/val;if(ratio==0)ratio=r;else if(r!=ratio){std::cerr<<"coefficient ratio k="<<k<<" row="<<i<<" col="<<j<<" value="<<r<<" expected="<<ratio<<"\n";return SCIP_ERROR;}
   }
-  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side){
-   // SCIP may floor an all-integer padded count link to its equivalent
-   // integer-grid side zero. No continuous epigraph row gets this exception.
-   bool grid=(side>=0 && side<1 && SCIPgetRhsLinear(s,c)>=0);
-   for(int j=0;j<n;++j) grid=grid && SCIPvarGetType(sv[j])!=SCIP_VARTYPE_CONTINUOUS;
-   if(!grid){std::cerr<<"invalid side k="<<k<<" row="<<i<<"\n";return SCIP_ERROR;}
+  Q side=i+1==nc?lift.side:Q(row.side);if(rational(SCIPgetRhsLinear(s,c)) < ratio*side){std::cerr<<"invalid side k="<<k<<" row="<<i<<"\n";return SCIP_ERROR;}
  }
- }
- std::cout<<"PASS stored coefficients and outward or integer-grid-equivalent sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
+ std::cout<<"PASS stored coefficients and outward sides k="<<k<<" rows="<<nc<<" Delta="<<upper(lift.delta)<<"\n";
  return SCIP_OKAY;
 }
 static SCIP_RETCODE run(int k){

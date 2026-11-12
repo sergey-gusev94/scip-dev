@@ -60,7 +60,6 @@ struct Row {
 struct Lift {
   std::vector<Row> rows;
   std::vector<double> lo, hi;
-  std::vector<bool> integral;
   std::map<int, std::vector<int>> counts;
   Q side, delta;
   std::vector<int> parents;
@@ -234,19 +233,19 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         throw Refuse();
       int count = -1;
       if (countcolumn) {
-        // An explicit integer count with exact integer box bounds. For a
-        // tolerated original y choose N=sum rounded(y_c), not sum y_c.
-        // The padded links permit that extension, including every child.
+        // T=sum x_c/2 is continuous: its half-integer binary values prevent
+        // integrality inference from the defining equation. Preserve the
+        // enlarged box and protect this column against substitution in SCIP.
         count = n + (int)out.lo.size();
-        out.lo.push_back(0); out.hi.push_back(k); out.integral.push_back(true);
+        out.lo.push_back(-upper(Q(k)*e/2));
+        out.hi.push_back(upper(Q(k)*(1+e)/2));
         out.counts[count] = kids[f];
-        Row link; link.side = k * e; link.a[count] = 1;
+        Row link; link.side = 0; link.a[count] = 2;
         for (int c : kids[f]) link.a[c] = -1;
         out.rows.push_back(link);
         for (auto &v : link.a) v.second = -v.second;
         out.rows.push_back(link);
         nonzeros += links;
-        if (k * e >= 1) throw Refuse();
       }
       int s = n + (int)out.lo.size();
       br.a[s] = 1;
@@ -258,7 +257,7 @@ inline Lift certify(const std::map<Pair, Q> &poly,
         row.a[s] = -1;
         if (alpha)
           row.a[f] = alpha;
-        if (countcolumn) row.a[count] = gamma;
+        if (countcolumn) row.a[count] = 2*gamma;
         else for (int c : kids[f]) row.a[c] = gamma;
         row.side = nu;
         nonzeros += row.a.size();
@@ -271,7 +270,6 @@ inline Lift certify(const std::map<Pair, Q> &poly,
             std::max(high, Q(alpha + gamma * k - nu) + e * (alpha + gamma * k));
       }
       out.delta += e * lip;
-      out.integral.push_back(false);
       out.lo.push_back(-upper(-low));
       out.hi.push_back(upper(high));
     }

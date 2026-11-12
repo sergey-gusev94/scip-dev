@@ -74,11 +74,10 @@ static void randomized() {
         for (auto v : poly) qy += v.second * y[v.first.first] * y[v.first.second];
         y.resize(n+l.lo.size());
         for (auto count : l.counts) {
-          Q sum=0; for (int c:count.second) sum+=x[c];
-          y[count.first]=sum;
-          assert(l.integral[count.first-n]);
-          assert(rational(l.lo[count.first-n])==0);
-          assert(rational(l.hi[count.first-n])==Q(count.second.size()));
+          Q sum=0; for (int c:count.second) sum+=y[c];
+          y[count.first]=sum/2;
+          assert(rational(l.lo[count.first-n]) <= -Q(count.second.size())*e/2);
+          assert(rational(l.hi[count.first-n]) >= Q(count.second.size())*(1+e)/2);
         }
         for (int j = 0; j < (int)l.lo.size(); ++j) {
           if (l.counts.count(n+j)) continue;
@@ -178,7 +177,7 @@ int main() {
       for(auto &row:lift.rows)if(row.a.count(k+3)&&row.a.at(k+3)==-1){
         Q v=-row.side;
         if(row.a.count(0))v+=row.a.at(0)*founder;
-        if(row.a.count(k+2))v+=row.a.at(k+2)*count;
+        if(row.a.count(k+2))v+=row.a.at(k+2)*Q(count,2);
         envelope=std::max(envelope,v);
       }
       assert(envelope==Q((2*founder+count)*(2*founder+count)));

@@ -129,17 +129,17 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
       checked(g * magnitude * (1 + f) * (1 + f) + Q(4 * visits, Int(1) << 100));
 }
 /* Exact feasible extensions protect the optimum in this add-only design.
- * R certifies the captured evaluator, not later AND-resultant or integer-link rounding.
+ * R certifies the captured evaluator, not later AND-resultant rounding.
  * Any future replacement/fallback belongs in the application driver; a
  * presolver cannot rerun the original problem inside SCIPsolve. */
 static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
                             std::vector<SCIP_VAR *> vars) {
   for (size_t i = 0; i < lift.lo.size(); ++i) {
     SCIP_VAR *v = nullptr;
-    SCIP_CALL(SCIPcreateVarBasic(scip, &v, ((lift.integral[i] ? "pedigree_count_" : "pedigree_epigraph_") + std::to_string(i)).c_str(), lift.lo[i],
-                                 lift.hi[i], 0, lift.integral[i] ? SCIP_VARTYPE_INTEGER : SCIP_VARTYPE_CONTINUOUS));
+    SCIP_CALL(SCIPcreateVarBasic(scip, &v, ((lift.counts.count((int)vars.size()) ? "pedigree_count_" : "pedigree_epigraph_") + std::to_string(i)).c_str(), lift.lo[i],
+                                 lift.hi[i], 0, SCIP_VARTYPE_CONTINUOUS));
     SCIP_CALL(SCIPaddVar(scip, v));
-    if (lift.integral[i]) {
+    if (lift.counts.count((int)vars.size())) {
       // Keep dense child sums out of the facet rows after presolve as well.
       SCIP_CALL(SCIPmarkDoNotAggrVar(scip, v));
       SCIP_CALL(SCIPmarkDoNotMultaggrVar(scip, v));
