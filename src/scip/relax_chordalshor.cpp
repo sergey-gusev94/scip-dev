@@ -1383,6 +1383,10 @@ SCIP_DECL_RELAXEXEC(execChordal) {
                           true, domain.bounds, domain.norms, ferrors);
         if (cert.value > 0 && SCIPgetBestSol(scip) == nullptr &&
             !feasibleWitness(scip, original, proposal.point)) {
+          SCIPinfoMessage(
+              scip, nullptr,
+              "[chordalshor] exact accepted-point infeasibility margin=%s\n",
+              cert.value.str().c_str());
           *result = SCIP_CUTOFF;
           data->acted = true;
         } else if (cert.value > 0) {
