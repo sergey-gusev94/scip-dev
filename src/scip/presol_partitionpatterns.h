@@ -5,7 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP* scip);
+SCIP_EXPORT SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP *scip);
+/** Read-only structural gate for production affected-set scans (after transformation). */
+SCIP_EXPORT SCIP_RETCODE SCIPpartitionpatternsScan(SCIP *scip, SCIP_Bool *applicable);
 #ifdef __cplusplus
 }
 #endif

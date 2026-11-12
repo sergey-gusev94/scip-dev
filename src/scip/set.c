@@ -4365,9 +4365,26 @@ SCIP_RETCODE SCIPsetIncludePresol(
    }
    assert(set->npresols < set->presolssize);
 
-   set->presols[set->npresols] = presol;
-   set->npresols++;
-   set->presolssorted = FALSE;
+   if( set->presolssorted && strcmp(SCIPpresolGetName(presol), "partitionpatterns") == 0 )
+   {
+      int pos;
+      for( pos = 0; pos < set->npresols; ++pos )
+         if( SCIPpresolGetPriority(presol) > SCIPpresolGetPriority(set->presols[pos]) )
+            break;
+      memmove(set->presols + pos + 1, set->presols + pos,
+         (size_t)(set->npresols - pos) * sizeof(*set->presols));
+      set->presols[pos] = presol;
+      ++set->npresols;
+      set->presolsnamesorted = FALSE;
+   }
+   else
+   {
+      set->presols[set->npresols] = presol;
+      set->npresols++;
+      set->presolssorted = FALSE;
+      if( strcmp(SCIPpresolGetName(presol), "partitionpatterns") == 0 )
+         set->presolsnamesorted = FALSE;
+   }
 
    return SCIP_OKAY;
 }

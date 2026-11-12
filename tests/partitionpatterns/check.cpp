@@ -1,0 +1,196 @@
+/* Copyright (c) 2026. Licensed under the Apache License, Version 2.0. */
+#include "scip/pub_presol.h"
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/set.h"
+#include "scip/struct_scip.h"
+#ifdef PARTITION_CANDIDATE
+#include "scip/partition_certificate.hpp"
+#include "scip/presol_partitionpatterns.h"
+#endif
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+static int assertions = 0;
+static void require(bool value) {
+   ++assertions;
+   if (!value)
+      throw std::runtime_error("partition regression failed");
+}
+static std::vector<std::string> order(SCIP *scip) {
+   std::vector<std::string> names;
+   auto p = SCIPgetPresols(scip);
+   for (int j = 0; j < SCIPgetNPresols(scip); ++j)
+      if (std::string(SCIPpresolGetName(p[j])) != "partitionpatterns")
+         names.push_back(SCIPpresolGetName(p[j]));
+   return names;
+}
+int main(int argc, char **argv) {
+   SCIP *scip = nullptr;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+   if (argc > 1 && std::string(argv[1]) == "--scan") {
+#ifdef PARTITION_CANDIDATE
+      SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_Bool applicable;
+      SCIP_CALL_ABORT(SCIPpartitionpatternsScan(scip, &applicable));
+      std::cout << "applicable=" << applicable << "\n";
+#endif
+   } else if (argc > 1 && std::string(argv[1]) == "--selftest") {
+#ifdef PARTITION_CANDIDATE
+      using namespace partitionpatterns;
+      std::mt19937 rng(7124);
+      for (int trial = 0; trial < 35; ++trial) {
+         Budget budget(5);
+         Structure s;
+         s.n = 5;
+         Group g;
+         for (int i = 0; i < 5; ++i) {
+            g.reverse.push_back(i);
+            g.support.push_back(Mask(1) << i);
+         }
+         g.omit = true;
+         Poly row;
+         term(row, {}, Q(-int(rng() % 5)));
+         for (int i = 0; i < 5; ++i) {
+            term(row, {i}, Q(int(rng() % 13) - 6));
+            for (int j = 0; j < i; ++j)
+               term(row, {i, j}, Q(int(rng() % 7) - 3));
+         }
+         g.rows.emplace_back(0, row, Q(0), Q(0));
+         s.groups.push_back(g);
+         Pool p(budget, 5);
+         p.generate(s, Big(1));
+         std::set<Mask> actual, expected;
+         for (const auto &c : p.data())
+            actual.insert(c.pattern);
+         for (Mask mask = 1; mask < 32; ++mask) {
+            std::vector<Q> point(5);
+            for (int i = 0; i < 5; ++i)
+               point[i] = Q((mask >> i) & 1);
+            if (value(row, point) <= 0)
+               expected.insert(mask);
+         }
+         require(actual == expected);
+      }
+      {
+         Budget budget(5);
+         Structure s;
+         s.n = 2;
+         Group g;
+         g.reverse = {0, 1};
+         g.support = {1, 2};
+         g.fixed = 1;
+         g.omit = true;
+         g.rows.emplace_back(0, Poly{{{}, Q(-5)}, {{1}, Q(10)}, {{0, 1}, Q(-9)}}, Q(0), Q(0));
+         s.groups.push_back(g);
+         Pool p(budget, 2);
+         p.generate(s, Big(1));
+         require(p.data().size() == 2);
+         require(p.data()[1].pattern == 3);
+      }
+      {
+         Budget budget(5);
+         Structure s;
+         s.n = 1;
+         Group g;
+         g.reverse = {0};
+         g.support = {1};
+         g.omit = true;
+         g.rows.emplace_back(0, Poly{{{0}, Q(2)}}, Q(1), Q(3));
+         s.groups.push_back(g);
+         Pool p(budget, 1);
+         p.generate(s, Big(1));
+         require(p.finalok && !p.pubok);
+      }
+      {
+         Budget budget(5);
+         Structure s;
+         s.n = 1;
+         Group g;
+         g.reverse = {0};
+         g.support = {1};
+         g.omit = true;
+         g.rows.emplace_back(0, Poly{{{0}, Q(1)}}, Q(1), Q(1));
+         s.groups.push_back(g);
+         Pool p(budget, 1);
+         bool refused = false;
+         try {
+            p.generate(s, Big(1));
+         } catch (const Refusal &) {
+            refused = true;
+         }
+         require(refused);
+      }
+      {
+         Budget budget(5);
+         Structure s;
+         s.n = 4;
+         Group g;
+         g.omit = true;
+         for (int i = 0; i < 4; ++i) {
+            g.reverse.push_back(i);
+            g.support.push_back(Mask(1) << i);
+            term(g.cost, {i}, Q(i - 3));
+            for (int j = 0; j < i; ++j)
+               term(g.cost, {i, j}, Q((i + j) % 3 - 1));
+         }
+         s.groups.push_back(g);
+         Pool p(budget, 4);
+         p.generate(s, Big(1));
+         std::function<I(Mask)> oracle = [&](Mask mask) {
+            if (!mask)
+               return I(0);
+            I best = 1000000;
+            for (const auto &c : p.data())
+               if ((c.cover & mask) == c.cover && (c.cover & (Mask(1) << first(mask))))
+                  best = std::min(best, add(c.cost, oracle(mask ^ c.cover)));
+            return best;
+         };
+         I expected = oracle(15);
+         Proof proof = p.prove({{11, -6, 3, -9}});
+         require(proof.complete && proof.bound == expected * 65536);
+         Proof interrupted = p.prove({{0, 0, 0, 0}}, 0);
+         require(!interrupted.complete && interrupted.winner.empty() &&
+                 interrupted.bound <= expected * 65536);
+      }
+      require(SCIPpresolGetPriority(SCIPfindPresol(scip, "partitionpatterns")) == 210000000);
+      for (int j = 0; j < SCIPgetNPresols(scip); ++j) {
+         auto p = SCIPgetPresols(scip)[j];
+         if (std::string(SCIPpresolGetName(p)) != "partitionpatterns")
+            require(SCIPpresolGetPriority(p) != 210000000);
+      }
+#endif
+      std::cout << "executed assertions=" << assertions << "\n";
+   } else {
+      std::cout << "counts presolvers=" << SCIPgetNPresols(scip) << " constraints=" << SCIPgetNConshdlrs(scip)
+                << " heuristics=" << SCIPgetNHeurs(scip) << " separators=" << SCIPgetNSepas(scip)
+                << " propagators=" << SCIPgetNProps(scip) << "\n";
+      auto names = order(scip);
+      std::cout << "priority";
+      for (const auto &name : names)
+         std::cout << " " << name;
+      std::cout << "\n";
+      SCIPsetSortPresolsName(scip->set);
+      names = order(scip);
+      std::cout << "after-name";
+      for (const auto &name : names)
+         std::cout << " " << name;
+      std::cout << "\n";
+      SCIP *copy = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&copy));
+      SCIP_CALL_ABORT(SCIPcopyPlugins(scip, copy, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
+                                      TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, nullptr));
+      names = order(copy);
+      std::cout << "copy";
+      for (const auto &name : names)
+         std::cout << " " << name;
+      std::cout << "\n";
+      SCIP_CALL_ABORT(SCIPfree(&copy));
+   }
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   return 0;
+}
