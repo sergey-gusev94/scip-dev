@@ -246,6 +246,10 @@ static SCIP_DECL_RELAXEXEC(adoption_callback)
          require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
                  "unchecked adoption is guarded");
       }
+      int restartlimit = -1;
+      require(SCIPgetIntParam(scip, "presolving/maxrestarts", &restartlimit) == SCIP_OKAY &&
+                  restartlimit == 0,
+              "certified map stays fixed");
       adoption_checked = true;
       SCIPinterruptSolve(scip);
    }
@@ -294,11 +298,19 @@ int main(int argc, char **argv)
          require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
          require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
          require(SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) == SCIP_OKAY, "open-gap fixture");
+         int savedrestart = -1;
+         require(SCIPgetIntParam(scip, "presolving/maxrestarts", &savedrestart) == SCIP_OKAY,
+                 "saved restart setting");
          SCIP_RELAX *relax = nullptr;
          require(SCIPincludeRelaxBasic(scip, &relax, "adoptiontest", "test callback", 1000000, 1,
                                        adoption_callback, nullptr) == SCIP_OKAY,
                  "callback");
          require(SCIPsolve(scip) == SCIP_OKAY && adoption_checked, "adoption callback ran");
+         require(SCIPfreeTransform(scip) == SCIP_OKAY, "reset proof");
+         int restoredrestart = -1;
+         require(SCIPgetIntParam(scip, "presolving/maxrestarts", &restoredrestart) == SCIP_OKAY &&
+                     restoredrestart == savedrestart,
+                 "restore restart setting");
          require(SCIPfree(&scip) == SCIP_OKAY, "free");
          std::cout << "aggregated binary and unchecked adoption tests passed\n";
          return 0;

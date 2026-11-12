@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -254,9 +255,11 @@ struct Source
    }
    explicit Source(SCIP *s, Budget &budget) : scip(s), b(budget)
    {
+      b.charge(32);
       if (SCIPgetNOrigVars(s) < 1 || SCIPgetNOrigBinVars(s) < 1 || SCIPgetNOrigVars(s) > 20000 ||
           SCIPgetNOrigConss(s) > 20000 || SCIPgetObjsense(s) != SCIP_OBJSENSE_MINIMIZE ||
-          SCIPgetSubscipDepth(s) > 0 || SCIPisExact(s))
+          SCIPgetSubscipDepth(s) > 0 || SCIPisExact(s) || SCIPisReoptEnabled(s) ||
+          SCIPgetNActivePricers(s) > 0 || SCIPgetNActiveBenders(s) > 0)
          throw Refusal("source gate");
       if (SCIPgetOrigObjscale(s) != 1)
          throw Refusal("original objective scale");
@@ -572,6 +575,7 @@ struct Decoded
             linear.push_back(static_cast<int>(r));
       for (int r : linear)
       {
+         b.charge(64 * (s.rows[r].affine.size() + 1));
          auto &row = s.rows[r];
          if (!row.haslhs || !row.hasrhs || row.lhs != row.rhs)
             continue;
@@ -1583,6 +1587,7 @@ double downward(const Q &q)
 struct Data
 {
    SCIP_Bool enabled = FALSE;
+   int restartlimit = -1;
    bool attempted = false, published = false, applicable = false, reported = false;
    std::unique_ptr<Budget> budget;
    std::unique_ptr<Source> source;
@@ -1623,9 +1628,101 @@ Q certify_map(SCIP *scip, Data &data)
    auto &c = *data.certificate;
    if (Q(SCIPfeastol(scip)) > c.tolerance)
       throw Refusal("changed acceptance tolerance");
-   const int size = 200000;
-   std::vector<SCIP_VAR *> vars(size);
-   std::vector<double> vals(size);
+   struct Expansion
+   {
+      A coefficients;
+      Q constant = 0, magnitude = 0, error = 0;
+      bool complete = false;
+   };
+   std::map<SCIP_VAR *, Expansion> memo;
+   std::map<int, SCIP_VAR *> active;
+   std::uint64_t entries = 0;
+   std::function<const Expansion &(SCIP_VAR *, int)> expand = [&](SCIP_VAR *v, int depth) -> const Expansion &
+   {
+      b.charge(64);
+      if (depth > 768)
+         throw Refusal("aggregation depth");
+      auto inserted = memo.emplace(v, Expansion());
+      auto &out = inserted.first->second;
+      if (!inserted.second)
+      {
+         if (!out.complete)
+            throw Refusal("aggregation cycle");
+         return out;
+      }
+      if (++b.nodes > 200000)
+         throw Refusal("aggregation nodes");
+      auto status = SCIPvarGetStatus(v);
+      if (status == SCIP_VARSTATUS_LOOSE || status == SCIP_VARSTATUS_COLUMN)
+      {
+         double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
+         if (!std::isfinite(lo) || !std::isfinite(hi) || SCIPisInfinity(scip, -lo) ||
+             SCIPisInfinity(scip, hi))
+            throw Refusal("aggregation bound");
+         int index = SCIPvarGetIndex(v);
+         active[index] = v;
+         out.coefficients[index] = 1;
+         out.magnitude = std::max(Q(absq(Q(lo)) + c.boundtau(Q(lo))), Q(absq(Q(hi)) + c.boundtau(Q(hi))));
+         ++entries;
+      }
+      else if (status == SCIP_VARSTATUS_FIXED)
+      {
+         out.constant = Q(SCIPvarGetLbGlobal(v));
+         out.magnitude = absq(out.constant);
+      }
+      else
+      {
+         std::vector<std::pair<SCIP_VAR *, Q>> children;
+         if (status == SCIP_VARSTATUS_AGGREGATED)
+         {
+            out.constant = Q(SCIPvarGetAggrConstant(v));
+            children.emplace_back(SCIPvarGetAggrVar(v), Q(SCIPvarGetAggrScalar(v)));
+         }
+         else if (status == SCIP_VARSTATUS_MULTAGGR)
+         {
+            out.constant = Q(SCIPvarGetMultaggrConstant(v));
+            int n = SCIPvarGetMultaggrNVars(v);
+            b.charge(64 * static_cast<std::uint64_t>(n));
+            if (n > 200000)
+               throw Refusal("aggregation references");
+            for (int j = 0; j < n; ++j)
+               children.emplace_back(SCIPvarGetMultaggrVars(v)[j], Q(SCIPvarGetMultaggrScalars(v)[j]));
+         }
+         else if (status == SCIP_VARSTATUS_NEGATED)
+         {
+            out.constant = Q(SCIPvarGetNegationConstant(v));
+            children.emplace_back(SCIPvarGetNegationVar(v), Q(-1));
+         }
+         else
+            throw Refusal("aggregation status");
+         out.magnitude = absq(out.constant);
+         for (auto &child : children)
+         {
+            auto &part = expand(child.first, depth + 1);
+            out.constant = b.exact(out.constant + child.second * part.constant);
+            out.error = b.exact(out.error + absq(child.second) * part.error);
+            out.magnitude = b.exact(out.magnitude + absq(child.second) * part.magnitude);
+            for (auto &term : part.coefficients)
+            {
+               b.charge(128);
+               if (!out.coefficients.count(term.first))
+               {
+                  ++entries;
+                  if (entries > 200000 || b.nodes * 1280ULL + entries * 1536ULL > 512ULL * 1024 * 1024)
+                     throw Refusal("aggregation storage");
+               }
+               out.coefficients[term.first] =
+                   b.exact(get(out.coefficients, term.first) + child.second * term.second);
+            }
+         }
+         Q gamma = c.u * (4 * children.size() + 8);
+         if (gamma >= 1)
+            throw Refusal("aggregation evaluation");
+         out.error = b.exact(out.error + gamma * (out.magnitude + out.error + 1) / (1 - gamma));
+      }
+      out.complete = true;
+      return out;
+   };
    A objective;
    Q constant = s.offset, error = 0;
    int binarymulti = 0, continuousmulti = 0, aggregated = 0, fixed = 0;
@@ -1646,44 +1743,35 @@ Q certify_map(SCIP *scip, Data &data)
          ++aggregated;
       if (status == SCIP_VARSTATUS_FIXED)
          ++fixed;
-      vars[0] = t;
-      vals[0] = 1;
-      int n = 1, needed = 0;
-      double co = 0;
-      SCIP_CALL_ABORT(SCIPgetProbvarLinearSum(scip, vars.data(), vals.data(), &n, size, &co, &needed));
-      if (needed > size || !std::isfinite(co))
-         throw Refusal("aggregation expansion");
+      auto &map = expand(t, 0);
       Q f = get(s.objective, static_cast<int>(i));
-      Q magnitude = absq(Q(co));
       if (s.vars[i].integral)
-         integer(Q(co));
-      for (int j = 0; j < n; ++j)
+         integer(map.constant);
+      for (auto &term : map.coefficients)
       {
-         b.charge(64);
-         Q a(vals[j]);
-         if (s.vars[i].integral && (!SCIPvarIsIntegral(vars[j]) || denominator(a) != 1))
+         b.charge(128);
+         if (s.vars[i].integral &&
+             (denominator(term.second) != 1 || !SCIPvarIsIntegral(active.at(term.first))))
             throw Refusal("noninteger aggregation");
-         double lb = SCIPvarGetLbGlobal(vars[j]), ub = SCIPvarGetUbGlobal(vars[j]);
-         if (!std::isfinite(lb) || !std::isfinite(ub) || SCIPisInfinity(scip, -lb) ||
-             SCIPisInfinity(scip, ub))
-            throw Refusal("aggregation bound");
-         Q xmax = std::max(absq(Q(lb)), absq(Q(ub))) + SCIPfeastol(scip);
-         magnitude += absq(a) * xmax;
          if (f != 0)
-            objective[SCIPvarGetIndex(vars[j])] += f * a;
+            objective[term.first] = b.exact(get(objective, term.first) + f * term.second);
       }
-      constant += f * Q(co);
-      error += absq(f) * c.u * (4 * n + 8) * std::max(Q(1), magnitude);
+      constant = b.exact(constant + f * map.constant);
+      error = b.exact(error + absq(f) * map.error);
    }
    Q scale = Q(SCIPgetOrigObjscale(scip)) * Q(SCIPgetTransObjscale(scip));
    if (scale <= 0)
       throw Refusal("objective scale");
    Q offset = Q(SCIPgetOrigObjoffset(scip)) + scale * Q(SCIPgetTransObjoffset(scip));
    error += absq(offset - constant);
+   Q objective_magnitude = absq(Q(SCIPgetTransObjoffset(scip)));
    for (int j = 0; j < SCIPgetNVars(scip); ++j)
    {
       b.charge(64);
       auto v = SCIPgetVars(scip)[j];
+      if (SCIPvarGetObj(v) != 0)
+         objective_magnitude =
+             b.exact(objective_magnitude + absq(Q(SCIPvarGetObj(v))) * expand(v, 0).magnitude);
       Q diff = scale * Q(SCIPvarGetObj(v)) - get(objective, SCIPvarGetIndex(v));
       objective.erase(SCIPvarGetIndex(v));
       if (diff != 0)
@@ -1697,6 +1785,10 @@ Q certify_map(SCIP *scip, Data &data)
    for (auto &x : objective)
       if (x.second != 0)
          throw Refusal("unmapped objective column");
+   Q gamma = c.u * (4 * SCIPgetNVars(scip) + 16);
+   if (gamma >= 1)
+      throw Refusal("objective evaluation");
+   error = b.exact(error + scale * gamma * (objective_magnitude + 1) / (1 - gamma));
    SCIPinfoMessage(scip, nullptr,
                    "[trim-loss-cells] binary_multaggr=%d continuous_multaggr=%d aggregated=%d fixed=%d\n",
                    binarymulti, continuousmulti, aggregated, fixed);
@@ -1856,6 +1948,8 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
           trimloss::Q(SCIPgetOrigObjoffset(scip)) + scale * trimloss::Q(SCIPgetTransObjoffset(scip));
       trimloss::Q safe = d.search->bound - d.certificate->delta - error;
       double internal = trimloss::downward((safe - offset) / scale);
+      if (SCIPisInfinity(scip, std::fabs(internal)))
+         throw trimloss::Refusal("native objective infinity");
       d.budget->charge();
       d.budget->check();
       scip->set->trimlosscellsdata = &d;
@@ -1868,6 +1962,11 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
          if (!stored && SCIPgetNSols(scip) == 0)
             throw trimloss::Refusal("incumbent adoption");
       }
+      // Aggregations are legal only during presolving. Keep this certified
+      // transformed map for the lifetime of the published bound; a restart
+      // would run another presolve with a different floating objective map.
+      SCIP_CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &d.restartlimit));
+      SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 0));
       SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
       d.published = true;
       d.reported = true;
@@ -1900,6 +1999,12 @@ extern "C" void SCIPresetTrimLossCells(SCIP *scip)
    if (d != nullptr && d->attempted && !d->reported && d->budget)
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
                       d->applicable ? 1 : 0, d->budget->seconds());
+   if (d != nullptr && d->restartlimit >= 0)
+   {
+      int current = 0;
+      if (SCIPgetIntParam(scip, "presolving/maxrestarts", &current) == SCIP_OKAY && current == 0)
+         (void)SCIPsetIntParam(scip, "presolving/maxrestarts", d->restartlimit);
+   }
    delete d;
    scip->set->trimlosscellsplugin = nullptr;
 }
