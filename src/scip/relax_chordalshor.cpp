@@ -1212,6 +1212,9 @@ void marker(SCIP *scip, Plugin &data) {
         scip, nullptr,
         "[feature] name=chordalshor applicable=%d acted=%d seconds=%.9f\n",
         int(data.applicable), int(data.acted), std::max(0., data.seconds));
+    if (data.original && !data.original->refusal.empty())
+      SCIPinfoMessage(scip, nullptr, "[chordalshor] refused: %s\n",
+                      data.original->refusal.c_str());
     data.printed = true;
   }
 }
@@ -1305,7 +1308,7 @@ SCIP_DECL_RELAXEXEC(execChordal) {
       }
     }
   } catch (const Refusal &e) {
-    SCIPdebugMsg(scip, "chordalshor refuses: %s\n", e.what());
+    data->original->refusal = e.what();
   } catch (const std::exception &) {
     SCIPdebugMsg(scip, "chordalshor proposal/check failed\n");
   }
