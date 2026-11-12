@@ -219,13 +219,22 @@ static void serviceRegressions()
          double value=1+(flow ? 5:2)+std::sqrt(ell+1)+std::sqrt(ell+2)+std::sqrt(3*nu);
          check(endpoint<=value+1e-12);
       }
-      auto bad=f.d; bad.ub[f.items[0]]=Q(std::nextafter(7.0,0.0));
+      auto equality=f.d; equality.ub[f.items[0]]=9; Structure atcap(equality,work);
+      auto bad=f.d; bad.ub[f.items[0]]=Q(std::nextafter(9.0,0.0));
       bool refused=false; try { Structure no(bad,work); } catch(const Refuse&) { refused=true; } check(refused);
-      bad=f.d; bad.ub[f.aggregate]=0; Structure capped(bad,work);
+      bad=f.d; bad.ub[f.aggregate]=Q(std::nextafter(18.0,0.0)); Structure capped(bad,work);
       refused=false; try { witness(capped,{{0,0,{0,1},0}}); } catch(const Refuse&) { refused=true; } check(refused);
       // Tied suppliers, fixed supplier and endpoint clamps are input premises.
       bad=f.d; bad.lb[f.suppliers[1]]=bad.ub[f.suppliers[1]]=1;
       Structure fixed(bad,work); for(auto& o:fixed.blocks[0].options) check(o.supplier==f.suppliers[1]);
+      bad=f.d; bad.ub[f.ell]=2; Structure upperclamp(bad,work);
+      check(upperclamp.blocks[0].options[1].ell==2);
+      if(!flow) {
+         bad=f.d; bad.lb[f.net]=2; Structure lowernet(bad,work);
+         check(lowernet.blocks[0].options[1].ell==4 && lowernet.blocks[0].options[1].nu==2);
+      }
+      else for(auto& o:b.options) if(o.ell==6 || o.ell==8)
+         for(auto& v:o.weights) check(v.second==0);
       bad=f.d; bad.lb[f.ell]=9; Structure clamp(bad,work);
       check(clamp.blocks[0].options[0].ell==9 && clamp.blocks[0].options[0].nu==0);
       bad=f.d;
@@ -253,6 +262,7 @@ static void serviceRegressions()
    check(SCIPsolve(scip)==SCIP_OKAY);
    auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->closed && state->valid && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+   check(abs(Q(SCIPgetPrimalbound(scip))-state->bound)<=Q(SCIPepsilon(scip)));
    int fixed=0,multi=0;
    for(auto var:f.d.vars) { SCIP_VAR* tr=nullptr; check(SCIPgetTransformedVar(scip,var,&tr)==SCIP_OKAY); if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_FIXED) ++fixed; if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_MULTAGGR) ++multi; }
    check(fixed>0 && multi>0);
