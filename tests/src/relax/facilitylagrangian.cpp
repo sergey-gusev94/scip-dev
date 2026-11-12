@@ -238,8 +238,14 @@ static void serviceRegressions()
       bad=f.d; bad.lb[f.ell]=9; Structure clamp(bad,work);
       check(clamp.blocks[0].options[0].ell==9 && clamp.blocks[0].options[0].nu==0);
       bad=f.d;
-      for(auto& r:bad.rows) if(r.a.count(f.suppliers[1]) && abs(get(r.a,f.suppliers[1]))==8) r.a[f.suppliers[1]]=get(r.a,f.suppliers[1])<0 ? -6:6;
-      Structure ties(bad,work); check(ties.blocks[0].options[0].ell==ties.blocks[0].options[2].ell);
+      for(auto& r:bad.rows) {
+         if(r.a.count(f.suppliers[1]) && abs(get(r.a,f.suppliers[1]))==8)
+            r.a[f.suppliers[1]]=get(r.a,f.suppliers[1])<0 ? -6:6;
+         if(flow) for(auto& ff:b.flows) if(ff.x==f.suppliers[1] && get(r.a,ff.v)==-8)
+            r.a[ff.v]=-6;
+      }
+      Structure ties(bad,work);
+      check(ties.blocks[0].options[1].ell==6 && ties.blocks[0].options[3].ell==6);
       // Capture rejects flags, repeated stored columns, ranged and infinite sides.
       for(int kind=0;kind<4;++kind)
       {
