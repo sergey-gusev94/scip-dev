@@ -177,6 +177,9 @@ struct SCIP_Set
    SCIP_Bool             relaxsnamesorted;   /**< are the relaxators sorted by name? */
    SCIP_Bool             sepassorted;        /**< are the separators sorted by priority? */
    SCIP_Bool             sepasnamesorted;    /**< are the separators sorted by name? */
+   SCIP_SEPA*            projectionsepa;     /**< separator excluded when reproducing the old-plugin sort */
+   SCIP_Bool             projectionsepassorted; /**< priority-sort state of the projected old list */
+   SCIP_Bool             projectionsepasnamesorted; /**< name-sort state of the projected old list */
    SCIP_Bool             cutselssorted;      /**< are the cutsels sorted by priority? */
    SCIP_Bool             propssorted;        /**< are the propagators sorted by priority? */
    SCIP_Bool             propspresolsorted;  /**< are the propagators in prop_presol sorted? */

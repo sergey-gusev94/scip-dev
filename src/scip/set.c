@@ -1419,6 +1419,9 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->sepassize = 0;
    (*set)->sepassorted = FALSE;
    (*set)->sepasnamesorted = FALSE;
+   (*set)->projectionsepa = NULL;
+   (*set)->projectionsepassorted = FALSE;
+   (*set)->projectionsepasnamesorted = FALSE;
    (*set)->props = NULL;
    (*set)->props_presol = NULL;
    (*set)->nprops = 0;
@@ -4653,6 +4656,8 @@ SCIP_RETCODE SCIPsetIncludeSepa(
    set->nsepas++;
    set->sepassorted = FALSE;
    set->sepasnamesorted = FALSE;
+   if( set->projectionsepa != NULL )
+      set->projectionsepassorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4677,6 +4682,62 @@ SCIP_SEPA* SCIPsetFindSepa(
    return NULL;
 }
 
+/** preserve the old-list sorting history when adding one unique-priority separator */
+SCIP_RETCODE SCIPsetKeepSepaProjection(
+   SCIP_SET*             set,
+   SCIP_SEPA*            sepa,
+   SCIP_Bool             prioritysorted,
+   SCIP_Bool             namesorted
+   )
+{
+   int i;
+   assert(set != NULL);
+   if( sepa != NULL )
+   {
+      if( set->projectionsepa != NULL && set->projectionsepa != sepa )
+         return SCIP_INVALIDDATA;
+      for( i = 0; i < set->nsepas; ++i )
+         if( set->sepas[i] != sepa && SCIPsepaGetPriority(set->sepas[i]) == SCIPsepaGetPriority(sepa) )
+            return SCIP_INVALIDDATA;
+   }
+   set->projectionsepa = sepa;
+   set->projectionsepassorted = prioritysorted;
+   set->projectionsepasnamesorted = namesorted;
+   /* Include the new separator in each full sort, while retaining whether the
+    * corresponding baseline call would actually sort its old list. */
+   set->sepassorted = FALSE;
+   set->sepasnamesorted = FALSE;
+   return SCIP_OKAY;
+}
+
+/** sort the old projection exactly as without the extra separator, then insert it */
+static
+void sortSepasProjection(
+   SCIP_SET*             set,
+   SCIP_DECL_SORTPTRCOMP((*comp)),
+   SCIP_Bool             alreadysorted
+   )
+{
+   SCIP_SEPA* extra;
+   int position;
+   int i;
+   extra = set->projectionsepa;
+   assert(extra != NULL);
+   for( position = 0; position < set->nsepas && set->sepas[position] != extra; ++position )
+   {}
+   assert(position < set->nsepas);
+   for( i = position; i+1 < set->nsepas; ++i )
+      set->sepas[i] = set->sepas[i+1];
+   if( !alreadysorted )
+      SCIPsortPtr((void**)set->sepas, comp, set->nsepas-1);
+   position = 0;
+   while( position+1 < set->nsepas && comp(extra, set->sepas[position]) > 0 )
+      ++position;
+   for( i = set->nsepas-1; i > position; --i )
+      set->sepas[i] = set->sepas[i-1];
+   set->sepas[position] = extra;
+}
+
 /** sorts separators by priorities */
 void SCIPsetSortSepas(
    SCIP_SET*             set                 /**< global SCIP settings */
@@ -4686,7 +4747,12 @@ void SCIPsetSortSepas(
 
    if( !set->sepassorted )
    {
-      SCIPsortPtr((void**)set->sepas, SCIPsepaComp, set->nsepas);
+      if( set->projectionsepa == NULL )
+         SCIPsortPtr((void**)set->sepas, SCIPsepaComp, set->nsepas);
+      else
+         sortSepasProjection(set, SCIPsepaComp, set->projectionsepassorted);
+      set->projectionsepassorted = TRUE;
+      set->projectionsepasnamesorted = FALSE;
       set->sepassorted = TRUE;
       set->sepasnamesorted = FALSE;
    }
@@ -4701,7 +4767,12 @@ void SCIPsetSortSepasName(
 
    if( !set->sepasnamesorted )
    {
-      SCIPsortPtr((void**)set->sepas, SCIPsepaCompName, set->nsepas);
+      if( set->projectionsepa == NULL )
+         SCIPsortPtr((void**)set->sepas, SCIPsepaCompName, set->nsepas);
+      else
+         sortSepasProjection(set, SCIPsepaCompName, set->projectionsepasnamesorted);
+      set->projectionsepassorted = FALSE;
+      set->projectionsepasnamesorted = TRUE;
       set->sepassorted = FALSE;
       set->sepasnamesorted = TRUE;
    }
