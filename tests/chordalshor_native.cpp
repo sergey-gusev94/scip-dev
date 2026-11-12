@@ -65,8 +65,15 @@ static SCIP_DECL_RELAXEXEC(testCutoff) {
   return SCIP_OKAY;
 }
 static void trigTest() {
+  if (trigUlpLimit("2.34") != 4 || trigUlpLimit("2.39") != 4 ||
+      trigUlpLimit("2.35") != 0)
+    throw std::runtime_error("runtime libm policy");
   if (!trigPremise())
     return;
+  int ulps = 0;
+#if defined(__GLIBC__) && defined(__x86_64__)
+  ulps = trigUlpLimit(gnu_get_libc_version());
+#endif
   using D = boost::multiprecision::cpp_dec_float_100;
   SCIP *scip = nullptr;
   ok(SCIPcreate(&scip));
@@ -93,7 +100,7 @@ static void trigTest() {
       double ref = abs(expected).convert_to<double>();
       double ulp =
           std::nextafter(ref, std::numeric_limits<double>::infinity()) - ref;
-      if (abs(D(actual) - expected) > 4 * D(ulp))
+      if (abs(D(actual) - expected) > ulps * D(ulp))
         throw std::runtime_error("native trig premise failed");
     }
     ok(SCIPreleaseExpr(scip, &expr));

@@ -569,9 +569,15 @@ inline Major multiplyMajor(Major x, Major y) {
   z.value = plus(z.value, rounding(z.value));
   return z;
 }
+// Scalar double sin/cos have a 1-ULP entry in the x86_64 libm-test-ulps
+// tables for release/2.34/master and release/2.39/master. Four times that
+// observed figure is the coordinator's premise, not an accuracy proof.
+inline int trigUlpLimit(const std::string &version) {
+  return version == "2.34" || version == "2.39" ? 4 : 0;
+}
 inline bool trigPremise() {
 #if defined(__GLIBC__) && defined(__x86_64__)
-  return std::string(gnu_get_libc_version()) == "2.39" &&
+  return trigUlpLimit(gnu_get_libc_version()) != 0 &&
          std::fegetround() == FE_TONEAREST;
 #else
   return false;
@@ -782,6 +788,8 @@ struct Domain {
   R objectivecap = 0;
 };
 Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
+  if (std::fegetround() != FE_TONEAREST)
+    throw Refusal("native rounding premise");
   auto &model = original.model;
   Domain domain;
   domain.bounds = original.declared;
