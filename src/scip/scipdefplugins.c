@@ -32,6 +32,7 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/presol_trimlosscells.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
@@ -278,6 +279,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeConcurrentScipSolvers(scip) );
    SCIP_CALL( SCIPincludeBendersDefault(scip) );
    SCIP_CALL( SCIPincludeRelaxBenders(scip) );
+
+   SCIP_CALL( SCIPincludePresolTrimlosscells(scip) );
 
    return SCIP_OKAY;
 }

@@ -1491,7 +1491,11 @@ SCIP_Bool solOfInterest(
        */
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
+      {
+         if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
+            return FALSE;
          return TRUE;
+      }
    }
 
    return FALSE;
