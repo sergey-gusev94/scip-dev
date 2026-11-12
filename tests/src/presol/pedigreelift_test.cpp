@@ -31,16 +31,16 @@ static void randomized() {
   std::mt19937 gen(73129);
   long accepted = 0, binary = 0, near = 0;
   for (int trial = 0; trial < 300; ++trial) {
-    int nf = 3, nc = 1 + gen() % 4, n = nf + nc;
+    int nf = 4, nc = 1 + gen() % 4, n = nf + nc;
     std::vector<int> order(n);
     std::iota(order.begin(), order.end(), 0);
     std::shuffle(order.begin(), order.end(), gen);
     Q scale = trial % 3 == 0 ? Q(3, 7) : (trial % 3 == 1 ? Q(1, 2) : Q(1));
     std::map<Pair, Q> poly;
-    // Founder 2 has no children; children can share one or both parents.
+    // Founder 3 has no children; children share one or both parents.
     std::vector<std::vector<int>> col(n, std::vector<int>(nf));
     for (int f = 0; f < nf; ++f) col[f][f] = 2;
-    for (int c = nf; c < n; ++c) col[c][0] = col[c][1] = 1;
+    for (int c = nf; c < n; ++c) col[c][0] = col[c][1 + gen()%2] = 1;
     for (int i = 0; i < n; ++i)
       for (int j = i; j < n; ++j) {
         int gram = i == j && i >= nf ? 2 : 0;

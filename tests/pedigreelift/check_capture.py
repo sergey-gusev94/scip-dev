@@ -83,3 +83,14 @@ assert re.search(
 ), out
 assert "optimal solution found" in out, out
 print("native non-quarter refusal passed")
+
+# Both infinity directions must refuse; negative finite sides still certify.
+base = model.read_text().replace("+ 0.01*<x>*<y> <= 1;", "<= 1;")
+for side, acted in (("1e20", 0), ("-1e20", 0), ("-0.25", 1)):
+    model.write_text(base.replace("<= 1;", f"<= {side};"))
+    out = subprocess.run(
+        [binary, "-s", str(settings), "-c", f"read {model}", "-c", "optimize", "-c", "quit"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert re.search(rf"name=pedigreelift applicable={acted} acted={acted} seconds=", out), out
+print("native infinite-side refusals and negative finite side passed")
