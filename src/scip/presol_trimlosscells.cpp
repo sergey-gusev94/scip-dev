@@ -37,26 +37,44 @@ struct Limit : Refusal
 Q absq(const Q &x) { return x < 0 ? -x : x; }
 struct Budget
 {
-   std::uint64_t work = 0, nodes = 0, domains = 0, reserve = 0;
+   std::uint64_t work = 0, nodes = 0, domains = 0, reserve = 0, nextcheck = 0;
+   bool running = true;
    double share, spent = 0;
    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
    explicit Budget(double remaining) : share(std::min(5.0, std::max(0.0, remaining) * 0.1)) {}
    double seconds() const
    {
-      return spent + std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+      return spent + (running
+                          ? std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
+                          : 0.0);
    }
    void charge(std::uint64_t n = 1)
    {
       work += n;
-      if (work > 10000000000ULL - reserve || seconds() >= share)
-         throw Limit("budget");
+      if (work > 10000000000ULL - reserve)
+         throw Limit("work budget");
+      if (work >= nextcheck)
+      {
+         nextcheck = work + 16384;
+         check();
+      }
+   }
+   void check()
+   {
+      if (seconds() >= share)
+         throw Limit("time budget");
    }
    void pause()
    {
       spent = seconds();
+      running = false;
       start = std::chrono::steady_clock::now();
    }
-   void resume() { start = std::chrono::steady_clock::now(); }
+   void resume()
+   {
+      start = std::chrono::steady_clock::now();
+      running = true;
+   }
    Q exact(Q q)
    {
       charge(4);
@@ -1538,7 +1556,7 @@ double downward(const Q &q)
 struct Data
 {
    SCIP_Bool enabled = FALSE;
-   bool attempted = false, published = false, applicable = false;
+   bool attempted = false, published = false, applicable = false, reported = false;
    std::unique_ptr<Budget> budget;
    std::unique_ptr<Source> source;
    std::unique_ptr<Decoded> decoded;
@@ -1652,6 +1670,19 @@ Q certify_map(SCIP *scip, Data &data)
                    binarymulti, continuousmulti, aggregated, fixed);
    return b.exact(error);
 }
+struct SolOwner
+{
+   SCIP *scip;
+   SCIP_SOL *value = nullptr;
+   explicit SolOwner(SCIP *s) : scip(s) {}
+   ~SolOwner()
+   {
+      if (value != nullptr)
+      {
+         (void)SCIPfreeSol(scip, &value);
+      }
+   }
+};
 } // namespace trimloss
 static SCIP_DECL_PRESOLEXEC(presolExecTrimloss)
 {
@@ -1695,6 +1726,7 @@ static SCIP_DECL_PRESOLINITPRE(presolInitpreTrimloss)
       SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] refusal=%s\n", e.what());
       d.search.reset();
    }
+   d.reported = true;
    SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
                    d.applicable ? 1 : 0, d.budget->seconds());
    return SCIP_OKAY;
@@ -1761,6 +1793,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
       trimloss::Q safe = d.search->bound - d.certificate->delta - error;
       double internal = trimloss::downward((safe - offset) / scale);
       d.budget->charge();
+      d.budget->check();
       scip->set->trimlosscellsdata = &d;
       scip->set->trimlosscellscheck = trimloss::adoption;
       if (original)
@@ -1773,6 +1806,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
       }
       SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
       d.published = true;
+      d.reported = true;
       SCIPinfoMessage(
           scip, nullptr,
           "[trim-loss-cells] work=%llu bound=%.17g delta=%.17g integral=%d scale=%.17g cutoff=%.17g\n",
@@ -1789,6 +1823,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=1 acted=0 seconds=%.9f\n",
                       d.budget->seconds());
       d.search.reset();
+      d.reported = true;
       scip->set->trimlosscellscheck = nullptr;
       scip->set->trimlosscellsdata = nullptr;
    }
@@ -1799,6 +1834,9 @@ static SCIP_DECL_PRESOLEXIT(presolExitTrimloss)
    auto *d = reinterpret_cast<trimloss::Data *>(SCIPpresolGetData(presol));
    scip->set->trimlosscellscheck = nullptr;
    scip->set->trimlosscellsdata = nullptr;
+   if (d->enabled && d->attempted && !d->reported && d->budget)
+      SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
+                      d->applicable ? 1 : 0, d->budget->seconds());
    SCIP_Bool enabled = d->enabled;
    *d = trimloss::Data();
    d->enabled = enabled;
