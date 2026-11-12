@@ -20,6 +20,15 @@ SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
 #include <random>
 #include <set>
 #include <string>
+#ifdef PARTITION_CANDIDATE
+SCIP_DECL_PRESOLINITPRE(changePremise) {
+   SCIP_CONS *original=SCIPgetOrigConss(scip)[0], *transformed=nullptr;
+   SCIP_CALL(SCIPgetTransformedCons(scip,original,&transformed));
+   SCIP_CALL(SCIPchgRhsLinear(scip,original,.25));
+   SCIP_CALL(SCIPchgRhsLinear(scip,transformed,.25));
+   return SCIP_OKAY;
+}
+#endif
 static int assertions = 0;
 static void require(bool value) {
    ++assertions;
@@ -46,6 +55,34 @@ int main(int argc, char **argv) {
       SCIP_Bool applicable;
       SCIP_CALL_ABORT(SCIPpartitionpatternsScan(scip, &applicable));
       std::cout << "applicable=" << applicable << "\n";
+#endif
+   } else if(argc>2 && std::string(argv[1])=="--source-safety") {
+#ifdef PARTITION_CANDIDATE
+      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));Budget b(10);Source source=read(scip,b);
+      std::vector<Q> x(source.vars.size());x[source.carrier]=Q(1,2);
+      SCIP_Bool feasible;SCIP_SOL* sol=nullptr;
+      auto invalid=source;invalid.original[0].p={{{},Q(1)}};invalid.original[0].hashi=true;invalid.original[0].hi=0;
+      SCIP_CALL_ABORT(checkWinner(scip,invalid,x,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
+      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],1));
+      SCIP_CALL_ABORT(checkWinner(scip,source,x,&feasible,&sol));if(sol)SCIPfreeSol(scip,&sol);require(!feasible);
+      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip,source.vars[source.carrier],-SCIPinfinity(scip)));
+      SCIP_CONS* extra=nullptr;SCIP_VAR* v=source.vars[0];double a=1;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(scip,&extra,"extra",1,&v,&a,-SCIPinfinity(scip),0));
+      SCIP_CALL_ABORT(SCIPaddCons(scip,extra));SCIP_CALL_ABORT(SCIPreleaseCons(scip,&extra));
+      bool refused=false;try{Budget c(10);(void)read(scip,c);}catch(const Refusal&){refused=true;}require(refused);
+#endif
+   } else if(argc>3 && std::string(argv[1])=="--exec-safety") {
+#ifdef PARTITION_CANDIDATE
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip,"presolving/partitionpatterns/enabled",TRUE));
+      if(std::string(argv[3])=="dual")SCIP_CALL_ABORT(SCIPsetBoolParam(scip,"misc/allowstrongdualreds",FALSE));
+      else {
+         SCIP_PRESOL* changer=nullptr;
+         SCIP_CALL_ABORT(SCIPincludePresolBasic(scip,&changer,"changer","test premise mutation",200000001,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
+         SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip,changer,changePremise));
+      }
+      SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));SCIP_CALL_ABORT(SCIPsolve(scip));
+      require(!SCIPpresolGetData(SCIPfindPresol(scip,"partitionpatterns"))->plan.acted);
 #endif
    } else if (argc > 1 && std::string(argv[1]) == "--selftest") {
 #ifdef PARTITION_CANDIDATE

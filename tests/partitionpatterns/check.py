@@ -130,3 +130,8 @@ if not a.baseline:
         assert 'reason=preparation storage' in text or 'deadline' in text,(contradiction,text[-2000:])
         path.unlink()
         print('dense preparation bounded:',contradiction,seconds)
+
+if not a.baseline:
+    print(run([output,'--source-safety',source.parent/'carrier.cip']),end='')
+    for mode in ['dual','changed']:
+        print(run([output,'--exec-safety',source.parent/'carrier.cip',mode]),end='')

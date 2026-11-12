@@ -627,6 +627,8 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          double scale = std::ldexp(1., -exponent);
          Q side = (rhs - exact(SCIPgetTransObjoffset(scip))) * exact(scale);
          double lower = down(side);
+         if (exact(lower) > side)
+            throw Refusal("bound rounding");
          p.acceptedbound = exact(lower) / exact(scale) + exact(SCIPgetTransObjoffset(scip));
          std::vector<double> coefs;
          for (auto v : source.vars)
@@ -639,7 +641,8 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          // Certify the stored row, not merely the proposed coefficients.
          std::map<SCIP_VAR *, double> expected, storedrow;
          for (size_t i = 0; i < coefs.size(); ++i)
-            if (coefs[i] != 0) expected[source.vars[i]] = coefs[i];
+            if (SCIPvarGetObj(source.vars[i]) != 0)
+               expected[source.vars[i]] = SCIPvarGetObj(source.vars[i]) * scale;
          bool validrow = SCIPgetLhsLinear(scip, cons) == lower &&
              SCIPisInfinity(scip, SCIPgetRhsLinear(scip, cons));
          for (int i = 0; i < SCIPgetNVarsLinear(scip, cons); ++i) {
