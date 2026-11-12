@@ -94,7 +94,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
          double reserve=(Interval(gammaBound(16))*magnitude).hi();
          double cutoffepsilon=(Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
          if( reserve>cutoffepsilon ) throw Refusal("objective conversion excursion exceeds cutoff epsilon");
-         if( endpoint>s.model->half.hi()+SCIPfeastol(scip) )
+         if( endpoint>=(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi() )
          {
             if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon ) throw Refusal("restarted acceptance floor weakened");
             double effective=internal.lo();
