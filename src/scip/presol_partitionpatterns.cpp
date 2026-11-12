@@ -284,7 +284,7 @@ Source read(SCIP *scip, Budget &budget) {
    int epi = -1;
    if (s.carrier >= 0) {
       auto it = s.obj.find({s.carrier});
-      if (it == s.obj.end() || it->second <= 0)
+      if (it == s.obj.end() || it->second == 0)
          throw Refusal("carrier objective");
       s.carriercoef = it->second;
       for (int j = 0; j < (int)s.original.size(); ++j)
@@ -300,9 +300,9 @@ Source read(SCIP *scip, Budget &budget) {
       Q a = r.p.at({s.carrier});
       bool equality = r.haslo && r.hashi && r.lo == r.hi;
       Q side;
-      if (a < 0 && r.hashi && !r.haslo)
+      if (a * s.carriercoef < 0 && r.hashi && !r.haslo)
          side = r.hi;
-      else if (a > 0 && r.haslo && !r.hashi)
+      else if (a * s.carriercoef > 0 && r.haslo && !r.hashi)
          side = r.lo;
       else if (equality)
          side = r.lo;
@@ -449,7 +449,7 @@ Q safeBound(const Source &source, Q bound) {
       if (alpha >= 1)
          throw Refusal("epigraph allowance");
       Q E = (beta + 2 * alpha * M) / (1 - alpha);
-      bound -= source.carriercoef * E;
+      bound -= absq(source.carriercoef) * E;
    }
    Q MB(0);
    for (const auto &t : source.obj)
