@@ -126,7 +126,7 @@ class Reader
          {
             ++visits; charge();
             const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
-            if( std::strcmp(name,"value") == 0 )
+            if( std::strcmp(name,"val") == 0 )
             { cache[expr][{-1,-1}] = Interval(SCIPgetValueExprValue(expr)).checked(); continue; }
             if( std::strcmp(name,"var") == 0 )
             {
@@ -139,11 +139,11 @@ class Reader
             }
             Plan plan; plan.operation = name;
             if( plan.operation == "sum" ) plan.children = terms(expr);
-            else if( plan.operation == "prod" || plan.operation == "product" || plan.operation == "pow" )
+            else if( plan.operation == "prod" || plan.operation == "pow" )
             {
                for( int i = 0; i < SCIPexprGetNChildren(expr); ++i ) plan.children.emplace_back(SCIPexprGetChildren(expr)[i],Interval(1.0));
             }
-            else throw Refusal("unsupported expression handler");
+            else throw Refusal(std::string("unsupported expression handler: ")+name);
             stack.emplace_back(expr,true);
             for( auto it = plan.children.rbegin(); it != plan.children.rend(); ++it ) if( it->first ) stack.emplace_back(it->first,false);
             plans.emplace(expr,std::move(plan));
