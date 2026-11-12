@@ -275,6 +275,9 @@ static void serviceRegressions()
    double trans=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
    check(storedObjectiveCloses(scip,trans,state->bound));
    check(!storedObjectiveCloses(scip,trans+0.001,state->bound));
+   double ceiling=down(Q(originalBoundToInternal(scip,state->bound))+Q(SCIPepsilon(scip)));
+   check(storedObjectiveCloses(scip,ceiling,state->bound));
+   check(!storedObjectiveCloses(scip,std::nextafter(ceiling,INFINITY),state->bound));
    check(SCIPfree(&scip)==SCIP_OKAY);
    ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
    scip=nativeFixture(capped);
