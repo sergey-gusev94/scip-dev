@@ -416,6 +416,13 @@ int main(int argc, char **argv)
             }
             require(std::fesetround(rounding) == 0 && refused, "rounding refusal and restore");
          }
+         for (trimloss::Q q : {trimloss::Q(1) / trimloss::Q(trimloss::Z(1) << 1500),
+                               trimloss::Q(trimloss::Z(1) << 1500), trimloss::Q(2)})
+         {
+            auto lo = trimloss::sqrtdown(q), hi = trimloss::sqrtup(q);
+            require(lo * lo <= q && hi * hi > q && hi <= lo * (1 + trimloss::Q(1) / trimloss::Q(trimloss::Z(1) << 60)),
+                    "bounded rational root enclosure");
+         }
          acceptance_test(false);
          acceptance_test(true);
          acceptance_test(false, true);

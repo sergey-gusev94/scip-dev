@@ -1166,26 +1166,35 @@ struct Decoded
       return p;
    }
 };
-Q sqrtup(const Q &q)
+// Normalize to [1/2, 4) and bracket an integer square root. Reserve
+// headroom so shifts and the exact square check stay within 2048 bits.
+Q rootbound(const Q &q, bool upper)
 {
    if (q < 0)
       throw Refusal("root enclosure");
-   double d = std::sqrt(q.convert_to<double>());
-   if (!std::isfinite(d))
-      throw Refusal("root overflow");
-   while (Q(d) * Q(d) < q)
-      d = std::nextafter(d, INFINITY);
-   return Q(std::nextafter(d, INFINITY));
+   if (q == 0)
+      return 0;
+   Z n = numerator(q), d = denominator(q);
+   int nb = static_cast<int>(boost::multiprecision::msb(n)) + 1;
+   int db = static_cast<int>(boost::multiprecision::msb(d)) + 1;
+   int precision = std::min(64, (2048 - std::max(nb, db) - 4) / 2);
+   if (precision < 16)
+      throw Refusal("root enclosure precision");
+   int difference = nb - db;
+   int exponent = 2 * (difference >= 0 ? difference / 2 : (difference - 1) / 2);
+   int shift = 2 * precision - exponent;
+   Z scaled = shift >= 0 ? Z((n << shift) / d) : Z(n / (d << -shift));
+   Z root = sqrt(scaled);
+   if (upper)
+      ++root;
+   shift = exponent / 2 - precision;
+   Q value = shift >= 0 ? Q(root << shift) : Q(root) / Q(Z(1) << -shift);
+   if ((upper && value * value <= q) || (!upper && value * value > q))
+      throw Refusal("root enclosure check");
+   return value;
 }
-Q sqrtdown(const Q &q)
-{
-   if (q < 0)
-      throw Refusal("root enclosure");
-   double d = std::sqrt(q.convert_to<double>());
-   while (Q(d) * Q(d) > q)
-      d = std::nextafter(d, -INFINITY);
-   return std::max(Q(0), Q(std::nextafter(d, -INFINITY)));
-}
+Q sqrtup(const Q &q) { return rootbound(q, true); }
+Q sqrtdown(const Q &q) { return rootbound(q, false); }
 struct Envelope
 {
    Q lo = 0, hi = 0, error = 0, variation = 0;
