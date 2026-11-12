@@ -39,3 +39,21 @@ The remaining command form is `scip-check FILE ENABLED NODES SECONDS`. It solves
 the original model and prints status, objective, bound, nodes and LP iterations.
 Production-binary off-checks should also compare these quantities against the
 baseline under a fixed node budget and a nonbinding time limit.
+
+The no-argument checks also generate 2,400 near-tight placements (mixed and
+negative margins, fixed coordinates, arbitrary pair distances, both axes),
+compare small subset orders exhaustively, interrupt incomplete minima, and
+improve 350 box placements before checking the production dispersion cap.
+Synthetic SCIP models exercise incomplete graphs, nonunit rows, row order,
+objective sign and scale, infinite/negative side domains, fixed coordinates and
+carriers, and two independently recognized blocks sharing numeric work.
+A test event handler forces a restart after root publication, checks the bound
+against a known feasible placement, and exhausts conversion work before the
+restart to verify that the next attempt has a fresh conversion budget.
+
+Budget scope: capture has one 100,000-visit budget for the original model. Each
+root attempt has a separate 100,000-visit conversion budget and one two-million
+numeric budget across all blocks and supported links. A restart renews both
+attempt budgets; it does not recapture the original model. Exhaustion may retain
+a complete certificate or a certified partial-cover fallback, never an
+unfinished minimum. A later block receives only the remaining work.
