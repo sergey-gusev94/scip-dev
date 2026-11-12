@@ -642,6 +642,18 @@ class Engine {
          Arithmetic iv{w};
          Ylo[j] = w.from(iv.enc(Ylo[j]).lo);
          Yhi[j] = w.from(iv.enc(Yhi[j]).hi);
+      }
+      // SCIP's rounded y + feastol integrality test can include an extra ulp
+      // at the value's magnitude. The finite outer box bounds that magnitude.
+      Q ulp = 0;
+      for (int j = 0; j < n; ++j) {
+         double boxsize = std::max(std::abs(Ylo[j].convert_to<double>()),
+                                     std::abs(Yhi[j].convert_to<double>()));
+         double step = std::nextafter(boxsize, INFINITY) - boxsize;
+         ulp = std::max(ulp, w.from(step));
+      }
+      tau = w.op('+', w.op('*', tau, Q(1) + Q(1) / (Z(1) << 50)), ulp);
+      for (int j = 0; j < n; ++j) {
          w.fp(6);
          double ll = std::ceil((Ylo[j] - tau).convert_to<double>()),
                 uu = std::floor((Yhi[j] + tau).convert_to<double>());

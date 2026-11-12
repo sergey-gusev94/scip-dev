@@ -1,3 +1,6 @@
+/** Certified integer-quadratic search over an immutable copy of original rows.
+ *  The event handler owns scheduling and optional native consumers; the header
+ *  owns the mathematical proof and charges every arithmetic operation. */
 #include "scip/event_dualgap.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -27,8 +30,9 @@ struct DualGapData {
    std::vector<SCIP_VAR *> variables;
    SCIP_VAR *carrier = nullptr;
    bool root = false, deferred = false, caught = false, ready = false;
+   unsigned submissionSkipped = 0, fixingSkipped = 0;
    double seconds = 0, reported = 0, feastol = 0;
-   std::string refusal;
+   std::string refusal, submissionRefusal, fixingRefusal;
    double external = -INFINITY, scale = 0, offset = 0;
 };
 static double now() {
@@ -47,7 +51,8 @@ static bool squareAccuracySupported() {
    return false;
 #endif
 }
-static Poly parse(SCIP_EXPR *expr, const std::unordered_map<SCIP_VAR *, int> &index, Work &w, int depth = 0) {
+static Poly parse(SCIP_EXPR *expr, const std::unordered_map<SCIP_VAR *, int> &index, Work &w,
+                  int depth = 0) {
    if (++w.visits > 65536 || depth > 128)
       throw Refuse("expression visits or depth");
    const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
@@ -124,8 +129,8 @@ static void preflight(SCIP *scip) {
       const char *h = SCIPexprhdlrGetName(SCIPexprGetHdlr(p.first));
       if (!std::strcmp(h, "pow") && !squareAccuracySupported())
          throw Refuse("unverified square evaluator");
-      if (std::strcmp(h, "var") && std::strcmp(h, "val") && std::strcmp(h, "sum") && std::strcmp(h, "prod") &&
-          (std::strcmp(h, "pow") || SCIPgetExponentExprPow(p.first) != 2))
+      if (std::strcmp(h, "var") && std::strcmp(h, "val") && std::strcmp(h, "sum") &&
+          std::strcmp(h, "prod") && (std::strcmp(h, "pow") || SCIPgetExponentExprPow(p.first) != 2))
          throw Refuse("unsupported opcode");
       for (int j = 0; j < SCIPexprGetNChildren(p.first); ++j)
          pending.push_back({SCIPexprGetChildren(p.first)[j], p.second + 1});
@@ -231,23 +236,50 @@ static void capture(SCIP *scip, DualGapData &state) {
    state.engine->w = w;
 }
 static bool mapping(SCIP *scip, DualGapData &state) {
-   for (auto original : state.variables) {
+   for (size_t j = 0; j < state.variables.size(); ++j) {
+      auto original = state.variables[j];
       SCIP_VAR *var = nullptr;
       if (SCIPgetTransformedVar(scip, original, &var) != SCIP_OKAY || !var)
          return false;
       auto status = SCIPvarGetStatus(var);
-      if (status != SCIP_VARSTATUS_COLUMN && status != SCIP_VARSTATUS_LOOSE && status != SCIP_VARSTATUS_FIXED)
+      if (status != SCIP_VARSTATUS_COLUMN && status != SCIP_VARSTATUS_LOOSE &&
+          status != SCIP_VARSTATUS_FIXED)
+         return false;
+      if (status == SCIP_VARSTATUS_FIXED && state.engine->haswinner &&
+          dyadic(SCIPvarGetLbGlobal(var)) != Q(state.engine->winner[j]))
          return false;
    }
    return true;
+}
+/** Exact positive scaling is the sole authority for source/LP correspondence. */
+static Q matchingScale(const std::vector<Q> &a, const Q &rhs, const Side &original, Work &work) {
+   Q scale = 0;
+   for (size_t j = 0; j < a.size(); ++j) {
+      if (a[j] != 0 && scale == 0)
+         scale = work.op('/', original.a[j], a[j]);
+      if (a[j] == 0 && original.a[j] != 0)
+         return 0;
+   }
+   if (scale <= 0)
+      return 0;
+   for (size_t j = 0; j < a.size(); ++j)
+      if (work.op('*', scale, a[j]) != original.a[j])
+         return 0;
+   return work.op('*', scale, rhs) == original.rhs ? scale : Q(0);
+}
+/** Certify an untrusted proposal without losing the cached QP certificate. */
+static void acceptLPProposal(Engine &engine, const std::vector<double> &weights) {
+   auto proposal = engine.certify(weights);
+   ++engine.counters.lpcertified;
+   engine.select(std::move(proposal));
 }
 static void tryLP(SCIP *scip, DualGapData &state) {
    Engine &e = *state.engine;
    if (SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL)
       return;
    uint64_t exactlimit = e.w.exactlimit, floatlimit = e.w.floatlimit;
-   e.w.exactlimit = std::min(exactlimit, e.w.exact + 500000);
-   e.w.floatlimit = std::min(floatlimit, e.w.floating + 100000);
+   e.w.exactlimit = std::min(exactlimit, e.w.exact + 50000);
+   e.w.floatlimit = std::min(floatlimit, e.w.floating + 25000);
    ++e.counters.lpattempts;
    try {
       std::unordered_map<SCIP_VAR *, int> ids;
@@ -295,27 +327,8 @@ static void tryLP(SCIP *scip, DualGapData &state) {
                auto &original = e.sides[k];
                if (original.kind != 0)
                   continue;
-               Q scale = 0;
-               bool match = true;
-               for (size_t j = 0; j < a.size(); ++j) {
-                  if (a[j] != 0 && scale == 0)
-                     scale = e.w.op('/', original.a[j], a[j]);
-                  if (a[j] == 0 && original.a[j] != 0) {
-                     match = false;
-                     break;
-                  }
-               }
-               if (!match || scale <= 0)
-                  continue;
-               for (size_t j = 0; j < a.size(); ++j) {
-                  Q value = e.w.op('*', scale, a[j]);
-                  e.w.charge(value, original.a[j]);
-                  if (value != original.a[j]) {
-                     match = false;
-                     break;
-                  }
-               }
-               if (!match || e.w.op('*', scale, rhs) != original.rhs)
+               Q scale = matchingScale(a, rhs, original, e.w);
+               if (scale <= 0)
                   continue;
                Q proposed = e.w.op('/', e.w.from(std::abs(dual)), scale);
                e.w.charge(proposed);
@@ -324,9 +337,7 @@ static void tryLP(SCIP *scip, DualGapData &state) {
                break;
             }
          }
-      auto proposal = e.certify(weights);
-      ++e.counters.lpcertified;
-      e.select(std::move(proposal));
+      acceptLPProposal(e, weights);
    } catch (const Refuse &) {
       ++e.counters.lpfallback;
    }
@@ -452,7 +463,8 @@ static bool exactcurrent(SCIP *scip, DualGapData &state, SCIP_SOL *sol) {
       point.push_back(Q(e.winner[j]));
       if ((!SCIPisInfinity(scip, -SCIPvarGetLbGlobal(var)) &&
            point.back() < dyadic(SCIPvarGetLbGlobal(var))) ||
-          (!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)) && point.back() > dyadic(SCIPvarGetUbGlobal(var))))
+          (!SCIPisInfinity(scip, SCIPvarGetUbGlobal(var)) &&
+           point.back() > dyadic(SCIPvarGetUbGlobal(var))))
          return false;
    }
    SCIP_VAR *carrier = nullptr;
@@ -506,14 +518,35 @@ static bool exactcurrent(SCIP *scip, DualGapData &state, SCIP_SOL *sol) {
 }
 static bool acceptanceUnchanged(SCIP *scip, const DualGapData &state) {
    SCIP_Bool relative = FALSE;
-   return SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) == SCIP_OKAY && !relative &&
-          SCIPfeastol(scip) == state.feastol;
+   return SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) == SCIP_OKAY &&
+          !relative && SCIPfeastol(scip) == state.feastol;
+}
+/** Find an external value whose actual rounded native conversion stays below
+ *  the exact internal certificate, including a large offset or nonunit scale. */
+static double publicationValue(Engine &engine, Q os, Q ts, Q to) {
+   if (ts <= 0)
+      throw Refuse("objective scale");
+   Arithmetic iv{engine.w};
+   Q internal = (engine.bound - os) / ts - to;
+   double external = iv.enc(engine.bound).lo;
+   for (int k = 0; k < 16; ++k) {
+      I value = iv.sub(iv.div(iv.sub({external, external}, iv.enc(os)), iv.enc(ts)), iv.enc(to));
+      if (dyadic(value.hi) <= internal)
+         return external;
+      engine.w.fp();
+      // With cancellation in the native subtraction, one external ulp can
+      // be much smaller than an internal rounding error. Pay that error in
+      // external units before the next outward conversion.
+      Q gap = engine.w.op('-', dyadic(value.hi), internal);
+      external = iv.enc(engine.w.op('-', dyadic(external), engine.w.op('*', gap, ts))).lo;
+   }
+   return -INFINITY;
 }
 static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    if (!acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
-   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
-       SCIPgetNActiveBenders(scip))
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
+       SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    Engine &e = *state.engine;
    Arithmetic iv{e.w};
@@ -521,21 +554,8 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
       // Enclose SCIP's actual nearest-rounded original-to-internal conversion.
       Q os = dyadic(SCIPgetOrigObjoffset(scip)), ts = dyadic(SCIPgetTransObjscale(scip)),
         to = dyadic(SCIPgetTransObjoffset(scip));
-      if (ts <= 0)
-         throw Refuse("objective scale");
-      Q internal = (e.bound - os) / ts - to;
-      double external = iv.enc(e.bound).lo;
-      bool safe = false;
-      for (int k = 0; k < 16; ++k) {
-         I value = iv.sub(iv.div(iv.sub({external, external}, iv.enc(os)), iv.enc(ts)), iv.enc(to));
-         if (dyadic(value.hi) <= internal) {
-            safe = true;
-            break;
-         }
-         e.w.fp();
-         external = std::nextafter(external, -INFINITY);
-      }
-      if (safe) {
+      double external = publicationValue(e, os, ts, to);
+      if (std::isfinite(external)) {
          state.external = external;
          state.scale = SCIPgetTransObjscale(scip);
          state.offset = SCIPgetTransObjoffset(scip);
@@ -545,8 +565,13 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
          }
       }
    }
-   if (!e.haswinner || !e.finished || !mapping(scip, state))
+   if (!e.haswinner || !e.finished)
       return SCIP_OKAY;
+   if (!mapping(scip, state)) {
+      ++state.submissionSkipped;
+      state.submissionRefusal = "transformed mapping";
+      return SCIP_OKAY;
+   }
    // Candidate checks cannot repair or reject a row: first prove a strict
    // source feasibility margin from its actual captured evaluation graph.
    std::vector<Q> magnitudes;
@@ -555,13 +580,20 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    Q reserve = dyadic(SCIPfeastol(scip)) / 2;
    for (auto &row : e.s.rows) {
       Q value = row.p.evaluate(e.winner, e.w), error = row.p.error(magnitudes, e.w);
-      if ((row.haslo && value < row.lo + error - reserve) || (row.hashi && value > row.hi - error + reserve))
+      if ((row.haslo && value < row.lo + error - reserve) ||
+          (row.hashi && value > row.hi - error + reserve)) {
+         ++state.submissionSkipped;
+         state.submissionRefusal = "source feasibility margin";
          return SCIP_OKAY;
+      }
    }
    double carrier = iv.enc(e.winnervalue).hi;
    Q ferror = e.s.objective.error(magnitudes, e.w);
-   if (ferror + Q(2) * (absq(e.winnervalue) + 1) / (Z(1) << 53) > reserve)
+   if (ferror + Q(2) * (absq(e.winnervalue) + 1) / (Z(1) << 53) > reserve) {
+      ++state.submissionSkipped;
+      state.submissionRefusal = "source objective margin";
       return SCIP_OKAY;
+   }
    SCIP_SOL *sol = nullptr;
    SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
    for (size_t j = 0; j < state.variables.size(); ++j)
@@ -578,6 +610,8 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
       throw;
    }
    if (!checked) {
+      ++state.submissionSkipped;
+      state.submissionRefusal = "live transformed check (handler, row or bound)";
       SCIP_CALL(SCIPfreeSol(scip, &sol));
       return SCIP_OKAY;
    }
@@ -593,8 +627,15 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    // A failed storage or a wider native carrier must not fix under a smaller T.
    // Bound publication is independent of this optional consumer.
    if (!stored || !exactlive || e.counters.ties || !SCIPallowWeakDualReds(scip) ||
-       dyadic(SCIPgetPrimalbound(scip)) > e.finalcutoff())
+       dyadic(SCIPgetPrimalbound(scip)) > e.finalcutoff()) {
+      ++state.fixingSkipped;
+      state.fixingRefusal = !stored                        ? "submission not stored"
+                            : !exactlive                   ? "live exact check"
+                            : e.counters.ties              ? "multiple retained tuples"
+                            : !SCIPallowWeakDualReds(scip) ? "weak dual reductions off"
+                                                           : "incumbent above cutoff";
       return SCIP_OKAY;
+   }
    bool needed = false;
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
@@ -654,15 +695,16 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
    Counters empty;
    auto &c = state.engine ? state.engine->counters : empty;
    SCIPinfoMessage(scip, nullptr, "[feature] name=dual-gap-budgets applicable=%d acted=%d seconds=%.9f\n",
-                   int(c.applicable), int(c.published || c.fixings), state.seconds - state.reported);
+                   int(c.applicable), int(c.published || c.incumbents || c.fixings),
+                   state.seconds - state.reported);
    state.reported = state.seconds;
    SCIPinfoMessage(
        scip, nullptr,
        "[dual-gap-budgets] lp_attempts=%llu lp_certified=%llu lp_fallback=%llu lp_selected=%llu "
        "root=%d deferred=%d discovery_node=%lld submission_node=%lld fixing_node=%lld cached_bound=%.17g\n",
-       (unsigned long long)c.lpattempts, (unsigned long long)c.lpcertified, (unsigned long long)c.lpfallback,
-       (unsigned long long)c.lpselected, int(state.root), int(state.deferred), c.discoverynode,
-       c.submissionnode, c.fixingnode, state.external);
+       (unsigned long long)c.lpattempts, (unsigned long long)c.lpcertified,
+       (unsigned long long)c.lpfallback, (unsigned long long)c.lpselected, int(state.root),
+       int(state.deferred), c.discoverynode, c.submissionnode, c.fixingnode, state.external);
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] completed=%llu published=%llu incumbents=%llu fixing_attempts=%llu "
                    "fixings=%llu ties=%d ambiguous=%llu values=%llu exact=%llu floating=%llu reason=%s\n",
@@ -675,37 +717,49 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
                    state.engine ? state.engine->reason.c_str() : state.refusal.c_str());
    SCIPinfoMessage(
        scip, nullptr,
-       "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d separators=%d\n",
-       SCIPgetNEventhdlrs(scip), SCIPgetNPresols(scip), SCIPgetNProps(scip), SCIPgetNHeurs(scip),
-       SCIPgetNSepas(scip));
+       "[dual-gap-budgets] submission_skipped=%u fixing_skipped=%u submission_reason=%s fixing_reason=%s\n",
+       state.submissionSkipped, state.fixingSkipped, state.submissionRefusal.c_str(),
+       state.fixingRefusal.c_str());
+   SCIPinfoMessage(scip, nullptr,
+                   "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d "
+                   "separators=%d\n",
+                   SCIPgetNEventhdlrs(scip), SCIPgetNPresols(scip), SCIPgetNProps(scip),
+                   SCIPgetNHeurs(scip), SCIPgetNSepas(scip));
+   return SCIP_OKAY;
+}
+/** The same continuation is used by the event and the native regression. */
+static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
+   state.deferred = true;
+   double start = now();
+   try {
+      if (!state.ready) {
+         state.engine->setup(dyadic(SCIPfeastol(scip)), dyadic(SCIPfeastol(scip)));
+         state.ready = true;
+      }
+      state.engine->deferredbudget();
+      state.engine->w.exactlimit -= 50000;
+      state.engine->w.floatlimit -= 10000;
+      state.engine->run();
+      if (state.engine->haswinner && state.engine->counters.discoverynode < 0)
+         state.engine->counters.discoverynode = SCIPgetNTotalNodes(scip);
+      state.engine->w.exactlimit += 50000;
+      state.engine->w.floatlimit += 10000;
+      SCIP_CALL(publish(scip, state));
+   } catch (const Refuse &e) {
+      state.engine->reason = e.what();
+   }
+   state.seconds += now() - start;
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(execDualgap) {
-   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
-       SCIPgetNActiveBenders(scip))
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
+       SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);
-   if (!state.engine || !state.root || !state.ready)
-      return SCIP_OKAY;
-   if (!acceptanceUnchanged(scip, state))
+   if (!state.engine || !state.root || !acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
    if (!state.deferred && !state.engine->finished && SCIPgetNTotalNodes(scip) >= 4096) {
-      state.deferred = true;
-      double start = now();
-      try {
-         state.engine->deferredbudget();
-         state.engine->w.exactlimit -= 50000;
-         state.engine->w.floatlimit -= 10000;
-         state.engine->run();
-         if (state.engine->haswinner && state.engine->counters.discoverynode < 0)
-            state.engine->counters.discoverynode = SCIPgetNTotalNodes(scip);
-         state.engine->w.exactlimit += 50000;
-         state.engine->w.floatlimit += 10000;
-         SCIP_CALL(publish(scip, state));
-      } catch (const Refuse &e) {
-         state.engine->reason = e.what();
-      }
-      state.seconds += now() - start;
+      SCIP_CALL(runDeferred(scip, state));
    } else if (std::isfinite(state.external) && state.scale == SCIPgetTransObjscale(scip) &&
               state.offset == SCIPgetTransObjoffset(scip) && state.external > SCIPgetLocalDualbound(scip)) {
       double start = now();
@@ -722,8 +776,8 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
 }
 SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
    *changed = FALSE;
-   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) || SCIPgetNActivePricers(scip) ||
-       SCIPgetNActiveBenders(scip))
+   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
+       SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);
    if (state.root || !state.engine || SCIPisStopped(scip))
@@ -737,11 +791,23 @@ SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
          state.ready = false;
          throw Refuse("changed acceptance contract");
       }
+      state.feastol = SCIPfeastol(scip);
+      // Reserve dense cubic work for a solver that has spent 4096 nodes.
+      // This is a scheduling limit; the structural scan keeps the full gate.
+      size_t dimension = state.variables.size();
+      if (!state.ready && dimension * dimension * dimension > 4096) {
+         state.engine->reason = "dense setup deferred";
+         state.seconds += now() - start;
+         return SCIP_OKAY;
+      }
       if (!state.ready)
          state.engine->setup(dyadic(SCIPfeastol(scip)), dyadic(SCIPfeastol(scip)));
       state.feastol = SCIPfeastol(scip);
       state.ready = true;
       state.engine->rootbudget();
+      state.engine->w.exactlimit = state.engine->w.exact + 250000;
+      state.engine->w.floatlimit = state.engine->w.floating + 500000;
+      state.engine->w.valuelimit = 1024;
       tryLP(scip, state);
       state.engine->w.exactlimit -= 50000;
       state.engine->w.floatlimit -= 10000;

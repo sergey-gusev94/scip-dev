@@ -29,7 +29,10 @@ template <class F> static void refusal(F f) {
    }
    require(refused, "required refusal missing");
 }
+#include "dualgap_bruteforce.hpp"
 int main() {
+   exactProposalTests();
+   bruteForceTests();
    require(dyadic(0.1) == Q(3602879701896397LL) / Q(Z(1) << 55), "binary64 capture is not exact");
    Q large = Z(1) << 120;
    require(Q(large + 1) - large == 1 && Q(1) / 3 * 3 == 1, "exact arithmetic unavailable with GMP off");
@@ -69,6 +72,28 @@ int main() {
    band.run();
    require(band.counters.ambiguous > 0 && !band.haswinner && band.bound <= 0,
            "tolerance-band tuple must block exact completion");
+   // A near-integral point uses both the native row allowance and movement
+   // from its rounded tuple. Either missing term excludes this accepted point.
+   for (bool lower : {false, true}) {
+      Source source = quadratic(Q(5) / 4);
+      Work work;
+      Row premise;
+      premise.p = sum(constant(0), variable(0), Q(8), work);
+      premise.haslo = lower;
+      premise.hashi = !lower;
+      Q movement = dyadic(0.999e-6);
+      Q side = Q(8) + (lower ? Q(9) * movement : Q(-9) * movement);
+      premise.lo = premise.hi = side;
+      source.rows.push_back(premise);
+      Engine accepted(source);
+      accepted.setup(dyadic(1e-6), dyadic(1e-6));
+      accepted.rootbudget();
+      accepted.run();
+      Q y = Q(1) + (lower ? movement : -movement);
+      Q objective = (y - Q(5) / 4) * (y - Q(5) / 4) - movement;
+      require(accepted.hasbound && accepted.bound <= objective,
+              "row allowance excludes accepted near-integer epigraph point");
+   }
    Engine ties(quadratic(Q(1) / 2, 0, 1));
    ties.setup(dyadic(1e-6), dyadic(1e-6));
    ties.rootbudget();

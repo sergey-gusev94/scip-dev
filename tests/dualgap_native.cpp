@@ -30,23 +30,197 @@ extern "C" {
 #undef SCIPincludeNlpSolverConopt
 #endif
 
+/* Compile the production integration helpers into this test translation unit.
+ * Renaming only its exported entry points avoids a second registered plugin. */
+#define SCIPincludeEventhdlrDualgap testIncludeEventhdlrDualgap
+#define SCIPdualGapRoot testDualGapRoot
+#define SCIPdualGapScan testDualGapScan
+#include "../src/scip/event_dualgap.cpp"
+#undef SCIPincludeEventhdlrDualgap
+#undef SCIPdualGapRoot
+#undef SCIPdualGapScan
+
 static void require(bool v, const char *text) {
    if (!v) {
       std::cerr << text << '\n';
       std::exit(1);
    }
 }
-#define ORDER(get, n, name)                                                                                  \
-   do {                                                                                                      \
-      require(n(a) == n(b), "plugin count changed");                                                         \
-      for (int i = 0; i < n(a); ++i)                                                                         \
-         require(!std::strcmp(name(get(a)[i]), name(get(b)[i])), "plugin order changed");                    \
+#define ORDER(get, n, name)                                                                                \
+   do {                                                                                                    \
+      require(n(a) == n(b), "plugin count changed");                                                       \
+      for (int i = 0; i < n(a); ++i)                                                                       \
+         require(!std::strcmp(name(get(a)[i]), name(get(b)[i])), "plugin order changed");                  \
    } while (false)
 static SCIP_DECL_PRICERREDCOST(noPricing) {
    *result = SCIP_SUCCESS;
    return SCIP_OKAY;
 }
+static int testMode = 0;
+static bool callbackRan = false;
+static SCIP_DECL_EVENTEXEC(regressionEvent) {
+   if (callbackRan || (testMode == 4 && SCIPeventGetType(event) != SCIP_EVENTTYPE_LPSOLVED))
+      return SCIP_OKAY;
+   auto &state = *data(scip);
+   if (!state.engine)
+      return SCIP_OKAY;
+   callbackRan = true;
+   state.root = true;
+   state.feastol = SCIPfeastol(scip);
+   state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
+   state.ready = true;
+   state.engine->rootbudget();
+   if (testMode == 4) {
+      auto cached = state.engine->certificate;
+      auto exact = state.engine->w.exact;
+      state.engine->w.exactlimit = exact + 100;
+      tryLP(scip, state);
+      require(state.engine->counters.lpattempts == 1 && state.engine->counters.lpfallback == 1,
+              "native LP attempt did not count capped fallback");
+      require(state.engine->w.exact <= exact + 100 && state.engine->certificate.phi == cached.phi,
+              "capped LP attempt lost cached QP certificate or exceeded charged work");
+      state.engine->deferredbudget();
+      return SCIP_OKAY;
+   }
+   state.engine->w.valuelimit = 0;
+   state.engine->run();
+   require(!state.engine->finished, "test did not interrupt the root call");
+   if (testMode == 2) {
+      SCIP_CALL(SCIPsetRealParam(scip, "numerics/feastol", state.feastol * 2));
+      require(!acceptanceUnchanged(scip, state), "tolerance change was not detected");
+      state.engine->hasbound = true;
+      state.engine->bound = 0;
+      SCIP_CALL(publish(scip, state));
+      require(state.engine->counters.published == 0 && state.engine->counters.incumbents == 0,
+              "changed tolerance permitted publication");
+      return SCIP_OKAY;
+   }
+   if (testMode == 3) {
+      state.deferred = true;
+      state.engine->deferredbudget();
+      state.engine->run();
+      state.engine->hasbound = false;
+      SCIP_CALL(publish(scip, state));
+      require(state.engine->counters.published == 0, "incumbent-only fixture published a bound");
+      SCIPinfoMessage(scip, nullptr, "[dualgap-test] incumbent-only\n");
+   } else {
+      SCIP_CALL(runDeferred(scip, state));
+   }
+   require(state.deferred && state.engine->finished, "deferred call did not complete");
+   require(state.engine->counters.incumbents == 1, "deferred call did not store incumbent");
+   if (testMode == 1 || testMode == 3 || testMode == 5) {
+      require(state.engine->counters.fixings == 0 && state.fixingSkipped > 0,
+              "weak dual reductions off permitted fixing");
+   } else {
+      require(state.engine->counters.fixings == 1, "deferred call did not apply fixing");
+   }
+   if (testMode == 5)
+      require(state.engine->counters.ties, "tied optima did not block native fixing");
+   // A presolve/dual fixing to another tied value must refuse before setSolVal.
+   auto winner = state.engine->winner;
+   ++state.engine->winner[0];
+   SCIP_VAR *var = nullptr;
+   SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[0], &var));
+   if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED)
+      require(!mapping(scip, state), "different fixed value accepted by mapping");
+   state.engine->winner = winner;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(regressionInit) {
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr,
+                            nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXIT(regressionExit) {
+   SCIP_CALL(
+       SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr, -1));
+   return SCIP_OKAY;
+}
+static void integrationRegressions() {
+   Work w;
+   Side side{{Q(2), Q(-4)}, Q(6), 0, 0};
+   require(matchingScale({Q(1), Q(-2)}, Q(3), side, w) == 2, "positive LP-row scale");
+   require(matchingScale({Q(1), Q(-2)}, Q(4), side, w) == 0, "mismatched LP-row side");
+   require(matchingScale({Q(-1), Q(2)}, Q(-3), side, w) == 0, "reversed LP-row orientation");
+   require(matchingScale({Q(1), Q(-3)}, Q(3), side, w) == 0, "mismatched LP-row coefficient");
+   Source source;
+   source.objective = product(variable(0), variable(0), w);
+   source.lower = {-3};
+   source.upper = {3};
+   source.haslo = {true};
+   source.hashi = {true};
+   Engine engine(source);
+   engine.setup(dyadic(1e-6), dyadic(1e-6));
+   auto cached = engine.certificate;
+   engine.w.exactlimit = engine.w.exact + 100;
+   bool refused = false;
+   try {
+      acceptLPProposal(engine, std::vector<double>(engine.sides.size(), .375));
+   } catch (const Refuse &) {
+      refused = true;
+   }
+   require(refused && engine.certificate.phi == cached.phi && engine.certificate.h[0].lo == cached.h[0].lo,
+           "LP certification cap did not retain QP fallback");
+   engine.deferredbudget();
+   for (Q bound : {Q(1) / 3, Q(-1) / 7, Q(1 << 24) + Q(1) / 3})
+      for (Q scale : {Q(1) / 8, Q(1), Q(7)}) {
+         Q offset = Q(1 << 20) + Q(1) / 4, transformed = Q(1) / 8;
+         engine.bound = bound;
+         double value = publicationValue(engine, offset, scale, transformed);
+         require(std::isfinite(value), "objective conversion refused ordinary mapping");
+         double native = (value - offset.convert_to<double>()) / scale.convert_to<double>() -
+                         transformed.convert_to<double>();
+         require(dyadic(native) <= (bound - offset) / scale - transformed,
+                 "publication conversion rounds above certificate");
+      }
+   // Presolve can fix a captured coordinate independently of our retained
+   // tuple. Verify mapping refuses the mismatch before any native submission.
+   {
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_VAR *x = SCIPfindVar(scip, "x");
+      SCIP_CALL_ABORT(SCIPchgVarLb(scip, x, 2));
+      SCIP_CALL_ABORT(SCIPchgVarUb(scip, x, 2));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      auto &state = *data(scip);
+      require(bool(state.engine), "fixed-coordinate source not captured");
+      state.engine->haswinner = true;
+      state.engine->winner.assign(state.variables.size(), 1);
+      SCIP_VAR *transformed = nullptr;
+      SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, x, &transformed));
+      require(SCIPvarGetStatus(transformed) == SCIP_VARSTATUS_FIXED, "presolve did not fix fixture");
+      require(!mapping(scip, state), "mapping accepted a different presolve-fixed value");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+   for (testMode = 0; testMode < 6; ++testMode) {
+      SCIP *scip = nullptr;
+      callbackRan = false;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", testMode != 1 && testMode != 3));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
+      SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
+      SCIP_EVENTHDLR *handler = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-regression",
+                                                "native continuation regression", regressionEvent,
+                                                nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, regressionInit));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, regressionExit));
+      SCIP_CALL_ABORT(SCIPreadProb(
+          scip, testMode == 5 ? DUALGAP_DATA_DIR "/ties.cip" : DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      require(callbackRan, "native regression event did not run");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+}
 int main() {
+   integrationRegressions();
    SCIP *a = nullptr, *b = nullptr;
    SCIP_CALL_ABORT(SCIPcreate(&a));
    SCIP_CALL_ABORT(SCIPcreate(&b));
@@ -63,9 +237,10 @@ int main() {
       require(!std::strcmp(SCIPeventhdlrGetName(SCIPgetEventhdlrs(a)[j]),
                            SCIPeventhdlrGetName(SCIPgetEventhdlrs(b)[j])),
               "event handler prefix changed");
-   std::cout << "baseline/candidate event handlers " << SCIPgetNEventhdlrs(a) << '/' << SCIPgetNEventhdlrs(b)
-             << " presolvers " << SCIPgetNPresols(b) << " propagators " << SCIPgetNProps(b) << " heuristics "
-             << SCIPgetNHeurs(b) << " separators " << SCIPgetNSepas(b) << '\n';
+   std::cout << "baseline/candidate event handlers " << SCIPgetNEventhdlrs(a) << '/'
+             << SCIPgetNEventhdlrs(b) << " presolvers " << SCIPgetNPresols(b) << " propagators "
+             << SCIPgetNProps(b) << " heuristics " << SCIPgetNHeurs(b) << " separators " << SCIPgetNSepas(b)
+             << '\n';
    SCIP_CALL_ABORT(SCIPfree(&a));
    SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/enabled", TRUE));
    SCIP_CALL_ABORT(SCIPcreateProbBasic(b, "accepted-band"));
@@ -93,8 +268,8 @@ int main() {
    SCIP_CALL_ABORT(SCIPreleaseCons(b, &cons));
    SCIP_SOL *sol = nullptr;
    SCIP_CALL_ABORT(SCIPcreateOrigSol(b, &sol, nullptr));
-   SCIP_CALL_ABORT(SCIPsetSolVal(b, sol, x, 1));
-   SCIP_CALL_ABORT(SCIPsetSolVal(b, sol, z, 0));
+   SCIP_CALL_ABORT(SCIPsetSolVal(b, sol, x, 1 + 0.999e-6));
+   SCIP_CALL_ABORT(SCIPsetSolVal(b, sol, z, 0.999e-6 * 0.999e-6 - 0.999e-6));
    SCIP_Bool feasible = FALSE;
    SCIP_CALL_ABORT(SCIPcheckSolOrig(b, sol, &feasible, FALSE, TRUE));
    require(feasible, "SCIP no longer accepts the near-tolerance fixture");
