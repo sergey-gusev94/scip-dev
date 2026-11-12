@@ -100,7 +100,8 @@ Poly expand(SCIP *scip, SCIP_EXPR *root, Original &original, Budget &budget,
       p = times(memo.at(children[0]), memo.at(children[0]), budget);
     else if ((type == "sin" || type == "cos") && nc == 1) {
       Trig trig{type == "sin", {}};
-      auto &arg = memo.at(children[0]);
+      Poly arg = memo.at(children[0]);
+      clean(arg);
       if (arg.size() != 2)
         throw Refusal("trig argument");
       std::multiset<int> signs;
@@ -692,8 +693,14 @@ Affine allowance(SCIP *scip, const Source &source, const Original &original,
   double tau = up(SCIPfeastol(scip) + SCIPepsilon(scip) + std::ldexp(1., -40));
   if (!(tau > 0 && tau < .01))
     throw Refusal("native tolerance");
-  Affine threshold = {0, up(tau * std::max(1., upper(absr(side))))};
-  threshold = plus(threshold, scale(m.terms, tau));
+  R nativeSide = 0;
+  if (source.sides.lo.finite)
+    nativeSide = std::max(nativeSide, absr(source.sides.lo.value));
+  if (source.sides.hi.finite)
+    nativeSide = std::max(nativeSide, absr(source.sides.hi.value));
+  double rho = up(tau / (1 - tau));
+  Affine threshold = {0, up(rho * std::max(1., upper(nativeSide)))};
+  threshold = plus(threshold, scale(m.terms, rho));
   threshold = plus(threshold, m.error);
   threshold = plus(threshold, rounding(threshold));
   return threshold;
@@ -718,10 +725,21 @@ bool literalNorm(SCIP *scip, SCIP_EXPR *expr, const Original &original,
     return true;
   }
   if (SCIPisExprProduct(scip, expr) && SCIPgetCoefExprProduct(expr) > 0) {
-    if (nc == 1)
-      return literalNorm(scip, ch[0], original, pair);
-    if (nc == 2 && ch[0] == ch[1] && SCIPisExprVar(scip, ch[0])) {
-      int a = original.index.at(SCIPgetVarExprVar(ch[0]));
+    std::vector<SCIP_EXPR *> nonconstant;
+    for (int k = 0; k < nc; ++k) {
+      if (SCIPisExprValue(scip, ch[k])) {
+        if (SCIPgetValueExprValue(ch[k]) < 0)
+          return false;
+      } else
+        nonconstant.push_back(ch[k]);
+    }
+    if (nonconstant.size() == 1)
+      return literalNorm(scip, nonconstant[0], original, pair);
+    if (nonconstant.size() == 2 && SCIPisExprVar(scip, nonconstant[0]) &&
+        SCIPisExprVar(scip, nonconstant[1]) &&
+        SCIPgetVarExprVar(nonconstant[0]) ==
+            SCIPgetVarExprVar(nonconstant[1])) {
+      int a = original.index.at(SCIPgetVarExprVar(nonconstant[0]));
       return a == pair.first || a == pair.second;
     }
   }
@@ -794,7 +812,8 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
     }
   } else {
     double unit = std::ldexp(1., -53);
-    R gamma = exact(up(8000000. * unit / (1 - 8000000. * unit) + 4 * tau));
+    R gamma = exact(
+        up(8000000. * unit / (1 - 8000000. * unit) + 4 * tau / (1 - tau)));
     for (std::size_t i = 0; i < model.norms.size(); ++i) {
       auto pair = model.buses[i];
       R h = model.norms[i].second;
@@ -809,7 +828,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
         auto zero = domain.bounds;
         zero[pair.first] = {{true, 0}, {true, 0}};
         zero[pair.second] = {{true, 0}, {true, 0}};
-        auto m = majorantSource(scip, raw, original, zero, -1, budget);
+        auto m = allowance(scip, raw, original, zero, -1, R(0), budget);
         R coef = 0;
         for (auto &t : raw.polynomial)
           if (t.first.size() == 2) {
@@ -818,12 +837,12 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
           }
         if (coef <= 0)
           throw Refusal("norm coefficient");
-        error = std::max(error, R(exact(m.error.b) / coef));
+        error = std::max(error, R(exact(m.b) / coef));
         found = true;
       }
       if (!found)
         throw Refusal("norm acceptance premise");
-      R hp = (h + exact(tau) * std::max(R(1), absr(h)) + error) / (1 - gamma);
+      R hp = (h + error) / (1 - gamma);
       double root = std::sqrt(hp.convert_to<double>());
       R q = exact(root);
       while (q * q < hp) {
@@ -858,44 +877,81 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
   }
   // Paired angle-difference sides plus the reference provide finite absolute
   // angles. Each unknown coordinate is bounded by solving an affine inequality.
+  using AngleKey = std::vector<std::pair<int, R>>;
+  struct AngleBand {
+    Interval sides;
+    std::vector<int> sources;
+  };
+  std::map<AngleKey, AngleBand> angleBands;
+  for (std::size_t rid = 0; rid < original.sources.size(); ++rid) {
+    auto &raw = original.sources[rid];
+    Poly p = raw.polynomial;
+    R constant = p[{}];
+    p.erase(Key{});
+    clean(p);
+    if (p.size() != 2)
+      continue;
+    bool angle = true;
+    for (auto &t : p)
+      angle &= t.first.size() == 1 && model.angles.count(t.first[0]);
+    if (!angle)
+      continue;
+    R scale = p.begin()->second;
+    if (scale == 0)
+      continue;
+    AngleKey key;
+    for (auto &t : p)
+      key.emplace_back(t.first[0], t.second / scale);
+    Bound lo = raw.sides.lo, hi = raw.sides.hi;
+    if (lo.finite)
+      lo.value = (lo.value - constant) / scale;
+    if (hi.finite)
+      hi.value = (hi.value - constant) / scale;
+    if (scale < 0)
+      std::swap(lo, hi);
+    auto &band = angleBands[key];
+    if (lo.finite && (!band.sides.lo.finite || lo.value > band.sides.lo.value))
+      band.sides.lo = lo;
+    if (hi.finite && (!band.sides.hi.finite || hi.value < band.sides.hi.value))
+      band.sides.hi = hi;
+    band.sources.push_back(rid);
+    budget.take();
+  }
   bool progress = true;
   while (progress) {
     progress = false;
-    for (std::size_t rid = 0; rid < original.sources.size(); ++rid) {
-      auto &raw = original.sources[rid];
-      Poly p = raw.polynomial;
-      R constant = p[{}];
-      p.erase(std::vector<int>{});
-      if (p.size() != 2 || !raw.sides.lo.finite || !raw.sides.hi.finite)
+    for (auto &entry : angleBands) {
+      auto &key = entry.first;
+      auto &band = entry.second;
+      if (!band.sides.lo.finite || !band.sides.hi.finite)
         continue;
-      bool angle = true;
-      for (auto &t : p)
-        angle &= t.first.size() == 1 && model.angles.count(t.first[0]);
-      if (!angle)
-        continue;
-      for (auto &term : p) {
-        int a = term.first[0];
-        auto &b = domain.bounds[a];
-        if (b.lo.finite && b.hi.finite)
+      for (auto &term : key) {
+        int a = term.first;
+        auto &box = domain.bounds[a];
+        if (box.lo.finite && box.hi.finite)
           continue;
-        auto other = p.begin();
-        if (other->first[0] == a)
-          ++other;
-        auto &ob = domain.bounds[other->first[0]];
+        auto &other = key[key[0].first == a ? 1 : 0];
+        auto &ob = domain.bounds[other.first];
         if (!ob.lo.finite || !ob.hi.finite)
           continue;
-        R side = std::max(absr(raw.sides.lo.value - constant),
-                          absr(raw.sides.hi.value - constant));
-        auto e = allowance(scip, raw, original, domain.bounds, a, side, budget);
-        R slope = exact(e.a), base = exact(e.b);
+        R slope = 0, base = 0;
+        for (int rid : band.sources) {
+          auto &raw = original.sources[rid];
+          auto e =
+              allowance(scip, raw, original, domain.bounds, a, R(0), budget);
+          R scale = absr(raw.polynomial.at(Key{a}) / term.second);
+          slope = std::max(slope, R(exact(e.a) / scale));
+          base = std::max(base, R(exact(e.b) / scale));
+        }
         if (slope >= absr(term.second))
           throw Refusal("angle coercivity");
+        R side = std::max(absr(band.sides.lo.value), absr(band.sides.hi.value));
         R mx = (side +
-                absr(other->second) *
+                absr(other.second) *
                     std::max(absr(ob.lo.value), absr(ob.hi.value)) +
                 base) /
                (absr(term.second) - slope);
-        b = {{true, -mx}, {true, mx}};
+        box = {{true, -mx}, {true, mx}};
         progress = true;
       }
     }
@@ -1233,6 +1289,10 @@ SCIP_DECL_RELAXINIT(initChordal) {
   auto start = std::chrono::steady_clock::now();
   Budget budget(data->grant);
   try {
+    if (exact(0.) != 0 || exact(-0.) != 0 ||
+        exact(.1) + exact(.2) - exact(.3) != R(1) / (cpp_int(1) << 55) ||
+        R(1) / 3 * 3 != 1)
+      throw Refusal("exact arithmetic self-test");
     capture(scip, *data->original, budget);
     recognize(*data->original, budget);
     data->applicable = true;

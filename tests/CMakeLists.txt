@@ -195,3 +195,17 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# Standalone tests for the default-off exact root certificate. No Criterion
+# dependency: the benchmark build deliberately disables SCIP's GMP backend.
+include(CheckIncludeFileCXX)
+check_include_file_cxx("boost/multiprecision/cpp_int.hpp" CHORDALSHOR_HAS_BOOST)
+if(CHORDALSHOR_HAS_BOOST)
+    add_executable(chordalshor_exact EXCLUDE_FROM_ALL chordalshor.cpp)
+    target_include_directories(chordalshor_exact PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    add_executable(chordalshor_native EXCLUDE_FROM_ALL chordalshor_native.cpp)
+    target_include_directories(chordalshor_native PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+    target_link_libraries(chordalshor_native PRIVATE libscip)
+    add_test(NAME chordalshor_exact COMMAND chordalshor_exact)
+    add_test(NAME chordalshor_native COMMAND chordalshor_native)
+endif()

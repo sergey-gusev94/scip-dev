@@ -27,6 +27,8 @@ struct Refusal : std::runtime_error {
 inline R exact(double x) {
   if (!std::isfinite(x))
     throw Refusal("nonfinite proposal");
+  if (x == 0.)
+    return R(0);
   std::uint64_t bits;
   std::memcpy(&bits, &x, 8);
   unsigned e = (bits >> 52) & 2047;
@@ -73,6 +75,8 @@ struct Budget {
     if (n < 0)
       n = -n;
     auto d = denominator(q);
+    if (n == 0 && q != 0)
+      throw Refusal("noncanonical rational zero");
     if ((n != 0 && boost::multiprecision::msb(n) >= 16384) ||
         boost::multiprecision::msb(d) >= 16384)
       throw Refusal("rational size");
@@ -188,7 +192,8 @@ inline R minimum(const Poly &p, const std::vector<Interval> &bounds,
             floor = num / den;
     if (num < 0 && num % den != 0)
       --floor;
-    total += R(floor) / grid;
+    if (floor != 0)
+      total += R(floor) / grid;
     budget.rational(total);
   }
   return total;

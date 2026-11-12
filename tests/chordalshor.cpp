@@ -2,6 +2,13 @@
 #include <iostream>
 using namespace chordalshor;
 int main() {
+  if (exact(0.) != 0 || exact(-0.) != 0 || R(1) - R(1) != 0)
+    return 12;
+  Poly zero;
+  zero[{}] = exact(0.);
+  clean(zero);
+  if (!zero.empty())
+    return 13;
   if (exact(.1) + exact(.2) - exact(.3) != R(1) / (cpp_int(1) << 55))
     return 1;
   if (exact(std::numeric_limits<double>::denorm_min()) !=
@@ -57,6 +64,12 @@ int main() {
                         {R(1) / 10000, R(1) / 10000});
   if (accepted.value > 0)
     return 11;
+  m.rows[1].side = -1;
+  Budget exactzero(10);
+  auto zeroCertificate =
+      check(m, {1, 1}, {0}, exactzero, true, {}, m.norms, {0, 0});
+  if (zeroCertificate.value != 0)
+    return 14;
   std::cout << "exactness, signed KKT, rounding, infeasibility and "
                "accepted-boundary contracts passed\n";
 }
