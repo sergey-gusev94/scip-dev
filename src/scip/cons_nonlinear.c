@@ -249,6 +249,7 @@ typedef struct
 /** constraint handler data */
 struct SCIP_ConshdlrData
 {
+   void*                 pumpfloors;         /**< problem-scoped pump-row certificate state */
    /* nonlinear handler */
    SCIP_NLHDLR**         nlhdlrs;            /**< nonlinear handlers */
    int                   nnlhdlrs;           /**< number of nonlinear handlers */
@@ -11195,10 +11196,9 @@ SCIP_DECL_CONSFREE(consFreeNonlinear)
    SCIP_CONSHDLRDATA* conshdlrdata;
    int i;
 
-   SCIP_CALL( SCIPfreePumpFloors(scip) );
-
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
+   SCIP_CALL( SCIPfreePumpFloors(scip, &conshdlrdata->pumpfloors) );
 
    /* free nonlinear handlers */
    for( i = 0; i < conshdlrdata->nnlhdlrs; ++i )
@@ -12620,10 +12620,9 @@ SCIP_RETCODE SCIPincludeConshdlrNonlinear(
    SCIP_CONSHDLRDATA* conshdlrdata;
    SCIP_DIALOG* parentdialog;
 
-   SCIP_CALL( SCIPincludePumpFloors(scip) );
-
    /* create nonlinear constraint handler data */
    SCIP_CALL( SCIPallocClearBlockMemory(scip, &conshdlrdata) );
+   SCIP_CALL( SCIPincludePumpFloors(scip, &conshdlrdata->pumpfloors) );
    conshdlrdata->intevalvar = intEvalVarBoundTightening;
    conshdlrdata->curboundstag = 1;
    conshdlrdata->lastboundrelax = 1;

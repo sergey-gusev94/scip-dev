@@ -540,15 +540,15 @@ SCIP_RETCODE publish(SCIP* scip,State* s,Model& m,const Output& output,int numbe
 }
 } // namespace
 
-extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip) {
+extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data) {
    State* s=new State;
    SCIP_RETCODE code=SCIPaddBoolParam(scip,"constraints/nonlinear/pumpfloors",
       "add certified pump flow prices and fixed station-friction tangents",&s->enabled,FALSE,FALSE,nullptr,reinterpret_cast<SCIP_PARAMDATA*>(s));
-   if(code!=SCIP_OKAY)delete s;return code;
+   if(code!=SCIP_OKAY)delete s;else *data=s;return code;
 }
-extern "C" SCIP_RETCODE SCIPfreePumpFloors(SCIP* scip) {
-   State* s=state(scip);if(!s)return SCIP_OKAY;
-   for(auto& cons:s->rows)SCIP_CALL( SCIPreleaseCons(scip,&cons) );delete s;return SCIP_OKAY;
+extern "C" SCIP_RETCODE SCIPfreePumpFloors(SCIP* scip, void** data) {
+   State* s=static_cast<State*>(*data);if(!s)return SCIP_OKAY;
+   for(auto& cons:s->rows)SCIP_CALL( SCIPreleaseCons(scip,&cons) );delete s;*data=nullptr;return SCIP_OKAY;
 }
 extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip) {
    State* s=state(scip);if(!s)return SCIP_OKAY;
