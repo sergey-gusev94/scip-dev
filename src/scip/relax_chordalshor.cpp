@@ -1377,6 +1377,10 @@ SCIP_DECL_RELAXEXEC(execChordal) {
             !feasibleWitness(scip, original, proposal.point)) {
           *result = SCIP_CUTOFF;
           data->acted = true;
+        } else if (cert.value > 0) {
+          SCIPinfoMessage(scip, nullptr,
+                          "[chordalshor] positive infeasibility proposal "
+                          "conflicts with a feasible witness; vetoed\n");
         }
       } catch (const Refusal &) {
       }
