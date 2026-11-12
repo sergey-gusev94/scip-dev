@@ -47,6 +47,10 @@ def run(command):
                             capture_output=True, text=True, timeout=95)
     return result.stdout
 
+if not a.baseline:
+    fuzz=output.with_name(output.name+'-fuzz')
+    subprocess.run([link[0],*flags,str(source.parent/'fuzz.cpp'),'-O2','-o',str(fuzz)],check=True)
+    print(run([fuzz]),end='')
 print(run([output, '--selftest']), end='')
 print(run([output]), end='')
 if not a.baseline:
@@ -78,7 +82,11 @@ if not a.baseline:
             elif finishes:
                 assert 'outcome=proof-finish' in text and 'acted=1' in text, name
         print('integration and order:', name)
-    nlroot = os.environ.get('MINLPLIB_NL_DIR')
+    nlroot = os.environ.get('MINLPLIB_NL_DIR', str(pathlib.Path.home()/'.cache/minlplib/minlplib/nl'))
+    if not (pathlib.Path(nlroot)/'sonet25v6.nl').exists():
+        nlroot=str(pathlib.Path.home()/'work/reset-20261102/discopt/bench-home/minlplib/nl')
+    if not (pathlib.Path(nlroot)/'sonet25v6.nl').exists():
+        raise SystemExit('REQUIRED sonet25v6 fixture missing; set MINLPLIB_NL_DIR')
     if nlroot:
         text = run([build / 'bin/scip', '-c', 'set limits time 60', '-c',
                     'set presolving partitionpatterns enabled TRUE', '-c',

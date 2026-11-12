@@ -6,6 +6,13 @@
 #include "scip/struct_scip.h"
 #ifdef PARTITION_CANDIDATE
 #include "scip/partition_certificate.hpp"
+#define SCIPincludePresolPartitionpatterns SCIPincludePresolPartitionpatternsProbe
+#define SCIPpartitionpatternsScan SCIPpartitionpatternsScanProbe
+SCIP_RETCODE SCIPincludePresolPartitionpatternsProbe(SCIP*);
+SCIP_RETCODE SCIPpartitionpatternsScanProbe(SCIP*, SCIP_Bool*);
+#include "scip/presol_partitionpatterns.cpp"
+#undef SCIPincludePresolPartitionpatterns
+#undef SCIPpartitionpatternsScan
 #include "scip/presol_partitionpatterns.h"
 #endif
 #include <iostream>
@@ -48,6 +55,33 @@ int main(int argc, char **argv) {
                  Big("977688836271092461118074721781750604"));
       require(exact(down(rounding)) <= rounding);
       require(exact(down(-rounding)) <= -rounding);
+      {
+         Source s; s.epsilon=Q(1,1000000);s.vars.resize(2);s.carrier=1;
+         s.obj={{{0},Q(4)},{{1},Q(4)}};s.binaryobj={{{0},Q(4)}};
+         s.lift={{{0},Q(1)}};s.carriercoef=4;s.epicoef=-1;
+         s.epiraw.visits=3;s.epiraw.h=2;s.epiraw.mt=1;s.epiraw.mb=1;
+         Q safe=safeBound(s,Q(4));require(safe<=4*(1-s.epsilon));
+         Source linear=s;linear.carrier=-1;linear.obj={{{0},Q(4)}};linear.binaryobj=linear.obj;
+         Q H=linear.epsilon*4;Q ku(Big(4*linear.vars.size()+16),Big(1)<<53);
+         require(safeBound(linear,Q(4))==Q(4)-H-ku/(1-ku)*(absq(Q(4)-H)+8*(1+linear.epsilon)));
+         Raw raw;raw.m=raw.h=1;raw.visits=2;
+         require(margin(raw,Q(0),linear.epsilon)>4*linear.epsilon);
+      }
+      {
+         std::vector<Row> triangle;
+         for(int i=0;i<3;++i){Poly p;for(int j=0;j<3;++j)term(p,{j},Q(i==j?1:-1));triangle.push_back({p,Q(0),Q(0)});}
+         auto refuses=[&](int n,const Poly&obj,const std::vector<Row>&rows){Budget b(10);try{recognize(n,obj,rows,b);return false;}catch(const Refusal&){return true;}};
+         Budget b(10);require(recognize(3,{},triangle,b).kind=='P');
+         for(int i=0;i<3;++i){auto rows=triangle;rows.erase(rows.begin()+i);require(refuses(3,{},rows));}
+         auto nonunit=triangle;nonunit[0].p[{0}]=2;require(refuses(3,{},nonunit));
+         auto ambiguous=triangle;ambiguous[0].finalmargin=1;require(refuses(3,{},ambiguous));
+         std::vector<Row> links={{{{{0},Q(1)},{{1},Q(1)},{ {},Q(-1)}},Q(0),Q(0)},
+             {{{{0},Q(-1)},{{1},Q(-1)},{{},Q(1)}},Q(0),Q(0)}};
+         auto badlink=links;badlink[0].finalmargin=1;require(refuses(2,{},badlink));
+         links.push_back({{{{2},Q(1)},{{0},Q(-1)}},Q(0),Q(0)});
+         Budget e(10);auto st=recognize(3,{{{2},Q(-1)}},links,e);require(st.kind=='E');
+         links.back().finalmargin=1;require(refuses(3,{{{2},Q(-1)}},links));
+      }
       std::mt19937 rng(7124);
       for (int trial = 0; trial < 35; ++trial) {
          Budget budget(5);

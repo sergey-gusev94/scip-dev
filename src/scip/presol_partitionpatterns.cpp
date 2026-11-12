@@ -170,6 +170,9 @@ Source read(SCIP *scip, Budget &budget) {
              exact(SCIPvarGetUbOriginal(original)) != s.bounds[it->second].second)
             throw Refusal("original binary domain");
       }
+      Q scale = exact(SCIPgetTransObjscale(scip)) * Q(int(SCIPgetObjsense(scip)));
+      if (exact(SCIPvarGetObj(original)) != exact(SCIPvarGetObj(v)) * scale)
+         throw Refusal("original objective rounding");
       originalids[original] = it->second;
    }
    std::vector<SourceRow> originalrows;
@@ -290,7 +293,7 @@ Source read(SCIP *scip, Budget &budget) {
       for (int j = 0; j < (int)s.original.size(); ++j)
          for (const auto &t : s.original[j].p)
             if (std::find(t.first.begin(), t.first.end(), s.carrier) != t.first.end()) {
-               if (t.first != Key{s.carrier} || epi >= 0 && epi != j)
+               if (t.first != Key{s.carrier} || (epi >= 0 && epi != j))
                   throw Refusal("carrier ownership");
                epi = j;
             }
@@ -472,7 +475,7 @@ struct Plan {
    std::vector<Q> winner;
 };
 void marker(SCIP *scip, Plan &p) {
-   if (p.printed || !p.enabled)
+   if (p.printed || !p.enabled || SCIPgetSubscipDepth(scip) > 0)
       return;
    p.printed = true;
    SCIPinfoMessage(scip, nullptr, "[feature] name=partitionpatterns applicable=%d acted=%d seconds=%.9f\n",
@@ -485,7 +488,7 @@ void marker(SCIP *scip, Plan &p) {
    if (p.acted && (p.outcome == "bound-L" || p.outcome == "bound-target")) {
       std::ostringstream exactvalue;
       exactvalue << p.exactbound;
-      SCIPinfoMessage(scip, nullptr, "[partitionpatterns] source_exact=%s safe=%.17g\n",
+      SCIPinfoMessage(scip, nullptr, "[partitionpatterns] source_exact=%s safe=%.17g units=transformed\n",
                       exactvalue.str().c_str(), number(p.acceptedbound));
    }
 }
@@ -500,7 +503,7 @@ SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> 
    }
    for (const auto &row : source.original) {
       Q v = value(row.p, x);
-      if (row.haslo && v < row.lo || row.hashi && v > row.hi)
+      if ((row.haslo && v < row.lo) || (row.hashi && v > row.hi))
          return SCIP_OKAY;
    }
    SCIP_CALL(SCIPcreateSol(scip, output, nullptr));
@@ -549,9 +552,9 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          if (scip->set->presols[j] != presol && SCIPpresolGetPriority(scip->set->presols[j]) == PRIORITY)
             throw Refusal("plugin priority collision");
       Source source = read(scip, budget);
-      Structure st =
-          recognize(source.vars.size() - (source.carrier >= 0), source.binaryobj, source.rows, budget);
+      (void)recognize(source.vars.size() - (source.carrier >= 0), source.binaryobj, source.rows, budget, true);
       p.applicable = true;
+      Structure st = recognize(source.vars.size() - (source.carrier >= 0), source.binaryobj, source.rows, budget);
       Big den = 1;
       for (const auto &g : st.groups)
          den = lcm(den, denominator(g.cost));
@@ -631,6 +634,22 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          SCIP_CALL(SCIPcreateConsLinear(scip, &cons, "partitionpatterns_bound", source.vars.size(),
                                         source.vars.data(), coefs.data(), lower, SCIPinfinity(scip), TRUE,
                                         TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE));
+         // SCIP may delete small coefficients while constructing a linear row.
+         // Certify the stored row, not merely the proposed coefficients.
+         std::map<SCIP_VAR *, Q> expected, storedrow;
+         for (size_t i = 0; i < coefs.size(); ++i)
+            if (coefs[i] != 0) expected[source.vars[i]] = exact(coefs[i]);
+         bool validrow = exact(SCIPgetLhsLinear(scip, cons)) == exact(lower) &&
+             SCIPisInfinity(scip, SCIPgetRhsLinear(scip, cons));
+         for (int i = 0; i < SCIPgetNVarsLinear(scip, cons); ++i) {
+            auto v = SCIPgetVarsLinear(scip, cons)[i];
+            if (storedrow.count(v)) validrow = false;
+            storedrow[v] = exact(SCIPgetValsLinear(scip, cons)[i]);
+         }
+         if (!validrow || storedrow != expected) {
+            SCIP_CALL(SCIPreleaseCons(scip, &cons));
+            throw Refusal("stored bound row changed");
+         }
          SCIP_CALL(SCIPaddCons(scip, cons));
          SCIP_CALL(SCIPreleaseCons(scip, &cons));
          p.acted = true;
@@ -689,8 +708,14 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
       for (size_t i = 0; i < current.vars.size(); ++i) {
          SCIP_Bool infeasible, fixed;
          SCIP_CALL(SCIPfixVar(scip, current.vars[i], number(p.winner[i]), &infeasible, &fixed));
-         if (infeasible)
-            return SCIP_ERROR;
+         if (infeasible) {
+            // Preflight checked this fixing. A later internal contradiction is
+            // a cutoff, never a partially applied refusal or an error result.
+            *result = SCIP_CUTOFF;
+            p.acted = true;
+            p.outcome = "proof-finish";
+            return SCIP_OKAY;
+         }
          if (fixed)
             ++*nfixedvars;
       }

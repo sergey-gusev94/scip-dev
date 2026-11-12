@@ -476,6 +476,11 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
    // Private components after removing complete unit linking equalities.
    std::vector<std::set<int>> links;
    std::set<int> used;
+   std::map<Poly, int> opposites;
+   for (int j = 0; j < (int)rows.size(); ++j) {
+      budget.tick();
+      opposites.emplace(rows[j].p, j);
+   }
    for (int j = 0; j < (int)rows.size(); ++j) {
       if (j % 256 == 0)
          budget.check();
@@ -489,15 +494,11 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
             valid = false;
       if (!valid)
          continue;
-      for (int k = j + 1; k < (int)rows.size(); ++k) {
-         if (k % 256 == 0)
-            budget.check();
-         if (rows[k].p == negate(p)) {
-            links.push_back(variables(p));
-            used.insert(j);
-            used.insert(k);
-            break;
-         }
+      auto opposite = opposites.find(negate(p));
+      if (opposite != opposites.end()) {
+         links.push_back(variables(p));
+         used.insert(j);
+         used.insert(opposite->second);
       }
    }
    if (links.empty())
@@ -524,6 +525,8 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
    for (int v = 0; v < nv; ++v)
       blocks[find(v)].push_back(v);
    st.n = links.size();
+   if (st.n > 63)
+      throw Refusal("ground set storage");
    for (const auto &block : blocks) {
       budget.check();
       Group g;
@@ -642,11 +645,27 @@ class Pool {
    const std::vector<Column> &data() const { return columns; }
    void generate(const Structure &st, const Big &costden) {
       double t = budget.elapsed();
+      // Source trees, exact maps, and recognition copies are retained during enumeration.
+      const uint64_t retained = budget.work * 512 + 8 * 1024 * 1024;
+      uint64_t preparation = 0;
+      auto charge = [&](uint64_t work) {
+         if (work > 100000000 - preparation)
+            throw Refusal("preparation work");
+         preparation += work;
+         budget.check();
+      };
       for (int group = 0; group < (int)st.groups.size(); ++group) {
          const Group &source = st.groups[group];
          int k = source.support.size();
          if (k > 63)
             throw Refusal("group storage");
+         charge(1);
+         // Worst case: every row is distinct. Include vector capacity growth,
+         // the temporary matrix and all recursive copies of increments/values.
+         uint64_t densebytes = (source.rows.size() + 2) *
+             (512 + uint64_t(k + 2) * uint64_t(k + 2) * sizeof(I) * 4);
+         if (retained + densebytes + columns.capacity() * sizeof(Column) > 256 * 1024 * 1024)
+            throw Refusal("preparation storage");
          Poly quadratic;
          std::vector<std::pair<Mask, I>> cubics;
          for (const auto &t : source.cost) {
@@ -674,15 +693,18 @@ class Pool {
          };
          std::vector<R> rows;
          for (const auto &row : source.rows) {
+            charge(uint64_t(k + 1) * (k + 1) + std::get<1>(row).size() * 16);
             const Poly &p = std::get<1>(row);
             Big den = denominator(p);
             Quadratic g = scaled(p, k, den);
             I c = g.constant;
             g.constant = 0;
             size_t index = 0;
-            for (; index < templates.size(); ++index)
+            for (; index < templates.size(); ++index) {
+               charge(uint64_t(k + 1) * (k + 1));
                if (g == templates[index])
                   break;
+            }
             if (index == templates.size()) {
                bool mono = true;
                for (int i = 0; i < k; ++i)
@@ -701,6 +723,7 @@ class Pool {
          std::vector<I> values;
          std::vector<std::vector<I>> inc;
          for (const auto &g : templates) {
+            charge(uint64_t(k + 1) * (k + 1));
             values.push_back(g.eval(source.fixed));
             auto v = g.a;
             for (int i = 0; i < k; ++i)
@@ -772,6 +795,12 @@ class Pool {
                      if ((mask & cubic.first) == cubic.first)
                         cost = add(cost, cubic.second);
                   }
+                  uint64_t capacity = columns.size() == columns.capacity()
+                      ? std::max<size_t>(1, columns.capacity() * 2) : columns.capacity();
+                  // Include the later search/ascent vectors and cover memberships.
+                  if (retained + densebytes + capacity * sizeof(Column) +
+                      (columns.size() + 1) * 80 + memberships * sizeof(size_t) > 256 * 1024 * 1024)
+                     throw Refusal("private storage");
                   columns.push_back({cover, mask, cost, group});
                }
             }
