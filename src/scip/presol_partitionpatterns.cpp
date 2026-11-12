@@ -11,6 +11,7 @@
 #include "scip/struct_set.h"
 #include <cstring>
 #include <memory>
+#include <sstream>
 #include <string>
 using namespace partitionpatterns;
 namespace {
@@ -465,6 +466,7 @@ struct Plan {
    double seconds = 0, enumeration = 0, search = 0;
    uint64_t columns = 0, scans = 0;
    std::string outcome = "refused", reason = "none";
+   Q exactbound{0}, acceptedbound{0};
    Source source;
    std::chrono::steady_clock::time_point deadline;
    std::vector<Q> winner;
@@ -480,6 +482,12 @@ void marker(SCIP *scip, Plan &p) {
        "[partitionpatterns] outcome=%s columns=%llu scans=%llu enumeration=%.9f search=%.9f reason=%s\n",
        p.outcome.c_str(), (unsigned long long)p.columns, (unsigned long long)p.scans, p.enumeration, p.search,
        p.reason.c_str());
+   if (p.acted && (p.outcome == "bound-L" || p.outcome == "bound-target")) {
+      std::ostringstream exactvalue;
+      exactvalue << p.exactbound;
+      SCIPinfoMessage(scip, nullptr, "[partitionpatterns] source_exact=%s safe=%.17g\n",
+                      exactvalue.str().c_str(), number(p.acceptedbound));
+   }
 }
 SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> &x, SCIP_Bool *feasible,
                          SCIP_SOL **output) {
@@ -506,6 +514,7 @@ SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> 
 } // namespace
 struct SCIP_PresolData {
    SCIP_Bool enabled = FALSE;
+   int searchlimit = 200000000;
    Plan plan;
 };
 namespace {
@@ -556,7 +565,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
       if (!pi.empty())
          proposals.push_back(pi);
       proposals.push_back(pool.ascent(std::max(0., proposalend - budget.elapsed())));
-      Proof proof = pool.prove(proposals);
+      Proof proof = pool.prove(proposals, SCIPpresolGetData(presol)->searchlimit);
       p.scans = pool.searchscans;
       p.search = pool.searchseconds;
       Q optimum = st.offset + Q(Big(proof.bound), den * 65536);
@@ -605,6 +614,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          if (!pool.pubok || !st.publication)
             throw Refusal("publication ambiguity");
          Q rhs = safeBound(source, optimum);
+         p.exactbound = optimum;
          double largest = 0;
          for (auto v : source.vars)
             largest = std::max(largest, std::fabs(SCIPvarGetObj(v)));
@@ -613,6 +623,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          double scale = std::ldexp(1., -exponent);
          Q side = (rhs - exact(SCIPgetTransObjoffset(scip))) * exact(scale);
          double lower = down(side);
+         p.acceptedbound = exact(lower) / exact(scale) + exact(SCIPgetTransObjoffset(scip));
          std::vector<double> coefs;
          for (auto v : source.vars)
             coefs.push_back(SCIPvarGetObj(v) * scale);
@@ -623,7 +634,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          SCIP_CALL(SCIPaddCons(scip, cons));
          SCIP_CALL(SCIPreleaseCons(scip, &cons));
          p.acted = true;
-         p.outcome = "bound-L";
+         p.outcome = proof.target ? "bound-target" : "bound-L";
       }
    } catch (const Refusal &e) {
       p.reason = e.what();
@@ -711,6 +722,9 @@ SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP *scip) {
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/partitionpatterns/enabled",
                               "enable certified partition pattern proof", &data->enabled, FALSE, FALSE,
                               nullptr, nullptr));
+   SCIP_CALL(SCIPaddIntParam(scip, "presolving/partitionpatterns/searchlimit",
+                             "maximum scanned cover-search children (bounds only on interruption)",
+                             &data->searchlimit, TRUE, 200000000, 0, 200000000, nullptr, nullptr));
    return SCIP_OKAY;
 }
 

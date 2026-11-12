@@ -180,10 +180,11 @@ int main(int argc, char **argv) {
       for (const auto &name : names)
          std::cout << " " << name;
       std::cout << "\n";
+      SCIP_Bool valid;
       SCIP *copy = nullptr;
       SCIP_CALL_ABORT(SCIPcreate(&copy));
       SCIP_CALL_ABORT(SCIPcopyPlugins(scip, copy, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
-                                      TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, nullptr));
+                                      TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, &valid));
       names = order(copy);
       std::cout << "copy";
       for (const auto &name : names)

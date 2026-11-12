@@ -267,6 +267,8 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
    std::map<std::set<int>, std::map<int, std::vector<int>>> triangles;
    if (n >= 3 && n <= 63 && n * (n - 1) / 2 == nv) {
       for (int j = 0; j < (int)rows.size(); ++j) {
+         if (j % 256 == 0)
+            budget.check();
          const auto &p = rows[j].p;
          if (p.size() != 3)
             continue;
@@ -306,6 +308,7 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
                for (int a : t)
                   for (int b : t)
                      if (a < b) {
+                        budget.check();
                         std::set<int> s{a, b};
                         for (int v : adj[a])
                            if (adj[b].count(v) && !t.count(v))
@@ -474,6 +477,8 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
    std::vector<std::set<int>> links;
    std::set<int> used;
    for (int j = 0; j < (int)rows.size(); ++j) {
+      if (j % 256 == 0)
+         budget.check();
       const auto &p = rows[j].p;
       auto c = p.find({});
       if (c == p.end() || c->second != -1)
@@ -484,13 +489,16 @@ inline Structure recognize(int nv, Poly obj, const std::vector<Row> &rows, Budge
             valid = false;
       if (!valid)
          continue;
-      for (int k = j + 1; k < (int)rows.size(); ++k)
+      for (int k = j + 1; k < (int)rows.size(); ++k) {
+         if (k % 256 == 0)
+            budget.check();
          if (rows[k].p == negate(p)) {
             links.push_back(variables(p));
             used.insert(j);
             used.insert(k);
             break;
          }
+      }
    }
    if (links.empty())
       throw Refusal("no partition representation");
@@ -613,6 +621,7 @@ struct Column {
 };
 struct Proof {
    bool complete = false;
+   bool target = false;
    I bound = 0;
    std::vector<size_t> winner;
 };
@@ -962,7 +971,7 @@ class Pool {
       if (!dfs(0, 0, L, incumbent, win, true) || win.empty())
          goto finished;
       if (incumbent == L) {
-         result = {true, incumbent, win};
+         result = {true, false, incumbent, win};
          goto finished;
       }
       {
@@ -978,12 +987,13 @@ class Pool {
             if (!dfs(0, 0, L, trial, trialwin, false))
                goto finished;
             if (!trialwin.empty()) {
-               result = {true, trial, trialwin};
+               result = {true, false, trial, trialwin};
                goto finished;
             }
             result.bound = target;
+            result.target = true;
             if (target == incumbent) {
-               result = {true, incumbent, win};
+               result = {true, false, incumbent, win};
                goto finished;
             }
          }
