@@ -812,7 +812,6 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/nodesel_hybridestim.o \
 			scip/nodesel_restartdfs.o \
 			scip/nodesel_uct.o \
-			scip/presol_mixfix.o \
 			scip/presol_boundshift.o \
 			scip/presol_convertinttobin.o \
 			scip/presol_domcol.o\
@@ -891,6 +890,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 
 
 SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+			scip/presol_mixfix.o \
 			scip/certificate.o \
 			scip/rational.o
 
