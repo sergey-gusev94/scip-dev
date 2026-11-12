@@ -7,6 +7,8 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
+#include "scip/struct_scip.h"
+#include "scip/struct_set.h"
 #include <cstring>
 #include <memory>
 #include <string>
@@ -159,7 +161,15 @@ Source read(SCIP *scip, Budget &budget) {
       auto it = ids.find(v);
       if (it == ids.end())
          throw Refusal("original variable mapping");
-      originalids[SCIPgetOrigVars(scip)[i]] = it->second;
+      SCIP_VAR *original = SCIPgetOrigVars(scip)[i];
+      if (it->second != s.carrier) {
+         auto type = SCIPvarGetType(original);
+         if ((type != SCIP_VARTYPE_BINARY && type != SCIP_VARTYPE_INTEGER) ||
+             exact(SCIPvarGetLbOriginal(original)) != s.bounds[it->second].first ||
+             exact(SCIPvarGetUbOriginal(original)) != s.bounds[it->second].second)
+            throw Refusal("original binary domain");
+      }
+      originalids[original] = it->second;
    }
    std::vector<SourceRow> originalrows;
    for (int pass = 0; pass < 2; ++pass) {
@@ -456,6 +466,7 @@ struct Plan {
    uint64_t columns = 0, scans = 0;
    std::string outcome = "refused", reason = "none";
    Source source;
+   std::chrono::steady_clock::time_point deadline;
    std::vector<Q> winner;
 };
 void marker(SCIP *scip, Plan &p) {
@@ -521,10 +532,12 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
    double limit;
    SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
    Budget budget(std::min(30., std::max(0., limit - SCIPgetSolvingTime(scip)) / 2));
+   p.deadline = budget.start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                   std::chrono::duration<double>(budget.seconds));
    try {
       supported(scip);
       for (int j = 0; j < SCIPgetNPresols(scip); ++j)
-         if (SCIPgetPresols(scip)[j] != presol && SCIPpresolGetPriority(SCIPgetPresols(scip)[j]) == PRIORITY)
+         if (scip->set->presols[j] != presol && SCIPpresolGetPriority(scip->set->presols[j]) == PRIORITY)
             throw Refusal("plugin priority collision");
       Source source = read(scip, budget);
       Structure st =
@@ -627,10 +640,12 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
    p.ready = false;
+   auto started = std::chrono::steady_clock::now();
    try {
       if (!SCIPallowStrongDualReds(scip) || SCIPisStopped(scip))
          throw Refusal("dual reductions unavailable");
-      Budget budget(1.);
+      Budget budget(
+          std::max(0., std::chrono::duration<double>(p.deadline - std::chrono::steady_clock::now()).count()));
       Source current = read(scip, budget);
       if (current.vars != p.source.vars || current.obj != p.source.obj || current.bounds != p.source.bounds ||
           current.original.size() != p.source.original.size())
@@ -674,6 +689,7 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
    } catch (const Refusal &e) {
       p.reason = e.what();
    }
+   p.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLEXITPRE(exitprePatterns) {
