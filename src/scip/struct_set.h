@@ -74,7 +74,9 @@ extern "C" {
 struct SCIP_Set
 {
    SCIP_Bool             (*trimlosscellscheck)(SCIP*, SCIP_SOL*, void*); /**< optional source acceptance check at every adoption */
-   void*                 trimlosscellsdata;   /**< owned by the trim-loss presolver */
+   SCIP_Bool             trimlosscells_enabled; /**< default-off exact cell step */
+   void*                 trimlosscellsplugin; /**< private step state, reset with transform */
+   void*                 trimlosscellsdata;   /**< source acceptance certificate */
    SCIP_STAGE            stage;              /**< SCIP operation stage */
    SCIP*                 scip;               /**< very ugly: pointer to scip main data structure for callback methods */
    SCIP_PARAMSET*        paramset;           /**< set of parameters */

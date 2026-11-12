@@ -62,6 +62,7 @@
 #include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
+#include "scip/presol_trimlosscells.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -508,6 +509,11 @@ SCIP_RETCODE initPresolve(
    nusedbuffers = BMSgetNUsedBufferMemory(SCIPbuffer(scip));
    nusedcleanbuffers = BMSgetNUsedBufferMemory(SCIPcleanbuffer(scip));
 #endif
+
+   if( scip->set->trimlosscells_enabled )
+   {
+      SCIP_CALL( SCIPexecuteTrimLossCellsPresolve(scip) );
+   }
 
    /* inform plugins that the presolving is abound to begin */
    SCIP_CALL( SCIPsetInitprePlugins(scip->set, scip->mem->probmem, scip->stat) );
@@ -3479,6 +3485,9 @@ SCIP_RETCODE SCIPfreeTransform(
    assert(scip != NULL);
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPfreeTransform", TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+
+   if( scip->set->trimlosscellsplugin != NULL )
+      SCIPresetTrimLossCells(scip);
 
    /* release variables and constraints captured by reoptimization */
    if( scip->reopt != NULL )

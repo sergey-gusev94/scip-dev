@@ -39,6 +39,7 @@ struct Budget
 {
    std::uint64_t work = 0, nodes = 0, domains = 0, reserve = 0, nextcheck = 0;
    bool running = true;
+   SCIP *solver = nullptr;
    double share, spent = 0;
    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
    explicit Budget(double remaining) : share(std::min(5.0, std::max(0.0, remaining) * 0.1)) {}
@@ -61,6 +62,8 @@ struct Budget
    }
    void check()
    {
+      if (solver != nullptr && SCIPisStopped(solver))
+         throw Refusal("cancelled");
       if (seconds() >= share)
          throw Limit("time budget");
    }
@@ -1706,20 +1709,21 @@ struct SolOwner
    }
 };
 } // namespace trimloss
-static SCIP_DECL_PRESOLEXEC(presolExecTrimloss)
+extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsPresolve(SCIP *scip)
 {
-   *result = SCIP_DIDNOTRUN;
-   return SCIP_OKAY;
-}
-static SCIP_DECL_PRESOLINITPRE(presolInitpreTrimloss)
-{
-   auto &d = *reinterpret_cast<trimloss::Data *>(SCIPpresolGetData(presol));
-   if (!d.enabled || d.attempted)
+   if (!scip->set->trimlosscells_enabled)
       return SCIP_OKAY;
+   if (scip->set->trimlosscellsplugin == nullptr)
+      scip->set->trimlosscellsplugin = new trimloss::Data;
+   auto &d = *static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+   if (d.attempted)
+      return SCIP_OKAY;
+   d.enabled = TRUE;
    d.attempted = true;
    SCIP_Real time = 0;
    SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &time));
    d.budget = std::make_unique<trimloss::Budget>(time - SCIPgetSolvingTime(scip));
+   d.budget->solver = scip;
    try
    {
       d.source = std::make_unique<trimloss::Source>(scip, *d.budget);
@@ -1753,13 +1757,12 @@ static SCIP_DECL_PRESOLINITPRE(presolInitpreTrimloss)
                    d.applicable ? 1 : 0, d.budget->seconds());
    return SCIP_OKAY;
 }
-static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
+extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
 {
-   auto &d = *reinterpret_cast<trimloss::Data *>(SCIPrelaxGetData(relax));
-   *result = SCIP_DIDNOTRUN;
-   *lowerbound = -SCIPinfinity(scip);
-   if (!d.enabled || !d.search || d.published || SCIPgetDepth(scip) != 0)
+   auto *data = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+   if (data == nullptr || !data->search || data->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
+   auto &d = *data;
    d.budget->resume();
    try
    {
@@ -1869,7 +1872,6 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
           SCIPgetCutoffbound(scip));
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=1 acted=1 seconds=%.9f\n",
                       d.budget->seconds());
-      *result = SCIP_SUCCESS;
    }
    catch (const std::exception &e)
    {
@@ -1883,41 +1885,22 @@ static SCIP_DECL_RELAXEXEC(relaxExecTrimloss)
    }
    return SCIP_OKAY;
 }
-static SCIP_DECL_PRESOLEXIT(presolExitTrimloss)
+extern "C" void SCIPresetTrimLossCells(SCIP *scip)
 {
-   auto *d = reinterpret_cast<trimloss::Data *>(SCIPpresolGetData(presol));
+   auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
    scip->set->trimlosscellscheck = nullptr;
    scip->set->trimlosscellsdata = nullptr;
-   if (d->enabled && d->attempted && !d->reported && d->budget)
+   if (d != nullptr && d->attempted && !d->reported && d->budget)
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
                       d->applicable ? 1 : 0, d->budget->seconds());
-   SCIP_Bool enabled = d->enabled;
-   *d = trimloss::Data();
-   d->enabled = enabled;
-   return SCIP_OKAY;
-}
-static SCIP_DECL_PRESOLFREE(presolFreeTrimloss)
-{
-   delete reinterpret_cast<trimloss::Data *>(SCIPpresolGetData(presol));
-   SCIPpresolSetData(presol, nullptr);
-   return SCIP_OKAY;
+   delete d;
+   scip->set->trimlosscellsplugin = nullptr;
 }
 extern "C" SCIP_RETCODE SCIPincludePresolTrimlosscells(SCIP *scip)
 {
-   auto *data = new trimloss::Data;
-   SCIP_PRESOL *presol = nullptr;
-   SCIP_RELAX *relax = nullptr;
-   SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "trimlosscells", "exact interchangeable pattern cells",
-                                    123456789, 1, SCIP_PRESOLTIMING_FAST, presolExecTrimloss,
-                                    reinterpret_cast<SCIP_PRESOLDATA *>(data)));
-   SCIP_CALL(SCIPsetPresolInitpre(scip, presol, presolInitpreTrimloss));
-   SCIP_CALL(SCIPsetPresolExit(scip, presol, presolExitTrimloss));
-   SCIP_CALL(SCIPsetPresolFree(scip, presol, presolFreeTrimloss));
-   SCIP_CALL(SCIPincludeRelaxBasic(scip, &relax, "trimlosscells", "certified original-space cell bound",
-                                   123456787, 0, relaxExecTrimloss,
-                                   reinterpret_cast<SCIP_RELAXDATA *>(data)));
+   // Register only the switch: adding a sorted plugin can permute legacy ties.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/trimlosscells/enabled",
-                              "enable exact interchangeable pattern cells", &data->enabled, FALSE, FALSE,
-                              nullptr, nullptr));
+                              "enable exact interchangeable pattern cells", &scip->set->trimlosscells_enabled,
+                              FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
 }

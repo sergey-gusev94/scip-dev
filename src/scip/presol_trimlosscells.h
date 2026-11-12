@@ -6,6 +6,9 @@ extern "C"
 {
 #endif
    SCIP_EXPORT SCIP_RETCODE SCIPincludePresolTrimlosscells(SCIP *scip);
+   SCIP_RETCODE SCIPexecuteTrimLossCellsPresolve(SCIP *scip);
+   SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip);
+   void SCIPresetTrimLossCells(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif
