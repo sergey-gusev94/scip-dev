@@ -262,6 +262,7 @@ set(scipsources
     scip/sepa_minor.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
+    scip/sepa_frustratedcycles.cpp
     scip/sepa_rapidlearning.c
     scip/sepa_rlt.c
     scip/sepa_zerohalf.c
@@ -929,6 +930,7 @@ set(scipheaders
     scip/sepa_minor.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
+    scip/sepa_frustratedcycles.h
     scip/sepa_rapidlearning.h
     scip/sepa_rlt.h
     scip/sepastore.h

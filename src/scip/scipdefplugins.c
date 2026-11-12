@@ -32,6 +32,7 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/sepa_frustratedcycles.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
@@ -253,6 +254,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaEccuts(scip) );
    SCIP_CALL( SCIPincludeSepaOddcycle(scip) );
    SCIP_CALL( SCIPincludeSepaRapidlearning(scip) );
+   SCIP_CALL( SCIPincludeSepaFrustratedcycles(scip) );
    SCIP_CALL( SCIPincludeCutselHybrid(scip) );
    SCIP_CALL( SCIPincludeCutselEnsemble(scip) );
    SCIP_CALL( SCIPincludeCutselDynamic(scip) );
