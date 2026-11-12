@@ -273,9 +273,8 @@ static void serviceRegressions()
    for(auto var:f.d.vars) { SCIP_VAR* tr=nullptr; check(SCIPgetTransformedVar(scip,var,&tr)==SCIP_OKAY); if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_FIXED) ++fixed; if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_MULTAGGR) ++multi; }
    check(fixed>0 && multi>0);
    double trans=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
-   Q upper=Q(SCIPgetPrimalbound(scip));
-   check(storedObjectiveAgrees(scip,trans,upper));
-   check(!storedObjectiveAgrees(scip,trans,upper+Q(1)/1000));
+   check(storedObjectiveCloses(scip,trans,state->bound));
+   check(!storedObjectiveCloses(scip,trans+0.001,state->bound));
    check(SCIPfree(&scip)==SCIP_OKAY);
    ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
    scip=nativeFixture(capped);
@@ -290,6 +289,84 @@ static void serviceRegressions()
    std::cerr<<"restart test requested="<<restarted<<" runs="<<SCIPgetNRuns(scip)<<" publications="<<state->publications<<std::endl;
    check(restarted && SCIPgetNRuns(scip)>=2 && state->publications>=2);
    check(SCIPfree(&scip)==SCIP_OKAY);
+}
+
+static bool restrictwitness=false;
+static bool witnessguard=false;
+static SCIP_VAR* guardedcarrier=nullptr;
+static double guardedfloor=0;
+static SCIP_DECL_CONSENFOLP(guardEnfoLP) { *result=SCIP_FEASIBLE; return SCIP_OKAY; }
+static SCIP_DECL_CONSENFOPS(guardEnfoPS) { *result=SCIP_FEASIBLE; return SCIP_OKAY; }
+static SCIP_DECL_CONSLOCK(guardLock) { return SCIP_OKAY; }
+static SCIP_DECL_CONSCHECK(guardCheck)
+{
+   *result=witnessguard && SCIPgetSolVal(scip,sol,guardedcarrier)<guardedfloor
+      ? SCIP_INFEASIBLE:SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_RELAXEXEC(restrictWitness)
+{
+   *result=SCIP_DIDNOTRUN;
+   if(!restrictwitness) return SCIP_OKAY;
+   restrictwitness=false;
+   // An additional native checker rejects this witness while the pre-stored
+   // worse incumbent satisfies it. Dropping a constraint only weakens D, so
+   // this does not invalidate the captured certificate. Activate the checker
+   // only around the real facility callback; ordinary search is unchanged.
+   witnessguard=true;
+   SCIP_RETCODE code=relaxExecFacility(scip,SCIPfindRelax(scip,"facilitylagrangian"),lowerbound,result);
+   witnessguard=false;
+   return code;
+}
+static void incumbentRegressions()
+{
+   using namespace facility;
+   // All three cases exercise the real relaxator, including current-model
+   // rejection and duplicate storage, rather than only its numeric helper.
+   for(int scenario=0;scenario<3;++scenario)
+   {
+      ServiceFixture f(false); Work work;
+      work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+      Structure structure(f.d,work); auto m=master(structure); auto w=witness(structure,m.witness);
+      Q linear=0; for(auto& term:f.d.linear) linear+=term.second*w.point[term.first];
+      double carrier=up(w.submittedupper-linear);
+      w.point[f.carrier]=Q(carrier);
+      SCIP* scip=nativeFixture(f);
+      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+      check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+      check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+      if(scenario==1) {
+         restrictwitness=true; guardedcarrier=f.d.vars[f.carrier]; guardedfloor=carrier+1e-4;
+         check(SCIPincludeConshdlrBasic(scip,nullptr,"witnessguard","test native witness rejection",-1,100000,1,FALSE,
+            guardEnfoLP,guardEnfoPS,guardCheck,guardLock,nullptr)==SCIP_OKAY);
+         SCIP_RELAX* restriction=nullptr;
+         check(SCIPincludeRelaxBasic(scip,&restriction,"witnessrestriction","test current-model witness refusal",3,0,restrictWitness,nullptr)==SCIP_OKAY);
+      }
+      check(SCIPtransformProb(scip)==SCIP_OKAY);
+      SCIP_SOL* sol=nullptr; check(SCIPcreateOrigSol(scip,&sol,nullptr)==SCIP_OKAY);
+      for(int v=0;v<(int)f.d.vars.size();++v) {
+         double value=down(w.point[v]);
+         if(v==f.carrier) value+=scenario==0 ? -5e-7:(scenario==1 ? 1e-3:0);
+         check(SCIPsetSolVal(scip,sol,f.d.vars[v],value)==SCIP_OKAY);
+      }
+      SCIP_Bool stored=FALSE;
+      check(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
+      check(SCIPsolve(scip)==SCIP_OKAY);
+      auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      check(data->valid);
+      if(scenario==1) {
+         check(!data->closed && data->witnessrefusals==1);
+         check(data->lastpublished==originalBoundToInternal(scip,data->bound));
+         check(data->rejectedwitnesses==1 && data->duplicatewitnesses==0);
+      }
+      else {
+         check(data->closed && data->lastpublished==SCIPgetCutoffbound(scip));
+         check(data->witnessrefusals==0);
+         if(scenario==0) check(SCIPgetPrimalbound(scip)<down(data->bound)-1e-7);
+         else check(data->duplicatewitnesses==1);
+      }
+      check(SCIPfree(&scip)==SCIP_OKAY);
+   }
 }
 
 int main()
@@ -398,6 +475,7 @@ int main()
    check(SCIPfree(&scip)==SCIP_OKAY);
    cutoffRegression();
    serviceRegressions();
+   incumbentRegressions();
    std::cout << "facility regression checks passed\n";
    return 0;
 }
