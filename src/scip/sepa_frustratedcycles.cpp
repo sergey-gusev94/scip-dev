@@ -201,9 +201,10 @@ SCIP_RETCODE addCycle(SCIP* scip,SCIP_SEPA* sepa,Native& native,const Cycle& cyc
          auto found=expected.find(SCIPcolGetVar(SCIProwGetCols(row)[i]));
          identical=found!=expected.end() && found->second==SCIProwGetVals(row)[i];
       }
-      if(identical && SCIPisCutEfficacious(scip,nullptr,row))
+      if(identical && SCIPisCutEfficacious(scip,nullptr,row) && SCIPisCutNew(scip,row))
       {
          SCIP_Bool infeasible=FALSE; SCIP_CALL( SCIPaddRow(scip,row,FALSE,&infeasible) );
+         if(!infeasible) { SCIP_CALL(SCIPaddPoolCut(scip,row)); }
          cutoff=infeasible; added=true;
       }
       SCIP_CALL( SCIPreleaseRow(scip,&row) );
@@ -217,6 +218,7 @@ SCIP_DECL_SEPAEXECLP(separate)
    *result=SCIP_DIDNOTRUN;
    if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    ++s.opportunities;
+   if(s.rootrounds>=100 || s.shortrows+s.longrows>=2000) return SCIP_OKAY;
    auto started=Clock::now();
    try
    {
@@ -242,8 +244,10 @@ SCIP_DECL_SEPAEXECLP(separate)
          {
             if(root) {s.previousroot=values;++s.rootrounds;}
             std::set<std::vector<std::pair<int,bool>>> seen;
+            int roundrows=0,roundcap=std::min(100,2000-s.shortrows-s.longrows);
             auto submit=[&](Cycle cycle,bool isshort,int& delivered)->SCIP_RETCODE
             {
+               if(roundrows>=roundcap) return SCIP_OKAY;
                for(auto& step:cycle) step.edge=originalids.at(step.edge);
                std::vector<std::pair<int,bool>> signature;
                for(const auto& step:cycle) signature.emplace_back(step.edge,step.odd);
@@ -251,12 +255,12 @@ SCIP_DECL_SEPAEXECLP(separate)
                if(!seen.insert(signature).second) return SCIP_OKAY;
                bool added=false,cutoff=false;
                SCIP_CALL(addCycle(scip,sepa,native,cycle,s.shortrows+s.longrows,added,cutoff));
-               if(added) {++delivered;if(isshort) ++s.shortrows;else ++s.longrows;s.acted=true;*result=cutoff ? SCIP_CUTOFF : SCIP_SEPARATED;}
+               if(added) {++roundrows;++delivered;if(isshort) ++s.shortrows;else ++s.longrows;s.acted=true;*result=cutoff ? SCIP_CUTOFF : SCIP_SEPARATED;}
                return SCIP_OKAY;
             };
             if(root && !s.supported)
             {
-               s.supported=true; int cap=std::min(1000,SCIPgetNLPRows(scip)/4),delivered=0;
+               s.supported=true; int cap=std::min(roundcap,SCIPgetNLPRows(scip)/4),delivered=0;
                std::map<int,int> local;
                for(std::size_t i=0;i<originalids.size();++i) local.emplace(originalids[i],static_cast<int>(i));
                for(const Support& support:s.shortsupports)
@@ -269,9 +273,9 @@ SCIP_DECL_SEPAEXECLP(separate)
                   if(complete) {SCIP_CALL(submit(std::move(cycle),true,delivered));}
                }
             }
-            if(root && s.shortrows<2000 && s.shortscans<100000000 && *result!=SCIP_CUTOFF)
+            if(root && roundrows<roundcap && s.shortrows<2000 && s.shortscans<100000000 && *result!=SCIP_CUTOFF)
             {
-               auto rows=graph.shortSeparate(values,s.shortscans,100000000,std::min(500,2000-s.shortrows));
+               auto rows=graph.shortSeparate(values,s.shortscans,100000000,roundcap-roundrows);
                int delivered=0;
                for(const auto& row:rows) {SCIP_CALL(submit(row,true,delivered));if(*result==SCIP_CUTOFF) break;}
             }
@@ -279,7 +283,7 @@ SCIP_DECL_SEPAEXECLP(separate)
             std::uint64_t& scans=root ? s.rootarcs : nodearcs;
             std::uint64_t limit=root ? 200000000 : 2000000;
             std::uint64_t before=scans;
-            int delivered=0,cap=std::min(root ? 2*graph.nvertices() : 100,10000-s.longrows);
+            int delivered=0,cap=roundcap-roundrows;
             for(int vertex=0;vertex<graph.nvertices() && delivered<cap && scans<limit && *result!=SCIP_CUTOFF;++vertex)
             {
                Cycle row=graph.shortest(vertex,values,true,1-1e-6,scans,limit);
