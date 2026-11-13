@@ -249,6 +249,13 @@ static bool mapping(SCIP *scip, DualGapData &state) {
           dyadic(SCIPvarGetLbGlobal(var)) != Q(state.engine->winner[j]))
          return false;
    }
+   // The outward carrier value cannot be assigned to a presolve-fixed or
+   // multiple-aggregated variable, even when every integer coordinate maps.
+   SCIP_VAR *carrier = nullptr;
+   if (SCIPgetTransformedVar(scip, state.carrier, &carrier) != SCIP_OKAY || !carrier ||
+       (SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_COLUMN &&
+        SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_LOOSE))
+      return false;
    return true;
 }
 /** Exact positive scaling is the sole authority for source/LP correspondence. */

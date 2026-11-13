@@ -253,6 +253,30 @@ static void integrationRegressions() {
       require(!applicable && !data(scip)->engine, "nonunit carrier coefficient was admitted");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
+   {
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/ties.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      auto &state = *data(scip);
+      SCIP_VAR *carrier = nullptr;
+      SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, state.carrier, &carrier));
+      // On binary x, (x-.5)^2=.25. Fixing the carrier to .25 is a valid
+      // dual reduction but the outward candidate is strictly above .25.
+      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip, carrier, .25));
+      SCIP_CALL_ABORT(SCIPchgVarUbGlobal(scip, carrier, .25));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      SCIP_VAR *core = nullptr;
+      SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, state.variables[0], &core));
+      state.engine->haswinner = true;
+      state.engine->winner = {
+          SCIPvarGetStatus(core) == SCIP_VARSTATUS_FIXED ? (long long)SCIPvarGetLbGlobal(core) : 0};
+      require(SCIPvarGetStatus(carrier) == SCIP_VARSTATUS_FIXED, "carrier fixture was not fixed");
+      require(!mapping(scip, state), "mapping accepted a presolve-fixed carrier");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
    for (testMode = 0; testMode < 10; ++testMode) {
       SCIP *scip = nullptr;
       callbackRan = false;
