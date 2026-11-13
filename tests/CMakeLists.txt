@@ -28,6 +28,13 @@
 
 include(CTest)
 
+add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
+    src/relax/facilitylagrangian.cpp)
+target_include_directories(unittest-relax-facilitylagrangian PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(unittest-relax-facilitylagrangian libscip)
+add_test(NAME facilitylagrangian COMMAND unittest-relax-facilitylagrangian)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
@@ -56,6 +63,9 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
+    list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
+    list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
@@ -195,3 +205,42 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# The stored-row certificate regression does not require Criterion.
+add_executable(sharedservice-row-test src/sepa/sharedservice_row.cpp)
+target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-row-test PRIVATE libscip)
+add_test(NAME sharedservice-row-test COMMAND sharedservice-row-test)
+set_tests_properties(sharedservice-row-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservice-tolerance-test src/sepa/sharedservice_tolerance.cpp)
+target_link_libraries(sharedservice-tolerance-test PRIVATE libscip)
+add_test(NAME sharedservice-tolerance-test COMMAND sharedservice-tolerance-test)
+set_tests_properties(sharedservice-tolerance-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+# The fractional certificate regression does not require Criterion.
+add_executable(unittest-presol-fractional src/presol/fractional_test.cpp)
+target_include_directories(unittest-presol-fractional PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(unittest-presol-fractional PRIVATE FRACTIONAL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/src/presol")
+target_link_libraries(unittest-presol-fractional libscip m)
+add_dependencies(unittests unittest-presol-fractional)
+add_test(NAME unittest-presol-fractional COMMAND unittest-presol-fractional)
+# Small exact proof/row tests also run on installations without Criterion.
+add_executable(unittest-termwise EXCLUDE_FROM_ALL termwise.c)
+target_link_libraries(unittest-termwise libscip m)
+target_include_directories(unittest-termwise PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/tests/include)
+add_test(NAME termwise COMMAND unittest-termwise)
+# Header-only exact categorical kernel tests do not depend on Criterion.
+add_executable(unittest-presol-pottselimination src/presol/pottselimination.cpp)
+target_include_directories(unittest-presol-pottselimination PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME presol-pottselimination COMMAND unittest-presol-pottselimination)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME presol-potts-native
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression/potts_elimination.py $<TARGET_FILE:scip>)
+endif()
+
+# These source-preservation and tolerance-lift checks use only the public API.
+# Keep them runnable in benchmark builds without the optional Criterion package.
+add_executable(finitelog_test EXCLUDE_FROM_ALL finitelog_test.cpp)
+target_include_directories(finitelog_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(finitelog_test libscip)
