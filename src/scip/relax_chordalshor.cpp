@@ -198,7 +198,6 @@ void capture(SCIP *scip, Original &original, Budget &budget) {
 }
 void recognize(Original &original, Budget &budget) {
   auto &model = original.model;
-  int nvars = model.nvars;
   std::map<int, std::set<int>> candidates;
   std::vector<std::pair<std::vector<int>, int>> terms;
   for (auto &source : original.sources)
