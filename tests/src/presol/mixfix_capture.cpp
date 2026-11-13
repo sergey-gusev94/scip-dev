@@ -230,3 +230,17 @@ static void scaledSuprema() {
    }
 }
 struct RunScaledSuprema {RunScaledSuprema(){scaledSuprema();}} runScaledSuprema;
+
+static void compactAuditContracts()
+{
+   const std::string fraction = "123456789012345678901234567890123/7";
+   Budget budget;
+   std::string text = compactAudit("a=" + fraction + " b=" + fraction + " short=-1/2", budget);
+   assert(text.find("rational id=0 value=" + fraction) != std::string::npos);
+   assert(text.find("a=@0 b=@0 short=-1/2") != std::string::npos);
+   assert(text.find("rational id=") == text.rfind("rational id="));
+}
+struct RunCompactAuditContracts
+{
+   RunCompactAuditContracts() { compactAuditContracts(); }
+} runCompactAuditContracts;

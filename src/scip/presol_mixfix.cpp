@@ -298,6 +298,45 @@ bool installCap(SCIP *scip, SCIP_VAR *original, const Q &cap, SCIP_VAR *&target,
           !SCIPisFeasEQ(scip, lower, value) &&
           value < SCIPvarGetUbGlobal(target);
 }
+/** Intern long exact numbers without changing any certificate arithmetic. */
+std::string compactAudit(const std::string& text, Budget& budget)
+{
+   std::map<std::string, size_t> ids;
+   std::vector<std::string> values;
+   std::ostringstream body;
+   auto digit = [](char c) { return c >= '0' && c <= '9'; };
+   for (size_t i = 0; i < text.size();)
+   {
+      if (!digit(text[i]) && !(text[i] == '-' && i + 1 < text.size() && digit(text[i + 1])))
+      {
+         body << text[i++];
+         continue;
+      }
+      size_t begin = i++;
+      while (i < text.size() && digit(text[i])) ++i;
+      if (i + 1 < text.size() && text[i] == '/' && digit(text[i + 1]))
+      {
+         ++i;
+         while (i < text.size() && digit(text[i])) ++i;
+      }
+      std::string value = text.substr(begin, i - begin);
+      if (value.size() <= 32)
+         body << value;
+      else
+      {
+         budget.charge();
+         auto entry = ids.emplace(value, values.size());
+         if (entry.second) values.push_back(value);
+         body << '@' << entry.first->second;
+      }
+   }
+   std::ostringstream header;
+   header << "mixfix exact certificate\n";
+   for (size_t i = 0; i < values.size(); ++i)
+      header << "rational id=" << i << " value=" << values[i] << "\n";
+   return header.str() + body.str();
+}
+
 SCIP_DECL_EVENTFREE(freeMixfix) {
    delete SCIPeventhdlrGetData(eventhdlr);
    SCIPeventhdlrSetData(eventhdlr, nullptr);
@@ -332,7 +371,7 @@ SCIP_DECL_EVENTINIT(initMixfix) {
          }
          for (int i : proof.auditrows)
             names << "row id=" << i << " name=" << std::quoted(SCIPconsGetName(SCIPgetOrigConss(scip)[i])) << "\n";
-         const std::string audit = names.str() + proof.audit;
+         const std::string audit = names.str() + compactAudit(proof.audit, budget);
          const double capacity = proof.capacity.convert_to<double>();
          const double demand = proof.demand.convert_to<double>();
          SCIP_CONS *contradiction = nullptr;
