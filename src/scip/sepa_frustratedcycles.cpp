@@ -64,6 +64,8 @@ SCIP_DECL_SEPAEXIT(deinitialize)
          SCIPinfoMessage(scip,nullptr,"[feature] name=frustrated-cycles applicable=1 acted=%d seconds=%.9f\n",s.acted?1:0,s.seconds);
          SCIPinfoMessage(scip,nullptr,"frustratedcycles counters: atoms=%zu bound=%.17g arcs=%llu wedges=%llu short_scans=%llu short_rows=%d long_rows=%d opportunities=%d root_rounds=%d\n",s.model->atoms.size(),s.bound,static_cast<unsigned long long>(s.arcs),static_cast<unsigned long long>(s.wedges),static_cast<unsigned long long>(s.shortscans),s.shortrows,s.longrows,s.opportunities,s.rootrounds);
       }
+   else if( s.enabled )
+      SCIPinfoMessage(scip,nullptr,"[feature] name=frustrated-cycles applicable=0 acted=0 seconds=%.9f\n",s.seconds);
    for( Factor& f : s.factors )
    {
       for( SCIP_CONS*& row : f.rows ) if( row ) { SCIP_CALL( SCIPreleaseCons(scip,&row) ); }
