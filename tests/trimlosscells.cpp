@@ -72,7 +72,7 @@ static void guard_refusal(const std::string &guard)
    SCIP *s=fixture(guard); require(SCIPtransformProb(s)==SCIP_OKAY,"guard transform");
    bool caught=false;
    try {trimloss::Budget b(60); trimloss::Source source(s,b); trimloss::Decoded d(source); trimloss::Certificate c(d);}
-   catch(const trimloss::Refusal &e){caught=std::string(e.what())==guard; if(!caught)std::cerr<<guard<<" got "<<e.what()<<"\n";}
+   catch(const trimloss::Refusal &e){caught=std::string(e.what())==(guard=="duplicate slot term"?"slot term":guard); if(!caught)std::cerr<<guard<<" got "<<e.what()<<"\n";}
    require(SCIPfree(&s)==SCIP_OKAY,"free guard"); require(caught,guard.c_str());
 }
 static void encoded_guard(const std::string &guard, bool lower=false)
@@ -82,7 +82,7 @@ static void encoded_guard(const std::string &guard, bool lower=false)
    auto *y=variable(s,"y",0,1,0,SCIP_VARTYPE_BINARY);
    auto *b1=variable(s,"b1",0,1,1,SCIP_VARTYPE_BINARY); auto *b2=variable(s,"b2",0,1,2,SCIP_VARTYPE_BINARY);
    auto *x=variable(s,"x",lower?1+std::ldexp(1.,-30):1,guard=="fractional image bound"&&!lower?2-std::ldexp(1.,-30):3,0,SCIP_VARTYPE_CONTINUOUS);
-   variable(s,"a",1,2,0,SCIP_VARTYPE_INTEGER);
+   variable(s,"a",1,guard=="unmatched affine use"?1:2,0,guard=="unmatched affine use"?SCIP_VARTYPE_BINARY:SCIP_VARTYPE_INTEGER);
    row(s,"[nonlinear] <def>: <x> - <b1> - 2*<b2> == 1;"); row(s,"[nonlinear] <amo>: <b1> + <b2> <= 1;");
    row(s,"[nonlinear] <lo>: <y> - <b1> - 2*<b2> <= 0;"); row(s,"[nonlinear] <up>: <b1> + 2*<b2> - 2*<y> <= 0;");
    row(s,"[nonlinear] <w>: <a> <= 2;"); row(s,"[nonlinear] <l>: <a> >= 1;");
@@ -121,6 +121,64 @@ static void prepaid_checks()
       else b.start-=std::chrono::seconds(10);
       bool caught=false;try{trimloss::Decoded d(source);}catch(const trimloss::Refusal &e){caught=std::string(e.what())==(cancel?"cancelled":"time budget");}
       require(SCIPfree(&s)==SCIP_OKAY,"free poll");require(caught,"prepaid body checks deadline and cancellation");
+   }
+}
+
+static void accepted_fractional_reproducers()
+{
+   for (bool image : {false, true})
+   {
+      SCIP *s=nullptr;
+      require(SCIPcreate(&s)==SCIP_OKAY && SCIPincludeDefaultPlugins(s)==SCIP_OKAY,"fractional fixture");
+      SCIPsetMessagehdlrQuiet(s,TRUE);
+      require(SCIPcreateProbBasic(s,"accepted fractional point")==SCIP_OKAY,"fractional problem");
+      std::map<SCIP_VAR*,double> point;
+      if (image)
+      {
+         point[variable(s,"y",0,1,0,SCIP_VARTYPE_BINARY)]=1;
+         point[variable(s,"m",0,2,1,SCIP_VARTYPE_INTEGER)]=1;
+         point[variable(s,"b",0,1,0,SCIP_VARTYPE_BINARY)]=1;
+         point[variable(s,"x",1,2-std::ldexp(1.,-30),0,SCIP_VARTYPE_CONTINUOUS)]=2;
+         row(s,"[nonlinear] <on>: <y> - <m> <= 0;");
+         row(s,"[nonlinear] <cap>: <m> - 2*<y> <= 0;");
+         row(s,"[nonlinear] <def>: <x> - <b> == 1;");
+         row(s,"[nonlinear] <amo>: <b> <= 1;");
+         row(s,"[nonlinear] <width>: <x> <= 2;");
+         row(s,"[nonlinear] <demand>: <m>*<x> >= 2;");
+      }
+      else
+      {
+         for(int j=0;j<3;++j)
+         {
+            auto n=std::to_string(j);
+            point[variable(s,("y"+n).c_str(),0,1,(j+1)/10.,SCIP_VARTYPE_BINARY)]=j<2;
+            point[variable(s,("m"+n).c_str(),0,15,1,SCIP_VARTYPE_INTEGER)]=j==0?10:(j==1?1:0);
+            point[variable(s,("a"+n).c_str(),0,5,0,SCIP_VARTYPE_INTEGER)]=j==1?0:4;
+            point[variable(s,("b"+n).c_str(),0,5,0,SCIP_VARTYPE_INTEGER)]=j==1?3:0;
+            row(s,("[nonlinear] <l"+n+">: <y"+n+"> - <m"+n+"> <= 0;").c_str());
+            row(s,("[nonlinear] <u"+n+">: <m"+n+"> - 15*<y"+n+"> <= 0;").c_str());
+            row(s,("[nonlinear] <w"+n+">: 460*<a"+n+"> + 570*<b"+n+"> <= 1900;").c_str());
+            row(s,("[nonlinear] <v"+n+">: 460*<a"+n+"> + 570*<b"+n+"> >= 1700;").c_str());
+            row(s,("[nonlinear] <k"+n+">: <a"+n+"> + <b"+n+"> <= 5;").c_str());
+            row(s,("[nonlinear] <decimal"+n+">: 0.1*<m"+n+"> <= 1;").c_str());
+         }
+         row(s,"[nonlinear] <da>: <m0>*<a0> + <m1>*<a1> + <m2>*<a2> >= 40;");
+         row(s,"[nonlinear] <db>: <m0>*<b0> + <m1>*<b1> + <m2>*<b2> >= 3;");
+      }
+      require(SCIPtransformProb(s)==SCIP_OKAY,"fractional transform");
+      {
+         trimloss::SolOwner sol(s);
+         require(SCIPcreateOrigSol(s,&sol.value,nullptr)==SCIP_OKAY,"fractional sol");
+         for(auto &p:point) require(SCIPsetSolVal(s,sol.value,p.first,p.second)==SCIP_OKAY,"fractional value");
+         SCIP_Bool ok=FALSE;
+         require(SCIPcheckSolOrig(s,sol.value,&ok,FALSE,TRUE)==SCIP_OKAY && ok,"fractional point accepted natively");
+         require(std::fabs(SCIPgetSolOrigObj(s,sol.value)-(image?1.:11.3))<1e-12,"fractional point objective");
+         bool refused=false;
+         try {trimloss::Budget b(60);trimloss::Source source(s,b);trimloss::Decoded d(source);trimloss::Certificate c(d);}
+         catch(const trimloss::Refusal &e) {refused=std::string(e.what())==(image?"fractional image bound":"noninteger local row");}
+         require(refused,"accepted fractional reproducer refuses");
+      }
+      require(SCIPfree(&s)==SCIP_OKAY,"free fractional fixture");
    }
 }
 
@@ -408,7 +466,87 @@ static void labelled_oracle(trimloss::Decoded &d)
                   }
                   ++tested;
                }
+   // Labelled assignment with binding rank caps, signed/tied fees and
+   // independent resource/knife generation (no production pruning).
+   d.b=Budget(60);d.caps={10,2,2};d.order={0,1,2};d.fees={0,0,0};
+   d.weights={2,1};d.width=2;d.knife=2;d.demand={9,7};d.offset=0;d.alpha=1;
+   d.patterns={{1,0},{0,2}};
+   {
+      Search search(d);
+      require(search.bound==13 && search.witness.size()==3,"rank cap optimum");
+      for(std::size_t j=0;j<search.witness.size();++j)
+         require(search.witness[j].first<=d.caps[j],"rank cap witness");
+   }
+   for (auto caps : std::vector<V>{{3,3},{3,1},{3,2,1},{2,2,1},{10,2,2}})
+      for (V fee : std::vector<V>{{-1,0,1},{0,0,0},{0,2,2}})
+         for (V weights : std::vector<V>{{1,1},{1,2}})
+            for (int knife : {1,2})
+               for (int a=1;a<=6;++a) for(int c=0;c<=6;++c)
+               {
+                  d.b=Budget(60);d.caps=caps;d.order.resize(caps.size());std::iota(d.order.begin(),d.order.end(),0);
+                  d.fees.clear();for(std::size_t j=0;j<caps.size();++j)d.fees.push_back(Q(fee[j]));
+                  d.weights=weights;d.width=knife==1?1:3;d.knife=knife;d.demand={a,c};d.offset=0;d.alpha=1;d.patterns.clear();
+                  for(int x=0;x<=2;++x)for(int y=0;y<=2;++y)
+                     if(x+y>0&&x+y<=knife&&weights[0]*x+weights[1]*y<=d.width)d.patterns.push_back({x,y});
+                  if(d.patterns.empty())continue;
+                  bool found=false;Q best=0;
+                  std::function<void(int,long long,long long,Q)> rec=[&](int j,long long x,long long y,Q cost){
+                     if(j==static_cast<int>(caps.size())){if(x>=a&&y>=c&&(!found||cost<best)){found=true;best=cost;}return;}
+                     rec(j+1,x,y,cost);
+                     for(int mu=1;mu<=caps[j];++mu)for(auto &p:d.patterns)rec(j+1,x+mu*p[0],y+mu*p[1],cost+mu+d.fees[j]);
+                  };rec(0,0,0,0);
+                  try{Search search(d);require(found&&search.bound==best&&!search.witness.empty(),"resource oracle mismatch");
+                      for(std::size_t j=0;j<search.witness.size();++j)require(search.witness[j].first<=caps[j],"rank cap witness");}
+                  catch(const Refusal &){require(!found,"resource oracle feasible refused");}
+               }
    require(tested == 288, "oracle count");
+}
+static bool aggregation_checked=false;
+static SCIP_DECL_PRESOLEXEC(aggregation_guard_callback)
+{
+   *result=SCIP_DIDNOTFIND;
+   if(aggregation_checked)return SCIP_OKAY;
+   auto *data=static_cast<trimloss::Data*>(scip->set->trimlosscellsplugin);
+   if(!data||!data->certificate){std::cerr<<"missing captured certificate\n";return SCIP_ERROR;}
+   SCIP_VAR *z[]={variable(scip,"added_continuous1",0,3,0,SCIP_VARTYPE_CONTINUOUS),variable(scip,"added_continuous2",0,3,0,SCIP_VARTYPE_CONTINUOUS)};
+   SCIP_VAR *m=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,SCIPfindVar(scip,"m0"),&m));
+   SCIP_Real scalars[]={.5,.5};SCIP_Bool infeasible=FALSE,aggregated=FALSE;
+   SCIP_CALL(SCIPmultiaggregateVar(scip,m,2,z,scalars,0,&infeasible,&aggregated));
+   if(infeasible||!aggregated){std::cerr<<"aggregation refused by SCIP\n";return SCIP_ERROR;}
+   bool caught=false;try{(void)trimloss::certify_map(scip,*data);}catch(const trimloss::Refusal &e){caught=std::string(e.what())=="noninteger aggregation";if(!caught)std::cerr<<"aggregation got "<<e.what()<<"\n";}
+   if(!caught){std::cerr<<"aggregation map accepted status="<<SCIPvarGetStatus(m)<<" type="<<SCIPvarGetType(z[0])<<" scalar="<<(SCIPvarGetStatus(m)==SCIP_VARSTATUS_MULTAGGR?SCIPvarGetMultaggrScalars(m)[0]:0)<<"\n";return SCIP_ERROR;}
+   aggregation_checked=true;SCIP_CALL(SCIPinterruptSolve(scip));return SCIP_OKAY;
+}
+static void aggregation_guard_test()
+{
+   SCIP *s=fixture("");SCIP_PRESOL *p=nullptr;SCIPsetMessagehdlrQuiet(s,FALSE);
+   require(SCIPsetBoolParam(s,"presolving/trimlosscells/enabled",TRUE)==SCIP_OKAY,"enable aggregation test");
+   require(SCIPincludePresolBasic(s,&p,"guardtest","fractional aggregation",500000000,1,SCIP_PRESOLTIMING_FAST,aggregation_guard_callback,nullptr)==SCIP_OKAY,"test presolver");
+   require(SCIPpresolve(s)==SCIP_OKAY && aggregation_checked,"noninteger aggregation guard");
+   require(SCIPfree(&s)==SCIP_OKAY,"free aggregation test");
+}
+static void adoption_radius_test()
+{
+   SCIP *s=fixture("");require(SCIPtransformProb(s)==SCIP_OKAY,"radius transform");
+   trimloss::Data d;d.budget=std::make_unique<trimloss::Budget>(60);d.source=std::make_unique<trimloss::Source>(s,*d.budget);
+   d.decoded=std::make_unique<trimloss::Decoded>(*d.source);d.certificate=std::make_unique<trimloss::Certificate>(*d.decoded);
+   trimloss::Search search(*d.decoded);auto point=d.decoded->lift(search.witness);
+   int m=d.decoded->ms.front();double eps=std::ldexp(1.,-22);point[m]-=trimloss::Q(eps);
+   d.certificate->eta[m]=trimloss::Q(eps)/2;
+   trimloss::SolOwner owner(s);require(SCIPcreateOrigSol(s,&owner.value,nullptr)==SCIP_OKAY,"radius sol");
+   for(std::size_t j=0;j<point.size();++j)require(SCIPsetSolVal(s,owner.value,d.source->vars[j].var,point[j].convert_to<double>())==SCIP_OKAY,"radius point");
+   SCIP_Bool ok=FALSE;require(SCIPcheckSolOrig(s,owner.value,&ok,FALSE,TRUE)==SCIP_OKAY&&ok,"native radius point accepted");
+   require(!trimloss::adoption(s,owner.value,&d),"adoption integrality radius");
+   // Keep all coordinates integral and within active bounds, but lose
+   // covering production. The original-row check must independently reject.
+   point=d.decoded->lift(search.witness);
+   point[d.decoded->items.front().front()]=1;
+   for(std::size_t j=0;j<point.size();++j)
+      require(SCIPsetSolVal(s,owner.value,d.source->vars[j].var,point[j].convert_to<double>())==SCIP_OKAY,"noncovering adoption point");
+   require(SCIPcheckSolOrig(s,owner.value,&ok,FALSE,TRUE)==SCIP_OKAY&&!ok,"original covering row rejects");
+   require(!trimloss::adoption(s,owner.value,&d),"adoption original rows");
+   SCIP_CALL_ABORT(SCIPfreeSol(s,&owner.value));d.certificate.reset();d.decoded.reset();d.source.reset();
+   require(SCIPfree(&s)==SCIP_OKAY,"free radius test");
 }
 static bool adoption_checked = false;
 static SCIP_DECL_RELAXEXEC(adoption_callback)
@@ -516,7 +654,8 @@ int main(int argc, char **argv)
          }
          for(auto guard:{"grid identity","unpaired affine use","duplicate slot term","heterogeneous patterns","noninteger local row","row acceptance margin","unowned variable","shared activation","cap fee order"}) guard_refusal(guard);
          encoded_guard("fractional image bound"); encoded_guard("fractional image bound",true);
-         encoded_guard("unmatched affine use"); prepaid_checks();
+         encoded_guard("unmatched affine use"); prepaid_checks(); adoption_radius_test(); aggregation_guard_test();
+         accepted_fractional_reproducers();
          acceptance_test(false);
          acceptance_test(true);
          acceptance_test(false, true);

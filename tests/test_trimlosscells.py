@@ -27,7 +27,15 @@ def run(label, args):
 
 
 run("native-acceptance", [probe, "--selftest"])
-run("persistent-adoption", [probe, "--adoption", directory / "tls12.nl"])
+published=run("persistent-adoption", [probe, "--adoption", directory / "tls12.nl"])
+cert=dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", published))
+assert F(cert["safe"]) == F(cert["z"])-F(cert["deltaq"])-F(cert["maperror"])
+assert F(cert["deltaq"])>0 and F(cert["maperror"])>0
+expected=float(F(cert["safe"]))
+while F(expected)>F(cert["safe"]): expected=math.nextafter(expected,-math.inf)
+expected=math.nextafter(expected,-math.inf)
+actual=float(re.search(r"work=\d+ bound=([^\s]+)",published).group(1))
+assert actual==expected and actual<float(F(cert["z"]))
 targets = {
     "tln2": ([15, 15], 2, 5, 2),
     "tln4": ([12] * 4, 34, 8, 2),
