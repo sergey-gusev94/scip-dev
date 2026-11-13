@@ -44,6 +44,29 @@ static void kernels() {
   Budget db(10), eb(10);
   must(check(p, {-1}, {0, 0}, db, true, {}, p.norms, {0}).value ==
        check(p, {0}, {0, 0}, eb, true, {}, p.norms, {0}).value);
+  // All linear contributors enter recovery of an unbounded coordinate.
+  p.nvars = 1;
+  p.bounds.resize(1);
+  p.objective = {{{0}, 1}};
+  Row link;
+  link.equality = true;
+  link.network = {{{0}, 2}};
+  link.matrix = {{{0, 2}, -R(1) / 2}, {{1, 3}, -R(1) / 2}};
+  Row other;
+  other.equality = true;
+  other.network = {{{0}, 3}};
+  p.rows = {link, other};
+  Budget freeCoordinate(10);
+  auto recovered = check(p, {0, 1}, {-1, -1}, freeCoordinate, false, p.bounds,
+                         p.norms, {0, 0});
+  must(recovered.value <= -2 && recovered.value > -R(2001) / 1000);
+  Model equality;
+  other.network.clear();
+  other.side = -1;
+  equality.rows = {other};
+  Budget negativeEquality(10);
+  must(check(equality, {-1}, {}, negativeEquality, true, {}, {}, {2}).value ==
+       -3);
   m.bounds[0] = {};
   m.objective = {{{0}, 1}};
   bool refused = false;

@@ -115,9 +115,12 @@ static void trigTest() {
   ok(SCIPaddVar(scip, angle));
   SCIP_SOL *sol = nullptr;
   ok(SCIPcreateOrigSol(scip, &sol, nullptr));
-  for (int kind = 0; kind < 2; ++kind) {
+  for (int kind = 0; kind < 3; ++kind) {
     SCIP_EXPR *expr = nullptr;
-    ok(SCIPparseExpr(scip, &expr, kind ? "cos(<angle>)" : "sin(<angle>)",
+    ok(SCIPparseExpr(scip, &expr,
+                     kind == 2 ? "<angle>^2"
+                     : kind    ? "cos(<angle>)"
+                               : "sin(<angle>)",
                      nullptr, nullptr, nullptr));
     for (int k = -1024; k <= 1024; ++k) {
       double x = k * 16. / 1024.;
@@ -126,7 +129,9 @@ static void trigTest() {
       ok(SCIPsetSolVal(scip, sol, angle, x));
       ok(SCIPevalExpr(scip, expr, sol, 0));
       double actual = SCIPexprGetEvalValue(expr);
-      D expected = kind ? D(cos(D(x))) : D(sin(D(x)));
+      D expected = kind == 2 ? D(D(x) * D(x))
+                   : kind    ? D(cos(D(x)))
+                             : D(sin(D(x)));
       double ref = abs(expected).convert_to<double>();
       double ulp =
           std::nextafter(ref, std::numeric_limits<double>::infinity()) - ref;
