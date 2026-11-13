@@ -207,7 +207,7 @@ static void moreNative() {
   auto fd = acceptance(scip, flow, fb);
   must(fd.bounds[y].hi.value > 2 * fd.norms[0].second);
   double q = std::sqrt(1 + eps);
-  must(feasibleWitness(scip, flow, {q, 0, 1, 0, q}));
+  must(feasibleWitness(scip, flow, {q, 0, 1, 0, q + eps / 2}));
   // A lower norm row must permit its native absolute tolerance.
   row(scip, "norm-lower", "<e>^2+<f>^2", 1, SCIPinfinity(scip));
   Original lower;
