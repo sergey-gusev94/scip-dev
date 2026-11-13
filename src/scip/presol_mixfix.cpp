@@ -293,7 +293,8 @@ bool installCap(SCIP *scip, SCIP_VAR *original, const Q &cap, SCIP_VAR *&target,
    if (Q(value) < cap) value = std::nextafter(value, INFINITY);
    if (!std::isfinite(value) || Q(value) < cap) return false;
    double lower = SCIPvarGetLbGlobal(target);
-   return std::isfinite(value) && value > lower && !SCIPisFeasEQ(scip, lower, value) &&
+   return std::isfinite(value) && value > lower && !SCIPisEQ(scip, lower, value) &&
+          !SCIPisFeasEQ(scip, lower, value) &&
           value < SCIPvarGetUbGlobal(target);
 }
 SCIP_DECL_EVENTFREE(freeMixfix) {

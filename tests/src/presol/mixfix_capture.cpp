@@ -103,6 +103,9 @@ static void nativeContracts() {
    SCIP_CALL_ABORT(SCIPchgVarLbGlobal(s,SCIPvarGetTransVar(x),.25));
    assert(!installCap(s,x,Q(1)/5,target,value));
    assert(!installCap(s,x,Q(1)/4-Q(1)/10000000,target,value));
+   SCIP_CALL_ABORT(SCIPsetRealParam(s,"numerics/epsilon",1e-4));
+   assert(SCIPepsilon(s)>SCIPfeastol(s));
+   assert(!installCap(s,x,Q(5001)/20000,target,value));
    SCIP_CALL_ABORT(SCIPreleaseVar(s,&x));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));
 }
 struct RunNativeContracts {RunNativeContracts(){nativeContracts();}} runNativeContracts;
