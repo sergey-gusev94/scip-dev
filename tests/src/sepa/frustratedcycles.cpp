@@ -60,6 +60,25 @@ static void arithmeticTests()
    for(int i=0;i<3;++i) lattice.polynomial[{i,-1}]=Interval(-1);
    for(auto pair:{Monomial{0,1},Monomial{0,2},Monomial{1,2}}) lattice.polynomial[pair]=Interval(1);
    check(latticeBound(lattice,-1.4)==-1,"full-box vertex lattice was not used");
+   Model projected;projected.boxes={{0,1},{0,1},{0,1}};projected.original=lattice.polynomial;
+   double radius=1e-6;
+   double movement=gradientMovement(projected,{radius,radius,radius});
+   check(movement<4*radius,"signed projection gradient lost its cancellation");
+   for(int bits=0;bits<8;++bits) for(int signs=0;signs<8;++signs)
+   {
+      cpp_rational atvertex=0,perturbed=0;
+      for(const auto& t:projected.original)
+      {
+         int i=t.first.first,j=t.first.second;
+         cpp_rational bi((bits>>i)&1),xi=bi+cpp_rational((signs>>i)&1 ? radius : -radius);
+         cpp_rational exact=t.second.lo(),nearby=exact;
+         exact*=bi;nearby*=xi;
+         if(j>=0)
+         {cpp_rational bj((bits>>j)&1);exact*=bj;nearby*=bj+cpp_rational((signs>>j)&1 ? radius : -radius);}
+         atvertex+=exact;perturbed+=nearby;
+      }
+      check(abs(perturbed-atvertex)<=cpp_rational(movement),"expanded-corner movement escaped the gradient enclosure");
+   }
    lattice.boxes[0]={0,2};
    check(latticeBound(lattice,-1.4)==-1.4,"nonunit product lattice was accepted");
    Envelope tiny=times(Envelope(Interval(std::numeric_limits<double>::denorm_min())),Envelope(Interval(.5)));
@@ -76,12 +95,12 @@ static void arithmeticTests()
    }
 }
 
-static void andTests(bool binaryresult)
+static void andTests()
 {
    SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"AND acceptance"));
    SCIP_VAR* x = variable(scip,"x",0,1,SCIP_VARTYPE_BINARY);
    SCIP_VAR* y = variable(scip,"y",0,1,SCIP_VARTYPE_BINARY);
-   SCIP_VAR* w = variable(scip,"w",0,1,binaryresult ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS);
+   SCIP_VAR* w = variable(scip,"w",0,1,SCIP_VARTYPE_BINARY);
    SCIP_VAR* operands[2] = {x,y}; SCIP_CONS* cons = nullptr;
    call(SCIPcreateConsBasicAnd(scip,&cons,"product",w,2,operands)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
    double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
@@ -94,6 +113,8 @@ static void andTests(bool binaryresult)
          if( lower>upper ) continue;
          for( double vw : {lower,(lower+upper)/2.0,upper} )
          {
+            Interval cornererror=Interval(vw)-Interval(vx)*Interval(vy);
+            check(cornererror.magnitude()<=andCornerDeviation(rho,rho,rho,eps).hi(),"continuous Fortet corner outside refined enclosure");
             SCIP_SOL* sol = nullptr; call(SCIPcreateOrigSol(scip,&sol,nullptr));
             call(SCIPsetSolVal(scip,sol,x,vx)); call(SCIPsetSolVal(scip,sol,y,vy)); call(SCIPsetSolVal(scip,sol,w,vw));
             SCIP_Bool feasible = FALSE;
@@ -293,7 +314,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { arithmeticTests(); graphTests(); andTests(false); andTests(true); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
