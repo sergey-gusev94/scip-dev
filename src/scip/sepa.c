@@ -784,6 +784,7 @@ void SCIPsepaSetPriority(
 
    sepa->priority = priority;
    set->sepassorted = FALSE;
+   set->projectionsepassorted = FALSE;
 }
 
 /** gets frequency of separator */

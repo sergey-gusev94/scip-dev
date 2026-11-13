@@ -24,6 +24,8 @@ static SCIP_VAR* variable(SCIP* scip,const char* name,double lo,double hi,SCIP_V
    return var;
 }
 
+#include "frustratedcycles_rows.hpp"
+
 static void graphTests()
 {
    std::vector<Atom> atoms{{0,1,.5,true},{1,2,.5,true},{0,2,.5,true}};
@@ -222,6 +224,7 @@ static void pricingTest()
    SCIP* scip=nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"point pricing"));
    call(SCIPsetIntParam(scip,"display/verblevel",0));
    call(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",TRUE));
+   call(SCIPsetBoolParam(scip,"separating/frustratedcycles/bounds",TRUE));
    call(SCIPsetIntParam(scip,"presolving/maxrounds",0));
    pricevariables[0]=variable(scip,"large_cost",0,1,SCIP_VARTYPE_CONTINUOUS);
    call(SCIPchgVarObj(scip,pricevariables[0],std::ldexp(1.0,60)));
@@ -314,7 +317,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
