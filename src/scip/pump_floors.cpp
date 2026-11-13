@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -46,18 +47,9 @@ struct Exhausted : std::runtime_error
 {
    using std::runtime_error::runtime_error;
 };
-Q absq(const Q& x)
-{
-   return x < 0 ? -x : x;
-}
-Q maxq(const Q& a, const Q& b)
-{
-   return a > b ? a : b;
-}
-Q minq(const Q& a, const Q& b)
-{
-   return a < b ? a : b;
-}
+Q absq(const Q& x) { return x < 0 ? -x : x; }
+Q maxq(const Q& a, const Q& b) { return a > b ? a : b; }
+Q minq(const Q& a, const Q& b) { return a < b ? a : b; }
 Q rational(double x)
 {
    if (!std::isfinite(x))
@@ -72,18 +64,16 @@ Q rational(double x)
 }
 // Both tagged e_pow.c implementations document a 0.54 ULP worst-case error.
 // See method.tex for the versioned sources; unknown libms remain unsupported.
-bool coveredLibm(const char* version)
-{
-   return std::strcmp(version, "2.34") == 0 || std::strcmp(version, "2.39") == 0;
-}
+bool coveredLibm(const char* version) { return std::strcmp(version, "2.34") == 0 || std::strcmp(version, "2.39") == 0; }
 struct Budget
 {
    long work = 0;
+   long limit = 1000000;
    double deadline;
    void pay(long n = 1)
    {
       work += n;
-      if (work > 1000000 || now() > deadline)
+      if (work > limit || now() > deadline)
          throw Exhausted("work/deadline");
    }
    static double now()
@@ -106,9 +96,7 @@ struct Box
    bool finite = false;
    Q lo = 0, hi = 0;
    Box() = default;
-   Box(Q l, Q h) : finite(true), lo(l), hi(h)
-   {
-   }
+   Box(Q l, Q h) : finite(true), lo(l), hi(h) {}
    Q mag() const
    {
       if (!finite)
@@ -206,9 +194,7 @@ struct Model
    std::set<int> binary;
    std::vector<std::vector<int>> bycol;
    int visits = 0;
-   Model(SCIP* s) : scip(s), eps(0), delta(0)
-   {
-   }
+   Model(SCIP* s) : scip(s), eps(0), delta(0) {}
    Poly parse(SCIP_EXPR* expr, std::vector<Node>& nodes, int depth = 0)
    {
       budget.pay();
@@ -522,6 +508,20 @@ struct Model
             else if (defs.count(v) && !defs.count(u))
                defs[u] = {Poly{{Mon{v}, -b->second / a->second}}, j, absq(a->second)};
          }
+      bycol.resize(n);
+      for (int j = 0; j < (int)rows.size(); ++j)
+      {
+         bool linear = true;
+         for (const auto& t : rows[j].p)
+            if (t.first.size() != 1)
+               linear = false;
+         if (linear)
+            for (const auto& t : rows[j].p)
+               bycol[t.first[0]].push_back(j);
+      }
+   }
+   void resolveLifts()
+   {
       for (int pass = 0; pass < 9; ++pass)
          for (const auto& d : defs)
             if (!box[d.first].finite)
@@ -541,17 +541,6 @@ struct Model
                {
                }
             }
-      bycol.resize(n);
-      for (int j = 0; j < (int)rows.size(); ++j)
-      {
-         bool linear = true;
-         for (const auto& t : rows[j].p)
-            if (t.first.size() != 1)
-               linear = false;
-         if (linear)
-            for (const auto& t : rows[j].p)
-               bycol[t.first[0]].push_back(j);
-      }
    }
    std::pair<Poly, Q> expand(const Poly& p, int gate = -1, int depth = 0, std::set<int> trail = {})
    {
@@ -729,9 +718,330 @@ struct Head
    Q error, scale;
    Poly polynomial;
 };
+// Only support is needed here. Coefficient cancellation can create false
+// positives, but cannot hide a genuine head/cubic support in this overestimate.
+template <class M> bool structuralCandidate(M& m)
+{
+   std::function<Mon(const Mon&, std::set<int>)> expand;
+   expand = [&](const Mon& mon, std::set<int> trail) -> Mon
+   {
+      Mon out;
+      for (int v : mon)
+      {
+         m.budget.pay();
+         if (m.binary.count(v))
+            continue;
+         Mon part{v};
+         if (m.defs.count(v))
+         {
+            if (trail.count(v) || trail.size() > 8)
+               throw Refusal("screen definition cycle/depth");
+            auto next = trail;
+            next.insert(v);
+            part = expand(m.defs.at(v).p.begin()->first, next);
+         }
+         out.insert(out.end(), part.begin(), part.end());
+         if (out.size() > 3)
+         {
+            out.resize(4);
+            return out;
+         }
+      }
+      std::sort(out.begin(), out.end());
+      return out;
+   };
+   std::map<std::set<int>, std::set<int>> heads;
+   for (const auto& row : m.rows)
+   {
+      m.budget.pay();
+      if (row.side != 0)
+         continue;
+      std::vector<Mon> support;
+      std::set<int> linear;
+      for (const auto& term : row.p)
+      {
+         support.push_back(expand(term.first, {}));
+         if (term.first.size() == 1 && m.binary.count(term.first[0]))
+            linear.insert(term.first[0]);
+         if (support.back().size() == 1)
+            linear.insert(support.back()[0]);
+      }
+      for (const auto& mon : support)
+         if (mon.size() == 2)
+         {
+            std::set<int> key(mon.begin(), mon.end());
+            for (int h : linear)
+               if (!key.count(h))
+                  heads[key].insert(h);
+         }
+   }
+   auto compatible = [&](const std::set<int>& pair)
+   {
+      for (const auto& key : {pair, std::set<int>{*pair.begin()}, std::set<int>{*pair.rbegin()}})
+         for (int h : heads[key])
+            if (!pair.count(h))
+               return true;
+      return false;
+   };
+   for (const auto& row : m.rows)
+   {
+      m.budget.pay();
+      if (row.eq || row.side != 0)
+         continue;
+      for (const auto& term : row.p)
+      {
+         if (term.first.size() != 1 || term.second >= 0 || SCIPvarGetObj(m.vars[term.first[0]]) <= 0)
+            continue;
+         std::set<int> singles;
+         for (const auto& other : row.p)
+         {
+            if (other.first == term.first)
+               continue;
+            auto mon = expand(other.first, {});
+            std::set<int> pair(mon.begin(), mon.end());
+            if (mon.size() != 3 || pair.size() > 2)
+               continue;
+            if (pair.size() == 1)
+               singles.insert(*pair.begin());
+            else if (compatible(pair))
+               return true;
+         }
+         for (int v : singles)
+            for (int w : singles)
+            {
+               m.budget.pay();
+               if (v != w && compatible({v, w}))
+                  return true;
+            }
+      }
+   }
+   return false;
+}
+
+using FastPoly = std::map<Mon, double>;
+struct FastRow
+{
+   FastPoly p;
+   double side = 0;
+   bool eq = false, homogeneous = false;
+};
+struct FastDefinition
+{
+   FastPoly p;
+};
+struct FastModel
+{
+   SCIP* scip;
+   Budget budget;
+   std::vector<SCIP_VAR*> vars;
+   std::map<SCIP_VAR*, int> index;
+   std::set<int> binary;
+   std::vector<FastRow> rows;
+   std::map<int, FastDefinition> defs;
+   FastPoly multiply(const FastPoly& a, const FastPoly& b)
+   {
+      FastPoly p;
+      for (const auto& x : a)
+         for (const auto& y : b)
+         {
+            budget.pay();
+            Mon mon = x.first;
+            mon.insert(mon.end(), y.first.begin(), y.first.end());
+            if (mon.size() > 4)
+               throw Refusal("screen degree");
+            std::sort(mon.begin(), mon.end());
+            p[mon] += x.second * y.second;
+         }
+      if (p.size() > 64)
+         throw Refusal("screen terms");
+      return p;
+   }
+   FastPoly parse(SCIP_EXPR* e, int depth = 0)
+   {
+      budget.pay();
+      if (depth > 64)
+         throw Refusal("screen depth");
+      FastPoly p;
+      if (SCIPisExprVar(scip, e))
+         p[{index.at(SCIPgetVarExprVar(e))}] = 1;
+      else if (SCIPisExprValue(scip, e))
+         p[{}] = SCIPgetValueExprValue(e);
+      else if (SCIPisExprSum(scip, e))
+      {
+         p[{}] = SCIPgetConstantExprSum(e);
+         for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
+         {
+            auto child = parse(SCIPexprGetChildren(e)[j], depth + 1);
+            for (const auto& t : child)
+            {
+               budget.pay();
+               p[t.first] += SCIPgetCoefsExprSum(e)[j] * t.second;
+            }
+            if (p.size() > 64)
+               throw Refusal("screen terms");
+         }
+      }
+      else if (SCIPisExprProduct(scip, e))
+      {
+         p[{}] = SCIPgetCoefExprProduct(e);
+         for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
+            p = multiply(p, parse(SCIPexprGetChildren(e)[j], depth + 1));
+      }
+      else if (SCIPisExprPower(scip, e))
+      {
+         double n = SCIPgetExponentExprPow(e);
+         if (n < 0 || n > 3 || n != std::floor(n))
+            throw Refusal("screen power");
+         auto child = parse(SCIPexprGetChildren(e)[0], depth + 1);
+         p[{}] = 1;
+         for (int j = 0; j < (int)n; ++j)
+            p = multiply(p, child);
+      }
+      else
+         throw Refusal("screen operator");
+      for (const auto& term : p)
+      {
+         Mon mon;
+         for (int v : term.first)
+            if (!binary.count(v))
+               mon.push_back(v);
+         if (mon.size() == 3 && std::set<int>(mon.begin(), mon.end()).size() <= 2)
+            budget.limit = 1000000;
+      }
+      for (auto i = p.begin(); i != p.end();)
+      {
+         if (!std::isfinite(i->second))
+            throw Refusal("screen arithmetic");
+         if (i->second == 0)
+            i = p.erase(i);
+         else
+            ++i;
+      }
+      return p;
+   }
+};
+// This floating proposal is used only to refuse the optional feature. Every
+// admitted candidate still needs the unchanged exact acceptance certificates.
+bool preflight(SCIP* scip, double deadline)
+{
+   FastModel m;
+   m.scip = scip;
+   m.budget.deadline = deadline;
+   m.budget.limit = 16384;
+   int n = SCIPgetNOrigVars(scip), nr = SCIPgetNOrigConss(scip);
+   if (n > 100000 || nr > 100000)
+      return false;
+   for (int j = 0; j < n; ++j)
+   {
+      m.budget.pay();
+      auto* v = SCIPgetOrigVars(scip)[j];
+      m.vars.push_back(v);
+      m.index[v] = j;
+      if (SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbOriginal(v) == 0 && SCIPvarGetUbOriginal(v) == 1)
+         m.binary.insert(j);
+   }
+   for (int j = 0; j < nr; ++j)
+   {
+      auto* c = SCIPgetOrigConss(scip)[j];
+      if (!SCIPconsIsChecked(c))
+         continue;
+      FastRow row;
+      double lhs, rhs;
+      try
+      {
+         const char* type = SCIPconshdlrGetName(SCIPconsGetHdlr(c));
+         if (std::strcmp(type, "linear") == 0)
+         {
+            int k = SCIPgetNVarsLinear(scip, c);
+            if (k > 64)
+               continue;
+            for (int i = 0; i < k; ++i)
+            {
+               m.budget.pay();
+               row.p[{m.index.at(SCIPgetVarsLinear(scip, c)[i])}] += SCIPgetValsLinear(scip, c)[i];
+            }
+            lhs = SCIPgetLhsLinear(scip, c);
+            rhs = SCIPgetRhsLinear(scip, c);
+         }
+         else if (std::strcmp(type, "nonlinear") == 0)
+         {
+            row.p = m.parse(SCIPgetExprNonlinear(c));
+            lhs = SCIPgetLhsNonlinear(c);
+            rhs = SCIPgetRhsNonlinear(c);
+         }
+         else
+            continue;
+      }
+      catch (const Refusal&)
+      {
+         continue;
+      }
+      double constant = row.p.count({}) ? row.p.at({}) : 0;
+      row.p.erase(Mon{});
+      bool lo = !SCIPisInfinity(scip, -lhs), hi = !SCIPisInfinity(scip, rhs);
+      row.eq = lo && hi && lhs == rhs;
+      row.homogeneous = (hi && rhs == constant) || (lo && lhs == constant);
+      if (!hi && lo)
+         for (auto& t : row.p)
+            t.second = -t.second;
+      m.rows.push_back(row);
+      if (row.eq && row.homogeneous && row.p.size() == 2)
+      {
+         int out = -1;
+         Mon mon;
+         for (const auto& t : row.p)
+         {
+            if (t.first.size() == 1)
+               out = t.first[0];
+            else if (t.first.size() > 1)
+               mon = t.first;
+         }
+         if (out >= 0 && !mon.empty() && std::find(mon.begin(), mon.end(), out) == mon.end())
+            m.defs[out] = {FastPoly{{mon, 1}}};
+      }
+   }
+   for (int pass = 0; pass < 8; ++pass)
+      for (const auto& r : m.rows)
+      {
+         m.budget.pay();
+         if (!r.eq || !r.homogeneous || r.p.size() != 2)
+            continue;
+         auto a = r.p.begin(), b = std::next(a);
+         if (a->first.size() != 1 || b->first.size() != 1)
+            continue;
+         int u = a->first[0], v = b->first[0];
+         if (m.defs.count(u) && !m.defs.count(v))
+            m.defs[v] = {FastPoly{{Mon{u}, 1}}};
+         else if (m.defs.count(v) && !m.defs.count(u))
+            m.defs[u] = {FastPoly{{Mon{v}, 1}}};
+      }
+   return structuralCandidate(m);
+}
+
+bool operatingDomains(SCIP* scip)
+{
+   int continuous = 0;
+   bool speed = false, priced = false;
+   for (int j = 0; j < SCIPgetNOrigVars(scip); ++j)
+   {
+      auto* v = SCIPgetOrigVars(scip)[j];
+      priced |= SCIPvarGetObj(v) > 0;
+      if (SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS)
+      {
+         ++continuous;
+         double lb = SCIPvarGetLbOriginal(v);
+         speed |= lb > 0 && !SCIPisInfinity(scip, lb);
+      }
+   }
+   return priced && speed && continuous >= 2;
+}
+
 std::vector<Output> derive(Model& m, int& npumps, int& nstations)
 {
    std::vector<Output> out;
+   if (!structuralCandidate(m))
+      return out;
+   m.resolveLifts();
    std::vector<Pump> pumps;
    std::vector<Head> heads;
    for (const auto& d : m.defs)
@@ -1416,6 +1726,17 @@ SCIP_RETCODE publish(SCIP* scip, State* s, Model& m, const Output& output, int n
       SCIP_CALL(SCIPreleaseCons(scip, &cons));
    return SCIP_OKAY;
 }
+SCIP_RETCODE report(SCIP* scip, State* s, double start, int pumps, int stations, const char* refusal)
+{
+   SCIPinfoMessage(scip, nullptr, "[feature] name=pumpfloors applicable=%d acted=%d seconds=%.9f\n", pumps > 0,
+                   !s->rows.empty(), Budget::now() - start);
+   SCIPinfoMessage(scip, nullptr,
+                   "[pumpfloors] pumps=%d stations=%d rows=%zu refusal=%s conshdlrs=%d "
+                   "presolvers=%d separators=%d nlhdlrs=%d\n",
+                   pumps, stations, s->rows.size(), refusal, SCIPgetNConshdlrs(scip), SCIPgetNPresols(scip),
+                   SCIPgetNSepas(scip), SCIPgetNNlhdlrsNonlinear(SCIPfindConshdlr(scip, "nonlinear")));
+   return SCIP_OKAY;
+}
 } // namespace
 
 extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data)
@@ -1476,6 +1797,9 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
    if (SCIPgetSubscipDepth(scip) > 0)
       return SCIP_OKAY; // No repeated refusal markers from heuristic sub-SCIPs.
    double start = Budget::now();
+   // This allocation-free refusal precedes all scratch graph construction.
+   if (!operatingDomains(scip))
+      return report(scip, s, start, 0, 0, "structural screen");
    int pumps = 0, stations = 0;
    const char* refusal = "no candidate";
    try
@@ -1490,6 +1814,11 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
 #else
       throw Refusal("unverified native power evaluation");
 #endif
+      SCIP_Real prelimit;
+      SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &prelimit));
+      double deadline = start + std::max(0., prelimit - SCIPgetSolvingTime(scip));
+      if (!preflight(scip, deadline))
+         throw Refusal("no cubic/head support");
       Model m(scip);
       SCIP_Real limit;
       SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
@@ -1512,12 +1841,5 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
    {
       refusal = "work/arithmetic budget";
    }
-   SCIPinfoMessage(scip, nullptr, "[feature] name=pumpfloors applicable=%d acted=%d seconds=%.9f\n", pumps > 0,
-                   !s->rows.empty(), Budget::now() - start);
-   SCIPinfoMessage(scip, nullptr,
-                   "[pumpfloors] pumps=%d stations=%d rows=%zu refusal=%s conshdlrs=%d "
-                   "presolvers=%d separators=%d nlhdlrs=%d\n",
-                   pumps, stations, s->rows.size(), refusal, SCIPgetNConshdlrs(scip), SCIPgetNPresols(scip),
-                   SCIPgetNSepas(scip), SCIPgetNNlhdlrsNonlinear(SCIPfindConshdlr(scip, "nonlinear")));
-   return SCIP_OKAY;
+   return report(scip, s, start, pumps, stations, refusal);
 }

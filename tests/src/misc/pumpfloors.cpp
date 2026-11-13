@@ -546,3 +546,40 @@ Test(pumpfloors, accepted_points_require_each_pump_allowance)
       cr_assert_eq(BMSgetMemoryUsed(), 0);
    }
 }
+
+Test(pumpfloors, structural_screen_keeps_lifted_cubics_and_declines_binary_quadratics)
+{
+   SCIP* s = nullptr;
+   SCIP_CALL_ABORT(SCIPcreate(&s));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+   SCIP_CALL_ABORT(SCIPcreateProbBasic(s, "binary quadratic"));
+   variable(s, "x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable(s, "P", -100, 100, 1);
+   constraint(s, "[nonlinear] <curve>: <P> -<x>^2 >= 0;");
+   cr_assert_not(operatingDomains(s));
+   auto* original = SCIPgetExprNonlinear(SCIPfindCons(s, "curve"));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", TRUE));
+   SCIP_CALL_ABORT(SCIPapplyPumpFloors(s));
+   cr_assert(state(s)->rows.empty());
+   cr_assert_eq(SCIPgetNOrigVars(s), 2);
+   cr_assert_eq(SCIPgetNOrigConss(s), 1);
+   cr_assert_eq(SCIPgetExprNonlinear(SCIPfindCons(s, "curve")), original);
+   SCIP_CALL_ABORT(SCIPfree(&s));
+   SCIP_CALL_ABORT(SCIPcreate(&s));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+   SCIP_CALL_ABORT(SCIPcreateProbBasic(s, "square lift"));
+   variable(s, "q", .5, 1, 0);
+   variable(s, "w", 1, 2, 0);
+   variable(s, "z", 0, 4, 0);
+   variable(s, "H", 0, 5, 0);
+   variable(s, "D", 1, 1, 0);
+   variable(s, "P", 0, 5, 1);
+   constraint(s, "[nonlinear] <lift>: <z> -<w>^2 == 0;");
+   constraint(s, "[nonlinear] <head>: <H> -<w>^2 + <q>^2 <= 0;");
+   constraint(s, "[linear] <link>: <H> -<D> >= 0;");
+   constraint(s, "[nonlinear] <power>: <P> -<q>*<z> >= 0;");
+   SCIP_CALL_ABORT(SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", TRUE));
+   storedWitness(s, {{"q", .5}, {"w", std::sqrt(1.25)}, {"z", 1.25}, {"H", 1}, {"D", 1}, {"P", .625}}, 1);
+   SCIP_CALL_ABORT(SCIPfree(&s));
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
