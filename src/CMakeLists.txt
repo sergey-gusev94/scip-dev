@@ -91,6 +91,7 @@ set(scipsources
     scip/event_estim.c
     scip/event_dualgap.cpp
     scip/event_shadowtree.c
+    scip/event_packingfloors.cpp
     scip/event_softtimelimit.c
     scip/event_solvingphase.c
     scip/expr_abs.c
@@ -636,6 +637,7 @@ set(scipheaders
     scip/event_dualgap.h
     scip/dual_gap_certificate.hpp
     scip/event_shadowtree.h
+    scip/event_packingfloors.h
     scip/event_softtimelimit.h
     scip/event_solvingphase.h
     scip/expr.h
