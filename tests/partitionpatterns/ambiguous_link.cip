@@ -1,0 +1,12 @@
+STATISTICS
+  Problem name : ambiguous_link
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+  [binary] <y>: obj=-1, original bounds=[0,1]
+CONSTRAINTS
+  [nonlinear] <raw>: 1000000*(<x>+<z>-1) -999999*(<x>+<z>-1) == 0;
+  [linear] <switch>: <y>-<x> <= 0;
+END

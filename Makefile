@@ -894,7 +894,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_nuclear.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
+			scip/presol_nuclear.o \
 			scip/presol_binaryaliases.o \
 			scip/presol_integerquadratic.o \
 			scip/presol_milp.o \

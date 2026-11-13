@@ -193,6 +193,7 @@ set(scipsources
     scip/presol_logspace.cpp
     scip/presol_pottselimination.cpp
     scip/presol_integerquadratic.cpp
+    scip/presol_partitionpatterns.cpp
     scip/presol_milp.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
@@ -758,6 +759,9 @@ set(scipheaders
     scip/presol_pottselimination.h
     scip/presol_booleanlowreach.h
     scip/presol_integerquadratic.h
+    scip/presol_partitionpatterns.h
+    scip/partition_certificate.hpp
+    scip/partition_scip_adapter.hpp
     scip/presol_milp.h
     scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
