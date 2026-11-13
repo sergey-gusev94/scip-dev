@@ -1,0 +1,11 @@
+STATISTICS
+  Problem name     : retained-above-cutoff
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [integer] <x>: obj=0, original bounds=[0,3]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <epigraph>: (<x>+0.0000001)^2-<z> <= 0;
+  [nonlinear] <floor>: <x>^2 >= 1;
+END

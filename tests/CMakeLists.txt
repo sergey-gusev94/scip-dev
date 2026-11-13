@@ -34,6 +34,17 @@ target_include_directories(unittest-relax-facilitylagrangian PRIVATE
     ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(unittest-relax-facilitylagrangian libscip)
 add_test(NAME facilitylagrangian COMMAND unittest-relax-facilitylagrangian)
+# Header-only arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-dualgap-certificate EXCLUDE_FROM_ALL dualgap_certificate.cpp)
+target_include_directories(unittest-dualgap-certificate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-dualgap-certificate PRIVATE cxx_std_17)
+add_test(NAME dualgap-certificate COMMAND unittest-dualgap-certificate)
+add_executable(dualgap-scan EXCLUDE_FROM_ALL dualgap_scan.cpp)
+target_link_libraries(dualgap-scan PRIVATE libscip)
+add_executable(unittest-dualgap-native EXCLUDE_FROM_ALL dualgap_native.cpp)
+target_link_libraries(unittest-dualgap-native PRIVATE libscip)
+target_compile_definitions(unittest-dualgap-native PRIVATE DUALGAP_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/dualgap")
+add_test(NAME dualgap-native COMMAND unittest-dualgap-native)
 
 #
 # this directory contains unit tests for certain units of SCIP

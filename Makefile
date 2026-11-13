@@ -895,6 +895,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 
 
 SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
+			scip/event_dualgap.o \
+			scip/event_packingfloors.o \
 			scip/presol_nuclear.o \
 			scip/presol_binaryaliases.o \
 			scip/presol_integerquadratic.o \

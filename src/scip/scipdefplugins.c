@@ -35,6 +35,7 @@
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
 #include "scip/debug.h"
+#include "scip/event_dualgap.h"
 #include "scip/event_packingfloors.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -302,6 +303,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeBendersDefault(scip) );
    SCIP_CALL( SCIPincludeRelaxBenders(scip) );
    SCIP_CALL( SCIPincludeRelaxFacilitylagrangian(scip) );
+   /* Event handlers append without sorting or a scheduling priority. */
+   SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
 
    return SCIP_OKAY;
 }
