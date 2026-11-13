@@ -720,12 +720,14 @@ struct Decoded
          entries += row.affine.size() + row.terms.size() + 1;
       b.charge(256 * (counts.size() + 1) * entries);
       std::map<int, std::tuple<int, int, int>> links;
+      std::uint64_t loweriterations = 0, upperiterations = 0;
       for (auto &kv : counts)
       {
          auto &c = kv.second;
          for (int r : linear)
          {
-            b.check();
+            if ((loweriterations++ & 1023ULL) == 0)
+               b.check();
             if (used.count(r))
                continue;
             auto &row = s.rows[r];
@@ -756,7 +758,8 @@ struct Decoded
             std::vector<int> upper;
             for (int t : linear)
             {
-               b.check();
+               if ((upperiterations++ & 1023ULL) == 0)
+                  b.check();
                if (used.count(t) || t == r)
                   continue;
                auto co = collapse(s.rows[t].affine, 0, c.x);

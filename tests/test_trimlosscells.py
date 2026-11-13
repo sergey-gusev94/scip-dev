@@ -36,6 +36,19 @@ while F(expected)>F(cert["safe"]): expected=math.nextafter(expected,-math.inf)
 expected=math.nextafter(expected,-math.inf)
 actual=float(re.search(r"work=\d+ bound=([^\s]+)",published).group(1))
 assert actual==expected and actual<float(F(cert["z"]))
+scaled=run("default-scaled-publication", [probe, "--publication", directory / "tln7.nl"])
+cert=dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", scaled))
+observed_line=next(line for line in scaled.splitlines() if line.startswith("PUBLICATION "))
+observed=dict(re.findall(r"(internal|local|dual|scale|offset)=([^\s]+)", observed_line))
+assert F(observed["scale"]) != 1 and F(observed["offset"]) == 0
+internal=(F(cert["safe"])-F(observed["offset"]))/F(observed["scale"])
+expected=float(internal)
+while F(expected)>internal: expected=math.nextafter(expected,-math.inf)
+expected=math.nextafter(expected,-math.inf)
+assert float(observed["internal"]) == expected
+printed=float(re.search(r"work=\d+ bound=([^\s]+)", scaled).group(1))
+for name in ("local", "dual"):
+    assert F(cert["z"])-F(1,1000) < F(observed[name]) <= F(printed)
 targets = {
     "tln2": ([15, 15], 2, 5, 2),
     "tln4": ([12] * 4, 34, 8, 2),

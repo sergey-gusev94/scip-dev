@@ -2,11 +2,46 @@
  * Include the private implementation to exercise its source representation;
  * link against the benchmark's libscip. No test-only production interface.
  */
+#include "scip/scip.h"
+static SCIP_RETCODE observed_update(SCIP *, SCIP_NODE *, SCIP_Real);
+static SCIP_Bool observed_stop(SCIP *);
+// Observe the actual native calls made by the private implementation. The
+// production module has no test hook, and both observers forward to SCIP.
+#define SCIPupdateNodeLowerbound observed_update
+#undef SCIPisStopped
+#define SCIPisStopped observed_stop
 #include "../src/scip/presol_trimlosscells.cpp"
+#undef SCIPisStopped
+#undef SCIPupdateNodeLowerbound
 #include "scip/scipdefplugins.h"
 #include <functional>
 #include <iostream>
 #include <sstream>
+#include <iomanip>
+
+static bool observe_publication = false, publication_seen = false, observe_polls = false;
+static std::uint64_t observed_polls = 0;
+static SCIP_RETCODE observed_update(SCIP *scip, SCIP_NODE *node, SCIP_Real bound)
+{
+   auto result = SCIPupdateNodeLowerbound(scip, node, bound);
+   if (observe_publication && result == SCIP_OKAY)
+   {
+      publication_seen = true;
+      double scale = SCIPgetOrigObjscale(scip) * SCIPgetTransObjscale(scip);
+      double offset = SCIPgetOrigObjoffset(scip) + scale * SCIPgetTransObjoffset(scip);
+      std::cout << std::setprecision(17) << "PUBLICATION internal=" << bound
+                << " local=" << SCIPgetLocalDualbound(scip) << " dual=" << SCIPgetDualbound(scip)
+                << " scale=" << scale << " offset=" << offset << "\n";
+      SCIP_CALL(SCIPinterruptSolve(scip));
+   }
+   return result;
+}
+static SCIP_Bool observed_stop(SCIP *scip)
+{
+   if (observe_polls)
+      ++observed_polls;
+   return SCIPisStopped(scip);
+}
 
 static void require(bool ok, const char *message)
 {
@@ -122,6 +157,22 @@ static void prepaid_checks()
       bool caught=false;try{trimloss::Decoded d(source);}catch(const trimloss::Refusal &e){caught=std::string(e.what())==(cancel?"cancelled":"time budget");}
       require(SCIPfree(&s)==SCIP_OKAY,"free poll");require(caught,"prepaid body checks deadline and cancellation");
    }
+}
+
+static void upper_link_poll_test()
+{
+   SCIP *s=fixture("");
+   for(int i=0;i<2050;++i)
+      row(s,("[nonlinear] <extra"+std::to_string(i)+">: <m0> <= 3;").c_str());
+   require(SCIPtransformProb(s)==SCIP_OKAY,"upper poll transform");
+   trimloss::Budget b(60);trimloss::Source source(s,b);
+   b.nextcheck=UINT64_MAX;b.solver=s;observed_polls=0;observe_polls=true;
+   {trimloss::Decoded d(source);}
+   observe_polls=false;
+   // Two upper scans alone cross four 1024-candidate boundaries. The lower
+   // scans contribute five polls, so removing the upper polls fails this.
+   require(observed_polls>=8 && observed_polls<32,"upper-link polling is bounded and amortized");
+   require(SCIPfree(&s)==SCIP_OKAY,"free upper poll fixture");
 }
 
 static void accepted_fractional_reproducers()
@@ -501,6 +552,65 @@ static void labelled_oracle(trimloss::Decoded &d)
                }
    require(tested == 288, "oracle count");
 }
+static bool map_allowance_checked=false;
+static SCIP_DECL_PRESOLEXEC(map_allowance_callback)
+{
+   *result=SCIP_DIDNOTFIND;
+   if(map_allowance_checked)return SCIP_OKAY;
+   try
+   {
+      using namespace trimloss;
+      auto *data=static_cast<Data*>(scip->set->trimlosscellsplugin);
+      require(data && data->certificate && !data->point.empty(),"captured allowance fixture");
+      auto &c=*data->certificate;
+      auto *z=variable(scip,"transformed_bound_probe",-1,3,0,SCIP_VARTYPE_CONTINUOUS);
+      SolOwner sol(scip);require(SCIPcreateSol(scip,&sol.value,nullptr)==SCIP_OKAY,"current allowance point");
+      for(std::size_t i=0;i<data->point.size();++i)
+         require(SCIPsetSolVal(scip,sol.value,data->source->vars[i].var,data->point[i].convert_to<double>())==SCIP_OKAY,"allowance value");
+      require(SCIPsetSolVal(scip,sol.value,z,3)==SCIP_OKAY && adoption(scip,sol.value,data),"in-bound adoption accepted");
+      for(Q endpoint:{Q(-1),Q(3)})
+      {
+         Q limit=endpoint+(endpoint<0?-c.boundtau(endpoint):c.boundtau(endpoint));
+         double value=endpoint<0?downward(limit):-downward(-limit);
+         require((endpoint<0?Q(value)<limit:Q(value)>limit),"one ulp outside certified bound allowance");
+         require(SCIPsetSolVal(scip,sol.value,z,value)==SCIP_OKAY,"outside current bound");
+         SCIP_Bool ok=FALSE;
+         require(SCIPcheckSolOrig(scip,sol.value,&ok,FALSE,TRUE)==SCIP_OKAY && ok,"original rows accept transformed-bound probe");
+         require(!adoption(scip,sol.value,data),"transformed bounds reject unchecked point");
+      }
+      SCIP_VAR *m=nullptr;require(SCIPgetTransformedVar(scip,SCIPfindVar(scip,"m0"),&m)==SCIP_OKAY,"map identity variable");
+      require(SCIPchgVarObj(scip,m,1.25)==SCIP_OKAY,"coefficient discrepancy");
+      Q scale=Q(SCIPgetOrigObjscale(scip))*Q(SCIPgetTransObjscale(scip));
+      require(scale==1 && SCIPgetOrigObjoffset(scip)==0 && SCIPgetTransObjoffset(scip)==0,"identity objective units");
+      Q coefficient_error=0,unweakened=0,magnitude=0;
+      for(std::size_t i=0;i<data->source->vars.size();++i)
+      {
+         SCIP_VAR *v=nullptr;require(SCIPgetTransformedVar(scip,data->source->vars[i].var,&v)==SCIP_OKAY && SCIPvarIsActive(v),"identity map");
+         Q lo(SCIPvarGetLbGlobal(v)),hi(SCIPvarGetUbGlobal(v));
+         Q radius=std::max(Q(absq(lo)+c.boundtau(lo)),Q(absq(hi)+c.boundtau(hi)));
+         Q current(SCIPvarGetObj(v)),diff=current-get(data->source->objective,static_cast<int>(i));
+         coefficient_error+=absq(diff)*radius;
+         unweakened+=absq(diff)*std::max(absq(lo),absq(hi));
+         magnitude+=absq(current)*radius;
+      }
+      Q gamma=c.u*(4*SCIPgetNVars(scip)+16);
+      Q evaluation=gamma*(magnitude+1)/(1-gamma);
+      Q actual=certify_map(scip,*data);
+      require(actual==coefficient_error+evaluation && actual>unweakened+evaluation,"map error covers tolerance-accepted active values");
+      map_allowance_checked=true;
+      SCIP_CALL(SCIPinterruptSolve(scip));
+   }
+   catch(const std::exception &e){std::cerr<<e.what()<<"\n";return SCIP_ERROR;}
+   return SCIP_OKAY;
+}
+static void map_allowance_test()
+{
+   SCIP *s=fixture("");SCIP_PRESOL *p=nullptr;
+   require(SCIPsetBoolParam(s,"presolving/trimlosscells/enabled",TRUE)==SCIP_OKAY,"enable allowance test");
+   require(SCIPincludePresolBasic(s,&p,"allowancetest","active bound allowances",500000000,1,SCIP_PRESOLTIMING_FAST,map_allowance_callback,nullptr)==SCIP_OKAY,"allowance test presolver");
+   require(SCIPpresolve(s)==SCIP_OKAY && map_allowance_checked,"map allowance callback ran");
+   require(SCIPfree(&s)==SCIP_OKAY,"free allowance fixture");
+}
 static bool aggregation_checked=false;
 static SCIP_DECL_PRESOLEXEC(aggregation_guard_callback)
 {
@@ -654,7 +764,8 @@ int main(int argc, char **argv)
          }
          for(auto guard:{"grid identity","unpaired affine use","duplicate slot term","heterogeneous patterns","noninteger local row","row acceptance margin","unowned variable","shared activation","cap fee order"}) guard_refusal(guard);
          encoded_guard("fractional image bound"); encoded_guard("fractional image bound",true);
-         encoded_guard("unmatched affine use"); prepaid_checks(); adoption_radius_test(); aggregation_guard_test();
+         encoded_guard("unmatched affine use"); prepaid_checks(); upper_link_poll_test();
+         adoption_radius_test(); map_allowance_test(); aggregation_guard_test();
          accepted_fractional_reproducers();
          acceptance_test(false);
          acceptance_test(true);
@@ -668,6 +779,24 @@ int main(int argc, char **argv)
       }
       require(argc == 3, "usage: trimlosscells-test --scan|--test FILE.nl");
       require(SCIPreadProb(scip, argv[2], nullptr) == SCIP_OKAY, "read");
+      if (std::string(argv[1]) == "--publication")
+      {
+         SCIPsetMessagehdlrQuiet(scip,FALSE);
+         require(SCIPsetBoolParam(scip,"presolving/trimlosscells/enabled",TRUE)==SCIP_OKAY,"enable publication");
+         require(SCIPsetRealParam(scip,"limits/time",60)==SCIP_OKAY,"publication time");
+         require(SCIPpresolve(scip)==SCIP_OKAY,"publication presolve");
+         auto *data=static_cast<trimloss::Data*>(scip->set->trimlosscellsplugin);
+         require(data && data->search && !data->point.empty(),"publication certificate");
+         // Exercise a witness-free publication at default objective scaling.
+         // An incumbent at z would let SCIP immediately cut off the root and
+         // report the incumbent as its dual, hiding the bound just submitted.
+         data->point.clear();
+         observe_publication=true;
+         require(SCIPsolve(scip)==SCIP_OKAY && publication_seen,"default-scaling publication observed");
+         observe_publication=false;
+         require(SCIPfree(&scip)==SCIP_OKAY,"free publication fixture");
+         return 0;
+      }
       if (std::string(argv[1]) == "--adoption")
       {
          SCIPsetMessagehdlrQuiet(scip,FALSE);
