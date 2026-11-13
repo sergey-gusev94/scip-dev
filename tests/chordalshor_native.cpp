@@ -248,6 +248,12 @@ static void moreNative() {
       exact(up(SCIPfeastol(scip) + SCIPepsilon(scip) + std::ldexp(1., -40)));
   must(exact(allowanceValue.b) >=
        tau / (1 - tau) * (1 + exact(maj.terms.b)) + exact(maj.error.b));
+  row(scip, "square-error", "<theta>^2", -SCIPinfinity(scip), 1);
+  Original sq;
+  Budget sqb(10);
+  capture(scip, sq, sqb);
+  auto sqm = majorantSource(scip, sq.sources.back(), sq, sq.declared, -1, sqb);
+  must(exact(sqm.error.b) >= R(2) / (cpp_int(1) << 53));
   row(scip, "bad-trig", "cos(2*<theta>-2*<alpha>)", -SCIPinfinity(scip), 1);
   bool refused = false;
   try {

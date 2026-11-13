@@ -633,8 +633,14 @@ Major majorantExpr(SCIP *scip, SCIP_EXPR *root, const Original &original,
       for (int k = 0; k < nc; ++k)
         value = multiplyMajor(value, memo.at(ch[k]));
     } else if (SCIPisExprPower(scip, expr) &&
-               SCIPgetExponentExprPow(expr) == 2.)
+               SCIPgetExponentExprPow(expr) == 2.) {
+      // SCIP evaluates squares through libm pow. A one-ULP premise on the
+      // supported runtimes is enclosed by two outward rounding charges.
+      if (!trigPremise())
+        throw Refusal("native pow premise");
       value = multiplyMajor(memo.at(ch[0]), memo.at(ch[0]));
+      value.error = plus(value.error, rounding(value.value));
+    }
     else if (type == "sin" || type == "cos") {
       if (!trigPremise())
         throw Refusal("native libm premise");
