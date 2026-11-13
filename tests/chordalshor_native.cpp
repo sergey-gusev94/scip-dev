@@ -94,6 +94,13 @@ static SCIP_DECL_RELAXEXEC(testCutoff) {
   }
   return SCIP_OKAY;
 }
+static SCIP_DECL_RELAXEXEC(testNativeBound) {
+  // The native LP also proves y >= 1 in network(0). Keep this stronger bound
+  // when chordal's acceptance padding gives a slightly smaller certificate.
+  *lowerbound = 1.;
+  *result = SCIP_SUCCESS;
+  return SCIP_OKAY;
+}
 static void trigTest() {
   if (trigUlpLimit("2.34") != 4 || trigUlpLimit("2.39") != 4 ||
       trigUlpLimit("2.35") != 0)
@@ -321,6 +328,24 @@ static void moreNative() {
             << " offset=" << SCIPgetTransObjoffset(scip) << "\n";
   must(plugin->attempted && plugin->acted && SCIPgetNSols(scip) == 0);
   must(SCIPgetTransObjoffset(scip) != 0);
+  ok(SCIPfree(&scip));
+  // A stronger native bound must survive a weaker finite certificate.
+  scip = network(0);
+  SCIP_RELAX *native = nullptr;
+  ok(SCIPincludeRelaxBasic(scip, &native, "native-bound-test",
+                           "stronger native bound", 1000, 0, testNativeBound,
+                           nullptr));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsetRealParam(scip, "limits/time", 60));
+  ok(SCIPsolve(scip));
+  plugin = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(plugin->attempted && !plugin->acted);
+  must(SCIPgetDualbound(scip) == 1.);
   ok(SCIPfree(&scip));
   // A finite objective limit must not enable the objective-free claim.
   scip = network(.05);
