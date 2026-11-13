@@ -10,6 +10,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
+#include "scip/pub_message.h"
 #include <iostream>
 #include <iomanip>
 
@@ -252,6 +253,28 @@ static void restartTest(double offset)
  for(auto&v:x)SCIP_CALL_ABORT(SCIPreleaseVar(s,&v));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));check(observed>=2,"forced restart did not reach its second root");
 }
 
+static bool refusalMarkerSeen=false;
+static SCIP_DECL_MESSAGEINFO(checkRefusalMarker)
+{
+   double seconds; char ending;
+   if(msg && std::sscanf(msg,"[feature] name=frustrated-cycles applicable=0 acted=0 seconds=%lf%c",&seconds,&ending)==2
+      && ending=='\n' && std::isfinite(seconds) && seconds>=0) refusalMarkerSeen=true;
+}
+static void refusalMarkerTest()
+{
+   refusalMarkerSeen=false;
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+   SCIP_MESSAGEHDLR* messages=nullptr;
+   call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,checkRefusalMarker,nullptr,nullptr));
+   call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+   call(SCIPcreateProbBasic(s,"linear gate refusal"));
+   SCIP_VAR* x=variable(s,"x",0,1,SCIP_VARTYPE_CONTINUOUS);call(SCIPchgVarObj(s,x,1));
+   call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
+   call(SCIPsolve(s));call(SCIPfreeTransform(s));
+   check(refusalMarkerSeen,"declined gate did not report a parseable measured cost");
+   call(SCIPreleaseVar(s,&x));call(SCIPfree(&s));
+}
+
 int main(int argc,char** argv)
 {
    try
@@ -268,7 +291,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); restartTest(0); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
