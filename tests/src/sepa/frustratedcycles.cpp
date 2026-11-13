@@ -263,7 +263,7 @@ static SCIP_DECL_EVENTEXITSOL(restartStop){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVE
 static void restartTest(double offset,bool change=false)
 {
  requested=false;observed=0;changedpresolve=change;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
- SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",30));
+ SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",30));
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x[i],name,0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL_ABORT(SCIPaddVar(s,x[i]));}
  SCIP_CALL_ABORT(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_CALL_ABORT(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));

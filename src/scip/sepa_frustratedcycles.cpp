@@ -22,7 +22,7 @@ using Clock = std::chrono::steady_clock;
 struct State
 {
    SCIP_Bool enabled = FALSE;
-   SCIP_Bool bounds = TRUE, cuts = TRUE;
+   SCIP_Bool bounds = FALSE, cuts = TRUE;
    int publishedrun=0;
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
@@ -147,9 +147,14 @@ SCIP_DECL_EVENTEXEC(focus)
          s.supports.resize(prefix); s.shortsupports=s.supports;
          s.packed=true;
          SCIP_CALL( publish(scip,s) );
-         Packing longpacking=graph.longPacking(s.arcs);
-         double longbound=latticeBound(*s.model,graph.certify(s.model->constant,longpacking,prefix).lo());
-         if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
+         // Long packing only prices the optional independent floor. Root
+         // separation uses the short supports and its own LP-dependent oracle.
+         if(s.bounds)
+         {
+            Packing longpacking=graph.longPacking(s.arcs);
+            double longbound=latticeBound(*s.model,graph.certify(s.model->constant,longpacking,prefix).lo());
+            if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
+         }
          s.packed=true;
       }
       catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
@@ -210,7 +215,7 @@ SCIP_DECL_SEPAEXECLP(separate)
 {
    State& s=*reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    *result=SCIP_DIDNOTRUN;
-   if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)%5!=0) return SCIP_OKAY;
+   if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    ++s.opportunities;
    auto started=Clock::now();
    try
@@ -364,7 +369,7 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_Bool prioritysorted=scip->set->sepassorted;
    SCIP_Bool namesorted=scip->set->sepasnamesorted;
    auto* s=new State(); SCIP_SEPA* sepa=nullptr;
-   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"frustratedcycles","certified frustrated-cycle bounds and rows",-10001,5,1.0,FALSE,TRUE,separate,nullptr,reinterpret_cast<SCIP_SEPADATA*>(s)) );
+   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"frustratedcycles","certified frustrated-cycle bounds and rows",-10001,0,1.0,FALSE,TRUE,separate,nullptr,reinterpret_cast<SCIP_SEPADATA*>(s)) );
    SCIP_CALL( SCIPsetKeepSepaProjection(scip->set,sepa,prioritysorted,namesorted) );
    SCIP_CALL( SCIPsetSepaInit(scip,sepa,initialize) );
    SCIP_CALL( SCIPsetSepaExit(scip,sepa,deinitialize) );
@@ -372,7 +377,7 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","publish independently checked bounds",&s->bounds,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs)",&s->bounds,TRUE,FALSE,nullptr,nullptr) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows",&s->cuts,TRUE,TRUE,nullptr,nullptr) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows",&s->enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
