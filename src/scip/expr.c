@@ -694,7 +694,9 @@ SCIP_Bool SCIPexprhdlrHasGetSymData(
 /** compares two expression handler w.r.t. their name */
 SCIP_DECL_SORTPTRCOMP(SCIPexprhdlrComp)
 {
-   return strcmp(((SCIP_EXPRHDLR*)elem1)->name, ((SCIP_EXPRHDLR*)elem2)->name);
+   int result = strcmp(((SCIP_EXPRHDLR*)elem1)->name, ((SCIP_EXPRHDLR*)elem2)->name);
+
+   return result != 0 ? result : ((SCIP_EXPRHDLR*)elem1)->regidx - ((SCIP_EXPRHDLR*)elem2)->regidx;
 }
 
 /** gets number of times an expression has been created with given expression handler */

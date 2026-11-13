@@ -101,7 +101,7 @@ if( CRITERION_FOUND )
         #
         # Included native owners need private SCIP symbols and an allocator in the
         # executable. A shared libscip hides those symbols and bypasses --wrap.
-        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity))$")
+        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|misc-pluginorder)$")
             if(SHARED AND NOT TARGET scip_allocation_test_core)
                 get_target_property(allocation_sources libscip SOURCES)
                 get_target_property(allocation_source_dir libscip SOURCE_DIR)

@@ -1061,5 +1061,7 @@ SCIP_HASHMAP* SCIPiisGetConssmap(
 /** compares two IIS finders w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPiisfinderComp)
 {  /*lint --e{715}*/
-   return ((SCIP_IISFINDER*)elem2)->priority - ((SCIP_IISFINDER*)elem1)->priority;
+   if( ((SCIP_IISFINDER*)elem1)->priority != ((SCIP_IISFINDER*)elem2)->priority )
+      return ((SCIP_IISFINDER*)elem1)->priority < ((SCIP_IISFINDER*)elem2)->priority ? 1 : -1;
+   return ((SCIP_IISFINDER*)elem1)->regidx - ((SCIP_IISFINDER*)elem2)->regidx;
 }

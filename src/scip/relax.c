@@ -55,13 +55,17 @@
 /** compares two relaxation handlers w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPrelaxComp)
 {  /*lint --e{715}*/
-   return ((SCIP_RELAX*)elem2)->priority - ((SCIP_RELAX*)elem1)->priority;
+   if( ((SCIP_RELAX*)elem1)->priority != ((SCIP_RELAX*)elem2)->priority )
+      return ((SCIP_RELAX*)elem1)->priority < ((SCIP_RELAX*)elem2)->priority ? 1 : -1;
+   return ((SCIP_RELAX*)elem1)->regidx - ((SCIP_RELAX*)elem2)->regidx;
 }
 
 /** comparison method for sorting relaxators w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPrelaxCompName)
 {
-   return strcmp(SCIPrelaxGetName((SCIP_RELAX*)elem1), SCIPrelaxGetName((SCIP_RELAX*)elem2));
+   int result = strcmp(SCIPrelaxGetName((SCIP_RELAX*)elem1), SCIPrelaxGetName((SCIP_RELAX*)elem2));
+
+   return result != 0 ? result : ((SCIP_RELAX*)elem1)->regidx - ((SCIP_RELAX*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a relaxation handler was changed */

@@ -678,6 +678,7 @@ struct SCIP_Set
                                               *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
                                               *   strongly implied integral vars, -2: remove i.c. from all implied integral
                                               *   vars)" */
+   int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */
 };
 
 #ifdef __cplusplus

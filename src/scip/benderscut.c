@@ -58,13 +58,17 @@ SCIP_DECL_SORTPTRCOMP(SCIPbenderscutComp)
    assert(benderscut1 != NULL);
    assert(benderscut2 != NULL);
 
-   return benderscut2->priority - benderscut1->priority; /* prefer higher priorities */
+   if( benderscut1->priority != benderscut2->priority )
+      return benderscut1->priority < benderscut2->priority ? 1 : -1;
+   return benderscut1->regidx - benderscut2->regidx;
 }
 
 /** comparison method for sorting Benders' cuts w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPbenderscutCompName)
 {
-   return strcmp(SCIPbenderscutGetName((SCIP_BENDERSCUT*)elem1), SCIPbenderscutGetName((SCIP_BENDERSCUT*)elem2));
+   int result = strcmp(SCIPbenderscutGetName((SCIP_BENDERSCUT*)elem1), SCIPbenderscutGetName((SCIP_BENDERSCUT*)elem2));
+
+   return result != 0 ? result : ((SCIP_BENDERSCUT*)elem1)->regidx - ((SCIP_BENDERSCUT*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a compression was changed */

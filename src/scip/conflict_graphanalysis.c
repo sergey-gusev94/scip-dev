@@ -1082,13 +1082,17 @@ SCIP_Real conflictsetCalcScore(
 /** compares two conflict handlers w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconflicthdlrComp)
 {  /*lint --e{715}*/
-   return ((SCIP_CONFLICTHDLR*)elem2)->priority - ((SCIP_CONFLICTHDLR*)elem1)->priority;
+   if( ((SCIP_CONFLICTHDLR*)elem1)->priority != ((SCIP_CONFLICTHDLR*)elem2)->priority )
+      return ((SCIP_CONFLICTHDLR*)elem1)->priority < ((SCIP_CONFLICTHDLR*)elem2)->priority ? 1 : -1;
+   return ((SCIP_CONFLICTHDLR*)elem1)->regidx - ((SCIP_CONFLICTHDLR*)elem2)->regidx;
 }
 
 /** comparison method for sorting conflict handler w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPconflicthdlrCompName)
 {
-   return strcmp(SCIPconflicthdlrGetName((SCIP_CONFLICTHDLR*)elem1), SCIPconflicthdlrGetName((SCIP_CONFLICTHDLR*)elem2));
+   int result = strcmp(SCIPconflicthdlrGetName((SCIP_CONFLICTHDLR*)elem1), SCIPconflicthdlrGetName((SCIP_CONFLICTHDLR*)elem2));
+
+   return result != 0 ? result : ((SCIP_CONFLICTHDLR*)elem1)->regidx - ((SCIP_CONFLICTHDLR*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a conflict handler was changed */

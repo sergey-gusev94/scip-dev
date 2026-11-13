@@ -1252,13 +1252,17 @@ SCIP_RETCODE SCIPbranchcandUpdateVarBranchPriority(
 /** compares two branching rules w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPbranchruleComp)
 {  /*lint --e{715}*/
-   return ((SCIP_BRANCHRULE*)elem2)->priority - ((SCIP_BRANCHRULE*)elem1)->priority;
+   if( ((SCIP_BRANCHRULE*)elem1)->priority != ((SCIP_BRANCHRULE*)elem2)->priority )
+      return ((SCIP_BRANCHRULE*)elem1)->priority < ((SCIP_BRANCHRULE*)elem2)->priority ? 1 : -1;
+   return ((SCIP_BRANCHRULE*)elem1)->regidx - ((SCIP_BRANCHRULE*)elem2)->regidx;
 }
 
 /** comparison method for sorting branching rules w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPbranchruleCompName)
 {
-   return strcmp(SCIPbranchruleGetName((SCIP_BRANCHRULE*)elem1), SCIPbranchruleGetName((SCIP_BRANCHRULE*)elem2));
+   int result = strcmp(SCIPbranchruleGetName((SCIP_BRANCHRULE*)elem1), SCIPbranchruleGetName((SCIP_BRANCHRULE*)elem2));
+
+   return result != 0 ? result : ((SCIP_BRANCHRULE*)elem1)->regidx - ((SCIP_BRANCHRULE*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a branching rule was changed */
