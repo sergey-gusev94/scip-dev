@@ -238,7 +238,7 @@ SCIP_DECL_SEPAEXECLP(separate)
       if(!partial.empty())
       {
          *result=SCIP_DIDNOTFIND;
-         Graph graph(partial); bool root=SCIPgetDepth(scip)==0;
+         Graph graph(partial); const bool root=true;
          bool unchanged=root && values==s.previousroot;
          if(!unchanged)
          {
@@ -279,9 +279,8 @@ SCIP_DECL_SEPAEXECLP(separate)
                int delivered=0;
                for(const auto& row:rows) {SCIP_CALL(submit(row,true,delivered));if(*result==SCIP_CUTOFF) break;}
             }
-            std::uint64_t nodearcs=0;
-            std::uint64_t& scans=root ? s.rootarcs : nodearcs;
-            std::uint64_t limit=root ? 200000000 : 2000000;
+            std::uint64_t& scans=s.rootarcs;
+            const std::uint64_t limit=200000000;
             std::uint64_t before=scans;
             int delivered=0,cap=roundcap-roundrows;
             for(int vertex=0;vertex<graph.nvertices() && delivered<cap && scans<limit && *result!=SCIP_CUTOFF;++vertex)
@@ -305,7 +304,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   return s && s->enabled && (s->bounds || s->cuts) && s->model;
+   return s && s->enabled && s->bounds && s->model;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
 {
@@ -313,7 +312,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    // Incremental caches can retain an error from arbitrary trial values.
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   if( !s || !s->enabled || (!s->bounds && !s->cuts) || !s->model || SCIPsolIsExact(sol) ) return TRUE;
+   if( !s || !s->enabled || !s->bounds || !s->model || SCIPsolIsExact(sol) ) return TRUE;
    if(s->runtimefailed) return FALSE;
    try {checkPlatform();}
    catch(const Refusal& reason)
