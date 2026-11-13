@@ -27,6 +27,16 @@ static SCIP_DECL_EVENTEXEC(checkStoredCycles)
          SCIP_ROW* row=nullptr;
          SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"paid_cycle",paid.second,SCIPinfinity(scip),FALSE,FALSE,TRUE));
          for(const auto& term:paid.first) SCIP_CALL(SCIPaddVarToRow(scip,row,term.first,term.second));
+         check(SCIProwGetConstant(row)==0 && SCIProwGetLhs(row)==paid.second,
+            "stored cycle changed its paid side");
+         check(SCIProwGetNNonz(row)==int(paid.first.size()),"stored cycle changed its support");
+         for(int j=0;j<SCIProwGetNNonz(row);++j)
+         {
+            auto term=std::find_if(paid.first.begin(),paid.first.end(),[&](const auto& entry)
+               { return entry.first==SCIPcolGetVar(SCIProwGetCols(row)[j]); });
+            check(term!=paid.first.end() && term->second==SCIProwGetVals(row)[j],
+               "stored cycle changed its paid coefficient");
+         }
          rows.push_back(row);
       }
    check(rows.size()==12,"triangle/four-cycle odd masks missing");
