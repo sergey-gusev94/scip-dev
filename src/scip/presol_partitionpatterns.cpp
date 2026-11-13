@@ -720,7 +720,7 @@ SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP *scip) {
    SCIP_CALL(SCIPsetPresolExitpre(scip, p, exitprePatterns));
    // SCIP parameters use SCIP_Bool storage, which is unsigned int on supported builds.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/partitionpatterns/enabled",
-                              "enable certified partition pattern proof", &data->enabled, FALSE, FALSE,
+                              "enable certified partition pattern proof", &data->enabled, FALSE, TRUE,
                               nullptr, nullptr));
    SCIP_CALL(SCIPaddIntParam(scip, "presolving/partitionpatterns/searchlimit",
                              "maximum scanned cover-search children (bounds only on interruption)",
