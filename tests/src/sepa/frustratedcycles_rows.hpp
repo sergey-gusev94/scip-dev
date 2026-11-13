@@ -16,6 +16,15 @@ static SCIP_DECL_EVENTEXEC(checkStoredCycles)
    if(exercised) return SCIP_OKAY;
    exercised=true;
    Native adapter(scip,geometry,{});
+   auto refuses=[&](const Cycle& mask,const char* reason)
+   {
+      bool rejected=false;
+      try { adapter.cycleRow(mask); }
+      catch(const Refusal& error) { rejected=std::strcmp(error.what(),reason)==0; }
+      check(rejected,reason);
+   };
+   refuses({{0,true},{1,true},{4,false}},"invalid cycle odd mask");
+   refuses({{0,true},{1,false},{2,false}},"invalid cycle incidence");
    std::vector<SCIP_ROW*> rows;
    for(const std::vector<int>& support : {std::vector<int>{0,1,4},std::vector<int>{0,1,2,3}})
       for(unsigned bits=0;bits<(1u<<support.size());++bits)
@@ -113,12 +122,23 @@ static SCIP_DECL_EVENTINITSOL(startCycles)
 {SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
 static SCIP_DECL_EVENTEXITSOL(stopCycles)
 {SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,-1));return SCIP_OKAY;}
-static void storedCycleTest(bool box)
+static void storedCycleTest(bool box,bool production=false)
 {
    continuous=box;exercised=false;geometry=Model();
    SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"stored cycles"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",0));
-   call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
+   call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+   if(!production) call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
+   else
+   {
+      call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
+      for(int i=0;i<SCIPgetNSepas(s);++i)
+      {
+         const char* name=SCIPsepaGetName(SCIPgetSepas(s)[i]);
+         if(std::strcmp(name,"frustratedcycles")==0) continue;
+         call(SCIPsetIntParam(s,(std::string("separating/")+name+"/freq").c_str(),-1));
+      }
+   }
    call(SCIPsetLongintParam(s,"limits/nodes",1));
    for(int i=0;i<4;++i)
    {
@@ -145,9 +165,14 @@ static void storedCycleTest(bool box)
    if(box) call(SCIPcreateConsBasicQuadraticNonlinear(s,&row,"price_row",5,linear.data(),coefficients.data(),6,left,right,costs,0,SCIPinfinity(s)));
    else call(SCIPcreateConsBasicLinear(s,&row,"price_row",int(linear.size()),linear.data(),coefficients.data(),0,SCIPinfinity(s)));
    call(SCIPaddCons(s,row));call(SCIPreleaseCons(s,&row));
-   SCIP_EVENTHDLR* event=nullptr;call(SCIPincludeEventhdlrBasic(s,&event,"storedcycles","native stored-row acceptance",checkStoredCycles,nullptr));
-   call(SCIPsetEventhdlrInitsol(s,event,startCycles));call(SCIPsetEventhdlrExitsol(s,event,stopCycles));call(SCIPsolve(s));
-   check(exercised,"stored-row event did not run");
+   if(!production)
+   {
+      SCIP_EVENTHDLR* event=nullptr;call(SCIPincludeEventhdlrBasic(s,&event,"storedcycles","native stored-row acceptance",checkStoredCycles,nullptr));
+      call(SCIPsetEventhdlrInitsol(s,event,startCycles));call(SCIPsetEventhdlrExitsol(s,event,stopCycles));
+   }
+   call(SCIPsolve(s));
+   if(production) check(SCIPsepaGetNCutsAdded(SCIPfindSepa(s,"frustratedcycles"))>0,"production cycle admission added no row");
+   else check(exercised,"stored-row event did not run");
    for(auto*& v:axes)call(SCIPreleaseVar(s,&v));if(!box)for(auto*& v:conjunctions)call(SCIPreleaseVar(s,&v));
    call(SCIPreleaseVar(s,&carrier));call(SCIPfree(&s));
 }

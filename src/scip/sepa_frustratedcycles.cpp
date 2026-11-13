@@ -238,11 +238,11 @@ SCIP_DECL_SEPAEXECLP(separate)
       if(!partial.empty())
       {
          *result=SCIP_DIDNOTFIND;
-         Graph graph(partial); const bool root=true;
-         bool unchanged=root && values==s.previousroot;
+         Graph graph(partial);
+         bool unchanged=values==s.previousroot;
          if(!unchanged)
          {
-            if(root) {s.previousroot=values;++s.rootrounds;}
+            s.previousroot=values;++s.rootrounds;
             std::set<std::vector<std::pair<int,bool>>> seen;
             int roundrows=0,roundcap=std::min(100,2000-s.shortrows-s.longrows);
             auto submit=[&](Cycle cycle,bool isshort,int& delivered)->SCIP_RETCODE
@@ -258,7 +258,7 @@ SCIP_DECL_SEPAEXECLP(separate)
                if(added) {++roundrows;++delivered;if(isshort) ++s.shortrows;else ++s.longrows;s.acted=true;*result=cutoff ? SCIP_CUTOFF : SCIP_SEPARATED;}
                return SCIP_OKAY;
             };
-            if(root && !s.supported)
+            if(!s.supported)
             {
                s.supported=true; int cap=std::min(roundcap,SCIPgetNLPRows(scip)/4),delivered=0;
                std::map<int,int> local;
@@ -273,7 +273,7 @@ SCIP_DECL_SEPAEXECLP(separate)
                   if(complete) {SCIP_CALL(submit(std::move(cycle),true,delivered));}
                }
             }
-            if(root && roundrows<roundcap && s.shortrows<2000 && s.shortscans<100000000 && *result!=SCIP_CUTOFF)
+            if(roundrows<roundcap && s.shortrows<2000 && s.shortscans<100000000 && *result!=SCIP_CUTOFF)
             {
                auto rows=graph.shortSeparate(values,s.shortscans,100000000,roundcap-roundrows);
                int delivered=0;
