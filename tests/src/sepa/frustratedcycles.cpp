@@ -76,12 +76,12 @@ static void arithmeticTests()
    }
 }
 
-static void andTests()
+static void andTests(bool binaryresult)
 {
    SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"AND acceptance"));
    SCIP_VAR* x = variable(scip,"x",0,1,SCIP_VARTYPE_BINARY);
    SCIP_VAR* y = variable(scip,"y",0,1,SCIP_VARTYPE_BINARY);
-   SCIP_VAR* w = variable(scip,"w",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* w = variable(scip,"w",0,1,binaryresult ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS);
    SCIP_VAR* operands[2] = {x,y}; SCIP_CONS* cons = nullptr;
    call(SCIPcreateConsBasicAnd(scip,&cons,"product",w,2,operands)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
    double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
@@ -102,7 +102,8 @@ static void andTests()
             {
                Interval deviation = andDeviation(rho,rho,rho,eps);
                Interval actual = Interval(vw)-Interval(vx)*Interval(vy);
-               check(actual.magnitude()<=deviation.hi(),"accepted AND point outside enclosure"); ++checked;
+               check(actual.magnitude()<=deviation.hi(),"accepted AND point outside enclosure");
+               check(actual.magnitude()<=andCornerDeviation(rho,rho,rho,eps).hi(),"accepted AND corner outside refined enclosure"); ++checked;
             }
             call(SCIPfreeSol(scip,&sol));
          }
@@ -219,27 +220,28 @@ static void pricingTest()
    call(SCIPfree(&scip));
 }
 
-static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;
+static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;
 static SCIP_DECL_EVENTEXEC(restartRecordRoot)
 {
  if(SCIPgetDepth(scip)!=0) return SCIP_OKAY;
  ++observed;
- if(SCIPgetNRuns(scip)>1) SCIP_CALL(SCIPchgVarLbGlobal(scip,x[0],1));
+ if(SCIPgetNRuns(scip)>1 && !changedpresolve) SCIP_CALL(SCIPchgVarLbGlobal(scip,x[0],1));
  double endpoint=-SCIPinfinity(scip);bool supported=true;
  try {endpoint=Native(scip,*original,{}).endpoint(mathematical);}catch(const Refusal& e){supported=false;std::printf("adapter_refusal=%s\n",e.what());}
+ if(changedpresolve && SCIPgetNRuns(scip)>1) endpoint=Native(scip,*original,{},true).endpoint(mathematical,true);
  double internal=SCIPgetNodeLowerbound(scip,SCIPgetCurrentNode(scip));
  double ext=SCIPretransformObj(scip,internal);
  if(SCIPgetOrigObjoffset(scip)==0 && supported) check(internal<=endpoint+SCIPepsilon(scip),"restart floor exceeded its new witness beyond cutoff epsilon");
  if(SCIPgetNRuns(scip)==1 && SCIPgetOrigObjoffset(scip)>=1048576) check(SCIPisInfinity(scip,-internal),"large cancelling offsets did not refuse first publication");
  std::printf("root run=%d endpoint_supported=%d endpoint=%.17g internal=%.17g original=%.17g epsilon=%.17g\n",SCIPgetNRuns(scip),supported,endpoint,internal,ext,SCIPepsilon(scip));
- if(!requested){requested=true;SCIP_CALL(SCIPrestartSolve(scip));}
+ if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));SCIP_CALL(SCIPrestartSolve(scip));}
  return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(restartStart){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
 static SCIP_DECL_EVENTEXITSOL(restartStop){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,-1));return SCIP_OKAY;}
-static void restartTest(double offset)
+static void restartTest(double offset,bool change=false)
 {
- requested=false;observed=0;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
+ requested=false;observed=0;changedpresolve=change;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
  SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",30));
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x[i],name,0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL_ABORT(SCIPaddVar(s,x[i]));}
  SCIP_CALL_ABORT(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
@@ -291,7 +293,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { arithmeticTests(); graphTests(); andTests(false); andTests(true); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

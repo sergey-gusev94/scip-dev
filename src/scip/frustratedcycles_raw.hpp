@@ -94,7 +94,27 @@ inline double invertPrice(double bound,Interval movement,Interval residualabsolu
    endpoint=endpoint/Interval(endpoint.lo()>=0 ? 1+beta.hi() : 1-beta.hi());
    return endpoint.lo();
 }
-inline double originalEndpoint(SCIP* scip,const Model& data,double bound)
+/** Coordinate projection along a box path, retaining signed gradient sums. */
+inline double gradientMovement(const Model& data,const std::vector<double>& eta)
+{
+   std::map<int,Interval> gradients;
+   auto expanded=[&](int i)
+   {return Interval((Interval(data.boxes.at(i).first)-Interval(eta.at(i))).lo(),(Interval(data.boxes.at(i).second)+Interval(eta.at(i))).hi());};
+   for(const auto& t:data.original)
+   {
+      if(degree(t.first)==1) gradients[t.first.first]=gradients[t.first.first]+t.second;
+      else if(degree(t.first)==2)
+      {
+         int i=t.first.first,j=t.first.second;
+         gradients[i]=gradients[i]+t.second*expanded(j);
+         gradients[j]=gradients[j]+t.second*expanded(i);
+      }
+   }
+   Interval payment;
+   for(const auto& g:gradients) payment=payment+Interval(eta.at(g.first))*Interval(g.second.magnitude());
+   return payment.hi();
+}
+inline double originalEndpoint(SCIP* scip,const Model& data,double bound,bool refine=false)
 {
    checkPlatform();
    std::vector<double> eta;
@@ -113,6 +133,7 @@ inline double originalEndpoint(SCIP* scip,const Model& data,double bound)
       else if( degree(t.first)==2 )
       { double a=eta[t.first.first],b=eta[t.first.second]; movement=movement+Interval(t.second.magnitude())*(Interval(a)+Interval(b)+Interval(a)*Interval(b)); }
    }
+   if(refine) movement=Interval(std::min(movement.hi(),gradientMovement(data,eta)));
    std::unordered_map<SCIP_VAR*,int> index;
    for( std::size_t i=0;i<data.variables.size();++i ) index.emplace(data.variables[i],static_cast<int>(i));
    auto variable=[&](SCIP_VAR* v)->Envelope
