@@ -6,10 +6,11 @@
 #include "scip/pub_var.h"
 #include <string>
 #include <vector>
-// Control only the untrusted numerical proposal in the delivery tests. The
-// real solve, original capture, exact checker and execChordal callback run.
+// Control the untrusted numerical proposal. The zero-margin publication test
+// also supplies a valid zero certificate; all other checks use the real kernel.
 static bool fixedProposal = false;
 static bool proposalWitness = false;
+static bool zeroProposal = false;
 static int fixedNlpCalls = 0;
 static SCIP_DECL_NLPISOLVE(testNlpSolve) {
   if (fixedProposal) {
@@ -25,8 +26,8 @@ static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
                                consdualvalues, varlbdualvalues, varubdualvalues,
                                objval);
   static std::vector<double> duals;
-  duals.assign(SCIPgetNOrigConss(scip), 1.);
-  duals[0] = duals[1] = .5;
+  duals.assign(SCIPgetNOrigConss(scip), zeroProposal ? 0. : 1.);
+  if (!zeroProposal) duals[0] = duals[1] = .5;
   static std::vector<double> point;
   point.resize(SCIPgetNOrigVars(scip));
   for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
@@ -45,9 +46,32 @@ static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
     *objval = 0;
   return SCIP_OKAY;
 }
+#include "scip/chordal_shor.hpp"
+using namespace chordalshor;
+static Certificate checkForNativeTest(
+    const Model &model, std::vector<R> lambda, const std::vector<R> &diagonal,
+    Budget &budget, bool feasibility, const std::vector<Interval> &bounds,
+    const std::vector<std::pair<R, R>> &norms, const std::vector<R> &allowances) {
+  auto cert = chordalshor::check(model, lambda, diagonal, budget, feasibility,
+                                bounds, norms, allowances);
+  if (zeroProposal) {
+    if (!feasibility ||
+        std::any_of(lambda.begin(), lambda.end(), [](const R &x) { return x != 0; }) ||
+        std::any_of(diagonal.begin(), diagonal.end(), [](const R &x) { return x != 0; }))
+      throw std::runtime_error("zero-certificate test needs a zero residual");
+    // With all multipliers zero, the weighted residual is identically zero
+    // on the actual model. Its exact zero certificate is valid; the ordinary
+    // factor recipe loses a small positive shift. Supply zero here to test
+    // execChordal's strict publication condition independently of that padding.
+    cert = {0, 0};
+  }
+  return cert;
+}
+#define check checkForNativeTest
 #define SCIPsolveNlpiParam testNlpSolve
 #define SCIPgetNlpiSolution testNlpSolution
 #include "scip/relax_chordalshor.cpp"
+#undef check
 #undef SCIPsolveNlpiParam
 #undef SCIPgetNlpiSolution
 #include "scip/scipdefplugins.h"
@@ -137,12 +161,15 @@ static SCIP_DECL_RELAXEXEC(insertWitness) {
 }
 static void infeasibilityTests() {
   auto must = [](bool v) { if (!v) throw std::runtime_error("infeasibility route"); };
-  for (int mode = 0; mode < 6; ++mode) {
+  for (int mode = 0; mode < 7; ++mode) {
     bool epi = mode == 1 || mode == 2;
     double gap = mode < 2 || mode == 5 ? .05 : mode == 3 ? 5e-7 : 0.;
     SCIP *scip = network(gap, epi);
     fixedProposal = true;
     proposalWitness = mode == 4;
+    // Zero multipliers give an exact zero margin, even after allowances. No
+    // primal point is supplied: only the strict cutoff comparison can veto it.
+    zeroProposal = mode == 6;
     fixedNlpCalls = 0;
     if (mode == 0) {
       ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
@@ -173,6 +200,7 @@ static void infeasibilityTests() {
     if (mode < 2) must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE);
     if (mode == 4) must(data->refusal == "feasible NLP witness");
     if (mode == 5) must(data->refusal == "objective limit prevents infeasibility claim");
+    if (mode == 6) must(data->refusal == "no positive accepted-point infeasibility margin");
     ok(SCIPfree(&scip));
   }
   // A previously accepted point must stop even the proposal solve.
@@ -194,7 +222,7 @@ static void infeasibilityTests() {
   must(data->attempted && !data->acted && fixedNlpCalls == 0);
   must(data->refusal == "existing feasible witness");
   ok(SCIPfree(&scip));
-  fixedProposal = proposalWitness = false;
+  fixedProposal = proposalWitness = zeroProposal = false;
 }
 static void trigTest() {
   if (trigUlpLimit("2.34") != 4 || trigUlpLimit("2.39") != 4 ||

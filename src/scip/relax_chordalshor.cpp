@@ -1,4 +1,4 @@
-/* Certified original-domain chordal Shor root bounds (Apache-2.0). */
+/* Certified original-domain chordal Shor infeasibility (Apache-2.0). */
 #include "scip/relax_chordalshor.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -1022,6 +1022,9 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
   }
   // Project out a sole unbounded objective auxiliary. This drops a constraint
   // from the feasibility relaxation; it never creates an objective sublevel.
+  // The objective/sign/unbounded-end tests limit scope, not validity. Retained
+  // residuals must be independent of the discarded auxiliary after zeroing its
+  // row multiplier, as checked below.
   int epivar = -1;
   R objectivecoef = 0;
   int objectivecount = 0;
@@ -1195,7 +1198,7 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
                                ov.data(), nullptr, offset));
   require(SCIPsetNlpiInitialGuess(scip, nlpi, problem, x.data(), nullptr,
                                   nullptr, nullptr));
-  SCIP_NLPPARAM param{SCIP_REAL_MAX,
+  SCIP_NLPPARAM param{SCIP_REAL_MIN,
                       1e-10,
                       1e-10,
                       0.,
@@ -1206,6 +1209,7 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
                       FALSE,
                       FALSE,
                       "chordalshor"};
+  param.lobjlimit = SCIP_REAL_MAX; // Stop at the first NLP-feasible iterate.
   param.timelimit = budget.left() * .65;
   if (param.timelimit <= 0)
     throw Refusal("NLP deadline");
@@ -1337,6 +1341,7 @@ SCIP_DECL_RELAXINIT(initChordal) {
 SCIP_DECL_RELAXEXEC(execChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
   *result = SCIP_DIDNOTRUN;
+  // An external probing-relaxation caller must not spend the one root attempt.
   if (!data->enabled || data->attempted || SCIPinProbing(scip) ||
       SCIPgetDepth(scip) != 0)
     return SCIP_OKAY;

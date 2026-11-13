@@ -151,11 +151,14 @@ int main() {
                         {R(1) / 10000, R(1) / 10000});
   if (accepted.value > 0)
     return 11;
-  m.rows[1].side = -1;
+  // At the zero-norm feasible boundary, the exact margin is zero even with
+  // the factor recipe's conservative shift. Equality must not prove infeasible.
+  m.norms[0] = {0, 0};
+  m.rows[0].side = m.rows[1].side = 0;
   Budget exactzero(10);
   auto zeroCertificate =
       check(m, {1, 1}, {0}, exactzero, true, {}, m.norms, {0, 0});
-  if (zeroCertificate.value > 0)
+  if (zeroCertificate.value != 0)
     return 14;
   std::cout << "exactness, signed KKT, rounding, infeasibility and "
                "accepted-boundary contracts passed\n";
