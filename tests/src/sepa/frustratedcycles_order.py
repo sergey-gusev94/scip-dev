@@ -1,6 +1,9 @@
 """Compare lifecycle orders with the same probe compiled against baseline.
 
 Usage: python frustratedcycles_order.py BASELINE_PROBE CANDIDATE_PROBE
+
+CTest: configure with -DFRUSTRATEDCYCLES_BASELINE_ORDER_PROBE=/abs/baseline-probe,
+then run ctest --test-dir BUILD -R '^frustratedcycles' --output-on-failure.
 """
 import subprocess,sys
 
