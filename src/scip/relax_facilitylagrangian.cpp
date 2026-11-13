@@ -879,7 +879,7 @@ static Witness witness(Structure& s,const std::vector<Pattern>& patterns)
 
 struct SCIP_RelaxData
 {
-   SCIP_Bool enabled=FALSE;
+   SCIP_Bool enabled=TRUE;
    facility::Structure* structure=nullptr;
    facility::Work work;
    bool attempted=false,valid=false;
@@ -1060,6 +1060,6 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
    SCIP_CALL(SCIPsetRelaxInit(scip,relax,relaxInitFacility));
    SCIP_CALL(SCIPsetRelaxExit(scip,relax,relaxExitFacility));
    SCIP_CALL(SCIPsetRelaxFree(scip,relax,relaxFreeFacility));
-   SCIP_CALL(SCIPaddBoolParam(scip,"relaxing/facilitylagrangian/enabled","enable root facility Lagrangian certificates",&data->enabled,FALSE,FALSE,nullptr,nullptr));
+   SCIP_CALL(SCIPaddBoolParam(scip,"relaxing/facilitylagrangian/enabled","enable root facility Lagrangian certificates",&data->enabled,FALSE,TRUE,nullptr,nullptr));
    return SCIP_OKAY;
 }
