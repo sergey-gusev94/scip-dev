@@ -97,7 +97,16 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
          double reserve=(Interval(gammaBound(16))*magnitude).hi();
          double cutoffepsilon=(Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
          if( reserve>cutoffepsilon ) throw Refusal("objective conversion excursion exceeds cutoff epsilon");
-         if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon ) throw Refusal("restarted acceptance floor weakened");
+         if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon )
+         {
+            // A changed presolve can lose correlations in the cheap enclosure.
+            // Validate the retained floor independently before continuing.
+            double refined=Native(scip,*s.model,s.factors,true).endpoint(s.bound,true);
+            if(refined<s.published-cutoffepsilon) throw Refusal("restarted acceptance floor weakened");
+            s.publishedrun=SCIPgetNRuns(scip);
+            SCIPinfoMessage(scip,nullptr,"frustratedcycles restart validation: retained=%.17g raw_endpoint=%.17g refined_endpoint=%.17g\n",s.published,endpoint,refined);
+            return SCIP_OKAY;
+         }
          if( s.published>-SCIP_INVALID ) s.publishedrun=SCIPgetNRuns(scip);
          if( endpoint>=(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi() )
          {

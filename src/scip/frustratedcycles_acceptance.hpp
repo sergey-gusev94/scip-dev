@@ -23,6 +23,13 @@ inline Interval andDeviation(double rhoi, double rhoj, double resultant, double 
    return Interval(rounded)+sum+Interval(rhoi)*Interval(rhoj);
 }
 
+/** Direct Fortet corner bounds; cancellation avoids a rounded-product detour. */
+inline Interval andCornerDeviation(double rhoi,double rhoj,double resultant,double rowallowance)
+{
+   if(rhoi<0 || rhoj<0 || resultant<0 || rowallowance<0) throw Refusal("negative AND allowance");
+   return Interval(std::max(resultant,rowallowance))+Interval(std::max(rhoi,rhoj))+Interval(rhoi)*Interval(rhoj);
+}
+
 inline Interval factorDeviation(double a, double b, const std::vector<double>& coefficients,
    double factor, const std::vector<double>& partners, double zeroallowance, double oneallowance)
 {

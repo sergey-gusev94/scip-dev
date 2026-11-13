@@ -202,7 +202,7 @@ class Native
       return result;
    }
 public:
-   Native(SCIP* instance,const Model& source,const std::vector<Factor>& factors) : scip(instance),original(source),reader(instance,true),epsilon(std::max(SCIPfeastol(instance),SCIPgetLPFeastol(instance)))
+   Native(SCIP* instance,const Model& source,const std::vector<Factor>& factors,bool refine=false) : scip(instance),original(source),reader(instance,true),epsilon(std::max(SCIPfeastol(instance),SCIPgetLPFeastol(instance)))
    {
       checkPlatform();
       SCIP_Bool check=FALSE,relmax=FALSE;
@@ -226,7 +226,7 @@ public:
          {
             int k=active(y); double ri=radius(vars[0],true),rj=radius(vars[1],true);
             double dy=relativeAllowance(1,epsilon).hi();
-            double deviation=andDeviation(ri,rj,dy,epsilon+gamma(16)*4).hi();
+            double deviation=(refine ? andCornerDeviation(ri,rj,dy,epsilon+gamma(16)*4) : andDeviation(ri,rj,dy,epsilon+gamma(16)*4)).hi();
             semantics.emplace(k,std::make_pair(reader.product(reader.variable(vars[0]),reader.variable(vars[1])),deviation));
          }
          catch( const Refusal& ) {}
@@ -358,7 +358,7 @@ public:
       return std::max(0.0,std::min(1.0,value));
    }
 
-   double endpoint(double mathematical)
+   double endpoint(double mathematical,bool refinePrice=false)
    {
       Interval scale(SCIPgetTransObjscale(scip));
       Polynomial objective;
@@ -411,6 +411,52 @@ public:
       Polynomial semantic=replace(lifted,payment);
       Polynomial source=reader.compose(original.original,original.variables);
       double correction=range(difference(semantic,source)).lo();
+      if(refinePrice)
+      {
+         Polynomial discrepancy=difference(semantic,source),folded=discrepancy;
+         Interval squarepayment;
+         double rho=(Interval(epsilon)+Interval(gammaBound(4))*Interval(2)).hi();
+         for(const auto& t:discrepancy)
+            if(degree(t.first)==2 && t.first.first==t.first.second && reader.coordinates().binary.at(t.first.first))
+            {
+               charge();folded.erase(t.first);
+               reader.accumulate(folded,{t.first.first,-1},t.second);
+               // x=b+e gives x*x-x=(2*b-1)*e+e*e, b in {0,1}.
+               squarepayment=squarepayment+Interval(t.second.magnitude())*Interval(rho)*(Interval(1)+Interval(rho));
+            }
+         double lower=range(folded).lo();
+         std::map<int,unsigned> support;
+         bool multiaffine=true;
+         for(const auto& t:folded)
+         {
+            if(degree(t.first)>0) support.emplace(t.first.first,0);
+            if(degree(t.first)>1)
+            {support.emplace(t.first.second,0);if(t.first.first==t.first.second) multiaffine=false;}
+         }
+         std::size_t vertices=1,limit=(2000000-operations)/2/std::max<std::size_t>(1,folded.size());
+         for(auto& v:support)
+         {if(vertices>limit/2){multiaffine=false;break;}v.second=static_cast<unsigned>(vertices);vertices*=2;}
+         if(multiaffine)
+         {
+            double cornerlower=SCIPinfinity(scip);
+            for(std::size_t mask=0;mask<vertices;++mask)
+            {
+               Interval value;
+               for(const auto& t:folded)
+               {
+                  charge();Interval term=t.second;
+                  if(degree(t.first)>0)
+                  {int i=t.first.first;term=term*Interval(mask&support.at(i) ? boxes[i].hi() : boxes[i].lo());}
+                  if(degree(t.first)>1)
+                  {int i=t.first.second;term=term*Interval(mask&support.at(i) ? boxes[i].hi() : boxes[i].lo());}
+                  value=value+term;
+               }
+               cornerlower=std::min(cornerlower,value.lo());
+            }
+            lower=std::max(lower,cornerlower);
+         }
+         correction=std::max(correction,(Interval(lower)-squarepayment).lo());
+      }
       Interval movement;
       std::vector<double> eta;
       std::set<int> needed;
@@ -430,6 +476,7 @@ public:
          else if( degree(t.first)==2 )
          { double a=eta[t.first.first],b=eta[t.first.second]; movement=movement+Interval(t.second.magnitude())*(Interval(a)+Interval(b)+Interval(a)*Interval(b)); }
       }
+      if(refinePrice) movement=Interval(std::min(movement.hi(),gradientMovement(original,eta)));
       Polynomial other=objective; if( carrier>=0 ) other.erase({carrier,-1});
       double othermagnitude=magnitude(other);
       Interval norm;
@@ -438,7 +485,21 @@ public:
       Interval g(gammaBound(2*reader.coordinates().variables.size()+16));
       Interval underflow=Interval(std::numeric_limits<double>::denorm_min())*Interval(static_cast<double>(2*reader.coordinates().variables.size()+32))*(Interval(1)+Interval(std::abs(SCIPgetTransObjscale(scip))));
       double valuepoint=invertPrice(mathematical,(movement+Interval(payment))-Interval(correction),Interval(residualabsolute),Interval(residualrelative),g*norm+underflow,g,Interval(othermagnitude));
-      Interval value(std::min(valuepoint,originalEndpoint(scip,original,mathematical)));
+      if(refinePrice)
+      {
+         // This alternative uses only the current objective and accepted
+         // global variable bounds, independently of any retained dual floor.
+         try
+         {
+            Interval boxnorm=norm;
+            auto priced=objective.find({carrier,-1});
+            if(carrier>=0 && priced!=objective.end())
+               boxnorm=boxnorm+Interval(priced->second.magnitude())*Interval(boxes[carrier].magnitude());
+            valuepoint=std::max(valuepoint,(range(objective)-g*boxnorm-underflow).lo());
+         }
+         catch(const Refusal&) {} // An unbounded price column supplies no box floor.
+      }
+      Interval value(std::min(valuepoint,originalEndpoint(scip,original,mathematical,refinePrice)));
       if( SCIPisInfinity(scip,std::abs(value.lo())) ) throw Refusal("native bound infinity");
       return value.lo();
    }
