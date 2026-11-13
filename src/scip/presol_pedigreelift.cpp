@@ -14,7 +14,7 @@
 #include <string>
 using namespace pedigreelift;
 struct PedigreeData {
-  SCIP_Bool enabled = FALSE;
+  SCIP_Bool enabled = TRUE;
   bool done = false;
 };
 static SCIP_DECL_PRESOLFREE(freePedigree) {
@@ -240,6 +240,6 @@ SCIP_RETCODE SCIPincludePresolPedigreelift(SCIP *scip) {
   SCIP_CALL(SCIPaddBoolParam(
       scip, "presolving/pedigreelift/enabled",
       "add certified square lifts while retaining original enforcement",
-      &data->enabled, FALSE, FALSE, nullptr, nullptr));
+      &data->enabled, FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
 }
