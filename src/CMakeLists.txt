@@ -294,6 +294,7 @@ set(scipsources
     scip/benderscut.c
     scip/bendersdefcuts.c
     scip/relax_benders.c
+    scip/relax_facilitylagrangian.cpp
     scip/boundstore.c
     scip/branch.c
     scip/clock.c
@@ -546,6 +547,7 @@ set(scipheaders
     scip/benderscut_opt.h
     scip/bendersdefcuts.h
     scip/relax_benders.h
+    scip/relax_facilitylagrangian.h
     scip/bitencode.h
     scip/boundstore.h
     scip/branch_allfullstrong.h
