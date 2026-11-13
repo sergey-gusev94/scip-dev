@@ -100,7 +100,7 @@ int main() {
       Row premise;
       premise.p = sum(constant(0), variable(0), dyadic(1e-6), work);
       premise.haslo = true;
-      premise.lo = dyadic(1.5e-6);
+      premise.lo = dyadic(1.999e-6);
       source.rows.push_back(premise);
       Engine accepted(source);
       accepted.setup(dyadic(1e-6), dyadic(1e-6));
@@ -123,6 +123,20 @@ int main() {
    ties.rootbudget();
    ties.run();
    require(ties.counters.ties, "equal optima must block fixing");
+   Engine nearTies(quadratic(Q(1) / 2 + dyadic(1e-7), 0, 1));
+   nearTies.setup(dyadic(1e-6), dyadic(1e-6));
+   nearTies.rootbudget();
+   nearTies.run();
+   require(nearTies.haswinner && nearTies.counters.ties &&
+               (Q(1) / 2 + dyadic(1e-7)) * (Q(1) / 2 + dyadic(1e-7)) != nearTies.winnervalue,
+           "unequal survivors inside the objective allowance must block fixing");
+   Engine relativeBound(quadratic(999999, 1000000, 1000003));
+   relativeBound.setup(dyadic(1e-6), dyadic(1e-6));
+   relativeBound.rootbudget();
+   relativeBound.run();
+   // Native relative bound acceptance admits integer 999999 at lb=1000000.
+   require(relativeBound.hasbound && relativeBound.bound <= -dyadic(.999e-6),
+           "relative bound allowance excludes an accepted integer");
    Engine resumed(quadratic(Q(5) / 4)), whole(quadratic(Q(5) / 4));
    resumed.setup(dyadic(1e-6), dyadic(1e-6));
    whole.setup(dyadic(1e-6), dyadic(1e-6));
