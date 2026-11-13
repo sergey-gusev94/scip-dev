@@ -696,7 +696,7 @@ Major majorantSource(SCIP *scip, const Source &source, const Original &original,
 }
 Affine allowance(SCIP *scip, const Source &source, const Original &original,
                  const std::vector<Interval> &bounds, int unknown,
-                 const R & /* side */, Budget &budget) {
+                 Budget &budget) {
   auto m = majorantSource(scip, source, original, bounds, unknown, budget);
   // Includes absolute and relative tests, SCIPisGT comparison slack and the
   // term-magnitude mode, with outward arithmetic. Unsupported handlers refused.
@@ -824,7 +824,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
       maxside = std::max(maxside, absr(raw.sides.lo.value - c));
     if (raw.sides.hi.finite)
       maxside = std::max(maxside, absr(raw.sides.hi.value - c));
-    auto e = allowance(scip, raw, original, domain.bounds, a, maxside, budget);
+    auto e = allowance(scip, raw, original, domain.bounds, a, budget);
     R slope = exact(e.a), base = exact(e.b);
     if (slope >= absr(coef))
       throw Refusal("singleton coercivity");
@@ -871,7 +871,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
         auto zero = domain.bounds;
         zero[pair.first] = {{true, 0}, {true, 0}};
         zero[pair.second] = {{true, 0}, {true, 0}};
-        auto m = allowance(scip, raw, original, zero, -1, R(0), budget);
+        auto m = allowance(scip, raw, original, zero, -1, budget);
         R coef = 0;
         for (auto &t : raw.polynomial)
           if (t.first.size() == 2) {
@@ -904,8 +904,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
         auto &raw = original.sources[rid];
         if (!raw.sides.lo.finite)
           continue;
-        auto e = allowance(scip, raw, original, domain.bounds, -1,
-                           raw.sides.lo.value, budget);
+        auto e = allowance(scip, raw, original, domain.bounds, -1, budget);
         R coef = 0;
         for (auto &t : raw.polynomial)
           if (t.first.size() == 2) {
@@ -981,7 +980,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
         for (int rid : band.sources) {
           auto &raw = original.sources[rid];
           auto e =
-              allowance(scip, raw, original, domain.bounds, a, R(0), budget);
+              allowance(scip, raw, original, domain.bounds, a, budget);
           R scale = absr(raw.polynomial.at(Key{a}) / term.second);
           slope = std::max(slope, R(exact(e.a) / scale));
           base = std::max(base, R(exact(e.b) / scale));
@@ -1016,7 +1015,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
                (domain.norms[i / 2].second + domain.norms[j / 2].second) / 2;
     }
     auto e = allowance(scip, original.sources[row.source], original,
-                       domain.bounds, a, row.side, budget);
+                       domain.bounds, a, budget);
     R slope = exact(e.a), base = exact(e.b);
     if (slope >= absr(term.second))
       throw Refusal("flow coercivity");
@@ -1069,7 +1068,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
       }
       R high = other / absr(it->second);
       auto e = allowance(scip, original.sources[row.source], original,
-                         domain.bounds, epivar, row.side, budget);
+                         domain.bounds, epivar, budget);
       if (exact(e.a) >= absr(it->second))
         throw Refusal("epigraph coercivity");
       R low = -(other + exact(e.b)) / (absr(it->second) - exact(e.a));
@@ -1086,7 +1085,7 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
       throw Refusal("acceptance domain not bounded");
   for (auto &row : model.rows) {
     auto e = allowance(scip, original.sources[row.source], original,
-                       domain.bounds, -1, row.side, budget);
+                       domain.bounds, -1, budget);
     if (e.a)
       throw Refusal("unbounded allowance");
     domain.errors.push_back(exact(e.b));

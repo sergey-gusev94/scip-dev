@@ -243,7 +243,7 @@ static void moreNative() {
   auto maj = majorantSource(scip, tr.sources.back(), tr, tr.declared, -1, tb);
   must(exact(maj.error.b) >= R(4) / (cpp_int(1) << 52));
   auto allowanceValue =
-      allowance(scip, tr.sources.back(), tr, tr.declared, -1, R(1), tb);
+      allowance(scip, tr.sources.back(), tr, tr.declared, -1, tb);
   R tau =
       exact(up(SCIPfeastol(scip) + SCIPepsilon(scip) + std::ldexp(1., -40)));
   must(exact(allowanceValue.b) >=
