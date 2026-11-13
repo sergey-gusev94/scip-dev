@@ -6,9 +6,6 @@
 #include "scip/pub_expr.h"
 #include "scip/scip_expr.h"
 #include "scip/scip_nlpi.h"
-#include "scip/scip_event.h"
-#include "scip/pub_event.h"
-#include "scip/scip_tree.h"
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -792,7 +789,6 @@ struct Domain {
   std::vector<std::pair<R, R>> norms;
   std::vector<R> errors;
   int epigraph = -1;
-  R objectivecap = 0;
 };
 Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
   if (std::fegetround() != FE_TONEAREST)
@@ -1024,9 +1020,8 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
     R mx = (bound + base) / (absr(term.second) - slope);
     b = {{true, -mx}, {true, mx}};
   }
-  // Localize a single objective epigraph only for lower-bound delivery. Beyond
-  // this sublevel the objective is already >= objectivecap. For f=0 the row's
-  // multiplier is forced to zero and no upper bound on t is used.
+  // Project out a sole unbounded objective auxiliary. This drops a constraint
+  // from the feasibility relaxation; it never creates an objective sublevel.
   int epivar = -1;
   R objectivecoef = 0;
   int objectivecount = 0;
@@ -1055,37 +1050,23 @@ Domain acceptance(SCIP *scip, const Original &original, Budget &budget) {
               sole = false;
       if (!sole)
         continue;
-      R other = absr(row.side) + 1;
-      for (auto &term : row.network) {
-        if (term.first == Key{epivar})
-          continue;
-        R v = absr(term.second);
-        for (int a : term.first) {
-          auto &b = domain.bounds[a];
-          if (!b.lo.finite || !b.hi.finite)
-            throw Refusal("epigraph domain");
-          v *= std::max(absr(b.lo.value), absr(b.hi.value));
-        }
-        other += v;
-      }
-      R high = other / absr(it->second);
-      auto e = allowance(scip, original.sources[row.source], original,
-                         domain.bounds, epivar, budget);
-      if (exact(e.a) >= absr(it->second))
-        throw Refusal("epigraph coercivity");
-      R low = -(other + exact(e.b)) / (absr(it->second) - exact(e.a));
-      domain.bounds[epivar] = {{true, low}, {true, high}};
+      // f=0 discards this sole objective epigraph. No remaining residual
+      // depends on its auxiliary, so [0,0] is a dummy integration coordinate,
+      // not a bound on any original accepted point. Its multiplier MUST be 0.
+      domain.bounds[epivar] = {{true, 0}, {true, 0}};
       domain.epigraph = k;
-      auto c = model.objective.find({});
-      domain.objectivecap = objectivecoef * high +
-                            (c == model.objective.end() ? R(0) : c->second);
       break;
     }
   }
   for (auto &b : domain.bounds)
     if (!b.lo.finite || !b.hi.finite || b.lo.value > b.hi.value)
       throw Refusal("acceptance domain not bounded");
-  for (auto &row : model.rows) {
+  for (std::size_t i = 0; i < model.rows.size(); ++i) {
+    if (int(i) == domain.epigraph) {
+      domain.errors.push_back(0);
+      continue; // no premise from the projected objective row
+    }
+    auto &row = model.rows[i];
     auto e = allowance(scip, original.sources[row.source], original,
                        domain.bounds, -1, budget);
     if (e.a)
@@ -1121,7 +1102,9 @@ SCIP_DECL_EXPR_MAPEXPR(mapOriginal) {
 struct Proposal {
   std::vector<R> lambda, diagonal;
   std::vector<double> point;
+  bool feasible = false;
 };
+bool feasibleWitness(SCIP *, const Original &, const std::vector<double> &);
 Proposal produce(SCIP *scip, Original &original, Budget &budget) {
   if (SCIPgetNNlpis(scip) == 0)
     throw Refusal("no NLPI");
@@ -1212,7 +1195,7 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
                                ov.data(), nullptr, offset));
   require(SCIPsetNlpiInitialGuess(scip, nlpi, problem, x.data(), nullptr,
                                   nullptr, nullptr));
-  SCIP_NLPPARAM param{SCIP_REAL_MIN,
+  SCIP_NLPPARAM param{SCIP_REAL_MAX,
                       1e-10,
                       1e-10,
                       0.,
@@ -1234,9 +1217,19 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
   double *highdual = nullptr;
   require(SCIPgetNlpiSolution(scip, nlpi, problem, &primal, &dual, &lowdual,
                               &highdual, nullptr));
+  Proposal proposal;
+  if (primal) {
+    bool finite = true;
+    for (int i = 0; i < nv; ++i)
+      finite &= std::isfinite(primal[i]);
+    if (finite)
+      proposal.point.assign(primal, primal + nv);
+  }
+  proposal.feasible = feasibleWitness(scip, original, proposal.point);
+  if (proposal.feasible)
+    return proposal; // no multiplier conversion or acceptance construction
   if (!dual)
     throw Refusal("missing NLP multipliers");
-  Proposal proposal;
   for (auto &row : original.model.rows)
     proposal.lambda.push_back(row.sign * exact(dual[row.source]));
   for (std::size_t i = 0; i < original.model.norms.size(); ++i) {
@@ -1264,13 +1257,6 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
     }
     proposal.diagonal.push_back(-total);
   }
-  if (primal) {
-    bool finite = true;
-    for (int i = 0; i < nv; ++i)
-      finite &= std::isfinite(primal[i]);
-    if (finite)
-      proposal.point.assign(primal, primal + nv);
-  }
   return proposal;
 }
 bool feasibleWitness(SCIP *scip, const Original &original,
@@ -1296,63 +1282,21 @@ bool feasibleWitness(SCIP *scip, const Original &original,
 struct Plugin {
   SCIP_Bool enabled = FALSE;
   std::unique_ptr<Original> original;
-  std::unique_ptr<Proposal> proposal;
-  SCIP_EVENTHDLR *incumbent = nullptr;
-  int filterpos = -1, originalfreq = 0, attempts = 0;
-  bool retry_pending = false;
-  SCIP_Longint lastnode = -1;
   bool applicable = false, acted = false, printed = false, attempted = false;
-  double seconds = 0, grant = 0, reportedseconds = 0;
+  double seconds = 0, grant = 0;
   long work = 2000000;
   std::string refusal;
 };
 void marker(SCIP *scip, Plugin &data) {
   if (data.enabled && !data.printed) {
-    SCIPinfoMessage(
-        scip, nullptr,
+    SCIPinfoMessage(scip, nullptr,
         "[feature] name=chordalshor applicable=%d acted=%d seconds=%.9f\n",
-        int(data.applicable), int(data.acted),
-        std::max(0., data.seconds - data.reportedseconds));
+        int(data.applicable), int(data.acted), std::max(0., data.seconds));
     if (!data.refusal.empty())
       SCIPinfoMessage(scip, nullptr, "[chordalshor] refused: %s\n",
                       data.refusal.c_str());
     data.printed = true;
-    data.reportedseconds = data.seconds;
   }
-}
-// Only admitted models retain this one-shot event. The ordinary schedule is
-// unchanged until the first incumbent asks for the single later-node retry.
-SCIP_RETCODE stopRetry(SCIP *scip, Plugin &data) {
-  if (data.filterpos >= 0) {
-    SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, data.incumbent,
-                           nullptr, data.filterpos));
-    data.filterpos = -1;
-  }
-  if (data.retry_pending) {
-    if (!SCIPisParamFixed(scip, "relaxing/chordalshor/freq"))
-      SCIP_CALL(SCIPsetIntParam(scip, "relaxing/chordalshor/freq",
-                                data.originalfreq));
-    data.retry_pending = false;
-  }
-  return SCIP_OKAY;
-}
-SCIP_DECL_EVENTEXEC(firstIncumbent) {
-  auto data = reinterpret_cast<Plugin *>(SCIPeventhdlrGetData(eventhdlr));
-  auto start = std::chrono::steady_clock::now();
-  SCIP_CALL(stopRetry(scip, *data));
-  if (data->attempts == 1 && data->original && data->proposal &&
-      data->work > 0 && data->seconds < data->grant &&
-      !SCIPisParamFixed(scip, "relaxing/chordalshor/freq")) {
-    SCIP_CALL(SCIPsetIntParam(scip, "relaxing/chordalshor/freq", 1));
-    data->retry_pending = true;
-  } else {
-    data->proposal.reset();
-    data->original.reset();
-  }
-  data->seconds += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - start).count();
-  data->printed = false;
-  return SCIP_OKAY;
 }
 SCIP_DECL_RELAXINIT(initChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
@@ -1360,13 +1304,7 @@ SCIP_DECL_RELAXINIT(initChordal) {
     return SCIP_OKAY;
   data->original.reset(new Original);
   data->applicable = data->acted = data->printed = data->attempted = false;
-  data->seconds = data->reportedseconds = 0;
-  data->attempts = 0;
-  data->lastnode = -1;
-  data->retry_pending = false;
-  data->proposal.reset();
-  SCIP_CALL(SCIPgetIntParam(scip, "relaxing/chordalshor/freq",
-                            &data->originalfreq));
+  data->seconds = 0;
   data->refusal.clear();
   data->work = 2000000;
   double limit = SCIPinfinity(scip);
@@ -1399,20 +1337,10 @@ SCIP_DECL_RELAXINIT(initChordal) {
 SCIP_DECL_RELAXEXEC(execChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
   *result = SCIP_DIDNOTRUN;
-  if (!data->enabled || SCIPinProbing(scip) || data->attempts >= 2)
-    return SCIP_OKAY;
-  const auto node = SCIPgetNTotalNodes(scip);
-  if (data->attempted) {
-    if (!data->retry_pending || node == data->lastnode ||
-        SCIPgetBestSol(scip) == nullptr)
-      return SCIP_OKAY;
-    SCIP_CALL(stopRetry(scip, *data));
-  } else if (SCIPgetDepth(scip) != 0)
+  if (!data->enabled || data->attempted || SCIPinProbing(scip) ||
+      SCIPgetDepth(scip) != 0)
     return SCIP_OKAY;
   data->attempted = true;
-  data->lastnode = node;
-  ++data->attempts;
-  data->printed = false;
   if (!data->applicable || !data->original) {
     marker(scip, *data);
     return SCIP_OKAY;
@@ -1423,142 +1351,58 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   Budget budget(std::min(data->grant - data->seconds,
                          .1 * std::max(0., limit - SCIPgetSolvingTime(scip))));
   budget.work = data->work;
-  bool finitecutoff = !SCIPisInfinity(scip, std::abs(SCIPgetCutoffbound(scip)));
-  bool retryable = false;
   try {
     budget.take(0);
     auto &original = *data->original;
-    // Keep cheap acceptance refusals ahead of the NLP when a finite cutoff
-    // already permits the objective check. Only the infinite-cutoff case
-    // needs the producer first, so a feasible witness can avoid this work.
-    std::unique_ptr<Domain> accepted;
-    if (finitecutoff)
-      accepted.reset(new Domain(acceptance(scip, original, budget)));
-    // The untrusted original-domain proposal is reusable: only the independent
-    // checker and the current cutoff decide whether a later attempt can act.
-    if (!data->proposal)
-      data->proposal.reset(new Proposal(produce(scip, original, budget)));
-    auto &proposal = *data->proposal;
-    bool witness = feasibleWitness(scip, original, proposal.point);
-    if (!finitecutoff && witness) {
-      data->refusal = "feasible NLP witness with infinite cutoff";
-      retryable = true;
+    if (SCIPgetBestSol(scip) != nullptr) {
+      data->refusal = "existing feasible witness";
+    } else if (!SCIPisInfinity(scip, std::abs(SCIPgetObjlimit(scip)))) {
+      data->refusal = "objective limit prevents infeasibility claim";
     } else {
-      if (!accepted)
-        accepted.reset(new Domain(acceptance(scip, original, budget)));
-      auto &domain = *accepted;
-      retryable = true;
-      // Defensive: the feasibility proof never needs the objective epigraph.
-      // Its zero multiplier also makes zeroing its allowance equivalent.
-      auto flambda = proposal.lambda;
-      auto ferrors = domain.errors;
-      if (domain.epigraph >= 0) {
-        flambda[domain.epigraph] = 0;
-        ferrors[domain.epigraph] = 0;
-      }
-      if (!witness && SCIPisInfinity(scip, std::abs(SCIPgetObjlimit(scip)))) {
-        try {
-          auto cert = check(original.model, flambda, proposal.diagonal, budget,
-                            true, domain.bounds, domain.norms, ferrors);
-          if (cert.value > 0 && SCIPgetBestSol(scip) == nullptr &&
-              !feasibleWitness(scip, original, proposal.point)) {
-            SCIPinfoMessage(
-                scip, nullptr,
-                "[chordalshor] exact accepted-point infeasibility margin=%s\n",
-                cert.value.str().c_str());
-            *result = SCIP_CUTOFF;
-            data->acted = true;
-          } else if (cert.value > 0) {
-            SCIPinfoMessage(scip, nullptr,
-                            "[chordalshor] positive infeasibility proposal "
-                            "conflicts with a feasible witness; vetoed\n");
-          }
-        } catch (const Refusal &e) {
-          data->refusal = e.what();
-        }
-      }
-      // With an infinite cutoff this work cannot cause a cutoff, so omit it.
-      if (*result != SCIP_CUTOFF && finitecutoff) {
-        auto cert = check(original.model, proposal.lambda, proposal.diagonal,
-                          budget, false, domain.bounds, domain.norms, domain.errors);
-        R value = cert.value;
-        // Defensive cap: redundant on a nonempty accepted epigraph domain;
-        // on an empty domain every objective lower bound is valid.
+      auto proposal = produce(scip, original, budget);
+      if (proposal.feasible) {
+        data->refusal = "feasible NLP witness";
+      } else {
+        auto domain = acceptance(scip, original, budget);
+        // Essential for projection: f=0 must not depend on the discarded
+        // epigraph auxiliary. No objective bounds or objective checks run.
         if (domain.epigraph >= 0)
-          value = std::min(value, domain.objectivecap);
-        R internal = (value - original.sense * original.originaloffset) /
-                         exact(SCIPgetTransObjscale(scip)) -
-                     exact(SCIPgetTransObjoffset(scip));
-        double bound = down(internal);
-        double cutoff = SCIPgetCutoffbound(scip);
-        SCIPinfoMessage(scip, nullptr,
-                        "[chordalshor] finite attempt=%d bound=%.17g cutoff=%.17g\n",
-                        data->attempts, bound, cutoff);
-        if (!SCIPisInfinity(scip, std::abs(bound)) && bound >= cutoff) {
-          // This is a GLOBAL original-domain proof. Mark the whole root
-          // subtree; returning CUTOFF alone would cut only this later node.
-          SCIP_CALL(SCIPcutoffNode(scip, SCIPgetRootNode(scip)));
+          proposal.lambda[domain.epigraph] = 0;
+        auto cert = check(original.model, proposal.lambda, proposal.diagonal,
+                          budget, true, domain.bounds, domain.norms, domain.errors);
+        if (cert.value > 0 && SCIPgetBestSol(scip) == nullptr &&
+            !feasibleWitness(scip, original, proposal.point)) {
+          SCIPinfoMessage(scip, nullptr,
+              "[chordalshor] exact accepted-point infeasibility margin=%s\n",
+              cert.value.str().c_str());
           *result = SCIP_CUTOFF;
           data->acted = true;
+        } else if (cert.value > 0) {
+          data->refusal = "infeasibility proposal conflicts with feasible witness";
         } else {
-          data->refusal = "checked bound does not reach cutoff";
+          data->refusal = "no positive accepted-point infeasibility margin";
         }
       }
     }
   } catch (const Refusal &e) {
     data->refusal = e.what();
-    retryable = false;
   } catch (const std::exception &) {
     data->refusal = "proposal/check exception";
-    retryable = false;
   }
-  double before = data->seconds;
-  data->seconds = before + std::chrono::duration<double>(
+  data->original.reset();
+  data->seconds += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - start).count();
   data->work = budget.work;
-  SCIPinfoMessage(scip, nullptr,
-                  "[chordalshor] attempt=%d node=%" SCIP_LONGINT_FORMAT
-                  " finitecutoff=%d workleft=%ld\n",
-                  data->attempts, node, int(finitecutoff), data->work);
-  bool keep = retryable && data->attempts == 1 && !finitecutoff && !data->acted &&
-      data->proposal && data->work > 0 && data->seconds < data->grant &&
-      !SCIPisParamFixed(scip, "relaxing/chordalshor/freq");
-  if (keep) {
-    if (SCIPgetBestSol(scip) != nullptr) {
-      SCIP_CALL(SCIPsetIntParam(scip, "relaxing/chordalshor/freq", 1));
-      data->retry_pending = true;
-    } else {
-      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, data->incumbent,
-                               nullptr, &data->filterpos));
-    }
-  } else {
-    data->proposal.reset();
-    data->original.reset();
-  }
-  data->seconds = before + std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - start).count();
   marker(scip, *data);
   return SCIP_OKAY;
 }
 SCIP_DECL_RELAXEXITSOL(exitSolveChordal) {
-  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
-  if (data->original || data->proposal || data->filterpos >= 0 || data->retry_pending) {
-    auto start = std::chrono::steady_clock::now();
-    SCIP_CALL(stopRetry(scip, *data));
-    data->proposal.reset();
-    data->original.reset();
-    data->seconds += std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - start).count();
-    data->printed = false;
-  }
-  marker(scip, *data);
+  marker(scip, *reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax)));
   return SCIP_OKAY;
 }
 SCIP_DECL_RELAXEXIT(exitChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
-  SCIP_CALL(stopRetry(scip, *data));
   marker(scip, *data);
-  data->proposal.reset();
   data->original.reset();
   return SCIP_OKAY;
 }
@@ -1574,18 +1418,15 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   auto data = new Plugin;
   SCIP_CALL(SCIPincludeRelaxBasic(
       scip, &relax, "chordalshor",
-      "exact original-domain chordal Shor certificate", 0, 0, execChordal,
+      "exact original-domain chordal Shor infeasibility certificate", 0, 0, execChordal,
       reinterpret_cast<SCIP_RELAXDATA *>(data)));
-  SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &data->incumbent,
-      "chordalshor-incumbent", "one bounded Shor retry after first incumbent",
-      firstIncumbent, reinterpret_cast<SCIP_EVENTHDLRDATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
   SCIP_CALL(SCIPsetRelaxExit(scip, relax, exitChordal));
   SCIP_CALL(SCIPsetRelaxExitsol(scip, relax, exitSolveChordal));
   SCIP_CALL(SCIPsetRelaxFree(scip, relax, freeChordal));
   SCIP_CALL(
       SCIPaddBoolParam(scip, "relaxing/chordalshor/enabled",
-                       "enable the exact original-domain Shor certificate with one incumbent retry",
+                       "enable the exact original-domain Shor infeasibility certificate",
                        &data->enabled, FALSE, FALSE, nullptr, nullptr));
   return SCIP_OKAY;
 }

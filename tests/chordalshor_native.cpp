@@ -12,7 +12,10 @@ static bool fixedProposal = false;
 static bool proposalWitness = false;
 static int fixedNlpCalls = 0;
 static SCIP_DECL_NLPISOLVE(testNlpSolve) {
-  if (fixedProposal) ++fixedNlpCalls;
+  if (fixedProposal) {
+    ++fixedNlpCalls;
+    if (param.lobjlimit != SCIP_REAL_MAX) return SCIP_ERROR;
+  }
   return fixedProposal ? SCIP_OKAY
                        : SCIPsolveNlpiParam(scip, nlpi, problem, param);
 }
@@ -21,7 +24,9 @@ static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
     return SCIPgetNlpiSolution(scip, nlpi, problem, primalvalues,
                                consdualvalues, varlbdualvalues, varubdualvalues,
                                objval);
-  static double duals[] = {.5, .5, 1};
+  static std::vector<double> duals;
+  duals.assign(SCIPgetNOrigConss(scip), 1.);
+  duals[0] = duals[1] = .5;
   static std::vector<double> point;
   point.resize(SCIPgetNOrigVars(scip));
   for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
@@ -31,7 +36,7 @@ static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
   if (primalvalues)
     *primalvalues = proposalWitness ? point.data() : nullptr;
   if (consdualvalues)
-    *consdualvalues = duals;
+    *consdualvalues = duals.data();
   if (varlbdualvalues)
     *varlbdualvalues = nullptr;
   if (varubdualvalues)
@@ -115,16 +120,9 @@ static SCIP_DECL_RELAXEXEC(testNativeBound) {
   *result = SCIP_SUCCESS;
   return SCIP_OKAY;
 }
-static bool injectLateLimit = false, injected = false;
-static int exhaustRetry = 0;
-static SCIP_DECL_RELAXEXEC(injectIncumbent) {
+static SCIP_DECL_RELAXEXEC(insertWitness) {
   *result = SCIP_DIDNOTRUN;
-  if (injected || SCIPgetDepth(scip) != 0)
-    return SCIP_OKAY;
-  auto data = reinterpret_cast<Plugin *>(
-      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  if (exhaustRetry == 2) data->work = 0;
-  if (exhaustRetry == 3) data->seconds = data->grant;
+  if (SCIPgetBestSol(scip)) return SCIP_OKAY;
   SCIP_SOL *sol = nullptr;
   SCIP_Bool stored = FALSE;
   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
@@ -135,91 +133,68 @@ static SCIP_DECL_RELAXEXEC(injectIncumbent) {
         name == "e" || name == "g" || name == "y" ? 1. : 0.));
   }
   SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
-  if (!stored) return SCIP_ERROR;
-  injected = true;
-  if (injectLateLimit)
-    SCIP_CALL(SCIPsetObjlimit(scip, -1.25));
-  return SCIP_OKAY;
+  return stored ? SCIP_OKAY : SCIP_ERROR;
 }
-static void retryTests() {
-  auto must = [](bool v) { if (!v) throw std::runtime_error("retry contract"); };
-  for (int mode = 0; mode < 4; ++mode) {
-    bool late = mode == 1;
-    SCIP *scip = network(0);
-    ok(SCIPchgVarObj(scip, SCIPfindVar(scip, "y"), -1.));
-    ok(SCIPchgVarLb(scip, SCIPfindVar(scip, "y"), -SCIPinfinity(scip)));
-    SCIP_RELAX *driver = nullptr;
-    ok(SCIPincludeRelaxBasic(scip, &driver, "incumbent-injection-test",
-        "known feasible point after initial chordal attempt", -1000, 0,
-        injectIncumbent, nullptr));
-    injectLateLimit = late; injected = false; exhaustRetry = mode;
-    fixedProposal = true; proposalWitness = false; fixedNlpCalls = 0;
+static void infeasibilityTests() {
+  auto must = [](bool v) { if (!v) throw std::runtime_error("infeasibility route"); };
+  for (int mode = 0; mode < 6; ++mode) {
+    bool epi = mode == 1 || mode == 2;
+    double gap = mode < 2 || mode == 5 ? .05 : mode == 3 ? 5e-7 : 0.;
+    SCIP *scip = network(gap, epi);
+    fixedProposal = true;
+    proposalWitness = mode == 4;
+    fixedNlpCalls = 0;
+    if (mode == 0) {
+      ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
+      ok(SCIPaddOrigObjoffset(scip, 1000.25));
+    }
+    if (mode == 4) {
+      // A feasible NLP point must bypass this unbounded unused coordinate,
+      // which would otherwise make acceptance() refuse.
+      SCIP_VAR *unused = nullptr;
+      ok(SCIPcreateVarBasic(scip, &unused, "unused", -SCIPinfinity(scip),
+                            SCIPinfinity(scip), 0., SCIP_VARTYPE_CONTINUOUS));
+      ok(SCIPaddVar(scip, unused));
+      ok(SCIPreleaseVar(scip, &unused));
+    }
+    if (mode == 5) ok(SCIPsetObjlimit(scip, 1e9));
     ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
     ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
     ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
-    ok(SCIPsetIntParam(scip, "propagating/maxrounds", 0));
-    ok(SCIPsetIntParam(scip, "separating/maxroundsroot", 0));
-    ok(SCIPsetIntParam(scip, "separating/maxrounds", 0));
     ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
-    ok(SCIPsetLongintParam(scip, "limits/nodes", 8));
+    ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
     ok(SCIPsetRealParam(scip, "limits/time", 60));
     ok(SCIPsolve(scip));
     auto data = reinterpret_cast<Plugin *>(
         SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-    std::cout << "retry case late=" << late << " attempts=" << data->attempts
-              << " acted=" << data->acted << " NLPcalls=" << fixedNlpCalls << "\n";
-    must(injected && data->attempts == (mode < 2 ? 2 : 1) && fixedNlpCalls == 1);
-    must(data->acted == late && !data->retry_pending && data->filterpos == -1);
-    must(!data->original && !data->proposal);
-    if (mode < 3) must(data->seconds < data->grant);
-    if (late) must(SCIPgetNNodes(scip) == 2);
-    int freq = -1; ok(SCIPgetIntParam(scip, "relaxing/chordalshor/freq", &freq));
-    must(freq == 0 && data->work < 2000000);
+    must(data->attempted && data->acted == (mode < 2));
+    must(fixedNlpCalls == (mode == 5 ? 0 : 1));
+    must(!data->original && data->seconds < data->grant);
+    if (mode < 2) must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE);
+    if (mode == 4) must(data->refusal == "feasible NLP witness");
+    if (mode == 5) must(data->refusal == "objective limit prevents infeasibility claim");
     ok(SCIPfree(&scip));
   }
+  // A previously accepted point must stop even the proposal solve.
   SCIP *scip = network(0);
-  fixedProposal = proposalWitness = true;
+  ok(SCIPchgVarObj(scip, SCIPfindVar(scip, "y"), -1.));
+  ok(SCIPchgVarLb(scip, SCIPfindVar(scip, "y"), -SCIPinfinity(scip)));
+  SCIP_RELAX *driver = nullptr;
+  ok(SCIPincludeRelaxBasic(scip, &driver, "witness-insertion-test",
+      "known original-model feasible point", 1000, 0, insertWitness, nullptr));
   fixedNlpCalls = 0;
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
-  // An unrelated free coordinate makes acceptance() refuse. A feasible
-  // witness at infinite cutoff must skip that construction altogether.
-  ok(SCIPchgVarUb(scip, SCIPfindVar(scip, "y"), SCIPinfinity(scip)));
-  SCIP_VAR *unused = nullptr;
-  ok(SCIPcreateVarBasic(scip, &unused, "unused", -SCIPinfinity(scip),
-                        SCIPinfinity(scip), 0., SCIP_VARTYPE_CONTINUOUS));
-  ok(SCIPaddVar(scip, unused));
-  ok(SCIPreleaseVar(scip, &unused));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
   ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
   ok(SCIPsolve(scip));
   auto data = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  must(data->attempts == 1 && fixedNlpCalls == 1 && !data->acted);
-  must(data->refusal == "feasible NLP witness with infinite cutoff");
-  ok(SCIPfree(&scip));
-  // Conversely, an already finite cutoff must keep an unsupported acceptance
-  // domain ahead of the producer, so a refusal incurs no NLP call.
-  scip = network(0);
-  unused = nullptr;
-  ok(SCIPcreateVarBasic(scip, &unused, "unused", -SCIPinfinity(scip),
-                        SCIPinfinity(scip), 0., SCIP_VARTYPE_CONTINUOUS));
-  ok(SCIPaddVar(scip, unused));
-  ok(SCIPreleaseVar(scip, &unused));
-  fixedNlpCalls = 0;
-  ok(SCIPsetObjlimit(scip, 1e9));
-  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
-  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
-  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
-  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
-  ok(SCIPsolve(scip));
-  data = reinterpret_cast<Plugin *>(
-      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  must(data->attempts == 1 && fixedNlpCalls == 0 && !data->acted);
-  must(data->refusal == "acceptance domain not bounded");
+  must(data->attempted && !data->acted && fixedNlpCalls == 0);
+  must(data->refusal == "existing feasible witness");
   ok(SCIPfree(&scip));
   fixedProposal = proposalWitness = false;
-  exhaustRetry = 0;
 }
 static void trigTest() {
   if (trigUlpLimit("2.34") != 4 || trigUlpLimit("2.39") != 4 ||
@@ -353,8 +328,24 @@ static void moreNative() {
   recognize(epi, eb);
   auto ed = acceptance(scip, epi, eb);
   int t = epi.index.at(SCIPfindVar(scip, "t"));
-  must(ed.epigraph >= 0 && ed.bounds[t].lo.value < -ed.bounds[t].hi.value);
+  must(ed.epigraph >= 0 && ed.bounds[t].lo.value == 0 &&
+       ed.bounds[t].hi.value == 0 && ed.errors[ed.epigraph] == 0);
   must(feasibleWitness(scip, epi, {1, 0, 1, 0, 1, 1 - eps}));
+  ok(SCIPfree(&scip));
+  // Projection is allowed only when every retained row is independent of t.
+  scip = network(0, true);
+  row(scip, "coupled-auxiliary", "<t>-<y>", 0, SCIPinfinity(scip));
+  bool auxiliaryRefused = false;
+  try {
+    Original coupled;
+    Budget cb(10);
+    capture(scip, coupled, cb);
+    recognize(coupled, cb);
+    acceptance(scip, coupled, cb);
+  } catch (const Refusal &) {
+    auxiliaryRefused = true;
+  }
+  must(auxiliaryRefused);
   ok(SCIPfree(&scip));
   scip = network(0);
   for (const char *name : {"theta", "alpha"}) {
@@ -424,32 +415,7 @@ static void moreNative() {
   ok(SCIPreleaseCons(scip, &repeated));
   ok(SCIPfree(&scip));
   fixedProposal = true;
-  // Exercise execChordal itself, including the maximum-objective offset map.
-  scip = network(0);
-  ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
-  ok(SCIPaddOrigObjoffset(scip, 1000.25));
-  SCIP_VAR *fixed = nullptr;
-  ok(SCIPcreateVarBasic(scip, &fixed, "fixed-cost", 2, 2, 2,
-                        SCIP_VARTYPE_CONTINUOUS));
-  ok(SCIPaddVar(scip, fixed));
-  ok(SCIPreleaseVar(scip, &fixed));
-  ok(SCIPsetObjlimit(scip, 1005.75)); // native maximum is 1005.25
-  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
-  ok(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
-  ok(SCIPsetIntParam(scip, "presolving/trivial/maxrounds", 1));
-  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
-  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
-  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
-  ok(SCIPsetRealParam(scip, "limits/time", 60));
-  ok(SCIPsolve(scip));
-  auto plugin = reinterpret_cast<Plugin *>(
-      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  std::cout << "attempted=" << plugin->attempted << " acted=" << plugin->acted
-            << " offset=" << SCIPgetTransObjoffset(scip) << "\n";
-  must(plugin->attempted && plugin->acted && SCIPgetNSols(scip) == 0);
-  must(SCIPgetTransObjoffset(scip) != 0);
-  ok(SCIPfree(&scip));
-  // A stronger native bound must survive a weaker finite certificate.
+  // The infeasibility-only route must preserve a stronger native bound.
   scip = network(0);
   SCIP_RELAX *native = nullptr;
   ok(SCIPincludeRelaxBasic(scip, &native, "native-bound-test",
@@ -462,7 +428,7 @@ static void moreNative() {
   ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
   ok(SCIPsetRealParam(scip, "limits/time", 60));
   ok(SCIPsolve(scip));
-  plugin = reinterpret_cast<Plugin *>(
+  auto plugin = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
   must(plugin->attempted && !plugin->acted);
   must(SCIPgetDualbound(scip) == 1.);
@@ -519,22 +485,18 @@ int main() {
     capture(scip, source, b);
     recognize(source, b);
     auto d = acceptance(scip, source, b);
-    if (d.epigraph < 0 || d.objectivecap <= 3)
+    if (d.epigraph < 0 || d.errors[d.epigraph] != 0)
       return 3;
-    std::vector<R> lam(source.model.rows.size(), 0);
-    lam[d.epigraph] = 1;
-    auto c = check(source.model, lam, std::vector<R>(2, 0), b, false, d.bounds,
-                   d.norms, d.errors);
-    if (c.value > 4)
+    int auxiliary = source.index.at(SCIPfindVar(scip, "t"));
+    if (d.bounds[auxiliary].lo.value != 0 || d.bounds[auxiliary].hi.value != 0)
       return 4;
-    // The original t upper end is infinite: a multiplier just above one
-    // must be cancelled exactly, even though this is an inequality row.
-    lam[d.epigraph] = exact(std::nextafter(1., 2.));
-    auto exactEpigraph = check(source.model, lam, std::vector<R>(2, 0), b,
-                               false, source.model.bounds, source.model.norms,
-                               std::vector<R>(source.model.rows.size(), 0));
-    if (exactEpigraph.value > 4 || exactEpigraph.value < R(3999) / 1000)
-      return 7;
+    // The dummy coordinate is safe only after the projected row is removed
+    // from f=0. Keep the exact checker and all remaining row allowances.
+    std::vector<R> lam(source.model.rows.size(), 1);
+    lam[d.epigraph] = 0;
+    auto c = check(source.model, lam, std::vector<R>(2, R(-1)/2), b, true,
+                   d.bounds, d.norms, d.errors);
+    if (c.value > 0) return 7;
     ok(SCIPfree(&scip));
     scip = network(.05, false, 1e-12);
     Original scaled;
@@ -544,28 +506,6 @@ int main() {
     auto sd = acceptance(scip, scaled, sb);
     if (sd.norms[0].second < exact(1.05))
       return 5;
-    ok(SCIPfree(&scip));
-    scip = network(0.);
-    ok(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
-    ok(SCIPaddOrigObjoffset(scip, 3.));
-    Original maximization;
-    Budget mb(10);
-    capture(scip, maximization, mb);
-    recognize(maximization, mb);
-    auto md = acceptance(scip, maximization, mb);
-    auto mc = check(maximization.model,
-                    std::vector<R>(maximization.model.rows.size(), 1),
-                    std::vector<R>(2, R(-1) / 2), mb, false, md.bounds,
-                    md.norms, md.errors);
-    ok(SCIPtransformProb(scip));
-    R internal = (mc.value - maximization.sense * maximization.originaloffset) /
-                     exact(SCIPgetTransObjscale(scip)) -
-                 exact(SCIPgetTransObjoffset(scip));
-    R external = -exact(SCIPgetTransObjscale(scip)) *
-                     (internal + exact(SCIPgetTransObjoffset(scip))) +
-                 maximization.originaloffset;
-    if (external < 4 || external > R(4001) / 1000)
-      return 8;
     ok(SCIPfree(&scip));
     scip = network(.05);
     SCIP_RELAX *relax = nullptr;
@@ -581,9 +521,9 @@ int main() {
     ok(SCIPfree(&scip));
     trigTest();
     moreNative();
-    retryTests();
+    infeasibilityTests();
     std::cout << "native original rows, accepted boundary, witness veto, "
-                 "epigraph offset and scaled norms passed\n";
+                 "epigraph projection and scaled norms passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 10;
