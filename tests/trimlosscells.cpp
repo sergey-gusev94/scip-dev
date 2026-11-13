@@ -33,6 +33,97 @@ static void row(SCIP *scip, const char *text)
    require(SCIPaddCons(scip, c) == SCIP_OKAY, "add row");
    require(SCIPreleaseCons(scip, &c) == SCIP_OKAY, "release row");
 }
+static SCIP *fixture(const std::string &kind)
+{
+   SCIP *s=nullptr; require(SCIPcreate(&s)==SCIP_OKAY && SCIPincludeDefaultPlugins(s)==SCIP_OKAY,"fixture plugins");
+   SCIPsetMessagehdlrQuiet(s,TRUE); require(SCIPcreateProbBasic(s,"guard") == SCIP_OKAY,"fixture problem");
+   for(int j=0;j<2;++j)
+   {
+      std::string n=std::to_string(j);
+      variable(s,("y"+n).c_str(),0,1,j?10:0,SCIP_VARTYPE_BINARY);
+      variable(s,("m"+n).c_str(),0,3,1,SCIP_VARTYPE_INTEGER);
+      variable(s,("a"+n).c_str(),0,2,0,SCIP_VARTYPE_INTEGER);
+      row(s,("[nonlinear] <l"+n+">: <y"+n+"> - <m"+n+"> <= 0;").c_str());
+      row(s,("[nonlinear] <u"+n+">: <m"+n+"> - 3*<y"+n+"> <= 0;").c_str());
+      row(s,("[nonlinear] <w"+n+">: <a"+n+"> <= 2;").c_str());
+      row(s,("[nonlinear] <v"+n+">: <a"+n+"> >= 1;").c_str());
+   }
+   if(kind=="grid identity") row(s,"[nonlinear] <d>: <m0>*<m0>*<a0> + <m1>*<m1>*<a1> >= 8;");
+   else if(kind=="unpaired affine use") row(s,"[nonlinear] <d>: <m0>*<a0> + <m1>*<a1> + 10*<y0> >= 8;");
+   else if(kind=="duplicate slot term") row(s,"[nonlinear] <d>: <m0>*<a0> + <m0>*<a0> + <m1>*<a1> >= 8;");
+   else row(s,"[nonlinear] <d>: <m0>*<a0> + <m1>*<a1> >= 4;");
+   if(kind=="heterogeneous patterns") row(s,"[nonlinear] <extra>: <a0> <= 1;");
+   if(kind=="noninteger local row") row(s,"[nonlinear] <extra>: 0.1*<a0> <= 0;");
+   if(kind=="row acceptance margin") row(s,"[nonlinear] <extra>: 1000000*<a0> <= 2000000;");
+   if(kind=="unowned variable") variable(s,"unused",0,1,0,SCIP_VARTYPE_BINARY);
+   if(kind=="shared activation")
+   {
+      // Replace the second pair with the same activation while keeping the
+      // two original binary variables in the source.
+      for(auto name:{"l1","u1"}) require(SCIPdelCons(s,SCIPfindCons(s,name))==SCIP_OKAY,"delete link");
+      row(s,"[nonlinear] <l1new>: <y0> - <m1> <= 0;");
+      row(s,"[nonlinear] <u1new>: <m1> - 3*<y0> <= 0;");
+   }
+   if(kind=="cap fee order") require(SCIPchgVarUb(s,SCIPfindVar(s,"m0"),2)==SCIP_OKAY,"change cap");
+   return s;
+}
+static void guard_refusal(const std::string &guard)
+{
+   SCIP *s=fixture(guard); require(SCIPtransformProb(s)==SCIP_OKAY,"guard transform");
+   bool caught=false;
+   try {trimloss::Budget b(60); trimloss::Source source(s,b); trimloss::Decoded d(source); trimloss::Certificate c(d);}
+   catch(const trimloss::Refusal &e){caught=std::string(e.what())==guard; if(!caught)std::cerr<<guard<<" got "<<e.what()<<"\n";}
+   require(SCIPfree(&s)==SCIP_OKAY,"free guard"); require(caught,guard.c_str());
+}
+static void encoded_guard(const std::string &guard, bool lower=false)
+{
+   SCIP *s=nullptr; require(SCIPcreate(&s)==SCIP_OKAY && SCIPincludeDefaultPlugins(s)==SCIP_OKAY,"encoded fixture");
+   SCIPsetMessagehdlrQuiet(s,TRUE); require(SCIPcreateProbBasic(s,"encoded")==SCIP_OKAY,"problem");
+   auto *y=variable(s,"y",0,1,0,SCIP_VARTYPE_BINARY);
+   auto *b1=variable(s,"b1",0,1,1,SCIP_VARTYPE_BINARY); auto *b2=variable(s,"b2",0,1,2,SCIP_VARTYPE_BINARY);
+   auto *x=variable(s,"x",lower?1+std::ldexp(1.,-30):1,guard=="fractional image bound"&&!lower?2-std::ldexp(1.,-30):3,0,SCIP_VARTYPE_CONTINUOUS);
+   variable(s,"a",1,2,0,SCIP_VARTYPE_INTEGER);
+   row(s,"[nonlinear] <def>: <x> - <b1> - 2*<b2> == 1;"); row(s,"[nonlinear] <amo>: <b1> + <b2> <= 1;");
+   row(s,"[nonlinear] <lo>: <y> - <b1> - 2*<b2> <= 0;"); row(s,"[nonlinear] <up>: <b1> + 2*<b2> - 2*<y> <= 0;");
+   row(s,"[nonlinear] <w>: <a> <= 2;"); row(s,"[nonlinear] <l>: <a> >= 1;");
+   row(s,"[nonlinear] <d>: <x>*<a> - <a> >= 2;");
+   if(guard=="unmatched affine use")
+   {
+      // Three stored values must fail proportionality, not root rationality.
+      require(SCIPdelCons(s,SCIPfindCons(s,"def"))==SCIP_OKAY,"replace definition");
+      row(s,"[nonlinear] <defnew>: <x> - 3*<b1> - 8*<b2> == 1;");
+      require(SCIPchgVarUb(s,x,9)==SCIP_OKAY,"encoding bound");
+      require(SCIPdelCons(s,SCIPfindCons(s,"d"))==SCIP_OKAY,"replace demand");
+      variable(s,"xa",4,4,0,SCIP_VARTYPE_CONTINUOUS);
+      row(s,"[nonlinear] <da>: <xa> - 3*<a> == 1;"); row(s,"[nonlinear] <aa>: <a> <= 1;");
+      row(s,"[nonlinear] <dnew>: (<x>*<xa>)^0.5 - <b1> - 2*<b2> - <a> >= 2;");
+      row(s,"[nonlinear] <extra>: <x> <= 9;");
+   }
+   require(SCIPtransformProb(s)==SCIP_OKAY,"encoded transform"); bool caught=false;
+   try {trimloss::Budget b(60); trimloss::Source source(s,b); trimloss::Decoded d(source); trimloss::Certificate c(d);}
+   catch(const trimloss::Refusal &e){caught=std::string(e.what())==guard;if(!caught)std::cerr<<guard<<" got "<<e.what()<<"\n";}
+   (void)y;(void)b1;(void)b2;
+   require(SCIPfree(&s)==SCIP_OKAY,"free encoded");require(caught,guard.c_str());
+}
+static void prepaid_checks()
+{
+   for(bool cancel:{false,true})
+   {
+      SCIP *s=nullptr;require(SCIPcreate(&s)==SCIP_OKAY&&SCIPincludeDefaultPlugins(s)==SCIP_OKAY,"poll fixture");
+      SCIPsetMessagehdlrQuiet(s,TRUE);require(SCIPcreateProbBasic(s,"poll")==SCIP_OKAY,"poll problem");
+      variable(s,"unused",0,1,0,SCIP_VARTYPE_BINARY);
+      for(int i=0;i<40;++i){auto n=std::to_string(i);variable(s,("a"+n).c_str(),0,2,i?0:1,SCIP_VARTYPE_INTEGER);variable(s,("c"+n).c_str(),0,2,0,SCIP_VARTYPE_INTEGER);
+         row(s,("[nonlinear] <d"+n+">: <a"+n+">*<c"+n+"> >= 1;").c_str());row(s,("[nonlinear] <r"+n+">: <a"+n+"> + <c"+n+"> <= 2;").c_str());}
+      require(SCIPtransformProb(s)==SCIP_OKAY,"poll transform");trimloss::Budget b(60);trimloss::Source source(s,b);
+      // Suppress charge-triggered polling to isolate the prepaid body polls.
+      b.nextcheck=UINT64_MAX;
+      if(cancel){b.solver=s;require(SCIPinterruptSolve(s)==SCIP_OKAY,"interrupt");}
+      else b.start-=std::chrono::seconds(10);
+      bool caught=false;try{trimloss::Decoded d(source);}catch(const trimloss::Refusal &e){caught=std::string(e.what())==(cancel?"cancelled":"time budget");}
+      require(SCIPfree(&s)==SCIP_OKAY,"free poll");require(caught,"prepaid body checks deadline and cancellation");
+   }
+}
+
 static void acceptance_test(bool encoded, bool implied = false)
 {
    SCIP *scip = nullptr;
@@ -423,6 +514,9 @@ int main(int argc, char **argv)
             require(lo * lo <= q && hi * hi > q && hi <= lo * (1 + trimloss::Q(1) / trimloss::Q(trimloss::Z(1) << 60)),
                     "bounded rational root enclosure");
          }
+         for(auto guard:{"grid identity","unpaired affine use","duplicate slot term","heterogeneous patterns","noninteger local row","row acceptance margin","unowned variable","shared activation","cap fee order"}) guard_refusal(guard);
+         encoded_guard("fractional image bound"); encoded_guard("fractional image bound",true);
+         encoded_guard("unmatched affine use"); prepaid_checks();
          acceptance_test(false);
          acceptance_test(true);
          acceptance_test(false, true);
@@ -437,6 +531,7 @@ int main(int argc, char **argv)
       require(SCIPreadProb(scip, argv[2], nullptr) == SCIP_OKAY, "read");
       if (std::string(argv[1]) == "--adoption")
       {
+         SCIPsetMessagehdlrQuiet(scip,FALSE);
          require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
          require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
          require(SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) == SCIP_OKAY, "open-gap fixture");

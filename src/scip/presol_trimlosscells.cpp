@@ -603,8 +603,17 @@ struct Decoded
             out[kv.first] = kv.second;
       return {out, constant};
    }
+   static void integer_local(const A &a, const Q &constant)
+   {
+      if (denominator(constant) != 1)
+         throw Refusal("noninteger local row");
+      for (auto &kv : a)
+         if (denominator(kv.second) != 1)
+            throw Refusal("noninteger local row");
+   }
    bool holds(const Local &l, const A &values)
    {
+      integer_local(l.a, l.constant);
       b.charge(64 * (l.a.size() + 1));
       Q q = l.constant;
       for (auto &kv : l.a)
@@ -664,6 +673,10 @@ struct Decoded
          for (auto v : c.selectors)
             if (!selector.insert(v).second)
                throw Refusal("shared encoding");
+         if (!s.vars[c.x].integral &&
+             ((s.vars[c.x].haslb && denominator(s.vars[c.x].lb) != 1) ||
+              (s.vars[c.x].hasub && denominator(s.vars[c.x].ub) != 1)))
+            throw Refusal("fractional image bound");
          c.definition = r;
          c.amo = amos[0];
          c.values.push_back(integer(row.rhs));
@@ -712,6 +725,7 @@ struct Decoded
          auto &c = kv.second;
          for (int r : linear)
          {
+            b.check();
             if (used.count(r))
                continue;
             auto &row = s.rows[r];
@@ -742,6 +756,7 @@ struct Decoded
             std::vector<int> upper;
             for (int t : linear)
             {
+               b.check();
                if (used.count(t) || t == r)
                   continue;
                auto co = collapse(s.rows[t].affine, 0, c.x);
@@ -895,6 +910,7 @@ struct Decoded
          if (used.count(static_cast<int>(r)))
             continue;
          auto co = collapse(s.rows[r].affine);
+         integer_local(co.first, co.second);
          auto kk = keys(co.first);
          bool assigned = false;
          for (std::size_t j = 0; j < ms.size(); ++j)
@@ -1683,9 +1699,20 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
       if (d.source->vars[i].integral)
       {
          double x = SCIPgetSolVal(scip, sol, d.source->vars[i].var);
-         if (!std::isfinite(x) || std::fabs(x - std::round(x)) > d.certificate->eta[i].convert_to<double>())
+         if (!std::isfinite(x) || absq(Q(x) - Q(std::round(x))) > d.certificate->eta[i])
             return FALSE;
       }
+   for (int j = 0; j < SCIPgetNVars(scip); ++j)
+   {
+      auto *v = SCIPgetVars(scip)[j];
+      double value = SCIPgetSolVal(scip, sol, v);
+      if (!std::isfinite(value))
+         return FALSE;
+      double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
+      if ((!SCIPisInfinity(scip, -lo) && Q(value) < Q(lo) - d.certificate->boundtau(Q(lo))) ||
+          (!SCIPisInfinity(scip, hi) && Q(value) > Q(hi) + d.certificate->boundtau(Q(hi))))
+         return FALSE;
+   }
    return TRUE;
 }
 // Current affine substitutions are expanded exactly over their stored dyadics.
@@ -1853,7 +1880,7 @@ Q certify_map(SCIP *scip, Data &data)
          double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
          if (SCIPisInfinity(scip, -lo) || SCIPisInfinity(scip, hi))
             throw Refusal("objective map bounds");
-         error += absq(diff) * (std::max(absq(Q(lo)), absq(Q(hi))) + SCIPfeastol(scip));
+         error += absq(diff) * std::max(Q(absq(Q(lo)) + c.boundtau(Q(lo))), Q(absq(Q(hi)) + c.boundtau(Q(hi))));
       }
    }
    for (auto &x : objective)
@@ -2076,6 +2103,8 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
       SCIP_CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &d.restartlimit));
       SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 0));
       SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
+      SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] certificate z=%s deltaq=%s maperror=%s safe=%s\n",
+                      d.search->bound.str().c_str(), d.certificate->delta.str().c_str(), error.str().c_str(), safe.str().c_str());
       d.published = true;
       d.reported = true;
       SCIPinfoMessage(
