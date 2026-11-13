@@ -110,6 +110,23 @@ static void nativeContracts() {
 }
 struct RunNativeContracts {RunNativeContracts(){nativeContracts();}} runNativeContracts;
 
+static std::string integrationMessages;
+
+static SCIP_DECL_MESSAGEINFO(captureIntegrationInfo)
+{
+   integrationMessages += msg;
+}
+
+static void captureIntegrationMessages(SCIP* scip)
+{
+   SCIP_MESSAGEHDLR* handler = nullptr;
+   SCIP_CALL_ABORT(SCIPmessagehdlrCreate(&handler, FALSE, nullptr, FALSE,
+      nullptr, nullptr, captureIntegrationInfo, nullptr, nullptr));
+   SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, handler));
+   SCIP_CALL_ABORT(SCIPmessagehdlrRelease(&handler));
+   integrationMessages.clear();
+}
+
 static void scaledSuprema() {
    for (int mode=0;mode<6;++mode) {
       double massscale=mode==0?.001:mode==1?1000:1;
@@ -149,7 +166,67 @@ static void scaledSuprema() {
       assert(proof.caps.at(column)>=supremum);
       // Positive near-tolerance flow, zero stock limit, and no zero fixing.
       assert(proof.caps.at(column)>0);
-      for(auto v:{f,stock,x,z})SCIP_CALL_ABORT(SCIPreleaseVar(s,&v));SCIP_CALL_ABORT(SCIPfree(&s));
+      // Exercise the actual event initialization through ordinary presolving.
+      // Zero rounds leaves the stored bounds visible, without other tightening.
+      captureIntegrationMessages(s);
+      SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+      SCIP_CALL_ABORT(SCIPpresolve(s));
+      assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == 1.0);
+      assert(integrationMessages.find("[feature]") == std::string::npos);
+      SCIP_VAR* target = nullptr;
+      double expected = 0.0;
+      assert(installCap(s, stock, proof.caps.at(column), target, expected));
+      SCIP_CALL_ABORT(SCIPfreeTransform(s));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(s, "presolving/mixfix/enabled", TRUE));
+      integrationMessages.clear();
+      SCIP_CALL_ABORT(SCIPpresolve(s));
+      assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == expected);
+      assert(integrationMessages.find("[feature] name=mixfix applicable=1 acted=1") != std::string::npos);
+      assert(integrationMessages.find("[feature]") == integrationMessages.rfind("[feature]"));
+
+      if (mode == 0)
+      {
+         // An explicitly enabled sub-SCIP must still skip the feature.
+         SCIP_CALL_ABORT(SCIPfreeTransform(s));
+         SCIPsetSubscipDepth(s, 1);
+         integrationMessages.clear();
+         SCIP_CALL_ABORT(SCIPpresolve(s));
+         assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == 1.0);
+         assert(integrationMessages.find("[feature]") == std::string::npos);
+
+      }
+      if (mode == 3)
+      {
+         // Use unit mass scaling, as required by the network sink partition.
+         // A one-record network forces stock >= .1 at quality <= .2,
+         // but its only receipt has quality .3. Pin the actual added row,
+         // so an independent later infeasibility proof cannot hide its loss.
+         SCIP_CALL_ABORT(SCIPfreeTransform(s));
+         SCIPsetSubscipDepth(s, 0);
+         SCIP_VAR* inventory = nullptr;
+         SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &inventory, "inventory", 0, 1, 0,
+            SCIP_VARTYPE_CONTINUOUS));
+         SCIP_CALL_ABORT(SCIPaddVar(s, inventory));
+         SCIP_VAR* ivars[] = {inventory, stock};
+         double icoefs[] = {1.0, -1.0};
+         SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s, &cons, "inventory-demand",
+            2, ivars, icoefs, -.1, -.1));
+         SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+         SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+         SCIP_CALL_ABORT(SCIPreleaseVar(s, &inventory));
+         integrationMessages.clear();
+         SCIP_CALL_ABORT(SCIPtransformProb(s));
+         assert(SCIPfindCons(s, "mixfix-certificate") != nullptr);
+         assert(integrationMessages.find("name=\"mass\"") != std::string::npos);
+         assert(integrationMessages.find("name=\"stock\"") != std::string::npos);
+         assert(integrationMessages.find("type=binary") != std::string::npos);
+         SCIP_CALL_ABORT(SCIPsolve(s));
+         assert(SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE);
+         assert(integrationMessages.find("[feature]") == integrationMessages.rfind("[feature]"));
+      }
+      for (auto var : {f, stock, x, z})
+         SCIP_CALL_ABORT(SCIPreleaseVar(s, &var));
+      SCIP_CALL_ABORT(SCIPfree(&s));
    }
 }
 struct RunScaledSuprema {RunScaledSuprema(){scaledSuprema();}} runScaledSuprema;

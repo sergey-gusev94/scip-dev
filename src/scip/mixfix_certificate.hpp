@@ -103,10 +103,12 @@ struct Result {
    Q capacity, demand;
    int records = 0;
    std::string audit;
+   std::set<int> auditrows, auditcolumns;
 };
 class Certifier {
    friend struct CertificateChecks;
    std::ostringstream inventoryaudit;
+   std::set<int> inventoryrows;
    Problem &p;
    Budget &work;
    std::map<int, Gate> gates;
@@ -501,6 +503,7 @@ class Certifier {
    }
    Q inventory(const std::set<int> &targets, const Coef &caps, bool &valid) {
       inventoryaudit.str("");
+      inventoryrows.clear();
       std::set<int> used, volumes;
       for (const auto &r : records)
          volumes.insert(r.volume);
@@ -528,6 +531,7 @@ class Certifier {
          used.insert(selected.begin(), selected.end());
          for (const auto &t : a)
             work.add(co[t.first], Q(scale * t.second));
+         inventoryrows.insert(i);
          inventoryaudit << "inventory row=" << i << " scale=" << scale << " allowance=" << absq(scale) * row.error << "\n";
          work.add(side, Q(scale * (row.lower - row.constant())));
          work.add(error, Q(absq(scale) * row.error));
@@ -647,6 +651,7 @@ class Certifier {
          if (!valid)
             continue;
          std::map<int, Q> gaps;
+         work.charge(targets.size());
          for (const auto &t : targets)
             if (component.count(t.record) && t.sign == seed.sign && sinks.count(t.column) &&
                 sinks[t.column] == std::make_pair(records[t.record].quality, Q(1)) && seed.h > t.top)
@@ -669,20 +674,69 @@ class Certifier {
             result.capacity = upper;
             result.demand = lower;
             audit << "g=" << gap << " error=" << error << " offsum=" << offsum << " capacity=" << upper << " demand=" << lower << " margin=" << lower - upper << "\n" << inventoryaudit.str();
-            for (int j = 0; j < (int)p.lower.size(); ++j)
-               audit << "box column=" << j << " lower=" << p.boxlower[j] << " upper=" << p.boxupper[j] << " delta=" << p.delta << "\n";
-            for (int i = 0; i < (int)p.rows.size(); ++i) {
+            // Retain only premises of this certificate, not the entire model.
+            auto &rows = result.auditrows;
+            auto &columns = result.auditcolumns;
+            work.charge(inventoryrows.size() + component.size());
+            rows = inventoryrows;
+            std::set<int> members;
+            for (int k : component) {
+               const auto &r = records[k];
+               rows.insert(r.mass);
+               rows.insert(r.volume);
+               columns.insert(r.quality);
+               columns.insert(r.stock);
+               members.insert(r.stock);
+               for (const auto &g : r.groups) {
+                  work.charge(g.members.size() + 1);
+                  if (g.source >= 0) columns.insert(g.source);
+                  for (const auto &a : g.members) members.insert(a.first);
+               }
+            }
+            std::set<int> literals;
+            for (int j : members) {
+               work.charge();
+               columns.insert(j);
+               auto g = gates.find(j);
+               if (g != gates.end()) {
+                  rows.insert(g->second.row);
+                  literals.insert(g->second.literal);
+               }
+            }
+            for (const auto &a : gaps) {
+               const auto &g = gates.at(a.first);
+               work.charge(specs[g.literal].size());
+               for (const auto &spec : specs[g.literal]) rows.insert(spec.row);
+            }
+            for (const auto &pack : packing) {
+               work.charge(pack.first.size());
+               if (std::all_of(pack.first.begin(), pack.first.end(),
+                               [&](int j) { return literals.count(j); })) {
+                  rows.insert(pack.second);
+                  audit << "packing row=" << pack.second << "\n";
+               }
+            }
+            for (int i : rows) {
                const auto &row = p.rows[i];
+               work.charge(row.terms.size());
                audit << "premise row=" << i << " lower=" << row.haslower << ":" << row.lower << " upper=" << row.hasupper << ":" << row.upper << " error=" << row.error;
                for (const auto &t : row.terms) {
                   audit << " term=" << t.second << ":";
-                  for (int j : t.first) audit << j << ",";
+                  for (int j : t.first) {
+                     columns.insert(j);
+                     audit << j << ",";
+                  }
                }
                audit << "\n";
             }
-            for (const auto &g : gates)
-               audit << "gate column=" << g.first << " literal=" << g.second.literal << " row=" << g.second.row << " scale=" << g.second.scale << " capacity=" << g.second.capacity << "\n";
-            for (const auto &pack : packing) audit << "packing row=" << pack.second << "\n";
+            work.charge(columns.size() + members.size());
+            for (int j : columns)
+               audit << "box column=" << j << " lower=" << p.boxlower[j] << " upper=" << p.boxupper[j] << " delta=" << p.delta << "\n";
+            for (int j : members) {
+               auto g = gates.find(j);
+               if (g != gates.end())
+                  audit << "gate column=" << j << " literal=" << g->second.literal << " row=" << g->second.row << " scale=" << g->second.scale << " capacity=" << g->second.capacity << "\n";
+            }
             result.audit = audit.str();
             return;
          }

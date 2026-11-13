@@ -14,6 +14,7 @@
 #include "scip/scip_event.h"
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -322,6 +323,18 @@ SCIP_DECL_EVENTINIT(initMixfix) {
       Result proof = Certifier(p, budget).run();
       applicable = !proof.caps.empty() || proof.infeasible;
       if (proof.infeasible) {
+         std::ostringstream names;
+         for (int j : proof.auditcolumns) {
+            SCIP_VAR *var = SCIPgetOrigVars(scip)[j];
+            names << "column id=" << j << " name=" << std::quoted(SCIPvarGetName(var))
+                  << " type=" << (p.binary.count(j) ? "binary" :
+                     SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS ? "continuous" : "integer") << "\n";
+         }
+         for (int i : proof.auditrows)
+            names << "row id=" << i << " name=" << std::quoted(SCIPconsGetName(SCIPgetOrigConss(scip)[i])) << "\n";
+         const std::string audit = names.str() + proof.audit;
+         const double capacity = proof.capacity.convert_to<double>();
+         const double demand = proof.demand.convert_to<double>();
          SCIP_CONS *contradiction = nullptr;
          SCIP_CALL(SCIPcreateConsBasicLinear(scip, &contradiction, "mixfix-certificate", 0,
                                             nullptr, nullptr, 1.0, SCIPinfinity(scip)));
@@ -329,9 +342,9 @@ SCIP_DECL_EVENTINIT(initMixfix) {
          SCIP_CALL(SCIPreleaseCons(scip, &contradiction));
          acted = true;
          SCIPinfoMessage(scip, nullptr, "mixfix summary capacity=%.17g demand=%.17g total_records=%d\n",
-                         proof.capacity.convert_to<double>(), proof.demand.convert_to<double>(),
+                         capacity, demand,
                          proof.records);
-         SCIPinfoMessage(scip, nullptr, "%s", proof.audit.c_str());
+         SCIPinfoMessage(scip, nullptr, "%s", audit.c_str());
       } else
          for (const auto &cap : proof.caps) {
             SCIP_VAR *original = SCIPgetOrigVars(scip)[cap.first];
@@ -344,7 +357,7 @@ SCIP_DECL_EVENTINIT(initMixfix) {
                throw Refusal("installation conflict without network proof");
             if (tightened) acted = true;
          }
-   } catch (const Refusal &reason) {
+   } catch (const std::exception &reason) {
       SCIPdebugMsg(scip, "mixfix refused: %s\n", reason.what());
    }
    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
