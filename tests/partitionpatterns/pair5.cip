@@ -1,0 +1,47 @@
+STATISTICS
+  Problem name : pair5
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <e0>: obj=1, original bounds=[0,1]
+  [binary] <e1>: obj=2, original bounds=[0,1]
+  [binary] <e2>: obj=3, original bounds=[0,1]
+  [binary] <e3>: obj=4, original bounds=[0,1]
+  [binary] <e4>: obj=5, original bounds=[0,1]
+  [binary] <e5>: obj=6, original bounds=[0,1]
+  [binary] <e6>: obj=7, original bounds=[0,1]
+  [binary] <e7>: obj=8, original bounds=[0,1]
+  [binary] <e8>: obj=9, original bounds=[0,1]
+  [binary] <e9>: obj=10, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <t0>: <e0> -<e1> -<e4> <= 0;
+  [linear] <t1>: <e1> -<e0> -<e4> <= 0;
+  [linear] <t2>: <e4> -<e0> -<e1> <= 0;
+  [linear] <t3>: <e0> -<e2> -<e5> <= 0;
+  [linear] <t4>: <e2> -<e0> -<e5> <= 0;
+  [linear] <t5>: <e5> -<e0> -<e2> <= 0;
+  [linear] <t6>: <e0> -<e3> -<e6> <= 0;
+  [linear] <t7>: <e3> -<e0> -<e6> <= 0;
+  [linear] <t8>: <e6> -<e0> -<e3> <= 0;
+  [linear] <t9>: <e1> -<e2> -<e7> <= 0;
+  [linear] <t10>: <e2> -<e1> -<e7> <= 0;
+  [linear] <t11>: <e7> -<e1> -<e2> <= 0;
+  [linear] <t12>: <e1> -<e3> -<e8> <= 0;
+  [linear] <t13>: <e3> -<e1> -<e8> <= 0;
+  [linear] <t14>: <e8> -<e1> -<e3> <= 0;
+  [linear] <t15>: <e2> -<e3> -<e9> <= 0;
+  [linear] <t16>: <e3> -<e2> -<e9> <= 0;
+  [linear] <t17>: <e9> -<e2> -<e3> <= 0;
+  [linear] <t18>: <e4> -<e5> -<e7> <= 0;
+  [linear] <t19>: <e5> -<e4> -<e7> <= 0;
+  [linear] <t20>: <e7> -<e4> -<e5> <= 0;
+  [linear] <t21>: <e4> -<e6> -<e8> <= 0;
+  [linear] <t22>: <e6> -<e4> -<e8> <= 0;
+  [linear] <t23>: <e8> -<e4> -<e6> <= 0;
+  [linear] <t24>: <e5> -<e6> -<e9> <= 0;
+  [linear] <t25>: <e6> -<e5> -<e9> <= 0;
+  [linear] <t26>: <e9> -<e5> -<e6> <= 0;
+  [linear] <t27>: <e7> -<e8> -<e9> <= 0;
+  [linear] <t28>: <e8> -<e7> -<e9> <= 0;
+  [linear] <t29>: <e9> -<e7> -<e8> <= 0;
+END

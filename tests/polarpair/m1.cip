@@ -1,0 +1,20 @@
+STATISTICS
+  Problem name     : m1
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <xi>: obj=0, original bounds=[-2,3]
+  [continuous] <xj>: obj=0, original bounds=[-1.5,1]
+  [continuous] <xk>: obj=0, original bounds=[-4,-0.5]
+  [continuous] <t1>: obj=0, original bounds=[-4,4]
+  [continuous] <t2>: obj=0, original bounds=[-4,4]
+  [continuous] <t3>: obj=0, original bounds=[-inf,+inf]
+  [continuous] <w1>: obj=-1, original bounds=[-100,100]
+  [continuous] <w2>: obj=-1, original bounds=[-100,100]
+  [continuous] <w3>: obj=1, original bounds=[-100,100]
+CONSTRAINTS
+  [nonlinear] <c1>: <xi>*<xj>*cos(<t1>-<t2>+0.3) + 2*<xi>*<xj>*sin(<t1>-<t2>+0.3) + 0.5*<xi>^2 - 0.3*<xj>^2 - <w1> == 0;
+  [nonlinear] <c2>: <xi>*<xj>*cos(<t2>-<t1>-0.3) - <xi>*<xj>*sin(<t2>-<t1>-0.3) + <xj>^2 - <xi>^2 - <w2> == 0;
+  [nonlinear] <c3>: <xk>*<xj>*cos(2*<t3>-0.5*<t1>) - 3*<xk>*<xj>*sin(2*<t3>-0.5*<t1>) + <xk>^2 - 2*<xj>^2 - <w3> == 0;
+  [nonlinear] <c4>: <xk>*<xj>*sin(-2*<t3>+0.5*<t1>) + <xk>*<xj>*cos(-2*<t3>+0.5*<t1>) - <xk>^2 + <w3> <= 4;
+END

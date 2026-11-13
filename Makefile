@@ -825,6 +825,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/presol_qpkktref.o \
 			scip/presol_redvub.o \
 			scip/presol_trivial.o \
+			scip/presol_gridcounts.o \
+			scip/presol_onehotfloor.o \
 			scip/presol_tworowbnd.o \
 			scip/presol_sparsify.o \
 			scip/presol_dualsparsify.o \
@@ -865,6 +867,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/reader_wbo.o \
 			scip/reader_zpl.o \
 			scip/relax_benders.o \
+			scip/relax_facilitylagrangian.o \
 			scip/sepa_aggregation.o \
 			scip/sepa_cgmip.o \
 			scip/sepa_clique.o \
@@ -873,6 +876,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/sepa_disjunctive.o \
 			scip/sepa_eccuts.o \
 			scip/sepa_flower.o \
+			scip/sepa_polarpair.o \
 			scip/sepa_gauge.o \
 			scip/sepa_gomory.o \
 			scip/sepa_impliedbounds.o \
@@ -885,11 +889,26 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/sepa_oddcycle.o \
 			scip/sepa_rapidlearning.o \
 			scip/sepa_rlt.o \
+			scip/sepa_sharedscalar.o \
 			scip/sepa_zerohalf.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_milp.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
+			scip/presol_nuclear.o \
+			scip/presol_binaryaliases.o \
+			scip/presol_integerquadratic.o \
+			scip/presol_milp.o \
+			scip/presol_booleanlowreach.o \
+			scip/presol_integerenergy.o \
+			scip/presol_reflectionrescue.o \
+			scip/presol_pottselimination.o \
+			scip/presol_finitefibers.o \
+			scip/presol_finitelog.o \
+			scip/termwise.o \
+			scip/sepa_sharedservice.o \
+			scip/presol_fractional.o \
+			scip/presol_logspace.o \
 			scip/certificate.o \
 			scip/rational.o
 
@@ -1723,6 +1742,7 @@ ifeq ($(MPFR),true)
 endif
 ifeq ($(BOOST),true)
 		@echo "#define SCIP_WITH_BOOST" >> $@
+		@echo "#define SCIP_WITH_INTEGERQUADRATIC" >> $@
 endif
 ifeq ($(EXACTSOLVE),true)
 		@echo "#define SCIP_WITH_EXACTSOLVE" >> $@
