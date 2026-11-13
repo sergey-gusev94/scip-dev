@@ -198,6 +198,26 @@ static void retryTests() {
   must(data->attempts == 1 && fixedNlpCalls == 1 && !data->acted);
   must(data->refusal == "feasible NLP witness with infinite cutoff");
   ok(SCIPfree(&scip));
+  // Conversely, an already finite cutoff must keep an unsupported acceptance
+  // domain ahead of the producer, so a refusal incurs no NLP call.
+  scip = network(0);
+  unused = nullptr;
+  ok(SCIPcreateVarBasic(scip, &unused, "unused", -SCIPinfinity(scip),
+                        SCIPinfinity(scip), 0., SCIP_VARTYPE_CONTINUOUS));
+  ok(SCIPaddVar(scip, unused));
+  ok(SCIPreleaseVar(scip, &unused));
+  fixedNlpCalls = 0;
+  ok(SCIPsetObjlimit(scip, 1e9));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsolve(scip));
+  data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(data->attempts == 1 && fixedNlpCalls == 0 && !data->acted);
+  must(data->refusal == "acceptance domain not bounded");
+  ok(SCIPfree(&scip));
   fixedProposal = proposalWitness = false;
   exhaustRetry = 0;
 }

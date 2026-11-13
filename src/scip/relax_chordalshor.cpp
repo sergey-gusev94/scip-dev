@@ -1428,6 +1428,12 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   try {
     budget.take(0);
     auto &original = *data->original;
+    // Keep cheap acceptance refusals ahead of the NLP when a finite cutoff
+    // already permits the objective check. Only the infinite-cutoff case
+    // needs the producer first, so a feasible witness can avoid this work.
+    std::unique_ptr<Domain> accepted;
+    if (finitecutoff)
+      accepted.reset(new Domain(acceptance(scip, original, budget)));
     // The untrusted original-domain proposal is reusable: only the independent
     // checker and the current cutoff decide whether a later attempt can act.
     if (!data->proposal)
@@ -1438,7 +1444,9 @@ SCIP_DECL_RELAXEXEC(execChordal) {
       data->refusal = "feasible NLP witness with infinite cutoff";
       retryable = true;
     } else {
-      Domain domain = acceptance(scip, original, budget);
+      if (!accepted)
+        accepted.reset(new Domain(acceptance(scip, original, budget)));
+      auto &domain = *accepted;
       retryable = true;
       // Defensive: the feasibility proof never needs the objective epigraph.
       // Its zero multiplier also makes zeroing its allowance equivalent.
