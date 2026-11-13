@@ -1,0 +1,11 @@
+STATISTICS
+  Problem name     : deferred-certificate
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [integer] <x>: obj=0, original bounds=[0,3]
+  [integer] <y>: obj=0, original bounds=[0,3]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <epigraph>: (<x>+<y>-4.5)^2+0.25*(<x>-2.25)^2+0.25*(<y>-1.75)^2-<z> <= 0;
+END
