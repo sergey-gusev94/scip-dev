@@ -1216,13 +1216,7 @@ Proposal produce(SCIP *scip, Original &original, Budget &budget) {
                       FALSE,
                       FALSE,
                       "chordalshor"};
-  param.feastol = 1e-10;
-  param.opttol = 1e-10;
-  param.iterlimit = 150;
   param.timelimit = budget.left() * .65;
-  param.verblevel = 0;
-  param.fastfail = SCIP_NLPPARAM_FASTFAIL_OFF;
-  param.caller = "chordalshor";
   if (param.timelimit <= 0)
     throw Refusal("NLP deadline");
   require(SCIPsolveNlpiParam(scip, nlpi, problem, param));

@@ -213,6 +213,8 @@ inline Certificate check(const Model &model, std::vector<R> lambda,
   for (std::size_t i = 0; i < lambda.size(); ++i)
     if (!model.rows[i].equality && lambda[i] < 0)
       lambda[i] = 0;
+  // General checker recovery also covers exact-domain calls with free
+  // coordinates. The native accepted-point adapter supplies finite boxes.
   Poly p = network(model, lambda, feasibility, budget);
   for (int a = 0; a < model.nvars; ++a) {
     if (model.voltage.count(a) || model.angles.count(a))
