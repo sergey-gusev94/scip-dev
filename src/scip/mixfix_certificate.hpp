@@ -33,6 +33,12 @@ struct Budget {
       if (remaining < 0 || std::chrono::steady_clock::now() >= deadline)
          throw Refusal("work limit");
    }
+   void add(Q &total, const Q &value) {
+      check(total);
+      check(value);
+      total += value;
+      check(total);
+   }
    void check(const Q &q) {
       charge();
       I n = numerator(q);
@@ -121,9 +127,11 @@ class Certifier {
       return g.capacity * p.delta + p.rows[g.row].error / g.scale;
    }
    std::pair<Q, Q> range(const Group &g, const std::vector<Q> &lo, const std::vector<Q> &hi) {
+      work.check(g.factor);
       if (g.source < 0)
          return {g.factor, g.factor};
       Q a = g.factor * lo[g.source], b = g.factor * hi[g.source];
+      work.check(a);work.check(b);
       return {minq(a, b), maxq(a, b)};
    }
    bool match(int ri, int x, int stock, Q stockcoef, int sign, int ei, Record &r) {
@@ -240,7 +248,7 @@ class Certifier {
          Q base = 0;
          for (const auto &a : g.members)
             if (a.second > 0)
-               base += a.second * slack[a.first];
+               work.add(base, Q(a.second * slack[a.first]));
          if (k != negative)
             g.gamma = base;
          else {
@@ -249,17 +257,22 @@ class Certifier {
                for (const auto &other : r.groups) work.charge(other.members.size());
                for (const auto &c : g.members)
                   if (c.second < 0)
-                     a -= c.second * off(c.first);
+                     work.add(a, Q(-c.second * off(c.first)));
                for (int l = 0; l < (int)r.groups.size(); ++l)
                   if (l != k)
                      for (const auto &c : r.groups[l].members)
                         if (c.second > 0)
-                           b += c.second * off(c.first);
+                           work.add(b, Q(c.second * off(c.first)));
             } catch (const Refusal &) {
                return false;
             }
             g.gamma = maxq(a, b);
          }
+      }
+      work.check(r.beta);
+      for (const auto &group : r.groups) {
+         work.check(group.factor);work.check(group.constant);work.check(group.gamma);
+         for (const auto &a : group.members) work.check(a.second);
       }
       r.witnesses[stock] = {1 / stockcoef, 0};
       return true;
@@ -362,8 +375,8 @@ class Certifier {
                         known = false;
                         break;
                      }
-                     kappa += a.second * it->second.first;
-                     eta += a.second * it->second.second;
+                     work.add(kappa, Q(a.second * it->second.first));
+                     work.add(eta, Q(a.second * it->second.second));
                   }
                if (!known)
                   continue;
@@ -373,7 +386,8 @@ class Certifier {
                      Q extra = eta;
                      for (const auto &b : g.members)
                         if (b.second < 0 && b.first != a.first)
-                           extra -= b.second * slack[b.first];
+                           work.add(extra, Q(-b.second * slack[b.first]));
+                     work.check(kappa / -a.second);work.check(extra / -a.second);
                      r.witnesses[a.first] = {kappa / -a.second, extra / -a.second};
                      changed = true;
                   }
@@ -414,6 +428,7 @@ class Certifier {
                      }
                   }
                   Q a = g.factor * lo, b = g.factor * hi;
+                  work.check(a);work.check(b);
                   bounds = {minq(a, b), maxq(a, b)};
                }
                low = first ? bounds.first : minq(low, bounds.first);
@@ -423,6 +438,7 @@ class Certifier {
             if (!first)
                next[k] = {maxq(h[k].first, low), minq(h[k].second, high)};
          }
+         for (const auto &bounds : next) {work.check(bounds.first);work.check(bounds.second);}
          if (next == h)
             break;
          h = next;
@@ -451,7 +467,7 @@ class Certifier {
            hi = maxq(Q(sign * bounds.first), Q(sign * bounds.second));
          Q rad = positive(h - lo), excess = positive(hi - h), weight = g.constant;
          for (const auto &a : g.members)
-            weight += a.second * (a.second > 0 ? p.boxupper[a.first] : p.boxlower[a.first]);
+            work.add(weight, Q(a.second * (a.second > 0 ? p.boxupper[a.first] : p.boxlower[a.first])));
          Q incoming = rad * positive(weight);
          if (g.source >= 0 && g.factor != 0)
             for (int parent : byquality[g.source]) {
@@ -466,10 +482,10 @@ class Certifier {
                         known = false;
                         break;
                      }
-                     kap += a.second * it->second.first;
-                     eta += a.second * it->second.second;
+                     work.add(kap, Q(a.second * it->second.first));
+                     work.add(eta, Q(a.second * it->second.second));
                   } else
-                     eta -= a.second * slack[a.first];
+                     work.add(eta, Q(-a.second * slack[a.first]));
                if (known) {
                   Q factor = sign * g.factor;
                   Q up = deficit(parent, h / absq(factor), factor > 0 ? 1 : -1, visiting);
@@ -511,16 +527,17 @@ class Certifier {
             }
          used.insert(selected.begin(), selected.end());
          for (const auto &t : a)
-            co[t.first] += scale * t.second;
+            work.add(co[t.first], Q(scale * t.second));
          inventoryaudit << "inventory row=" << i << " scale=" << scale << " allowance=" << absq(scale) * row.error << "\n";
-         side += scale * (row.lower - row.constant());
-         error += absq(scale) * row.error;
+         work.add(side, Q(scale * (row.lower - row.constant())));
+         work.add(error, Q(absq(scale) * row.error));
       }
       if (used != targets) {
          valid = false;
          return 0;
       }
       Q value = -side - error;
+      work.check(value);
       for (const auto &a : co)
          if (!targets.count(a.first)) {
             Q endpoint = p.boxlower[a.first];
@@ -531,7 +548,7 @@ class Certifier {
                   endpoint = minq(endpoint, it->second);
             }
             inventoryaudit << "inventory term=" << a.first << " coefficient=" << a.second << " endpoint=" << endpoint << "\n";
-            value += a.second * endpoint;
+            work.add(value, Q(a.second * endpoint));
          }
       return value;
    }
@@ -581,6 +598,7 @@ class Certifier {
             audit << "record=" << k << " quality=" << r.quality << " stock=" << r.stock << " stockcoef=" << r.stockcoef << " mass=" << r.mass << " volume=" << r.volume << " scale=" << r.scale << " beta=" << r.beta << " mass_error=" << p.rows[r.mass].error << " volume_error=" << absq(seed.h * r.scale) * p.rows[r.volume].error << " beta_error=" << radius(r.quality) * r.beta << "\n";
             error += p.rows[r.mass].error + absq(seed.h * r.scale) * p.rows[r.volume].error +
                      radius(r.quality) * r.beta;
+            work.check(error);
             for (const auto &g : r.groups) {
                work.charge(g.members.size());
                auto bounds = range(g, p.boxlower, p.boxupper);
@@ -594,7 +612,7 @@ class Certifier {
                      break;
                   }
                   for (const auto &a : g.members)
-                     outgoing[g.source][a.first] += a.second;
+                     work.add(outgoing[g.source][a.first], a.second);
                } else if (rad > 0) {
                   valid = false;
                   break;
@@ -602,7 +620,7 @@ class Certifier {
                audit << "group source=" << g.source << " factor=" << g.factor << " constant=" << g.constant << " internal=" << internal << " radius=" << rad << " excess=" << excess << " gamma=" << g.gamma << " error=" << (excess + (internal ? rad : Q(0))) * g.gamma;
                for (const auto &a : g.members) audit << " member=" << a.first << ":" << a.second;
                audit << "\n";
-               error += (excess + (internal ? rad : Q(0))) * g.gamma;
+               work.add(error, Q((excess + (internal ? rad : Q(0))) * g.gamma));
             }
             if (!valid)
                break;
@@ -614,7 +632,7 @@ class Certifier {
             Coef rem;
             rem[r.stock] = r.stockcoef;
             for (const auto &a : outgoing[r.quality])
-               rem[a.first] -= a.second;
+               work.add(rem[a.first], Q(-a.second));
             for (const auto &a : rem)
                if (a.second != 0) {
                   if (a.second < 0 || sinks.count(a.first)) {
@@ -623,7 +641,7 @@ class Certifier {
                   }
                   sinks[a.first] = {r.quality, a.second};
                   audit << "sink=" << a.first << " quality=" << r.quality << " coefficient=" << a.second << " slack_error=" << radius(r.quality) * a.second * slack[a.first] << "\n";
-                  error += radius(r.quality) * a.second * slack[a.first];
+                  work.add(error, Q(radius(r.quality) * a.second * slack[a.first]));
                }
          }
          if (!valid)
@@ -640,11 +658,12 @@ class Certifier {
          for (const auto &a : gaps) {
             gap = minq(gap, a.second);
             audit << "delivery=" << a.first << " gap=" << a.second << " e_w=" << off(a.first) << "\n";
-            offsum += off(a.first);
+            work.add(offsum, off(a.first));
             w.insert(a.first);
          }
          Q upper = error / gap + offsum;
          Q lower = inventory(w, result.caps, valid);
+         work.check(upper);work.check(lower);
          if (valid && lower > upper) {
             result.infeasible = true;
             result.capacity = upper;

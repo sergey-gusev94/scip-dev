@@ -202,6 +202,13 @@ struct CertificateChecks {
       Budget small;small.remaining=100;Certifier scan(dense,small);Record candidate;
       bool refused=false;try{scan.match(0,0,1,1,1,1,candidate);}catch(const Refusal& reason){refused=std::string(reason.what())=="work limit";}
       assert(refused);
+      // Bounded inputs must not accumulate an unchecked large denominator.
+      {
+         Budget limit;Q total=Q(1)/((I(1)<<4095)-1);
+         bool refused=false;try{limit.add(total,Q(1)/((I(1)<<4095)-3));}
+         catch(const Refusal& reason){refused=std::string(reason.what())=="rational operand limit";}
+         assert(refused);
+      }
       // Exactness must survive the stub rational build profile and binary64 loss.
       Q a(I(1)<<100);assert((a+1)-a==1);assert(Q(1)/3+Q(1)/3+Q(1)/3==1);
    }
