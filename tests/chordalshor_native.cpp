@@ -1,10 +1,18 @@
 /* Native original-row adapter tests. This includes the implementation, as the
  * existing SCIP white-box unit tests do, without adding a public solver API. */
+#include "scip/scip.h"
 #include "scip/scip_nlpi.h"
+#include "scip/scip_var.h"
+#include "scip/pub_var.h"
+#include <string>
+#include <vector>
 // Control only the untrusted numerical proposal in the delivery tests. The
 // real solve, original capture, exact checker and execChordal callback run.
 static bool fixedProposal = false;
+static bool proposalWitness = false;
+static int fixedNlpCalls = 0;
 static SCIP_DECL_NLPISOLVE(testNlpSolve) {
+  if (fixedProposal) ++fixedNlpCalls;
   return fixedProposal ? SCIP_OKAY
                        : SCIPsolveNlpiParam(scip, nlpi, problem, param);
 }
@@ -14,8 +22,14 @@ static SCIP_DECL_NLPIGETSOLUTION(testNlpSolution) {
                                consdualvalues, varlbdualvalues, varubdualvalues,
                                objval);
   static double duals[] = {.5, .5, 1};
+  static std::vector<double> point;
+  point.resize(SCIPgetNOrigVars(scip));
+  for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
+    std::string name = SCIPvarGetName(SCIPgetOrigVars(scip)[i]);
+    point[i] = name == "e" || name == "g" || name == "y" ? 1. : 0.;
+  }
   if (primalvalues)
-    *primalvalues = nullptr;
+    *primalvalues = proposalWitness ? point.data() : nullptr;
   if (consdualvalues)
     *consdualvalues = duals;
   if (varlbdualvalues)
@@ -100,6 +114,92 @@ static SCIP_DECL_RELAXEXEC(testNativeBound) {
   *lowerbound = 1.;
   *result = SCIP_SUCCESS;
   return SCIP_OKAY;
+}
+static bool injectLateLimit = false, injected = false;
+static int exhaustRetry = 0;
+static SCIP_DECL_RELAXEXEC(injectIncumbent) {
+  *result = SCIP_DIDNOTRUN;
+  if (injected || SCIPgetDepth(scip) != 0)
+    return SCIP_OKAY;
+  auto data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  if (exhaustRetry == 2) data->work = 0;
+  if (exhaustRetry == 3) data->seconds = data->grant;
+  SCIP_SOL *sol = nullptr;
+  SCIP_Bool stored = FALSE;
+  SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+  for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
+    auto var = SCIPgetOrigVars(scip)[i];
+    std::string name = SCIPvarGetName(var);
+    SCIP_CALL(SCIPsetSolVal(scip, sol, var,
+        name == "e" || name == "g" || name == "y" ? 1. : 0.));
+  }
+  SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
+  if (!stored) return SCIP_ERROR;
+  injected = true;
+  if (injectLateLimit)
+    SCIP_CALL(SCIPsetObjlimit(scip, -1.25));
+  return SCIP_OKAY;
+}
+static void retryTests() {
+  auto must = [](bool v) { if (!v) throw std::runtime_error("retry contract"); };
+  for (int mode = 0; mode < 4; ++mode) {
+    bool late = mode == 1;
+    SCIP *scip = network(0);
+    ok(SCIPchgVarObj(scip, SCIPfindVar(scip, "y"), -1.));
+    ok(SCIPchgVarLb(scip, SCIPfindVar(scip, "y"), -SCIPinfinity(scip)));
+    SCIP_RELAX *driver = nullptr;
+    ok(SCIPincludeRelaxBasic(scip, &driver, "incumbent-injection-test",
+        "known feasible point after initial chordal attempt", -1000, 0,
+        injectIncumbent, nullptr));
+    injectLateLimit = late; injected = false; exhaustRetry = mode;
+    fixedProposal = true; proposalWitness = false; fixedNlpCalls = 0;
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+    ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+    ok(SCIPsetIntParam(scip, "propagating/maxrounds", 0));
+    ok(SCIPsetIntParam(scip, "separating/maxroundsroot", 0));
+    ok(SCIPsetIntParam(scip, "separating/maxrounds", 0));
+    ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+    ok(SCIPsetLongintParam(scip, "limits/nodes", 8));
+    ok(SCIPsetRealParam(scip, "limits/time", 60));
+    ok(SCIPsolve(scip));
+    auto data = reinterpret_cast<Plugin *>(
+        SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+    std::cout << "retry case late=" << late << " attempts=" << data->attempts
+              << " acted=" << data->acted << " NLPcalls=" << fixedNlpCalls << "\n";
+    must(injected && data->attempts == (mode < 2 ? 2 : 1) && fixedNlpCalls == 1);
+    must(data->acted == late && !data->retry_pending && data->filterpos == -1);
+    must(!data->original && !data->proposal);
+    if (mode < 3) must(data->seconds < data->grant);
+    if (late) must(SCIPgetNNodes(scip) == 2);
+    int freq = -1; ok(SCIPgetIntParam(scip, "relaxing/chordalshor/freq", &freq));
+    must(freq == 0 && data->work < 2000000);
+    ok(SCIPfree(&scip));
+  }
+  SCIP *scip = network(0);
+  fixedProposal = proposalWitness = true;
+  fixedNlpCalls = 0;
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  // An unrelated free coordinate makes acceptance() refuse. A feasible
+  // witness at infinite cutoff must skip that construction altogether.
+  ok(SCIPchgVarUb(scip, SCIPfindVar(scip, "y"), SCIPinfinity(scip)));
+  SCIP_VAR *unused = nullptr;
+  ok(SCIPcreateVarBasic(scip, &unused, "unused", -SCIPinfinity(scip),
+                        SCIPinfinity(scip), 0., SCIP_VARTYPE_CONTINUOUS));
+  ok(SCIPaddVar(scip, unused));
+  ok(SCIPreleaseVar(scip, &unused));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsolve(scip));
+  auto data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(data->attempts == 1 && fixedNlpCalls == 1 && !data->acted);
+  must(data->refusal == "feasible NLP witness with infinite cutoff");
+  ok(SCIPfree(&scip));
+  fixedProposal = proposalWitness = false;
+  exhaustRetry = 0;
 }
 static void trigTest() {
   if (trigUlpLimit("2.34") != 4 || trigUlpLimit("2.39") != 4 ||
@@ -461,6 +561,7 @@ int main() {
     ok(SCIPfree(&scip));
     trigTest();
     moreNative();
+    retryTests();
     std::cout << "native original rows, accepted boundary, witness veto, "
                  "epigraph offset and scaled norms passed\n";
   } catch (const std::exception &e) {
