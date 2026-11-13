@@ -31,6 +31,15 @@ template <class F> static void refusal(F f) {
 }
 #include "dualgap_bruteforce.hpp"
 int main() {
+   for (Q width : {Q(16384), Q(1 << 20), Q(1LL << 30)}) {
+      Engine largeBox(quadratic(Q(1) / 4, 0, width));
+      largeBox.setup(dyadic(1e-6), dyadic(1e-6));
+      largeBox.rootbudget();
+      largeBox.run();
+      require(largeBox.hasbound && largeBox.exactbound <= Q(1) / 16 && largeBox.haswinner &&
+                  largeBox.winnervalue == Q(1) / 16,
+              "large-box rounding dropped the exact optimum");
+   }
    exactProposalTests();
    bruteForceTests();
    require(dyadic(0.1) == Q(3602879701896397LL) / Q(Z(1) << 55), "binary64 capture is not exact");

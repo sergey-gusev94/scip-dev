@@ -88,6 +88,17 @@ static void bruteForceTests() {
       s.upper.assign(n, 2);
       s.haslo.assign(n, true);
       s.hashi.assign(n, true);
+      bool wide = trial % 12 == 3;
+      if (wide)
+         s.upper[0] = 16384; // Exhaust the wide one-coordinate box.
+      if (trial % 12 == 1 || trial % 12 == 2) {
+         s.upper[n - 1] = 1 << 20;
+         Row cap;
+         cap.p = variable(n - 1);
+         cap.hashi = true;
+         cap.hi = 2;
+         s.rows.push_back(cap); // Wide outer box, narrow independently checked row.
+      }
       s.objective = constant(0);
       for (int i = 0; i < n; ++i) {
          s.objective = sum(s.objective, product(variable(i), variable(i), w), Q(1) / 4, w);
@@ -138,7 +149,7 @@ static void bruteForceTests() {
       e.run();
       bool hasExact = false, hasAccepted = false;
       Q exact, accepted;
-      int upper = trial % 6 == 0 ? n + 1 : 2;
+      int upper = wide ? 16384 : trial % 6 == 0 ? n + 1 : 2;
       std::vector<Q> point(n), near(n);
       std::vector<long long> tuple(n);
       std::function<void(int)> enumerate = [&](int j) {
@@ -171,7 +182,7 @@ static void bruteForceTests() {
             }
             bool okay = true;
             for (int i = 0; i < n; ++i)
-               okay &= near[i] >= -1 - tolerance && (!s.hashi[i] || near[i] <= 2 + tolerance);
+               okay &= near[i] >= -1 - tolerance && (!s.hashi[i] || near[i] <= s.upper[i] + tolerance);
             for (const Row &r : s.rows) {
                Q v = evaluate(r.p, near), size = 1;
                if (r.haslo)
