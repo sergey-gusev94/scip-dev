@@ -255,3 +255,8 @@ endif()
 add_executable(finitelog_test EXCLUDE_FROM_ALL finitelog_test.cpp)
 target_include_directories(finitelog_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
 target_link_libraries(finitelog_test libscip)
+
+# Header-only exact certificate tests do not require Criterion.
+add_executable(unittest-presol-pedigreelift src/presol/pedigreelift_test.cpp)
+target_include_directories(unittest-presol-pedigreelift PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME unittest-presol-pedigreelift COMMAND unittest-presol-pedigreelift)

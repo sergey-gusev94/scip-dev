@@ -4422,8 +4422,21 @@ void SCIPsetSortPresols(
       /* The extra plugin must not perturb legacy equal-priority ties under
        * the unstable sort. Sort exactly the legacy input, then insert it. */
       SCIP_PRESOL* additional = NULL;
+      SCIP_PRESOL* pedigree = NULL;
       int count = set->npresols;
       int i;
+      /* Preserve main's sort input before inserting the pedigree plugin. */
+      for( i = 0; i < count; ++i )
+      {
+         if( strcmp(SCIPpresolGetName(set->presols[i]), "pedigreelift") == 0 )
+         {
+            pedigree = set->presols[i];
+            memmove(set->presols + i, set->presols + i + 1,
+               (size_t)(count - i - 1) * sizeof(*set->presols));
+            --count;
+            break;
+         }
+      }
       for( i = 0; i < count; ++i )
       {
          if( strcmp(SCIPpresolGetName(set->presols[i]), "partitionpatterns") == 0 )
@@ -4444,6 +4457,16 @@ void SCIPsetSortPresols(
          memmove(set->presols + i + 1, set->presols + i,
             (size_t)(count - i) * sizeof(*set->presols));
          set->presols[i] = additional;
+         ++count;
+      }
+      if( pedigree != NULL )
+      {
+         for( i = 0; i < count; ++i )
+            if( SCIPpresolGetPriority(pedigree) > SCIPpresolGetPriority(set->presols[i]) )
+               break;
+         memmove(set->presols + i + 1, set->presols + i,
+            (size_t)(count - i) * sizeof(*set->presols));
+         set->presols[i] = pedigree;
       }
       set->presolssorted = TRUE;
       set->presolsnamesorted = FALSE;

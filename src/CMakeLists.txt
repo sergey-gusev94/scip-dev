@@ -197,6 +197,7 @@ set(scipsources
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
     scip/presol_milp.cpp
+    scip/presol_pedigreelift.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
