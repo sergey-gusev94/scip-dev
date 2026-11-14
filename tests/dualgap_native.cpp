@@ -8,12 +8,14 @@
 #include "scip/pub_sepa.h"
 #include "scip/pub_var.h"
 #include "scip/scip.h"
+#include "scip/struct_event.h"
 extern "C" {
 #include "scip/scipdefplugins.h"
 }
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <tuple>
 
 /* Compare registration with precisely the added handler omitted. All existing
  * plugins, their priorities and their lazy sorts run through production code. */
@@ -180,6 +182,108 @@ static SCIP_DECL_EVENTEXIT(regressionExit) {
        SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
+
+struct RetainedDualgapCheck {
+   bool ran = false;
+   int filter = -1;
+};
+static SCIP_DECL_EVENTEXEC(retainedDualgapEvent) {
+   auto &probe = *reinterpret_cast<RetainedDualgapCheck *>(SCIPeventhdlrGetData(eventhdlr));
+   if (probe.ran || SCIPgetDepth(scip) != 0)
+      return SCIP_OKAY;
+   probe.ran = true;
+   auto &state = *data(scip);
+   require(state.caught && bool(state.engine), "dualgap subscription was not retained");
+   state.feastol = SCIPfeastol(scip);
+   state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
+   state.root = state.ready = state.deferred = state.engine->finished = true;
+   // Zero is weaker than this fixture's quadratic minimum. Seed only the
+   // cached-publication path, independently of deferred search scheduling.
+   state.external = 0;
+   state.scale = SCIPgetTransObjscale(scip);
+   state.offset = SCIPgetTransObjoffset(scip);
+   require(state.external > SCIPgetLocalDualbound(scip), "cached bound is not publishable");
+   auto counters = [&]() {
+      const auto &c = state.engine->counters;
+      return std::make_tuple(c.completed, c.published, c.incumbents, c.fixingattempts, c.fixings,
+         c.ambiguous, c.lpattempts, c.lpcertified, c.lpfallback, c.lpselected, c.discoverynode,
+         c.submissionnode, c.fixingnode, c.applicable, c.ties);
+   };
+   auto work = [&]() {
+      const auto &w = state.engine->w;
+      return std::make_tuple(w.exact, w.floating, w.values, w.visits, state.seconds);
+   };
+   auto domains = [&]() {
+      std::vector<std::pair<double, double>> bounds;
+      for (int j = 0; j < SCIPgetNVars(scip); ++j)
+         bounds.emplace_back(SCIPvarGetLbGlobal(SCIPgetVars(scip)[j]), SCIPvarGetUbGlobal(SCIPgetVars(scip)[j]));
+      return bounds;
+   };
+   auto solutions = [&]() {
+      return std::make_tuple(SCIPgetNSols(scip), SCIPgetBestSol(scip), SCIPgetPrimalbound(scip));
+   };
+   const auto beforeCounters = counters();
+   const auto beforeWork = work();
+   const auto beforeDomains = domains();
+   const auto beforeSolutions = solutions();
+   const auto beforeBound = std::make_pair(SCIPgetLocalDualbound(scip), SCIPgetLocalLowerbound(scip));
+   SCIP_EVENTHDLR *owner = SCIPfindEventhdlr(scip, "dualgap");
+   // Dispatch through the registered owner. Linking main's event object must
+   // exercise its callback, rather than the private copy included above.
+   SCIP_CALL(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", FALSE));
+   SCIP_CALL(owner->eventexec(scip, owner, event, nullptr));
+   require(counters() == beforeCounters, "disabled retained dualgap callback changed counters");
+   require(work() == beforeWork, "disabled retained dualgap callback did work");
+   require(std::make_pair(SCIPgetLocalDualbound(scip), SCIPgetLocalLowerbound(scip)) == beforeBound,
+           "disabled retained dualgap callback published a bound");
+   require(domains() == beforeDomains && solutions() == beforeSolutions,
+           "disabled retained dualgap callback changed domains or solutions");
+   SCIP_CALL(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   const auto publications = state.engine->counters.published;
+   const auto floating = state.engine->w.floating;
+   SCIP_CALL(owner->eventexec(scip, owner, event, nullptr));
+   require(state.engine->counters.published == publications + 1 && SCIPgetLocalDualbound(scip) == 0,
+           "enabled retained dualgap control did not publish");
+   require(state.engine->w.floating > floating, "enabled retained dualgap control did no work");
+   require(domains() == beforeDomains && solutions() == beforeSolutions,
+           "cached-publication control changed domains or solutions");
+   SCIP_CALL(SCIPinterruptSolve(scip));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(catchRetainedDualgap) {
+   auto &probe = *reinterpret_cast<RetainedDualgapCheck *>(SCIPeventhdlrGetData(eventhdlr));
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, &probe.filter));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXIT(dropRetainedDualgap) {
+   auto &probe = *reinterpret_cast<RetainedDualgapCheck *>(SCIPeventhdlrGetData(eventhdlr));
+   SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, probe.filter));
+   return SCIP_OKAY;
+}
+static void retainedSubscriptionRegression() {
+   SCIP *scip = nullptr;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
+   RetainedDualgapCheck probe;
+   SCIP_EVENTHDLR *observer = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &observer, "retained-dualgap-check",
+      "test retained cached publication", retainedDualgapEvent,
+      reinterpret_cast<SCIP_EVENTHDLRDATA *>(&probe)));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, observer, catchRetainedDualgap));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, observer, dropRetainedDualgap));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPtransformProb(scip));
+   require(data(scip)->caught && bool(data(scip)->engine), "dualgap source did not subscribe");
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   require(probe.ran, "retained dualgap regression never reached a root event");
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   std::cout << "retained dualgap subscription: disabled is inert; enabled control publishes\n";
+}
 static void integrationRegressions() {
    Work w;
    Side side{{Q(2), Q(-4)}, Q(6), 0, 0};
@@ -305,6 +409,7 @@ static void integrationRegressions() {
    }
 }
 int main() {
+   retainedSubscriptionRegression();
    integrationRegressions();
    SCIP *a = nullptr, *b = nullptr;
    SCIP_CALL_ABORT(SCIPcreate(&a));
