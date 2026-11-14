@@ -773,7 +773,7 @@ static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(execDualgap) {
-   if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
+   if (!scip->set->dualgap_enabled || SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);

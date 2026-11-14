@@ -7,12 +7,19 @@ script reuses its CMake link recipe and keeps assertions enabled:
 python3 tests/packingfloors/compile_checks.py BASELINE_BUILD SCRATCH/scip-check
 SCRATCH/scip-check
 SCRATCH/scip-check plugins
+~/agent-tools/solver.sh 60 SCRATCH/scip-check-retained-event
 ```
 
 `plugins` compares existing separators and both propagator priority orders,
 with the switch off and on, and prints plugin counts. Event handlers have no
 priority setting; the feature registers one event handler and no separator or
 propagator.
+
+The retained-event check initializes a recognized synthetic block while enabled,
+checks its live subscription, disables it and reaches a root event. No private
+work or carrier-bound publication is allowed. An enabled control must publish.
+It links the registered production owner, so linking that one object from main
+instead must fail the disabled case.
 
 With the public MINLPLib NL corpus in `NLDIR`, run the tolerance and aggregation
 regressions under the process memory and time wrapper:
