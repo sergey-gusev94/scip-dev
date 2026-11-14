@@ -1197,6 +1197,10 @@ SCIP_RETCODE SCIPsetCreate(
 
    SCIP_ALLOC( BMSallocMemory(set) );
 
+   (*set)->trimlosscells_enabled = FALSE;
+   (*set)->trimlosscellsplugin = NULL;
+   (*set)->trimlosscellscheck = NULL;
+   (*set)->trimlosscellsdata = NULL;
    (*set)->stage = SCIP_STAGE_INIT;
    (*set)->scip = scip;
    (*set)->buffer = SCIPbuffer(scip);
@@ -1333,6 +1337,7 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->certificate_filename = NULL;
    (*set)->nlp_solver = NULL;
    (*set)->nlp_disable = FALSE;
+   (*set)->dualgap_enabled = FALSE;
    (*set)->num_relaxfeastol = SCIP_INVALID;
    (*set)->misc_debugsol = NULL;
 
@@ -4368,9 +4373,26 @@ SCIP_RETCODE SCIPsetIncludePresol(
    }
    assert(set->npresols < set->presolssize);
 
-   set->presols[set->npresols] = presol;
-   set->npresols++;
-   set->presolssorted = FALSE;
+   if( set->presolssorted && strcmp(SCIPpresolGetName(presol), "partitionpatterns") == 0 )
+   {
+      int pos;
+      for( pos = 0; pos < set->npresols; ++pos )
+         if( SCIPpresolGetPriority(presol) > SCIPpresolGetPriority(set->presols[pos]) )
+            break;
+      memmove(set->presols + pos + 1, set->presols + pos,
+         (size_t)(set->npresols - pos) * sizeof(*set->presols));
+      set->presols[pos] = presol;
+      ++set->npresols;
+      set->presolsnamesorted = FALSE;
+   }
+   else
+   {
+      set->presols[set->npresols] = presol;
+      set->npresols++;
+      set->presolssorted = FALSE;
+      if( strcmp(SCIPpresolGetName(presol), "partitionpatterns") == 0 )
+         set->presolsnamesorted = FALSE;
+   }
 
    return SCIP_OKAY;
 }
@@ -4404,7 +4426,55 @@ void SCIPsetSortPresols(
 
    if( !set->presolssorted )
    {
-      SCIPsortPtr((void**)set->presols, SCIPpresolComp, set->npresols);
+      /* The extra plugin must not perturb legacy equal-priority ties under
+       * the unstable sort. Sort exactly the legacy input, then insert it. */
+      SCIP_PRESOL* additional = NULL;
+      SCIP_PRESOL* pedigree = NULL;
+      int count = set->npresols;
+      int i;
+      /* Preserve main's sort input before inserting the pedigree plugin. */
+      for( i = 0; i < count; ++i )
+      {
+         if( strcmp(SCIPpresolGetName(set->presols[i]), "pedigreelift") == 0 )
+         {
+            pedigree = set->presols[i];
+            memmove(set->presols + i, set->presols + i + 1,
+               (size_t)(count - i - 1) * sizeof(*set->presols));
+            --count;
+            break;
+         }
+      }
+      for( i = 0; i < count; ++i )
+      {
+         if( strcmp(SCIPpresolGetName(set->presols[i]), "partitionpatterns") == 0 )
+         {
+            additional = set->presols[i];
+            memmove(set->presols + i, set->presols + i + 1,
+               (size_t)(count - i - 1) * sizeof(*set->presols));
+            --count;
+            break;
+         }
+      }
+      SCIPsortPtr((void**)set->presols, SCIPpresolComp, count);
+      if( additional != NULL )
+      {
+         for( i = 0; i < count; ++i )
+            if( SCIPpresolGetPriority(additional) > SCIPpresolGetPriority(set->presols[i]) )
+               break;
+         memmove(set->presols + i + 1, set->presols + i,
+            (size_t)(count - i) * sizeof(*set->presols));
+         set->presols[i] = additional;
+         ++count;
+      }
+      if( pedigree != NULL )
+      {
+         for( i = 0; i < count; ++i )
+            if( SCIPpresolGetPriority(pedigree) > SCIPpresolGetPriority(set->presols[i]) )
+               break;
+         memmove(set->presols + i + 1, set->presols + i,
+            (size_t)(count - i) * sizeof(*set->presols));
+         set->presols[i] = pedigree;
+      }
       set->presolssorted = TRUE;
       set->presolsnamesorted = FALSE;
    }

@@ -1,0 +1,10 @@
+STATISTICS
+  Problem name     : tied-certificate
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [integer] <x>: obj=0, original bounds=[0,1]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <epigraph>: (<x>-0.5)^2-<z> <= 0;
+END

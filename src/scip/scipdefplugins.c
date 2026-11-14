@@ -31,14 +31,22 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/presol_pedigreelift.h"
+#include "scip/presol_partitionpatterns.h"
+#include "scip/sepa_polarpair.h"
+#include "scip/presol_nuclear.h"
 #include "scip/debug.h"
 #include "scip/sepa_frustratedcycles.h"
+#include "scip/presol_trimlosscells.h"
+#include "scip/event_dualgap.h"
+#include "scip/event_packingfloors.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_CALL( SCIPincludeEventhdlrPackingfloors(scip) );
    /* default dialogs must be before since other plugins require the root dialog */
    SCIP_CALL( SCIPincludeDialogDefaultBasic(scip) );
    /* nonlinear constraint handler must be before linear due to constraint upgrading */
@@ -111,16 +119,29 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeReaderPpm(scip) );
    SCIP_CALL( SCIPincludeReaderPbm(scip) );
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
+   SCIP_CALL( SCIPincludePresolPottselimination(scip) );
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
+   SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
+   SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
+   SCIP_CALL( SCIPincludePresolFinitelog(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
+   SCIP_CALL( SCIPincludePresolNuclear(scip) );
+   SCIP_CALL( SCIPincludePresolReflectionrescue(scip) );
+   SCIP_CALL( SCIPincludePresolGridcounts(scip) );
+   SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
+   SCIP_CALL( SCIPincludePresolOnehotfloor(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
+   SCIP_CALL( SCIPincludePresolLogspace(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
+   SCIP_CALL( SCIPincludePresolFinitefibers(scip) );
    SCIP_CALL( SCIPincludePresolConvertinttobin(scip) );
    SCIP_CALL( SCIPincludePresolGateextraction(scip) );
    SCIP_CALL( SCIPincludePresolImplint(scip) );
    SCIP_CALL( SCIPincludePresolQPKKTref(scip) );
+   SCIP_CALL( SCIPincludePresolFractional(scip) );
    SCIP_CALL( SCIPincludePresolDualcomp(scip) );
    SCIP_CALL( SCIPincludePresolStuffing(scip) );
    SCIP_CALL( SCIPincludePresolDomcol(scip) );
@@ -131,6 +152,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolSparsify(scip) );
    SCIP_CALL( SCIPincludePresolDualsparsify(scip) );
    SCIP_CALL( SCIPincludePresolRedvub(scip) );
+   SCIP_CALL( SCIPincludePresolMixfix(scip) );
+   SCIP_CALL( SCIPincludePresolPedigreelift(scip) );
    SCIP_CALL( SCIPincludeNodeselEstimate(scip) );
    SCIP_CALL( SCIPincludeNodeselBfs(scip) );
    SCIP_CALL( SCIPincludeNodeselHybridestim(scip) );
@@ -234,9 +257,12 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaFlower(scip) );
    SCIP_CALL( SCIPincludeSepaRlt(scip) );
    SCIP_CALL( SCIPincludeSepaDisjunctive(scip) );
+   SCIP_CALL( SCIPincludeSepaPolarpair(scip) );
    SCIP_CALL( SCIPincludeSepaGauge(scip) );
    SCIP_CALL( SCIPincludeSepaInterminor(scip) );
+   SCIP_CALL( SCIPincludeSepaSharedscalar(scip) );
    SCIP_CALL( SCIPincludeSepaMinor(scip) );
+   SCIP_CALL( SCIPincludeSepaSharedservice(scip) );
    SCIP_CALL( SCIPincludeSepaConvexproj(scip) );
    SCIP_CALL( SCIPincludeSepaMixing(scip) );
    SCIP_CALL( SCIPincludeSepaImpliedbounds(scip) );
@@ -276,10 +302,17 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeNlpSolverAll(scip) );
    SCIP_CALL( SCIPincludeDispDefault(scip) );
    SCIP_CALL( SCIPincludeTableDefault(scip) );
+   SCIP_CALL( SCIPincludePresolPartitionpatterns(scip) );
+
    /* include advanced features */
    SCIP_CALL( SCIPincludeConcurrentScipSolvers(scip) );
    SCIP_CALL( SCIPincludeBendersDefault(scip) );
    SCIP_CALL( SCIPincludeRelaxBenders(scip) );
+   SCIP_CALL( SCIPincludeRelaxFacilitylagrangian(scip) );
+   /* Event handlers append without sorting or a scheduling priority. */
+   SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
+
+   SCIP_CALL( SCIPincludePresolTrimlosscells(scip) );
 
    return SCIP_OKAY;
 }
