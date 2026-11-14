@@ -1496,7 +1496,7 @@ SCIP_DECL_EVENTINIT(init)
 SCIP_DECL_EVENTEXEC(execute)
 {
    auto* d = reinterpret_cast<Data*>(SCIPeventhdlrGetData(eventhdlr));
-   if(d->done || SCIPgetDepth(scip) != 0)
+   if(!d->enabled || d->done || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
    d->done = true;
    auto start = std::chrono::steady_clock::now();

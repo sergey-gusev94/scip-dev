@@ -213,6 +213,25 @@ Test(reflectionrescue, initialization_only_handler_is_admitted)
    free_model(&scip);
 }
 
+Test(reflectionrescue, disabled_after_initialization_is_admitted)
+{
+   const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
+      "separating/frustratedcycles/enabled"};
+   int i;
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP* scip = NULL;
+      create_model(&scip);
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], TRUE));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], FALSE));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "%s", parameters[i]);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+      free_model(&scip);
+   }
+}
+
 Test(reflectionrescue, current_authority_and_hidden_native_stores)
 {
    int variant;
