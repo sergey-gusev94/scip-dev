@@ -2153,6 +2153,6 @@ extern "C" SCIP_RETCODE SCIPincludePresolTrimlosscells(SCIP *scip)
    // Register only the switch: adding a sorted plugin can permute legacy ties.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/trimlosscells/enabled",
                               "enable exact interchangeable pattern cells", &scip->set->trimlosscells_enabled,
-                              FALSE, FALSE, nullptr, nullptr));
+                              FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
