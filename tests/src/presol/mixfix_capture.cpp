@@ -53,15 +53,15 @@ int main() {
 
 static void nativeContracts() {
    SCIP *s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
-   // Frozen-baseline order after the reviewer's tied-priority change.
+   // Other default plugins may grow; mixfix must never enter or reorder this array.
    SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/milp/priority",-2000));
-   const char *expected[]={"trivial","boundshift","inttobinary","convertinttobin","gateextraction","qpkktref","dualcomp","stuffing","domcol","tworowbnd","milp","dualinfer","implics","dualagg","sparsify","dualsparsify","implint","redvub"};
-   assert(SCIPgetNPresols(s)==18);
-   auto presols=SCIPgetPresols(s);for(int j=0;j<18;++j)assert(std::string(SCIPpresolGetName(presols[j]))==expected[j]);
-   // Enabling then disabling never adds an element to the presolver array.
+   assert(SCIPfindPresol(s,"mixfix")==nullptr);
+   const int npresols=SCIPgetNPresols(s);
+   std::vector<SCIP_PRESOL*> presols(SCIPgetPresols(s),SCIPgetPresols(s)+npresols);
    SCIP_CALL_ABORT(SCIPsetBoolParam(s,"presolving/mixfix/enabled",TRUE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(s,"presolving/mixfix/enabled",FALSE));
-   assert(SCIPgetNPresols(s)==18);
+   assert(SCIPgetNPresols(s)==npresols);
+   for(int j=0;j<npresols;++j)assert(SCIPgetPresols(s)[j]==presols[j]);
    SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native-contracts"));
    SCIP_VAR *x=nullptr,*z=nullptr;
    SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x,"x",0,2,0,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL_ABORT(SCIPaddVar(s,x));
