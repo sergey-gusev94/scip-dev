@@ -197,6 +197,7 @@ set(scipsources
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
     scip/presol_milp.cpp
+    scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
@@ -761,6 +762,8 @@ set(scipheaders
     scip/nodesel_restartdfs.h
     scip/nodesel_uct.h
     scip/paramset.h
+    scip/presol_mixfix.h
+    scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
     scip/presol_pottselimination.h
     scip/presol_booleanlowreach.h

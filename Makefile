@@ -901,6 +901,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
 			scip/presol_binaryaliases.o \
 			scip/presol_integerquadratic.o \
 			scip/presol_milp.o \
+			scip/presol_mixfix.o \
 			scip/presol_pedigreelift.o \
 			scip/presol_booleanlowreach.o \
 			scip/presol_integerenergy.o \
