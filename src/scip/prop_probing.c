@@ -1526,9 +1526,12 @@ SCIP_RETCODE SCIPanalyzeDeductionsProbing(
       if( var == probingvar )
          continue;
 
-      /* check for aggregations and implications */
+      /* The equality uses the branch lower bounds as exact values. Epsilon-close bounds do not fix a continuous
+       * variable: substitution into another constraint can amplify the error by its coefficient. Otherwise, keep
+       * the propagated intervals as implications below.
+       */
       if( fixedleft && fixedright &&
-          SCIPisEQ(scip, leftproplbs[j], leftpropubs[j]) && SCIPisEQ(scip, rightproplbs[j], rightpropubs[j]) )
+          leftproplbs[j] == leftpropubs[j] && rightproplbs[j] == rightpropubs[j] ) /*lint !e777*/
       {
          /* var is fixed whenever probingvar is fixed, i.e.,
           *   var = leftproplbs[j] + (rightproplbs[j] - leftproplbs[j]) / (rightlb - leftub) * (probingvar - leftub)

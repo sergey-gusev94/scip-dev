@@ -63,6 +63,7 @@ struct SCIP_Disp
    SCIP_Bool             initialized;        /**< is display column initialized? */
    SCIP_Bool             active;             /**< should column be displayed to the screen? */
    SCIP_DISPMODE         mode;               /**< mode in which the display column is activated */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

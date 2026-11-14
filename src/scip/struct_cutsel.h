@@ -67,6 +67,7 @@ struct SCIP_Cutsel
    SCIP_Longint          nlocalcutsselected; /**< number of local cuts selected */
    SCIP_Longint          nlocalcutsforced;   /**< number of forced local cuts */
    SCIP_Longint          nlocalcutsfiltered; /**< number of local cuts filtered */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

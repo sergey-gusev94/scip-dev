@@ -56,13 +56,17 @@
 /** compares two presolvers w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPpresolComp)
 {  /*lint --e{715}*/
-   return ((SCIP_PRESOL*)elem2)->priority - ((SCIP_PRESOL*)elem1)->priority;
+   if( ((SCIP_PRESOL*)elem1)->priority != ((SCIP_PRESOL*)elem2)->priority )
+      return ((SCIP_PRESOL*)elem1)->priority < ((SCIP_PRESOL*)elem2)->priority ? 1 : -1;
+   return ((SCIP_PRESOL*)elem1)->regidx - ((SCIP_PRESOL*)elem2)->regidx;
 }
 
 /** comparison method for sorting presolvers w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPpresolCompName)
 {
-   return strcmp(SCIPpresolGetName((SCIP_PRESOL*)elem1), SCIPpresolGetName((SCIP_PRESOL*)elem2));
+   int result = strcmp(SCIPpresolGetName((SCIP_PRESOL*)elem1), SCIPpresolGetName((SCIP_PRESOL*)elem2));
+
+   return result != 0 ? result : ((SCIP_PRESOL*)elem1)->regidx - ((SCIP_PRESOL*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a presolver was changed */

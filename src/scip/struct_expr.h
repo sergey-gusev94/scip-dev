@@ -85,6 +85,7 @@ struct SCIP_Exprhdlr
    SCIP_CLOCK*           intevaltime;        /**< time used for interval evaluation */
    SCIP_CLOCK*           proptime;           /**< time used for propagation */
    SCIP_CLOCK*           simplifytime;       /**< time used for expression simplification */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 /** expression iteration data stored in an expression */

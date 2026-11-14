@@ -1,0 +1,10 @@
+STATISTICS
+  Problem name : big-exponent
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <x>: obj=0, original bounds=[-1,1]
+  [continuous] <z>: obj=1, original bounds=[-10,10]
+CONSTRAINTS
+  [nonlinear] <objective>: <z> - <x>^2147483649 == 0;
+END

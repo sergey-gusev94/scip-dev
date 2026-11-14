@@ -86,6 +86,7 @@ struct SCIP_Sepa
    SCIP_Bool             initialized;        /**< is separator initialized? */
    SCIP_Bool             isparentsepa;       /**< is separator a parent separator that create cuts of child separators? */
    struct SCIP_Sepa*     parentsepa;         /**< pointer to parent separator or NULL */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

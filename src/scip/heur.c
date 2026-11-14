@@ -58,9 +58,10 @@ SCIP_DECL_SORTPTRCOMP(SCIPheurComp)
 
    if( heur1->delaypos == heur2->delaypos )
       if( heur1->priority != heur2->priority )
-         return heur2->priority - heur1->priority; /* prefer higher priorities */
+         return heur1->priority < heur2->priority ? 1 : -1; /* prefer higher priorities */
       else
-         return (strcmp(heur1->name, heur2->name)); /* tiebreaker */
+         return strcmp(heur1->name, heur2->name) != 0 ? strcmp(heur1->name, heur2->name)
+            : heur1->regidx - heur2->regidx; /* retain the name tiebreaker */
    else if( heur1->delaypos == -1 )
       return +1;                                /* prefer delayed heuristics */
    else if( heur2->delaypos == -1 )
@@ -76,14 +77,20 @@ SCIP_DECL_SORTPTRCOMP(SCIPheurComp)
 /** compares two heuristics w.r.t. to their priority values */
 SCIP_DECL_SORTPTRCOMP(SCIPheurCompPriority)
 {
-   return SCIPheurGetPriority((SCIP_HEUR*)elem2) -
-     SCIPheurGetPriority((SCIP_HEUR*)elem1);
+   SCIP_HEUR* heur1 = (SCIP_HEUR*)elem1;
+   SCIP_HEUR* heur2 = (SCIP_HEUR*)elem2;
+
+   if( heur1->priority != heur2->priority )
+      return heur1->priority < heur2->priority ? 1 : -1;
+   return heur1->regidx - heur2->regidx;
 }
 
 /** comparison method for sorting heuristics w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPheurCompName)
 {
-   return strcmp(SCIPheurGetName((SCIP_HEUR*)elem1), SCIPheurGetName((SCIP_HEUR*)elem2));
+   int result = strcmp(SCIPheurGetName((SCIP_HEUR*)elem1), SCIPheurGetName((SCIP_HEUR*)elem2));
+
+   return result != 0 ? result : ((SCIP_HEUR*)elem1)->regidx - ((SCIP_HEUR*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a heuristic was changed */

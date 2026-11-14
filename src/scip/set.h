@@ -70,6 +70,13 @@
 extern "C" {
 #endif
 
+/** reserves disjoint inclusion indices before a plugin copy, or restores source indices and array orders after it */
+SCIP_RETCODE SCIPsetCopyPluginIndices(
+   SCIP_SET*             sourceset,          /**< source settings */
+   SCIP_SET*             targetset,          /**< target settings */
+   SCIP_Bool             reserve             /**< TRUE before copy callbacks, FALSE after all callbacks */
+   );
+
 /** copies plugins from sourcescip to targetscip; in case that a constraint handler which does not need constraints
  *  cannot be copied, valid will return FALSE. All plugins can declare that, if their copy process failed, the
  *  copied SCIP instance might not represent the same problem semantics as the original.

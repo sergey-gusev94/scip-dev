@@ -60,6 +60,7 @@ struct SCIP_Table
    SCIP_STAGE            earlieststage;      /**< output of the statistics table is only printed from this stage onwards */
    SCIP_Bool             initialized;        /**< is statistics table initialized? */
    SCIP_Bool             active;             /**< should statistics table be displayed to the screen? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

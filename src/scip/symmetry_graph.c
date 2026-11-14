@@ -1320,6 +1320,109 @@ SCIP_DECL_SORTINDCOMP(SYMsortEdges)
    return 0;
 }
 
+/** sorts edges by their end nodes
+ *
+ *  Edges are sorted by their smaller end node, then by their larger end node, and then by their weights.
+ *
+ *  result:
+ *    < 0: ind1 comes before (is better than) ind2
+ *    = 0: both indices have the same value
+ *    > 0: ind1 comes after (is worse than) ind2
+ */
+static
+SCIP_DECL_SORTINDCOMP(SYMsortEdgesByEndnodes)
+{
+   SYM_GRAPH* G;
+   int min1;
+   int min2;
+   int max1;
+   int max2;
+
+   G = (SYM_GRAPH*) dataptr;
+
+   min1 = MIN(G->edgefirst[ind1], G->edgesecond[ind1]);
+   min2 = MIN(G->edgefirst[ind2], G->edgesecond[ind2]);
+   if( min1 != min2 )
+      return min1 < min2 ? -1 : 1;
+
+   max1 = MAX(G->edgefirst[ind1], G->edgesecond[ind1]);
+   max2 = MAX(G->edgefirst[ind2], G->edgesecond[ind2]);
+   if( max1 != max2 )
+      return max1 < max2 ? -1 : 1;
+
+   return SYMsortEdges(dataptr, ind1, ind2);
+}
+
+/** replaces parallel edges by paths of length two
+ *
+ *  The graphs passed to the symmetry detection tools need to be simple. Several edges between the same pair of nodes
+ *  arise, e.g., if a variable appears more than once in a constraint or expression that has not been simplified yet
+ *  such as x * x. Because the number of edges between two nodes carries information (x * x * y differs from
+ *  x * y * y), the edges cannot be merged. Instead, all but one edge between two nodes are subdivided by a new
+ *  operator node. The edge that is kept is one of smallest value, so that the choice does not depend on the order in
+ *  which the edges have been added.
+ */
+static
+SCIP_RETCODE subdivideParallelEdges(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SYM_GRAPH*            graph               /**< symmetry detection graph */
+   )
+{
+   int* perm;
+   int nedges;
+   int prevmin;
+   int prevmax;
+   int i;
+
+   assert(scip != NULL);
+   assert(graph != NULL);
+   assert(!graph->islocked);
+
+   nedges = graph->nedges;
+   if( nedges < 2 )
+      return SCIP_OKAY;
+
+   SCIP_CALL( SCIPallocBufferArray(scip, &perm, nedges) );
+   SCIPsort(perm, SYMsortEdgesByEndnodes, (void*) graph, nedges);
+
+   prevmin = MIN(graph->edgefirst[perm[0]], graph->edgesecond[perm[0]]);
+   prevmax = MAX(graph->edgefirst[perm[0]], graph->edgesecond[perm[0]]);
+
+   for( i = 1; i < nedges; ++i )
+   {
+      SCIP_Real val;
+      int thismin;
+      int thismax;
+      int endnode;
+      int nodeidx;
+      int e;
+
+      e = perm[i];
+      thismin = MIN(graph->edgefirst[e], graph->edgesecond[e]);
+      thismax = MAX(graph->edgefirst[e], graph->edgesecond[e]);
+
+      /* the first edge between two nodes is kept */
+      if( thismin != prevmin || thismax != prevmax )
+      {
+         prevmin = thismin;
+         prevmax = thismax;
+         continue;
+      }
+
+      /* subdivide the edge; both parts get the value of the original edge */
+      endnode = graph->edgesecond[e];
+      val = graph->edgevals[e];
+
+      SCIP_CALL( SCIPaddSymgraphOpnode(scip, graph, (int) SYM_CONSOPTYPE_PARALLEL, &nodeidx) ); /*lint !e641*/
+      graph->edgesecond[e] = nodeidx;
+      SCIP_CALL( SCIPaddSymgraphEdge(scip, graph, nodeidx, endnode, !SCIPisInfinity(scip, val), val) );
+   }
+
+   SCIPfreeBufferArray(scip, &perm);
+
+   return SCIP_OKAY;
+}
+
 /** returns whether a node of the symmetry detection graph needs to be fixed */
 static
 SCIP_Bool isFixedVar(
@@ -1369,6 +1472,9 @@ SCIP_RETCODE SCIPcomputeSymgraphColors(
    /* terminate early if colors have already been computed */
    if( graph->islocked )
       return SCIP_OKAY;
+
+   /* Symmetry backends require simple graphs; repeated occurrences must keep their multiplicities. */
+   SCIP_CALL( subdivideParallelEdges(scip, graph) );
 
    /* lock graph to be extended */
    graph->islocked = TRUE;
