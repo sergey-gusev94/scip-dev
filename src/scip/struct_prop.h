@@ -99,6 +99,7 @@ struct SCIP_Prop
    SCIP_Bool             wasdelayed;         /**< was the propagator delayed at the last call? */
    SCIP_Bool             exact;              /**< is the propagator safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is propagator initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

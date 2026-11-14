@@ -1,0 +1,11 @@
+STATISTICS
+ Problem name : twoscale
+OBJECTIVE
+ Sense : minimize
+VARIABLES
+ [binary] <b>: obj=1, original bounds=[0,1]
+ [continuous] <y>: obj=0, original bounds=[0,1000]
+CONSTRAINTS
+ [nonlinear] <small>: 4*<y>-((0.001+0.999*<b>))^(-1) == 0;
+ [nonlinear] <large>: 4096*<y>-1024*((0.001+0.999*<b>))^(-1) == 0;
+END

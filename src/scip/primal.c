@@ -1436,8 +1436,13 @@ SCIP_Bool solOfInterest(
 {
    SCIP_Bool solisacceptable;
 
-   /* The cycle adapter certifies a price evaluated at this accepted point.
-    * Its default-off guard leaves ordinary cache pricing unchanged. */
+   /* Candidate construction can lose objective contributions through cancellation. Price the submitted point before
+    * using its objective to reject, order, or store it. Exact solutions keep their exact objective data.
+    */
+   if( !SCIPsolIsExact(sol) )
+      SCIPsolRecomputeObj(sol, set, stat, SCIPsolIsOriginal(sol) ? origprob : transprob);
+
+   /* Retain the cycle adapter's acceptance certificate after the baseline repricing. */
    if( !SCIPfrustratedcyclesRefreshPrice(set->scip, sol) )
       return FALSE;
 

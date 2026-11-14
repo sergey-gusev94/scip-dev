@@ -686,6 +686,7 @@ struct SCIP_Set
    SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
    void*                 trimlosscellsplugin; /**< private step state, reset with transform */
    void*                 trimlosscellsdata;   /**< source acceptance certificate */
+   int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */
 };
 
 #ifdef __cplusplus

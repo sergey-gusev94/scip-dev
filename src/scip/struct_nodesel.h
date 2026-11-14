@@ -76,6 +76,7 @@ struct SCIP_Nodesel
    int                   stdpriority;        /**< priority of the node selector in standard mode */
    int                   memsavepriority;    /**< priority of the node selector in memory saving mode */
    SCIP_Bool             initialized;        /**< is node selector initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

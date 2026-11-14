@@ -65,6 +65,7 @@ struct SCIP_Compr
    int                   minnnodes;          /**< minimal number of nodes for calling compression, -1 if no threshold exists */
    int                   nnodes;             /**< number of nodes of the last compression */
    SCIP_Bool             initialized;        /**< is tree compression initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

@@ -52,6 +52,7 @@ struct SCIP_IISfinder
    SCIP_CLOCK*           iisfindertime;      /**< IIS finder execution time */
    SCIP_IISFINDERDATA*   iisfinderdata;      /**< IIS finder data */
    int                   priority;           /**< priority of the IIS finder */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 /** IIS */

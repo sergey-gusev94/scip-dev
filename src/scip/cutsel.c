@@ -654,5 +654,7 @@ SCIP_Longint SCIPcutselGetNLocalCutsFiltered(
 /** compares two cut selectors w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPcutselComp)
 {  /*lint --e{715}*/
-   return ((SCIP_CUTSEL*)elem2)->priority - ((SCIP_CUTSEL*)elem1)->priority;
+   if( ((SCIP_CUTSEL*)elem1)->priority != ((SCIP_CUTSEL*)elem2)->priority )
+      return ((SCIP_CUTSEL*)elem1)->priority < ((SCIP_CUTSEL*)elem2)->priority ? 1 : -1;
+   return ((SCIP_CUTSEL*)elem1)->regidx - ((SCIP_CUTSEL*)elem2)->regidx;
 }

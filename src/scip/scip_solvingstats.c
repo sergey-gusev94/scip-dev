@@ -105,6 +105,7 @@
 #include "scip/struct_prob.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
+#include "scip/struct_table.h"
 #include "scip/struct_stat.h"
 #include "scip/syncstore.h"
 #include "scip/table.h"
@@ -5862,7 +5863,9 @@ SCIP_RETCODE SCIPcollectNLPIStatistics(
 static
 SCIP_DECL_SORTPTRCOMP(tablePosComp)
 {  /*lint --e{715}*/
-   return (SCIPtableGetPosition((SCIP_TABLE*)elem1) - (SCIPtableGetPosition((SCIP_TABLE*)elem2)));
+   if( SCIPtableGetPosition((SCIP_TABLE*)elem1) != SCIPtableGetPosition((SCIP_TABLE*)elem2) )
+      return SCIPtableGetPosition((SCIP_TABLE*)elem1) < SCIPtableGetPosition((SCIP_TABLE*)elem2) ? -1 : 1;
+   return ((SCIP_TABLE*)elem1)->regidx - ((SCIP_TABLE*)elem2)->regidx;
 }
 
 /** outputs solving statistics in JSON format

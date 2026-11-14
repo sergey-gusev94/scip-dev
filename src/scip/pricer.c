@@ -55,17 +55,20 @@ SCIP_DECL_SORTPTRCOMP(SCIPpricerComp)
 {  /*lint --e{715}*/
    if( ((SCIP_PRICER*)elem1)->active != ((SCIP_PRICER*)elem2)->active )
       return ((SCIP_PRICER*)elem1)->active ? -1 : +1;
-   else
-      return ((SCIP_PRICER*)elem2)->priority - ((SCIP_PRICER*)elem1)->priority;
+   if( ((SCIP_PRICER*)elem1)->priority != ((SCIP_PRICER*)elem2)->priority )
+      return ((SCIP_PRICER*)elem1)->priority < ((SCIP_PRICER*)elem2)->priority ? 1 : -1;
+   return ((SCIP_PRICER*)elem1)->regidx - ((SCIP_PRICER*)elem2)->regidx;
 }
 
 /** comparison method for sorting pricers w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPpricerCompName)
 {
+   int result;
+
    if( ((SCIP_PRICER*)elem1)->active != ((SCIP_PRICER*)elem2)->active )
       return ((SCIP_PRICER*)elem1)->active ? -1 : +1;
-   else
-      return strcmp(SCIPpricerGetName((SCIP_PRICER*)elem1), SCIPpricerGetName((SCIP_PRICER*)elem2));
+   result = strcmp(SCIPpricerGetName((SCIP_PRICER*)elem1), SCIPpricerGetName((SCIP_PRICER*)elem2));
+   return result != 0 ? result : ((SCIP_PRICER*)elem1)->regidx - ((SCIP_PRICER*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a pricer was changed */

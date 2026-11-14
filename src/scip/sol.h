@@ -541,14 +541,15 @@ SCIP_RETCODE SCIPsolRetransformExact(
    SCIP_Bool*            hasinfval           /**< pointer to store whether the solution has infinite values */
    );
 
-/** recomputes the objective value of an original solution, e.g., when transferring solutions
- *  from the solution pool (objective coefficients might have changed in the meantime)
+/** recomputes the objective value from the solution values and unchanged objective coefficients
+ *
+ * Original objectives include the problem offset; transformed objectives exclude it, as in SCIPsolGetObj().
  */
 void SCIPsolRecomputeObj(
    SCIP_SOL*             sol,                /**< primal CIP solution */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_PROB*            origprob            /**< original problem */
+   SCIP_PROB*            prob                /**< problem in the solution's space */
    );
 
 /** recomputes the objective value of an exact solution, e.g., when initialized from a real solution */

@@ -66,6 +66,7 @@ struct SCIP_Pricer
    SCIP_Bool             active;             /**< is variable pricer in use for the current problem? */
    SCIP_Bool             exact;              /**< is variable pricer safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is variable pricer initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus
