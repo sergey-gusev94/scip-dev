@@ -3229,14 +3229,15 @@ SCIP_RETCODE SCIPsolRetransformExact(
    return SCIP_OKAY;
 }
 
-/** recomputes the objective value of an original solution, e.g., when transferring solutions
- *  from the solution pool (objective coefficients might have changed in the meantime)
+/** recomputes the objective value from the solution values and unchanged objective coefficients
+ *
+ * Original objectives include the problem offset; transformed objectives exclude it, as in SCIPsolGetObj().
  */
 void SCIPsolRecomputeObj(
    SCIP_SOL*             sol,                /**< primal CIP solution */
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_STAT*            stat,               /**< problem statistics data */
-   SCIP_PROB*            origprob            /**< original problem */
+   SCIP_PROB*            prob                /**< problem in the solution's space */
    )
 {
    SCIP_VAR** vars;
@@ -3245,15 +3246,14 @@ void SCIPsolRecomputeObj(
    int v;
 
    assert(sol != NULL);
-   assert(SCIPsolIsOriginal(sol));
    assert(!SCIPsolIsExact(sol));
-   assert(origprob != NULL);
+   assert(prob != NULL);
 
-   vars = origprob->vars;
-   nvars = origprob->nvars;
+   vars = prob->vars;
+   nvars = prob->nvars;
 
    /* recompute the objective value */
-   sol->obj = SCIPprobGetObjoffset(origprob);
+   sol->obj = SCIPsolIsOriginal(sol) ? SCIPprobGetObjoffset(prob) : 0.0;
    for( v = 0; v < nvars; ++v )
    {
       solval = SCIPsolGetVal(sol, set, stat, vars[v]);

@@ -1435,6 +1435,12 @@ SCIP_Bool solOfInterest(
 {
    SCIP_Bool solisacceptable;
 
+   /* Candidate construction can lose objective contributions through cancellation. Price the submitted point before
+    * using its objective to reject, order, or store it. Exact solutions keep their exact objective data.
+    */
+   if( !SCIPsolIsExact(sol) )
+      SCIPsolRecomputeObj(sol, set, stat, SCIPsolIsOriginal(sol) ? origprob : transprob);
+
    /* in exact solving mode, we need to compare the exact objective value with the exact cutoff bound */
    if( set->exact_enable )
    {
