@@ -1744,7 +1744,7 @@ extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data)
    State* s = new State;
    SCIP_RETCODE code = SCIPaddBoolParam(scip, "constraints/nonlinear/pumpfloors",
                                         "add certified pump flow prices and fixed station-friction tangents",
-                                        &s->enabled, FALSE, FALSE, nullptr, reinterpret_cast<SCIP_PARAMDATA*>(s));
+                                        &s->enabled, FALSE, TRUE, nullptr, reinterpret_cast<SCIP_PARAMDATA*>(s));
    if (code != SCIP_OKAY)
       delete s;
    else
