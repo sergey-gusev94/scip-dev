@@ -36,6 +36,7 @@
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
 #include "scip/debug.h"
+#include "scip/presol_trimlosscells.h"
 #include "scip/event_dualgap.h"
 #include "scip/event_packingfloors.h"
 
@@ -308,6 +309,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeRelaxFacilitylagrangian(scip) );
    /* Event handlers append without sorting or a scheduling priority. */
    SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
+
+   SCIP_CALL( SCIPincludePresolTrimlosscells(scip) );
 
    return SCIP_OKAY;
 }

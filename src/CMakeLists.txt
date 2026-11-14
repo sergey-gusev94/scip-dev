@@ -192,6 +192,7 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_trimlosscells.cpp
     scip/presol_logspace.cpp
     scip/presol_pottselimination.cpp
     scip/presol_integerquadratic.cpp
@@ -765,6 +766,7 @@ set(scipheaders
     scip/presol_mixfix.h
     scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
+    scip/presol_trimlosscells.h
     scip/presol_pottselimination.h
     scip/presol_booleanlowreach.h
     scip/presol_integerquadratic.h

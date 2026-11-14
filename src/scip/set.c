@@ -1197,6 +1197,10 @@ SCIP_RETCODE SCIPsetCreate(
 
    SCIP_ALLOC( BMSallocMemory(set) );
 
+   (*set)->trimlosscells_enabled = FALSE;
+   (*set)->trimlosscellsplugin = NULL;
+   (*set)->trimlosscellscheck = NULL;
+   (*set)->trimlosscellsdata = NULL;
    (*set)->stage = SCIP_STAGE_INIT;
    (*set)->scip = scip;
    (*set)->buffer = SCIPbuffer(scip);

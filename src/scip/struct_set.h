@@ -679,6 +679,10 @@ struct SCIP_Set
                                               *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
                                               *   strongly implied integral vars, -2: remove i.c. from all implied integral
                                               *   vars)" */
+   SCIP_Bool             (*trimlosscellscheck)(SCIP*, SCIP_SOL*, void*); /**< optional source acceptance check at every adoption */
+   SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
+   void*                 trimlosscellsplugin; /**< private step state, reset with transform */
+   void*                 trimlosscellsdata;   /**< source acceptance certificate */
 };
 
 #ifdef __cplusplus
