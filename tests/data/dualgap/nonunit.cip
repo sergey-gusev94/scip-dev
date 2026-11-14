@@ -1,0 +1,10 @@
+STATISTICS
+  Problem name     : nonunit-carrier
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [integer] <x>: obj=0, original bounds=[0,3]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <epigraph>: (<x>-1.25)^2+1-2*<z> <= 0;
+END

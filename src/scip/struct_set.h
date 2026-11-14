@@ -402,6 +402,7 @@ struct SCIP_Set
    SCIP_Bool             lp_alwaysgetduals;  /**< should the dual solution always be collected for LP solutions. */
 
    /* NLP settings */
+   SCIP_Bool             dualgap_enabled;   /**< original-model quadratic certificate switch */
    SCIP_Bool             nlp_disable;        /**< should the NLP be disabled even if a constraint handler enabled it? */
    char*                 nlp_solver;         /**< name of NLP solver to use */
 
