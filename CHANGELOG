@@ -18,6 +18,7 @@ Performance improvements
 Fixed bugs
 ----------
 
+- preserved repeated-variable multiplicities in simple symmetry graphs and corrected signed-square encoding
 - kept expression identity tags unique across SCIPfreeTransform()
 - exported SCIPgetNPartialSols() from shared libraries
 - fixed objective-space conversion of dual bounds published during presolving
