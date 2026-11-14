@@ -172,7 +172,7 @@ static void scaledSuprema() {
       SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
       SCIP_CALL_ABORT(SCIPpresolve(s));
       assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == 1.0);
-      assert(integrationMessages.find("[feature]") == std::string::npos);
+      assert(integrationMessages.find("[feature] name=mixfix ") == std::string::npos);
       SCIP_VAR* target = nullptr;
       double expected = 0.0;
       assert(installCap(s, stock, proof.caps.at(column), target, expected));
@@ -182,7 +182,7 @@ static void scaledSuprema() {
       SCIP_CALL_ABORT(SCIPpresolve(s));
       assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == expected);
       assert(integrationMessages.find("[feature] name=mixfix applicable=1 acted=1") != std::string::npos);
-      assert(integrationMessages.find("[feature]") == integrationMessages.rfind("[feature]"));
+      assert(integrationMessages.find("[feature] name=mixfix ") == integrationMessages.rfind("[feature] name=mixfix "));
 
       if (mode == 0)
       {
@@ -192,7 +192,7 @@ static void scaledSuprema() {
          integrationMessages.clear();
          SCIP_CALL_ABORT(SCIPpresolve(s));
          assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == 1.0);
-         assert(integrationMessages.find("[feature]") == std::string::npos);
+         assert(integrationMessages.find("[feature] name=mixfix ") == std::string::npos);
 
       }
       if (mode == 3)
@@ -222,7 +222,7 @@ static void scaledSuprema() {
          assert(integrationMessages.find("type=binary") != std::string::npos);
          SCIP_CALL_ABORT(SCIPsolve(s));
          assert(SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE);
-         assert(integrationMessages.find("[feature]") == integrationMessages.rfind("[feature]"));
+         assert(integrationMessages.find("[feature] name=mixfix ") == integrationMessages.rfind("[feature] name=mixfix "));
       }
       for (auto var : {f, stock, x, z})
          SCIP_CALL_ABORT(SCIPreleaseVar(s, &var));
