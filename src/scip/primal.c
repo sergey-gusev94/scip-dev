@@ -43,6 +43,7 @@
 #include "scip/prob.h"
 #include "scip/sol.h"
 #include "scip/primal.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/tree.h"
 #include "scip/reopt.h"
 #include "scip/disp.h"
@@ -1434,6 +1435,11 @@ SCIP_Bool solOfInterest(
    )
 {
    SCIP_Bool solisacceptable;
+
+   /* The cycle adapter certifies a price evaluated at this accepted point.
+    * Its default-off guard leaves ordinary cache pricing unchanged. */
+   if( !SCIPfrustratedcyclesRefreshPrice(set->scip, sol) )
+      return FALSE;
 
    /* in exact solving mode, we need to compare the exact objective value with the exact cutoff bound */
    if( set->exact_enable )

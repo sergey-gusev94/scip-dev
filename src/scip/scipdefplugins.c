@@ -36,6 +36,7 @@
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
 #include "scip/debug.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/presol_trimlosscells.h"
 #include "scip/event_dualgap.h"
 #include "scip/event_packingfloors.h"
@@ -276,6 +277,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaEccuts(scip) );
    SCIP_CALL( SCIPincludeSepaOddcycle(scip) );
    SCIP_CALL( SCIPincludeSepaRapidlearning(scip) );
+   SCIP_CALL( SCIPincludeSepaFrustratedcycles(scip) );
    SCIP_CALL( SCIPincludeCutselHybrid(scip) );
    SCIP_CALL( SCIPincludeCutselEnsemble(scip) );
    SCIP_CALL( SCIPincludeCutselDynamic(scip) );

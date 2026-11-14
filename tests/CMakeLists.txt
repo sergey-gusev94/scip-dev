@@ -28,6 +28,35 @@
 
 include(CTest)
 
+# The feature's C++ interval and native acceptance checks need no Criterion.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
+target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
+target_link_libraries(unittest-frustratedcycles-order PRIVATE libscip)
+add_dependencies(unittests unittest-frustratedcycles)
+add_test(NAME frustratedcycles-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
+add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
+set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+
+# The frozen baseline is external to this checkout. Opt in with its public-API
+# probe, built from the same frustratedcycles_order.cpp source.
+set(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE "" CACHE FILEPATH "Frozen-baseline separator-order probe")
+if(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE)
+    if(NOT EXISTS "${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE}")
+        message(FATAL_ERROR "FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE does not exist")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME frustratedcycles-order-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles-order --parallel 4)
+    add_test(NAME frustratedcycles-order
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/sepa/frustratedcycles_order.py
+        ${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE} $<TARGET_FILE:unittest-frustratedcycles-order>)
+    set_tests_properties(frustratedcycles-order-build PROPERTIES RESOURCE_LOCK libscip)
+    set_tests_properties(frustratedcycles-order PROPERTIES DEPENDS frustratedcycles-order-build RESOURCE_LOCK libscip)
+endif()
 add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
     src/relax/facilitylagrangian.cpp)
 target_include_directories(unittest-relax-facilitylagrangian PRIVATE
