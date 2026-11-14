@@ -54,6 +54,7 @@
 
 #include <ctype.h>
 #include "scip/cons_nonlinear.h"
+#include "scip/nlhdlr_perspective.h"
 #include "scip/nlhdlr.h"
 #include "scip/expr_var.h"
 #include "scip/expr_varidx.h"
@@ -3377,7 +3378,8 @@ SCIP_RETCODE detectNlhdlr(
       if( !SCIPnlhdlrIsEnabled(nlhdlr) )
          continue;
 
-      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 )
+      if( hasdomainzero && strcmp(SCIPnlhdlrGetName(nlhdlr), "default") != 0 &&
+          !SCIPallowTermwiseDomainZeroConvex(scip, nlhdlr, expr, enforcemethods) )
          continue;
 
       /* call detect routine of nlhdlr */
@@ -8787,6 +8789,7 @@ SCIP_RETCODE consSepa(
    )
 {
    SCIP_Longint soltag;
+   SCIP_RESULT onlyresult = SCIP_DIDNOTFIND;
    SCIP_Bool haveviol = FALSE;
    int c;
 
@@ -8810,10 +8813,14 @@ SCIP_RETCODE consSepa(
          haveviol = TRUE;
    }
 
+   SCIP_CALL( SCIPseparatePerspectiveOnly(scip,conshdlr,conss,nconss,sol,&onlyresult) );
+   if( onlyresult == SCIP_CUTOFF ) { *result = onlyresult; return SCIP_OKAY; }
+
    /* if none of our constraints are violated, don't attempt separation */
    if( !haveviol )
    {
       ENFOLOG( SCIPinfoMessage(scip, enfologfile, "node %lld: skip separation of non-violated constraints\n", SCIPnodeGetNumber(SCIPgetCurrentNode(scip))); )
+      *result = onlyresult;
       return SCIP_OKAY;
    }
 
@@ -8821,6 +8828,9 @@ SCIP_RETCODE consSepa(
 
    /* call separation */
    SCIP_CALL( enforceConstraints(scip, conshdlr, conss, nconss, sol, soltag, FALSE, FALSE, SCIP_INVALID, result) );
+
+   if( onlyresult == SCIP_SEPARATED && *result != SCIP_CUTOFF && *result != SCIP_REDUCEDDOM )
+      *result = SCIP_SEPARATED;
 
    return SCIP_OKAY;
 }
@@ -11455,6 +11465,8 @@ SCIP_DECL_CONSEXITSOL(consExitsolNonlinear)
 {  /*lint --e{715}*/
    SCIP_CONSHDLRDATA* conshdlrdata;
 
+   SCIP_CALL( SCIPclearPerspectiveOnly(scip,conshdlr) );
+
    SCIP_CALL( deinitSolve(scip, conshdlr, conss, nconss) );
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
@@ -13527,6 +13539,9 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
       }
    }
 
+   if( sepasuccess )
+      sepasuccess = SCIPvalidateTermwiseRowConvex(nlhdlr, expr, auxvar, rowprep);
+
    /* if cut looks good (numerics ok and cutting off solution), then turn into row and add to sepastore */
    if( sepasuccess )
    {
@@ -13550,7 +13565,22 @@ SCIP_RETCODE SCIPprocessRowprepNonlinear(
 
       SCIP_CALL( SCIPgetRowprepRowCons(scip, &row, rowprep, cons) );
 
-      if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
+      if( !SCIPvalidateTermwiseStoredRowConvex(nlhdlr, expr, auxvar, row) )
+      {
+         SCIP_Real violscore;
+
+         ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    converted termwise row failed validation\n"); )
+#ifdef BRSCORE_ABSVIOL
+         violscore = getExprAbsAuxViolation(scip, expr, auxvalue, sol, NULL, NULL);
+#else
+         SCIP_CALL( SCIPgetExprRelAuxViolationNonlinear(scip, expr, auxvalue, sol, &violscore, NULL, NULL) );
+#endif
+         SCIP_CALL( addExprViolScoresAuxVars(scip, expr, violscore, SCIProwprepGetVars(rowprep),
+               SCIProwprepGetNVars(rowprep), sol, &branchscoresuccess) );
+         if( branchscoresuccess )
+            *result = SCIP_BRANCHED;
+      }
+      else if( !allowweakcuts && conshdlrdata->strongcutefficacy && !SCIPisCutEfficacious(scip, sol, row) )
       {
          ENFOLOG( SCIPinfoMessage(scip, enfologfile, "    cut efficacy %g is too low (minefficacy=%g)\n",
                                   SCIPgetCutEfficacy(scip, sol, row), SCIPgetSepaMinEfficacy(scip)); )

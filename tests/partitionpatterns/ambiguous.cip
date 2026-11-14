@@ -1,0 +1,20 @@
+STATISTICS
+  Problem name     : model
+  Variables        : 4 (3 binary, 0 integer, 0 implicit integer, 1 continuous)
+  Constraints      : 0 initial, 6 maximal
+OBJECTIVE
+  Sense            : minimize
+  Offset           : +7
+VARIABLES
+  [binary] <s0>: obj=3, original bounds=[0,1]
+  [binary] <s1>: obj=0, original bounds=[0,1]
+  [binary] <s2>: obj=0, original bounds=[0,1]
+  [continuous] <t>: obj=4, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [linear] <c1>: <s0>[B] -<s1>[B] -<s2>[B] <= 0;
+  [linear] <c2>: <s1>[B] -<s0>[B] -<s2>[B] <= 0;
+  [linear] <c3>: <s2>[B] -<s0>[B] -<s1>[B] <= 0;
+  [linear] <c4>:  +2<t>[C] -<s0>[B] >= 1;
+  [nonlinear] <c5>: <s0>*<s1> <= 0.5;
+  [linear] <c6>:  +1e-07<s0>[B] <= 0;
+END

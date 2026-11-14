@@ -37,6 +37,7 @@
 #include "scip/branch.h"
 #include "scip/certificate.h"
 #include "scip/clock.h"
+#include "scip/event_dualgap.h"
 #include "scip/concurrent.h"
 #include "scip/conflict.h"
 #include "scip/cons.h"
@@ -4534,6 +4535,18 @@ SCIP_RETCODE solveNode(
             SCIP_CALL( SCIPprimalHeuristics(set, stat, transprob, primal, tree, lp, NULL,
                   SCIP_HEURTIMING_AFTERLPLOOP | SCIP_HEURTIMING_AFTERNODE, *cutoff, &foundsol, unbounded) );
             *afternodeheur = TRUE; /* the AFTERNODE heuristics should not be called again after the node */
+            if( set->dualgap_enabled && !(*cutoff) )
+            {
+               SCIP_Bool changed;
+               SCIP_CALL( SCIPdualGapRoot(set->scip, &changed) );
+               if( changed )
+               {
+                  propagateagain = TRUE;
+                  solvelpagain = TRUE;
+                  solverelaxagain = TRUE;
+                  markRelaxsUnsolved(set, relaxation);
+               }
+            }
          }
          else if( lpsolved || SCIPrelaxationIsSolValid(relaxation) )
          {
