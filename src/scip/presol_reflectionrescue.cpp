@@ -182,7 +182,14 @@ void plugins(SCIP* scip)
       "indicatorrestart", "knapsack", "linking", "logicor", "or", "setppc", "SOS1", "SOS2", "varbound", "xor",
       "eventhdlr_distribution", "estim", "softtimelimit", "solvingphase", "eventhdlrshiftandpropagate", "Nlpdiving",
       "eventhdlr_distributiondiving", "subnlp", "genvbounds", "vbounds", "pseudoobj", "event_shadowtree",
-      "symmetry_orbitopal_eventhdlr", "symmetry_orbital", "intobj", "ConflictStore", nullptr};
+      "symmetry_orbitopal_eventhdlr", "symmetry_orbital", "intobj", "ConflictStore",
+      /* Fractional only publishes a node bound. Mixfix changes the transformed
+       * model during initialization, before capture audits its rows and domains. */
+      "fractional-root", "mixfix", nullptr};
+   const struct { const char* name; const char* parameter; } domain_events[] = {
+      {"packingfloors", "constraints/packingfloors/enabled"},
+      {"dualgap", "constraints/dualgap/enabled"},
+      {"frustratedcycles", "separating/frustratedcycles/enabled"}};
    for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
    {
       SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
@@ -190,7 +197,20 @@ void plugins(SCIP* scip)
          throw Refusal("custom rowless constraint handler");
    }
    for( int i = 0; i < SCIPgetNEventhdlrs(scip); ++i )
-      if( !known(SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[i]), events) ) throw Refusal("custom event handler");
+   {
+      const char* name = SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[i]);
+      if( known(name, events) ) continue;
+      bool inactive = false;
+      for( const auto& handler : domain_events )
+      {
+         if( std::strcmp(name, handler.name) != 0 ) continue;
+         SCIP_Bool enabled = TRUE;
+         if( SCIPgetBoolParam(scip, handler.parameter, &enabled) == SCIP_OKAY && !enabled ) inactive = true;
+      }
+      /* Later domain changes and admission callbacks are not part of the
+       * closed source model. A registered but disabled handler has no effect. */
+      if( !inactive ) throw Refusal("custom or active domain-changing event handler");
+   }
    SCIP_Bool counting = FALSE;
    if( SCIPgetBoolParam(scip, "constraints/countsols/active", &counting) == SCIP_OKAY && counting )
       throw Refusal("active solution counting");
