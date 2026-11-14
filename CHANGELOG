@@ -18,6 +18,7 @@ Performance improvements
 Fixed bugs
 ----------
 
+- fixed interval power evaluation and reverse propagation for integer exponents outside the int range
 - include original objective offset when writing transformed problem
 - corrected random seed calculation in SCIPsetInitializeRandomSeed() in optimized mode
 - correct node selector for heuristic node preview in main solving loop
