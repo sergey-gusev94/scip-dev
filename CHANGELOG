@@ -18,6 +18,7 @@ Performance improvements
 Fixed bugs
 ----------
 
+- fixed objective-space conversion of dual bounds published during presolving
 - fixed interval power evaluation and reverse propagation for integer exponents outside the int range
 - include original objective offset when writing transformed problem
 - corrected random seed calculation in SCIPsetInitializeRandomSeed() in optimized mode
