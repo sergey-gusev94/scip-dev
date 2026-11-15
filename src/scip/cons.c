@@ -1955,19 +1955,25 @@ SCIP_RETCODE conshdlrAddUpdateCons(
 /** compares two constraint handlers w.r.t. their separation priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompSepa)
 {  /*lint --e{715}*/
-   return ((SCIP_CONSHDLR*)elem2)->sepapriority - ((SCIP_CONSHDLR*)elem1)->sepapriority;
+   if( ((SCIP_CONSHDLR*)elem1)->sepapriority != ((SCIP_CONSHDLR*)elem2)->sepapriority )
+      return ((SCIP_CONSHDLR*)elem1)->sepapriority < ((SCIP_CONSHDLR*)elem2)->sepapriority ? 1 : -1;
+   return ((SCIP_CONSHDLR*)elem1)->regidx - ((SCIP_CONSHDLR*)elem2)->regidx;
 }
 
 /** compares two constraint handlers w.r.t. their enforcing priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompEnfo)
 {  /*lint --e{715}*/
-   return ((SCIP_CONSHDLR*)elem2)->enfopriority - ((SCIP_CONSHDLR*)elem1)->enfopriority;
+   if( ((SCIP_CONSHDLR*)elem1)->enfopriority != ((SCIP_CONSHDLR*)elem2)->enfopriority )
+      return ((SCIP_CONSHDLR*)elem1)->enfopriority < ((SCIP_CONSHDLR*)elem2)->enfopriority ? 1 : -1;
+   return ((SCIP_CONSHDLR*)elem1)->regidx - ((SCIP_CONSHDLR*)elem2)->regidx;
 }
 
 /** compares two constraint handlers w.r.t. their feasibility check priority */
 SCIP_DECL_SORTPTRCOMP(SCIPconshdlrCompCheck)
 {  /*lint --e{715}*/
-   return ((SCIP_CONSHDLR*)elem2)->checkpriority - ((SCIP_CONSHDLR*)elem1)->checkpriority;
+   if( ((SCIP_CONSHDLR*)elem1)->checkpriority != ((SCIP_CONSHDLR*)elem2)->checkpriority )
+      return ((SCIP_CONSHDLR*)elem1)->checkpriority < ((SCIP_CONSHDLR*)elem2)->checkpriority ? 1 : -1;
+   return ((SCIP_CONSHDLR*)elem1)->regidx - ((SCIP_CONSHDLR*)elem2)->regidx;
 }
 
 /** compares two constraints w.r.t. their feasibility check priority */

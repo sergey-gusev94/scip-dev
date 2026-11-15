@@ -51,19 +51,25 @@
 /** compares two propagators w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPpropComp)
 {  /*lint --e{715}*/
-   return ((SCIP_PROP*)elem2)->priority - ((SCIP_PROP*)elem1)->priority;
+   if( ((SCIP_PROP*)elem1)->priority != ((SCIP_PROP*)elem2)->priority )
+      return ((SCIP_PROP*)elem1)->priority < ((SCIP_PROP*)elem2)->priority ? 1 : -1;
+   return ((SCIP_PROP*)elem1)->regidx - ((SCIP_PROP*)elem2)->regidx;
 }
 
 /** compares two propagators w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPpropCompPresol)
 {  /*lint --e{715}*/
-   return ((SCIP_PROP*)elem2)->presolpriority - ((SCIP_PROP*)elem1)->presolpriority;
+   if( ((SCIP_PROP*)elem1)->presolpriority != ((SCIP_PROP*)elem2)->presolpriority )
+      return ((SCIP_PROP*)elem1)->presolpriority < ((SCIP_PROP*)elem2)->presolpriority ? 1 : -1;
+   return ((SCIP_PROP*)elem1)->regidx - ((SCIP_PROP*)elem2)->regidx;
 }
 
 /** comparison method for sorting propagators w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPpropCompName)
 {
-   return strcmp(SCIPpropGetName((SCIP_PROP*)elem1), SCIPpropGetName((SCIP_PROP*)elem2));
+   int result = strcmp(SCIPpropGetName((SCIP_PROP*)elem1), SCIPpropGetName((SCIP_PROP*)elem2));
+
+   return result != 0 ? result : ((SCIP_PROP*)elem1)->regidx - ((SCIP_PROP*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a propagator was changed */

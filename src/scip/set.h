@@ -70,6 +70,13 @@
 extern "C" {
 #endif
 
+/** reserves disjoint inclusion indices before a plugin copy, or restores source indices and array orders after it */
+SCIP_RETCODE SCIPsetCopyPluginIndices(
+   SCIP_SET*             sourceset,          /**< source settings */
+   SCIP_SET*             targetset,          /**< target settings */
+   SCIP_Bool             reserve             /**< TRUE before copy callbacks, FALSE after all callbacks */
+   );
+
 /** copies plugins from sourcescip to targetscip; in case that a constraint handler which does not need constraints
  *  cannot be copied, valid will return FALSE. All plugins can declare that, if their copy process failed, the
  *  copied SCIP instance might not represent the same problem semantics as the original.
@@ -674,6 +681,14 @@ SCIP_RETCODE SCIPsetIncludeSepa(
 SCIP_SEPA* SCIPsetFindSepa(
    SCIP_SET*             set,                /**< global SCIP settings */
    const char*           name                /**< name of separator */
+   );
+
+/** retain the old separators' sort history when including a unique-priority separator */
+SCIP_RETCODE SCIPsetKeepSepaProjection(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_SEPA*            sepa,               /**< additional separator, or NULL to release the projection */
+   SCIP_Bool             prioritysorted,     /**< old priority-sort state before including the separator */
+   SCIP_Bool             namesorted          /**< old name-sort state before including the separator */
    );
 
 /** sorts separators by priorities */

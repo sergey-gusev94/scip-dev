@@ -894,13 +894,15 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_partitionpatterns.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_trimlosscells.o \
+			scip/presol_partitionpatterns.o \
 			scip/event_dualgap.o \
 			scip/event_packingfloors.o \
 			scip/presol_nuclear.o \
 			scip/presol_binaryaliases.o \
 			scip/presol_integerquadratic.o \
 			scip/presol_milp.o \
+			scip/presol_mixfix.o \
 			scip/presol_pedigreelift.o \
 			scip/presol_booleanlowreach.o \
 			scip/presol_integerenergy.o \

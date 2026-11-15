@@ -494,7 +494,9 @@ SCIP_RETCODE SCIPdispPrintLine(
 static
 SCIP_DECL_SORTPTRCOMP(dispComp)
 {  /*lint --e{715}*/
-   return ((SCIP_DISP*)elem2)->priority - ((SCIP_DISP*)elem1)->priority;
+   if( ((SCIP_DISP*)elem1)->priority != ((SCIP_DISP*)elem2)->priority )
+      return ((SCIP_DISP*)elem1)->priority < ((SCIP_DISP*)elem2)->priority ? 1 : -1;
+   return ((SCIP_DISP*)elem1)->regidx - ((SCIP_DISP*)elem2)->regidx;
 }
 
 /** activates all display lines fitting in the display w.r. to priority */

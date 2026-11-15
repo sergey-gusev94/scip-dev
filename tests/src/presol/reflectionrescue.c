@@ -167,6 +167,71 @@ Test(reflectionrescue, disabled_and_exact_native_activation)
    }
 }
 
+Test(reflectionrescue, default_plugins_activate_on_autocorr)
+{
+   SCIP* scip = NULL;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+   cr_assert_not_null(SCIPgetBestSol(scip));
+   free_model(&scip);
+}
+
+Test(reflectionrescue, active_domain_event_handlers_are_refused)
+{
+   const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
+      "separating/frustratedcycles/enabled"};
+   int i;
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP* scip = NULL;
+      SCIP_PRESOL* presol;
+      create_model(&scip);
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], TRUE));
+      SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      presol = SCIPfindPresol(scip, "reflectionrescue");
+      cr_assert_gt(SCIPpresolGetNCalls(presol), 0, "%s", parameters[i]);
+      cr_assert_eq(SCIPpresolGetNChgBds(presol), 0, "%s", parameters[i]);
+      cr_assert_null(SCIPgetBestSol(scip), "%s", parameters[i]);
+      free_model(&scip);
+   }
+}
+
+Test(reflectionrescue, initialization_only_handler_is_admitted)
+{
+   SCIP* scip = NULL;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/mixfix/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+   free_model(&scip);
+}
+
+Test(reflectionrescue, disabled_after_initialization_is_admitted)
+{
+   const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
+      "separating/frustratedcycles/enabled"};
+   int i;
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP* scip = NULL;
+      create_model(&scip);
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], TRUE));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], FALSE));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "%s", parameters[i]);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+      free_model(&scip);
+   }
+}
+
 Test(reflectionrescue, current_authority_and_hidden_native_stores)
 {
    int variant;

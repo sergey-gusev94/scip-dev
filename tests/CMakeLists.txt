@@ -28,6 +28,35 @@
 
 include(CTest)
 
+# The feature's C++ interval and native acceptance checks need no Criterion.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
+target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
+target_link_libraries(unittest-frustratedcycles-order PRIVATE libscip)
+add_dependencies(unittests unittest-frustratedcycles)
+add_test(NAME frustratedcycles-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
+add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
+set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+
+# The frozen baseline is external to this checkout. Opt in with its public-API
+# probe, built from the same frustratedcycles_order.cpp source.
+set(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE "" CACHE FILEPATH "Frozen-baseline separator-order probe")
+if(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE)
+    if(NOT EXISTS "${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE}")
+        message(FATAL_ERROR "FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE does not exist")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME frustratedcycles-order-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles-order --parallel 4)
+    add_test(NAME frustratedcycles-order
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/sepa/frustratedcycles_order.py
+        ${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE} $<TARGET_FILE:unittest-frustratedcycles-order>)
+    set_tests_properties(frustratedcycles-order-build PROPERTIES RESOURCE_LOCK libscip)
+    set_tests_properties(frustratedcycles-order PROPERTIES DEPENDS frustratedcycles-order-build RESOURCE_LOCK libscip)
+endif()
 add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
     src/relax/facilitylagrangian.cpp)
 target_include_directories(unittest-relax-facilitylagrangian PRIVATE
@@ -124,7 +153,7 @@ if( CRITERION_FOUND )
         #
         # Included native owners need private SCIP symbols and an allocator in the
         # executable. A shared libscip hides those symbols and bypasses --wrap.
-        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity))$")
+        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|misc-pluginorder)$")
             if(SHARED AND NOT TARGET scip_allocation_test_core)
                 get_target_property(allocation_sources libscip SOURCES)
                 get_target_property(allocation_source_dir libscip SOURCE_DIR)
@@ -219,6 +248,27 @@ if( CRITERION_FOUND )
     endforeach(testSrc)
 endif()
 
+# Header-only rational certificate regressions do not need Criterion.
+add_executable(unittest-presol-mixfix EXCLUDE_FROM_ALL src/presol/mixfix_certificate.cpp)
+target_include_directories(unittest-presol-mixfix PRIVATE ${PROJECT_SOURCE_DIR}/src ${Boost_INCLUDE_DIRS})
+add_test(NAME mixfix-certificate-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix --parallel 4)
+add_test(NAME mixfix-certificate COMMAND unittest-presol-mixfix)
+set_tests_properties(mixfix-certificate-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-certificate PROPERTIES DEPENDS mixfix-certificate-build RESOURCE_LOCK libscip)
+
+# Inspect actual original-constraint flags through the native capture adapter.
+add_executable(unittest-presol-mixfix-capture EXCLUDE_FROM_ALL src/presol/mixfix_capture.cpp)
+target_include_directories(unittest-presol-mixfix-capture PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-presol-mixfix-capture PRIVATE cxx_std_14)
+target_link_libraries(unittest-presol-mixfix-capture PRIVATE libscip)
+add_test(NAME mixfix-capture-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix-capture --parallel 4)
+add_test(NAME mixfix-capture COMMAND unittest-presol-mixfix-capture)
+set_tests_properties(mixfix-capture-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-capture PROPERTIES DEPENDS mixfix-capture-build RESOURCE_LOCK libscip)
 # The stored-row certificate regression does not require Criterion.
 add_executable(sharedservice-row-test src/sepa/sharedservice_row.cpp)
 target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/src)

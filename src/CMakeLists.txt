@@ -192,11 +192,13 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_trimlosscells.cpp
     scip/presol_logspace.cpp
     scip/presol_pottselimination.cpp
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
     scip/presol_milp.cpp
+    scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
@@ -283,6 +285,7 @@ set(scipsources
     scip/sepa_minor.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
+    scip/sepa_frustratedcycles.cpp
     scip/sepa_rapidlearning.c
     scip/sepa_rlt.c
     scip/sepa_zerohalf.c
@@ -762,7 +765,10 @@ set(scipheaders
     scip/nodesel_restartdfs.h
     scip/nodesel_uct.h
     scip/paramset.h
+    scip/presol_mixfix.h
+    scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
+    scip/presol_trimlosscells.h
     scip/presol_pottselimination.h
     scip/presol_booleanlowreach.h
     scip/presol_integerquadratic.h
@@ -977,6 +983,7 @@ set(scipheaders
     scip/sepa_minor.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
+    scip/sepa_frustratedcycles.h
     scip/sepa_rapidlearning.h
     scip/sepa_rlt.h
     scip/sepastore.h

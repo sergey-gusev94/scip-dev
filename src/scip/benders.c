@@ -1006,13 +1006,17 @@ void resetSubproblemObjectiveValue(
 /** compares two Benders' decompositions w.r.t. their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPbendersComp)
 {  /*lint --e{715}*/
-   return ((SCIP_BENDERS*)elem2)->priority - ((SCIP_BENDERS*)elem1)->priority;
+   if( ((SCIP_BENDERS*)elem1)->priority != ((SCIP_BENDERS*)elem2)->priority )
+      return ((SCIP_BENDERS*)elem1)->priority < ((SCIP_BENDERS*)elem2)->priority ? 1 : -1;
+   return ((SCIP_BENDERS*)elem1)->regidx - ((SCIP_BENDERS*)elem2)->regidx;
 }
 
 /** comparison method for sorting Benders' decompositions w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPbendersCompName)
 {
-   return strcmp(SCIPbendersGetName((SCIP_BENDERS*)elem1), SCIPbendersGetName((SCIP_BENDERS*)elem2));
+   int result = strcmp(SCIPbendersGetName((SCIP_BENDERS*)elem1), SCIPbendersGetName((SCIP_BENDERS*)elem2));
+
+   return result != 0 ? result : ((SCIP_BENDERS*)elem1)->regidx - ((SCIP_BENDERS*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a Benders' decomposition was changed */
@@ -7089,9 +7093,12 @@ SCIP_RETCODE SCIPbendersIncludeBenderscut(
    }
    assert(benders->nbenderscuts < benders->benderscutssize);
 
+   benderscut->regidx = set->nextpluginidx++;
+
    benders->benderscuts[benders->nbenderscuts] = benderscut;
    benders->nbenderscuts++;
    benders->benderscutssorted = FALSE;
+   benders->benderscutsnamessorted = FALSE;
 
    return SCIP_OKAY;
 }

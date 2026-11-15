@@ -83,6 +83,7 @@ struct SCIP_Presol
    SCIP_Bool             initialized;        /**< is presolver initialized? */
    SCIP_Bool             exact;              /**< is the presolver safe to be used in exact solving mode? */
    SCIP_PRESOLTIMING     timing;             /**< timing of the presolver */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

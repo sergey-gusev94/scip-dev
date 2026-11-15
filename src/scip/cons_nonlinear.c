@@ -55,6 +55,7 @@
 #include <ctype.h>
 #include "scip/cons_nonlinear.h"
 #include "scip/pump_floors.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/nlhdlr_perspective.h"
 #include "scip/nlhdlr.h"
 #include "scip/expr_var.h"
@@ -3958,6 +3959,7 @@ SCIP_RETCODE reformulateFactorizedBinaryQuadratic(
 {
    SCIP_VAR* auxvar;
    SCIP_CONS* newcons;
+   SCIP_CONS* factorrows[4] = {NULL,NULL,NULL,NULL};
    SCIP_Real minact = 0.0;
    SCIP_Real maxact = 0.0;
    SCIP_IMPLINTTYPE impltype = SCIP_IMPLINTTYPE_STRONG;
@@ -4019,6 +4021,7 @@ SCIP_RETCODE reformulateFactorizedBinaryQuadratic(
       (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "binreform_%s_%s_1", SCIPconsGetName(cons), SCIPvarGetName(facvar));
       SCIP_CALL( SCIPcreateConsBasicVarbound(scip, &newcons, name, auxvar, facvar, -maxact, -SCIPinfinity(scip), 0.0) );
       SCIP_CALL( SCIPaddCons(scip, newcons) );
+      factorrows[0] = newcons;
       SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
       if( naddconss != NULL )
          ++(*naddconss);
@@ -4030,6 +4033,7 @@ SCIP_RETCODE reformulateFactorizedBinaryQuadratic(
       (void) SCIPsnprintf(name, SCIP_MAXSTRLEN, "binreform_%s_%s_2", SCIPconsGetName(cons), SCIPvarGetName(facvar));
       SCIP_CALL( SCIPcreateConsBasicVarbound(scip, &newcons, name, auxvar, facvar, -minact, 0.0, SCIPinfinity(scip)) );
       SCIP_CALL( SCIPaddCons(scip, newcons) );
+      factorrows[1] = newcons;
       SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
       if( naddconss != NULL )
          ++(*naddconss);
@@ -4044,6 +4048,7 @@ SCIP_RETCODE reformulateFactorizedBinaryQuadratic(
       SCIP_CALL( SCIPaddCoefLinear(scip, newcons, facvar, minact) );
    }
    SCIP_CALL( SCIPaddCons(scip, newcons) );
+   factorrows[2] = newcons;
    SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
    if( naddconss != NULL )
       ++(*naddconss);
@@ -4057,9 +4062,12 @@ SCIP_RETCODE reformulateFactorizedBinaryQuadratic(
       SCIP_CALL( SCIPaddCoefLinear(scip, newcons, facvar, maxact) );
    }
    SCIP_CALL( SCIPaddCons(scip, newcons) );
+   factorrows[3] = newcons;
    SCIP_CALL( SCIPreleaseCons(scip, &newcons) );
    if( naddconss != NULL )
       ++(*naddconss);
+
+   SCIP_CALL( SCIPfrustratedcyclesRecordFactor(scip, auxvar, facvar, vars, coefs, nvars, minact, maxact, factorrows) );
 
    /* create variable expression */
    SCIP_CALL( createExprVar(scip, conshdlr, newexpr, auxvar) );
@@ -10104,6 +10112,10 @@ SCIP_RETCODE tryAddGadgetBilinearProductSignedPerm(
    }
    assert(var1 != NULL);
    assert(var2 != NULL);
+
+   /* A square has repeated children; the bilinear gadget and its handled-expression set require distinct variables. */
+   if( var1 == var2 )
+      return SCIP_OKAY;
 
    /* store the we handle the children */
    SCIP_CALL( SCIPhashsetInsert(handledexprs, SCIPblkmem(scip), (void*) children[0]) );

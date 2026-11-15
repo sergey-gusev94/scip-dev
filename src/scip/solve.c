@@ -51,6 +51,7 @@
 #include "scip/lpexact_bounding.h"
 #include "scip/nodesel.h"
 #include "scip/pricer.h"
+#include "scip/presol_trimlosscells.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -4401,6 +4402,12 @@ SCIP_RETCODE solveNode(
    assert(focusnode != NULL);
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
+
+   if( set->trimlosscells_enabled && actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
+   }
+
 
    /* invalidate relaxation solution */
    SCIPrelaxationSetSolValid(relaxation, FALSE, FALSE);

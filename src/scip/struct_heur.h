@@ -123,6 +123,7 @@ struct SCIP_Heur
    SCIP_Bool             exact;              /**< is the primal heuristic safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is primal heuristic initialized? */
    char                  dispchar;           /**< display character of primal heuristic */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 /** variable graph data structure to determine breadth-first distances between variables

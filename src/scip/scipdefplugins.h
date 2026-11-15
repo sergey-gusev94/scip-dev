@@ -178,6 +178,7 @@
 #include "scip/nodesel_hybridestim.h"
 #include "scip/nodesel_uct.h"
 #include "scip/nodesel_restartdfs.h"
+#include "scip/presol_mixfix.h"
 #include "scip/presol_binaryaliases.h"
 #include "scip/presol_boundshift.h"
 #include "scip/presol_booleanlowreach.h"

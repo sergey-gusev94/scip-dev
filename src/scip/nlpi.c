@@ -46,7 +46,9 @@
 /** compares two NLPIs w.r.t. their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPnlpiComp)
 {  /*lint --e{715}*/
-   return ((SCIP_NLPI*)elem2)->priority - ((SCIP_NLPI*)elem1)->priority;
+   if( ((SCIP_NLPI*)elem1)->priority != ((SCIP_NLPI*)elem2)->priority )
+      return ((SCIP_NLPI*)elem1)->priority < ((SCIP_NLPI*)elem2)->priority ? 1 : -1;
+   return ((SCIP_NLPI*)elem1)->regidx - ((SCIP_NLPI*)elem2)->regidx;
 }
 
 /** creates an NLP solver interface */
