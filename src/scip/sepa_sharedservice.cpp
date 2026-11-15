@@ -629,6 +629,6 @@ SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
    SCIP_CALL( SCIPsetSepaExit(scip,sepa,exitSharedservice) );
    SCIP_CALL( SCIPsetSepaFree(scip,sepa,freeSharedservice) );
    SCIP_CALL( SCIPsetSepaCopy(scip,sepa,copySharedservice) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
