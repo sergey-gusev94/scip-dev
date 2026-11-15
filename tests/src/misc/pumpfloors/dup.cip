@@ -1,0 +1,25 @@
+STATISTICS
+  Problem name     : dupflow
+  Variables        : 10 (0 binary, 0 integer, 0 implicit integer, 10 continuous)
+  Constraints      : 0 initial, 7 maximal
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <q>: obj=0, original bounds=[0.5,1]
+  [continuous] <w>: obj=0, original bounds=[1,2]
+  [continuous] <H>: obj=0, original bounds=[0,10]
+  [continuous] <D>: obj=0, original bounds=[0,100]
+  [continuous] <L>: obj=0, original bounds=[0,100]
+  [continuous] <T>: obj=0, original bounds=[0.5,0.5]
+  [continuous] <X>: obj=0, original bounds=[0,10]
+  [continuous] <P1>: obj=1, original bounds=[0,10]
+  [continuous] <P2>: obj=1, original bounds=[0,10]
+CONSTRAINTS
+  [nonlinear] <head>: <H> - <w>^2 + <q>^2 <= 0;
+  [linear] <link>: <H> -<D> >= 0;
+  [linear] <station>: <D> -<L> -<T> == 0;
+  [nonlinear] <loss>: <L> - <X>^2 == 0;
+  [linear] <total>: <X> -<q> == 0;
+  [nonlinear] <power1>: <P1> - <q>*<w>^2 + <q>^3 >= 0;
+  [nonlinear] <power2>: <P2> - <q>*<w>^2 + <q>^3 >= 0;
+END

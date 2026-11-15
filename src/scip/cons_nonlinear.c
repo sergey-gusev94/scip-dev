@@ -54,6 +54,7 @@
 
 #include <ctype.h>
 #include "scip/cons_nonlinear.h"
+#include "scip/pump_floors.h"
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/nlhdlr_perspective.h"
 #include "scip/nlhdlr.h"
@@ -250,6 +251,7 @@ typedef struct
 /** constraint handler data */
 struct SCIP_ConshdlrData
 {
+   void*                 pumpfloors;         /**< problem-scoped pump-row certificate state */
    /* nonlinear handler */
    SCIP_NLHDLR**         nlhdlrs;            /**< nonlinear handlers */
    int                   nnlhdlrs;           /**< number of nonlinear handlers */
@@ -11218,6 +11220,7 @@ SCIP_DECL_CONSFREE(consFreeNonlinear)
 
    conshdlrdata = SCIPconshdlrGetData(conshdlr);
    assert(conshdlrdata != NULL);
+   SCIP_CALL( SCIPfreePumpFloors(scip, &conshdlrdata->pumpfloors) );
 
    /* free nonlinear handlers */
    for( i = 0; i < conshdlrdata->nnlhdlrs; ++i )
@@ -12643,6 +12646,7 @@ SCIP_RETCODE SCIPincludeConshdlrNonlinear(
 
    /* create nonlinear constraint handler data */
    SCIP_CALL( SCIPallocClearBlockMemory(scip, &conshdlrdata) );
+   SCIP_CALL( SCIPincludePumpFloors(scip, &conshdlrdata->pumpfloors) );
    conshdlrdata->intevalvar = intEvalVarBoundTightening;
    conshdlrdata->curboundstag = 1;
    conshdlrdata->lastboundrelax = 1;

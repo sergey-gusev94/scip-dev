@@ -107,6 +107,8 @@ if( CRITERION_FOUND )
     list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
     list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
 
+    list(APPEND TEST_SRCS misc/pumpfloors.cpp)
+
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
     # and the source directory of the parent SCIP directory to be able to include C-sources of SCIP

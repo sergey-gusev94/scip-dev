@@ -67,6 +67,7 @@
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
+#include "scip/pump_floors.h"
 #include "scip/prop.h"
 #include "scip/pub_branch.h"
 #include "scip/pub_compr.h"
@@ -276,6 +277,8 @@ SCIP_RETCODE SCIPtransformProb(
       SCIPerrorMessage("no node selector available\n");
       return SCIP_PLUGINNOTFOUND;
    }
+
+   SCIP_CALL( SCIPapplyPumpFloors(scip) );
 
    /* remember number of constraints */
    SCIPprobMarkNConss(scip->origprob);
@@ -2460,6 +2463,8 @@ SCIP_RETCODE SCIPpresolve(
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
 
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
+
    /* start solving timer */
    SCIPclockStart(scip->stat->solvingtime, scip->set);
    SCIPclockStart(scip->stat->solvingtimeoverall, scip->set);
@@ -2664,6 +2669,8 @@ SCIP_RETCODE SCIPsolve(
    SCIP_Bool transferstatistics = FALSE;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
    /* if the stage is already SCIP_STAGE_SOLVED do nothing */
    if( scip->set->stage == SCIP_STAGE_SOLVED )
