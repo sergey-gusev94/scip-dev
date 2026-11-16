@@ -432,7 +432,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
       return SCIP_OKAY;
    d->tried = true;
    auto start = std::chrono::steady_clock::now();
-   bool acted = false;
+   bool acted = false, finished = false;
    std::string stop = d->source ? "proof" : "structure";
    long long nodes = 0;
    int guard = 0;
@@ -487,7 +487,11 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          Q upper = std::max(bound, std::max(internal(scip, exactRounded), Q(v)));
          require(publicationReady(upper, Q(m), SCIPepsilon(scip), SCIPisGE(scip, m, v)),
                  "precision");
+         // Check the deadline before the native commit. Once stored, finish
+         // the closure checks in this callback without reopening the search.
+         work.check();
          SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         acted = stored;
          require(SCIPgetBestSol(scip) != nullptr, "witness-rejected");
          v = SCIPgetSolTransObj(scip, SCIPgetBestSol(scip));
          if (!incumbentPermits(Q(v), bound, SCIPepsilon(scip))) {
@@ -497,10 +501,10 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          require(publicationReady(std::max(upper, Q(v)), Q(m), SCIPepsilon(scip),
                                   SCIPisGE(scip, m, SCIPgetCutoffbound(scip))),
                  "does-not-close");
-         work.check();
          *lowerbound = m;
          *result = SCIP_SUCCESS;
          acted = true;
+         finished = true;
          stop = "closed";
       }
    } catch (const Refuse &e) {
