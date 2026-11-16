@@ -408,13 +408,17 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanLevels)
 {
    *result = SCIP_DIDNOTRUN;
    auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(presol));
-   if( !data->enabled || !data->levels || data->copied || data->acted || SCIPgetSubscipDepth(scip) > 0 )
+   if( !data->enabled || !data->levels || data->copied || SCIPgetSubscipDepth(scip) > 0 )
       return SCIP_OKAY;
-   SCIP_PRESOL* reflection = SCIPfindPresol(scip, "reflectionrescue");
-   if( reflection != nullptr && SCIPpresolGetNChgBds(reflection) > 0 )
-      return SCIP_OKAY;
-   *result = SCIP_DIDNOTFIND;
    auto began = std::chrono::steady_clock::now();
+   SCIP_PRESOL* reflection = SCIPfindPresol(scip, "reflectionrescue");
+   if( data->acted || (reflection != nullptr && SCIPpresolGetNChgBds(reflection) > 0) )
+   {
+      double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      SCIPinfoMessage(scip, nullptr, "[feature] name=booleanlowreachlevels applicable=0 acted=0 seconds=%.6f\n", seconds);
+      return SCIP_OKAY;
+   }
+   *result = SCIP_DIDNOTFIND;
    SCIP_Bool applicable = FALSE;
    SCIP_Bool acted = FALSE;
    int before = *nchgbds;
@@ -422,7 +426,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanLevels)
    if( *nchgbds > before )
       *result = SCIP_SUCCESS;
    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-   SCIPinfoMessage(scip, nullptr, "[feature] name=booleanlowreach applicable=%d acted=%d seconds=%.6f\n",
+   SCIPinfoMessage(scip, nullptr, "[feature] name=booleanlowreachlevels applicable=%d acted=%d seconds=%.6f\n",
       int(applicable), int(acted), seconds);
    return SCIP_OKAY;
 }
