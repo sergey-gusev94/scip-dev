@@ -29,7 +29,10 @@ inline double asDouble(const Q &q) {
 }
 inline double down(const Q &q) {
    double d = asDouble(q);
-   return Q(d) > q ? std::nextafter(d, -INFINITY) : d;
+   if (Q(d) > q)
+      d = std::nextafter(d, -INFINITY);
+   require(std::isfinite(d) && Q(d) <= q, "outward-conversion");
+   return d;
 }
 inline Z gcd(Z a, Z b) {
    if (a < 0)
@@ -135,7 +138,7 @@ inline Q reduced(const Pattern &p, const std::vector<Q> &prices) {
       q -= prices[i];
    return q;
 }
-inline std::vector<Pattern> greedy(const Model &m) {
+inline std::vector<Pattern> greedy(const Model &m, Work &work) {
    std::vector<Pattern> answer;
    for (int j = 0; j < (int)m.stations.size(); ++j)
       answer.push_back(pattern(m, j, -1, {}));
@@ -151,6 +154,7 @@ inline std::vector<Pattern> greedy(const Model &m) {
          auto items = answer[j].items;
          items.push_back(i);
          for (int k = 0; k < (int)m.stations[j].modes.size(); ++k) {
+            work.tick();
             Q c;
             if (!value(m.stations[j], k, items, c))
                continue;
@@ -351,7 +355,7 @@ using LP = std::function<std::vector<double>(const std::vector<Pattern> &)>;
 inline Certificate solve(const Model &model, const LP &lp, Work &work) {
    require(model.items > 0 && !model.stations.empty(), "empty-model");
    require(model.items <= 1024, "search-stack-budget");
-   auto winner = greedy(model);
+   auto winner = greedy(model, work);
    Q upper = model.offset;
    for (auto &p : winner)
       upper += p.cost;
@@ -359,9 +363,11 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
    for (auto &p : winner)
       unique.insert(p);
    for (int j = 0; j < (int)model.stations.size(); ++j) {
+      work.check();
       unique.insert(pattern(model, j, -1, {}));
       for (int i = 0; i < model.items; ++i)
          for (int k = 0; k < (int)model.stations[j].modes.size(); ++k) {
+            work.check();
             Q c;
             if (value(model.stations[j], k, {i}, c)) {
                retention(unique.size() + 1, model.items);

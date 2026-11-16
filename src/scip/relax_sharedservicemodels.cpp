@@ -212,6 +212,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    }
    require(m.items > 0, "no-assignment");
    for (auto &entry : groups) {
+      parser.charge();
       auto sv = entry.first;
       Station st;
       st.service = index.at(sv);
@@ -242,6 +243,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
       st.a.assign(m.items, 0);
       st.z.assign(m.items, -1);
       for (int i = 0; i < (int)out->rows.size(); ++i) {
+         parser.charge();
          auto &r = out->rows[i];
          if (r.nonlinear)
             continue;
@@ -260,6 +262,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
          bool ok = true;
          std::set<SCIP_VAR *> seen;
          for (auto &t : r.p) {
+            parser.charge();
             if (t.first.size() != 1) {
                ok = false;
                break;
@@ -456,6 +459,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          auto x = witness(s, proof);
          Q bound = internal(scip, proof.optimum);
          double m = std::min(down(bound), SCIPtransformObj(scip, down(proof.optimum)));
+         require(std::isfinite(m) && Q(m) <= bound, "objective-lower-enclosure");
          if (SCIPgetBestSol(scip) &&
              !incumbentPermits(Q(SCIPgetSolTransObj(scip, SCIPgetBestSol(scip))), bound,
                                SCIPepsilon(scip))) {

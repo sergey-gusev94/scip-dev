@@ -9,6 +9,11 @@ static void check(bool ok) {
 }
 static Work budget() { return {std::chrono::steady_clock::now() + std::chrono::seconds(5)}; }
 int main() {
+   for (int power : {-1000, -20, 0, 30, 1000}) {
+      Q a = Q(1) / 3 * Q(std::ldexp(1., power));
+      check(Q(down(a)) <= a);
+      check(Q(down(-a)) <= -a);
+   }
    Q m = Q(1LL << 30) + Q(1) / 3;
    check(!precision(m, Q(down(m)), 1e-6)); // equal stored doubles cannot certify the gap
    check(!precision(Q(1) + Q(1) / 100000000000LL, Q(1), 1e-12));
