@@ -326,8 +326,21 @@ public:
       int target, reverse;
       Int capacity;
     };
+    demands.shrink_to_fit();
     int first = 1 + n, sink = first + static_cast<int>(demands.size());
     std::vector<std::vector<Edge>> graph(sink + 1);
+    // Exact reserves keep the charged 384 bytes per demand conservative.
+    graph[0].reserve(demands.size());
+    graph[sink].reserve(n);
+    std::vector<int> degrees(n, 1);
+    for (const auto &d : demands) {
+      ++degrees[d.a];
+      ++degrees[d.b];
+    }
+    for (int i = 0; i < n; ++i)
+      graph[i + 1].reserve(degrees[i]);
+    for (int i = first; i < sink; ++i)
+      graph[i].reserve(3);
     auto add = [&](int a, int b, const Int &c) {
       int ar = static_cast<int>(graph[a].size()),
           br = static_cast<int>(graph[b].size());
@@ -707,11 +720,12 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
           row.upper = false;
         if (!row.lower && !row.upper)
           continue;
+        row.coefficients.reserve(coefficients.size());
         for (auto a : coefficients)
           if (a.second != 0)
             row.coefficients.push_back(a);
         if (!row.coefficients.empty()) {
-          std::size_t bytes = 512 + row.coefficients.size() * 128;
+          std::size_t bytes = 512 + row.coefficients.capacity() * 128;
           if (staged + bytes > maxbytes)
             throw Limit("native affine staging ceiling");
           staged += bytes;

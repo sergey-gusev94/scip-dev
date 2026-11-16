@@ -25,6 +25,37 @@ static Source family(Q scale) {
   return s;
 }
 int main() {
+  {
+    auto original = family(1);
+    Source permuted = original;
+    std::vector<int> p{6, 1, 4, 0, 5, 2, 3};
+    for (int i = 0; i < 7; ++i) {
+      permuted.selected[i] = original.selected[p[i]];
+      for (int j = 0; j < 7; ++j)
+        permuted.a[i * 7 + j] = original.at(p[i], p[j]);
+    }
+    Budget b(10);
+    auto f = recognize(permuted, rational(1e-6), b);
+    for (int i = 0; i < 7; ++i)
+      for (int j = 0; j < 7; ++j) {
+        Q value = 0;
+        for (int k = 0; k < 7; ++k)
+          value += f.diagonal[k] * Q(f.weight(i, k) * f.weight(j, k),
+                                     denominator * denominator);
+        assert(value == rational(permuted.at(i, j)));
+      }
+    original.a[6 * 7] = original.a[6] =
+        original.at(6, 0) + Q(37, grid).numerator().convert_to<double>() / grid;
+    original.a[6 * 7 + 1] = original.a[1 * 7 + 6] =
+        original.at(6, 1) - 1. / grid;
+    bool refused = false;
+    try {
+      recognize(original, rational(1e-6), b);
+    } catch (const Refuse &) {
+      refused = true;
+    }
+    assert(refused);
+  }
   for (Q scale : {Q(1, 8), Q(1), Q(7)}) {
     Source exact = family(scale), s = exact;
     s.a[2 * 7 + 5] += 1e-7;
