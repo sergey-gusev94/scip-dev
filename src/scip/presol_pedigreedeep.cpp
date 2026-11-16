@@ -81,19 +81,24 @@ struct DeepData {
   double seconds = 0;
   pd::Budget budget;
 };
-static void checkPayment(const pd::Factor &factor, const pd::Q &gamma,
-                         pd::Budget &budget) {
-  if (factor.diagonal.empty())
-    throw pd::Refuse("missing deep innovation weights");
-  pd::Q smallest = factor.diagonal.front();
-  for (const auto &weight : factor.diagonal) {
+static void checkBudgetBox(const pd::Source &source, const pd::Factor &factor,
+                           const pd::Form &form, const pd::Q &radius,
+                           const pd::Q &gamma, pd::Budget &budget) {
+  pd::Q maximum = 0;
+  for (int k = 0; k < factor.n; ++k) {
     budget.charge();
-    smallest = std::min(smallest, weight);
+    if (form.w[k] >= 0)
+      maximum = pd::checked(maximum +
+          pd::rational(form.ub[form.w[k] - source.n]));
+    else if (factor.unit[k] >= 0)
+      maximum = pd::checked(maximum + factor.diagonal[k] * (1 + radius));
   }
-  // Scale-invariant usefulness policy: keep the total allowance below the
-  // smallest positive innovation weight.
-  if (pd::checked(factor.epsilon + gamma + factor.delta) >= smallest)
-    throw pd::Refuse("deep allowance reaches smallest innovation");
+  // The staged epigraph upper bounds are already rounded outward. Unit
+  // selectors use the containing native box [-radius, 1+radius]. Sum exactly,
+  // then round upward once more: only a redundant paid budget may refuse.
+  if (pd::dyadicUpper(maximum) <=
+      pd::checked(source.side + factor.epsilon + gamma + factor.delta))
+    throw pd::Refuse("deep paid budget redundant over box");
 }
 struct CapturedTerm {
   SCIP_VAR *a;
@@ -623,9 +628,10 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     data->radius = e;
     auto certificate = pd::nativeCertificate(
         scip, data->source, data->variables, data->sourceName, e, data->budget);
-    checkPayment(data->factor, certificate.gamma, data->budget);
     auto form = pd::initialForm(data->source, data->factor, e,
                                 certificate.gamma, data->budget);
+    checkBudgetBox(data->source, data->factor, form, e,
+                   certificate.gamma, data->budget);
     if (separate(scip, *data, form, certificate.affine) != SCIP_OKAY)
       throw pd::Refuse("private LP refusal");
     applicable = true;

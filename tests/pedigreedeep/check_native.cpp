@@ -159,18 +159,32 @@ static void checkCopiedPlugin() {
   CALL(SCIPfree(&target));
   CALL(SCIPfree(&source));
 }
-static void checkGloverAndIncumbent() {
+static void checkBudgetRedundancy() {
   for (Q scale : {Q(1, 8), Q(1), Q(7)}) {
+    Source s;
+    s.n = 2;
     Factor f;
+    f.n = 2;
     f.diagonal = {scale, scale / 2};
+    f.unit = {-1, 1};
     f.epsilon = f.delta = scale / 8;
+    Form form;
+    form.w = {2, -1};
+    form.ub = {upper(2 * scale)};
+    Q radius(1, 1024), gamma = scale / 4;
+    s.side = 2 * scale + scale / 2 * (1 + radius) - f.epsilon - gamma - f.delta;
     Budget budget(10);
-    bool refused = false;
-    try { checkPayment(f, scale / 4, budget); }
-    catch (const Refuse &) { refused = true; }
-    assert(refused); // Equality refuses in every row scale.
-    checkPayment(f, scale / 4 - scale / Q(Int(1) << 40), budget);
+    refuses("deep paid budget redundant over box", [&] {
+      checkBudgetBox(s, f, form, radius, gamma, budget);
+    }); // Equality is redundant in every source scale.
+    s.side -= scale / Q(Int(1) << 40);
+    checkBudgetBox(s, f, form, radius, gamma, budget);
+    s.side += scale / Q(Int(1) << 40);
+    // A sub-ulp increase in the box cannot be rounded down into a refusal.
+    checkBudgetBox(s, f, form, radius + Q(1, Int(1) << 100), gamma, budget);
   }
+}
+static void checkGloverAndIncumbent() {
   for (int variant = 0; variant < 4; ++variant) {
     double offset = variant & 1 ? .001 : 0;
     double scale = variant & 2 ? .125 : 1;
@@ -234,8 +248,9 @@ static void checkGloverAndIncumbent() {
                              3 * e + std::max(delta0, delta1));
     assert(cert.gamma == expected); // Includes inverse scaling and load-gradient units.
     auto factor = recognize(source, e, budget);
-    checkPayment(factor, cert.gamma, budget);
     auto form = initialForm(source, factor, e, cert.gamma, budget);
+    // This tolerance-boundary fixture has a redundant budget; test its native
+    // allowances and insertion guards independently of redundancy admission.
     if (variant == 0) {
       refuses("unsupported LP feasibility policy", [] { nativeRadius(-1, 1e-6); });
       refuses("unsupported LP feasibility policy", [] { nativeRadius(INFINITY, 1e-6); });
@@ -314,12 +329,13 @@ static void checkGloverAndIncumbent() {
     assert(parameters(scip) == before && SCIPgetNVars(scip) == nvars && SCIPgetNConss(scip) == nconss);
 
     if (variant == 0) {
-      // A quota omitting source products pays their full coefficient. This
-      // remains a valid certificate but deliberately fails usefulness admission.
+      // A quota omitting source products pays their full coefficient. Its paid
+      // side exceeds the aggregate-box maximum, proving budget redundancy.
       auto poor = nativeCertificate(scip, source, tx, "poor_quota", e, budget);
       assert(poor.residual == 2);
       refused = false;
-      try { checkPayment(factor, poor.gamma, budget); }
+      auto poorForm = initialForm(source, factor, e, poor.gamma, budget);
+      try { checkBudgetBox(source, factor, poorForm, e, poor.gamma, budget); }
       catch (const Refuse &) { refused = true; }
       assert(refused);
       auto presol = SCIPfindPresol(scip, "pedigreedeep");
@@ -485,9 +501,202 @@ static void checkPropagatorCleanupRefusal() {
   for (auto &v : w) CALL(SCIPreleaseVar(scip, &v));
   CALL(SCIPfree(&scip));
 }
+// sol3: a scaled native quota still leaves substantial paid-row strength.
+static void checkUsefulPaidRows() {
+  // Twenty full siblings and two further generations, outside the legacy gate.
+  const int n = 24;
+  std::vector<std::array<int, 2>> parents(n, {{-1, -1}});
+  for (int i = 2; i < 22; ++i) parents[i] = {{0, 1}};
+  parents[22] = {{0, 2}};
+  parents[23] = {{2, 22}};
+  std::vector<std::vector<Q>> a(n, std::vector<Q>(n));
+  Source s;
+  s.n = n;
+  s.a.resize(n * n);
+  s.selected.assign(n, true);
+  s.side = 20;
+  s.selected[0] = s.selected[1] = s.selected[22] = false;
+  for (int i = 0; i < n; ++i) {
+    auto p = parents[i];
+    for (int j = 0; j < i; ++j)
+      a[i][j] = a[j][i] = p[0] < 0 ? Q(0) : Q((a[p[0]][j] + a[p[1]][j]) / 2);
+    a[i][i] = p[0] < 0 ? Q(1) : Q(1 + a[p[0]][p[1]] / 2);
+    for (int j = 0; j <= i; ++j)
+      s.a[i * n + j] = s.a[j * n + i] = upper(a[i][j]);
+  }
+  SCIP *scip = nullptr;
+  CALL(SCIPcreate(&scip));
+  CALL(SCIPincludeDefaultPlugins(scip));
+  CALL(SCIPincludePresolPedigreedeep(scip));
+  CALL(SCIPsetBoolParam(scip, "presolving/pedigreedeep/enabled", TRUE));
+  CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 2));
+  CALL(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  CALL(SCIPcreateProbBasic(scip, "useful_paid_rows"));
+  std::vector<SCIP_VAR *> x(n), w, cols;
+  std::vector<std::pair<int, int>> pairs;
+  std::vector<double> coeff;
+  // Exact power-of-two scaling of an ordinary checked linear quota.
+  double scale = std::ldexp(1., -20);
+  Q nativeLP = 0;
+  for (int i = 0; i < n; ++i) {
+    CALL(SCIPcreateVarBasic(scip, &x[i], ("x" + std::to_string(i)).c_str(),
+        0, s.selected[i] ? 1 : 0, 0, SCIP_VARTYPE_BINARY));
+    CALL(SCIPaddVar(scip, x[i]));
+    if (s.selected[i]) {
+      cols.push_back(x[i]);
+      coeff.push_back(scale * upper(a[i][i]));
+      nativeLP += a[i][i] * Q(2, 5);
+    }
+  }
+  for (int i = 0; i < n; ++i)
+    for (int j = i + 1; j < n; ++j)
+      if (s.selected[i] && s.selected[j] && a[i][j] > 0) {
+        SCIP_VAR *v = nullptr;
+        CALL(SCIPcreateVarBasic(scip, &v, ("w" + std::to_string(w.size())).c_str(),
+            0, 1, 0, SCIP_VARTYPE_BINARY));
+        CALL(SCIPaddVar(scip, v));
+        w.push_back(v);
+        pairs.push_back({i, j});
+        cols.push_back(v);
+        coeff.push_back(scale * upper(2 * a[i][j]));
+        SCIP_CONS *c = nullptr;
+        SCIP_VAR *ops[] = {x[i], x[j]};
+        CALL(SCIPcreateConsBasicAnd(scip, &c, ("and" + std::to_string(w.size())).c_str(),
+            v, 2, ops));
+        CALL(SCIPaddCons(scip, c));
+        CALL(SCIPreleaseCons(scip, &c));
+      }
+  SCIP_CONS *quota = nullptr;
+  CALL(SCIPcreateConsBasicLinear(scip, &quota, "quota", cols.size(), cols.data(),
+      coeff.data(), -SCIPinfinity(scip), 20 * scale));
+  CALL(SCIPaddCons(scip, quota));
+  CALL(SCIPreleaseCons(scip, &quota));
+  CALL(SCIPtransformProb(scip));
+  std::vector<SCIP_VAR *> tx(n);
+  for (int i = 0; i < n; ++i)
+    CALL(SCIPgetTransformedVar(scip, x[i], &tx[i]));
+  Budget budget;
+  Q e = nativeRadius(scip);
+  auto f = recognize(s, e, budget);
+  auto cert = nativeCertificate(scip, s, tx, "quota", e, budget);
+  auto form = initialForm(s, f, e, cert.gamma, budget);
+  Q chordMinimum = 0;
+  for (int k = 0; k < n; ++k) {
+    if (f.unit[k] >= 0)
+      chordMinimum += f.diagonal[k] * Q(2, 5);
+    else if (form.y[k] >= 0) {
+      Q y = 0;
+      for (int i = 0; i < n; ++i)
+        if (s.selected[i]) y += Q(f.weight(i, k), denominator) * Q(2, 5);
+      Q best = 0;
+      int d = f.denominators[k];
+      for (int j = 0; j < form.cells[k]; ++j) {
+        assert(chord(form, f, k, j));
+        Q value = f.diagonal[k] *
+            (Q(2 * j + 1, d) * y - Q(Int(j) * (j + 1), Int(d) * d));
+        best = std::max(best, value);
+      }
+      chordMinimum += best;
+    }
+  }
+  Q paid = s.side + f.epsilon + cert.gamma + f.delta;
+  assert(f.epsilon + cert.gamma + f.delta >=
+         *std::min_element(f.diagonal.begin(), f.diagonal.end()));
+  checkBudgetBox(s, f, form, e, cert.gamma, budget);
+  assert(nativeLP < s.side && chordMinimum > paid);
+  std::cout << "USEFUL_PAID_ROWS_KEPT: native_activity=" << upper(nativeLP)
+            << " paid_side=" << upper(paid)
+            << " chord_minimum=" << upper(chordMinimum) << "\n";
+  auto lpBound = [&](bool lift) {
+    Lpi lp;
+    CALL(SCIPlpiCreate(&lp.ptr, SCIPgetMessagehdlr(scip), "strength", SCIP_OBJSEN_MINIMIZE));
+    int count = n + w.size() + (lift ? form.lb.size() : 0);
+    std::vector<double> cost(count, 0), lo(count, 0), hi(count, 1);
+    for (int i = 0; i < n; ++i) {
+      hi[i] = s.selected[i] ? 1 : 0;
+      cost[i] = s.selected[i] ? -1 : 0;
+    }
+    if (lift)
+      for (int k = 0; k < int(form.lb.size()); ++k) {
+        lo[n + w.size() + k] = form.lb[k];
+        hi[n + w.size() + k] = form.ub[k];
+      }
+    CALL(SCIPlpiAddCols(lp.ptr, count, cost.data(), lo.data(), hi.data(), nullptr,
+        0, nullptr, nullptr, nullptr));
+    auto row = [&](std::vector<int> indices, std::vector<double> values,
+                   double lhs, double rhs) {
+      int beg = 0;
+      CALL(SCIPlpiAddRows(lp.ptr, 1, &lhs, &rhs, nullptr, indices.size(), &beg,
+          indices.data(), values.data()));
+    };
+    double inf = SCIPlpiInfinity(lp.ptr);
+    std::vector<int> ids;
+    std::vector<double> vals;
+    for (int i = 0; i < n; ++i)
+      if (s.selected[i]) { ids.push_back(i); vals.push_back(scale * upper(a[i][i])); }
+    for (int k = 0; k < int(w.size()); ++k) {
+      ids.push_back(n + k);
+      vals.push_back(scale * upper(2 * a[pairs[k].first][pairs[k].second]));
+    }
+    row(ids, vals, -inf, 20 * scale);
+    for (int k = 0; k < int(w.size()); ++k) {
+      int i = pairs[k].first, j = pairs[k].second, z = n + k;
+      row({z, i}, {1, -1}, -inf, 0);
+      row({z, j}, {1, -1}, -inf, 0);
+      row({i, j, z}, {1, 1, -1}, -inf, 1);
+    }
+    if (lift)
+      for (auto &r : form.rows) {
+        auto er = exportRow(scip, r);
+        for (auto &i : er.indices) if (i >= n) i += w.size();
+        row(er.indices, er.values, er.lhs, er.rhs);
+      }
+    CALL(SCIPlpiSetIntpar(lp.ptr, SCIP_LPPAR_LPITLIM, 50000));
+    CALL(SCIPlpiSolveDual(lp.ptr));
+    assert(SCIPlpiIsOptimal(lp.ptr));
+    double value;
+    CALL(SCIPlpiGetObjval(lp.ptr, &value));
+    CALL(SCIPlpiFree(&lp.ptr));
+    return -value;
+  };
+  double nativeBound = lpBound(false), paidBound = lpBound(true);
+  std::cout << "native_LP_max_selection=" << nativeBound
+            << " paid_LP_max_selection=" << paidBound << " rows=" << form.rows.size() << "\n";
+  assert(paidBound + 1 < nativeBound);
+  // Exercise actual insertion, with automatic restarts disabled only on success.
+  CALL(SCIPpresolve(scip));
+  assert(SCIPgetStage(scip) == SCIP_STAGE_PRESOLVED);
+  auto presol = SCIPfindPresol(scip, "pedigreedeep");
+  auto data = reinterpret_cast<DeepData *>(SCIPpresolGetData(presol));
+  data->done = data->captured = true;
+  data->source = s;
+  data->factor = f;
+  data->radius = e;
+  data->sourceName = "quota";
+  data->variables = tx;
+  data->objective.assign(n, 0);
+  for (auto v : tx) CALL(SCIPcaptureVar(scip, v));
+  int oldConss = SCIPgetNConss(scip);
+  CALL(addDeep(scip, presol));
+  assert(data->applied && !data->form.rows.empty());
+  assert(SCIPgetNConss(scip) > oldConss && data->restartsChanged);
+  int restarts;
+  CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &restarts));
+  assert(restarts == 0);
+  CALL(clear(scip, *data));
+  CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &restarts));
+  assert(restarts == 2);
+  for (auto &v : x) CALL(SCIPreleaseVar(scip, &v));
+  for (auto &v : w) CALL(SCIPreleaseVar(scip, &v));
+  CALL(SCIPfree(&scip));
+}
+
 int main() {
   checkLegacyPreemptionAndSourceGuards();
   checkCopiedPlugin();
+  checkBudgetRedundancy();
+  checkUsefulPaidRows();
   checkGloverAndIncumbent();
   checkPropagatorCleanupRefusal();
   SCIP *scip = nullptr;
