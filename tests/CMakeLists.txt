@@ -99,6 +99,12 @@ if( CRITERION_FOUND )
         if(testName STREQUAL "unittest-presol-conditioned_assignment")
             target_compile_features(${testName} PRIVATE cxx_std_17)
         endif()
+        # The legacy C unit includes its presolver owner; supply the C++ bridge
+        # locally too, since private symbols are hidden in a shared libscip.
+        if(testName STREQUAL "unittest-presol-onehotfloor")
+            target_sources(${testName} PRIVATE ../src/scip/onehot_conditioned.cpp)
+            target_compile_features(${testName} PRIVATE cxx_std_17)
+        endif()
 
         #
         # link the executable against both criterion and the SCIP library target

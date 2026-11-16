@@ -26,7 +26,7 @@ def run(tmp_path, body, solution=None, extra=()):
     p = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        timeout=50, env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
     assert p.returncode == 0, p.stdout
-    assert "ERROR" not in p.stdout, p.stdout
+    assert "ERROR" not in p.stdout and "not available" not in p.stdout, p.stdout
     return p.stdout
 
 
@@ -74,7 +74,7 @@ Binary
 End
 """
     output = run(tmp_path, body, "x 1\ny 0\nz 0\n",
-                 ["set numerics feastol 1e-17", "set constraints linear checkrelmaxabs TRUE"])
+                 ["set numerics feastol 1e-17", "set constraints linear advanced checkrelmaxabs TRUE"])
     assert "name=onehotfloor applicable=0 acted=0" in output, output
 
 

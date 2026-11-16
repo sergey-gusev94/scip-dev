@@ -176,9 +176,9 @@ extern "C" SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip)
    return SCIP_OKAY;
 }
 
-extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved)
+extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, SCIP_Bool* admitted, SCIP_Bool* submitted)
 {
-   *solved = FALSE;
+   *solved = FALSE; *admitted = FALSE; *submitted = FALSE;
    const auto started = Clock::now();
    bool applicable = false, acted = false, completed = false;
    const char* reason = "structure";
@@ -347,7 +347,8 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved)
    catch( const ca::Refusal& e ) { SCIPdebugMsg(scip,"conditioned floor refusal: %s\n",e.what()); reason = "refused"; }
    catch( const std::exception& e ) { SCIPdebugMsg(scip,"conditioned floor exception: %s\n",e.what()); reason = "exception"; }
    double seconds = std::chrono::duration<double>(Clock::now()-started).count();
-   SCIPinfoMessage(scip,nullptr,"[feature] name=onehotfloor applicable=%d acted=%d seconds=%.9f\n",int(applicable),int(acted),seconds);
-   SCIPinfoMessage(scip,nullptr,"[onehotfloor] reason=%s completed=%d nodes=%llu omitted=%d\n",reason,int(completed),(unsigned long long)nodes,omitted);
+   *admitted = applicable ? TRUE : FALSE;
+   *submitted = acted ? TRUE : FALSE;
+   SCIPinfoMessage(scip,nullptr,"[onehotfloor] reason=%s completed=%d nodes=%llu omitted=%d conditional_seconds=%.9f\n",reason,int(completed),(unsigned long long)nodes,omitted,seconds);
    return SCIP_OKAY;
 }

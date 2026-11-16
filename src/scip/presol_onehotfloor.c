@@ -1196,7 +1196,7 @@ SCIP_DECL_PRESOLINIT(presolInitOnehotfloor)
    return SCIP_OKAY;
 }
 
-extern SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved);
+extern SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, SCIP_Bool* admitted, SCIP_Bool* submitted);
 extern SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip);
 
 static
@@ -1208,6 +1208,9 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    SCIP_Real bound = 0.0;
    SCIP_Bool found;
    SCIP_Bool solved;
+   SCIP_Bool admitted = FALSE;
+   SCIP_Bool submitted = FALSE;
+   SCIP_Real started;
    SCIP_Bool infeasible;
    SCIP_Bool tightened;
 
@@ -1216,23 +1219,25 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
       return SCIP_OKAY;
    data->done = TRUE;
    *result = SCIP_DIDNOTFIND;
+   started = SCIPgetSolvingTime(scip);
 
-   SCIP_CALL( SCIPtryConditionedOnehot(scip, &solved) );
+   SCIP_CALL( SCIPtryConditionedOnehot(scip, &solved, &admitted, &submitted) );
    if( solved )
    {
       *result = SCIP_CUTOFF; /* complete exact proof and independently checked incumbent */
-      return SCIP_OKAY;
+      goto TERMINATE;
    }
    SCIP_CALL( computeFloor(scip, &origvar, &bound, &found) );
    if( !found )
-      return SCIP_OKAY;
+      goto TERMINATE;
+   admitted = TRUE;
 
    /* SCIP must store the bound unchanged; a bound above z's upper bound would claim infeasibility, which
     * the floor alone does not make, so it changes nothing */
    SCIP_CALL( SCIPgetTransformedVar(scip, origvar, &var) );
    if( var == NULL || !SCIPvarIsActive(var) || bound <= SCIPvarGetLbGlobal(var) || bound > SCIPvarGetUbGlobal(var)
       || SCIPadjustedVarLb(scip, var, bound) != bound )
-      return SCIP_OKAY;
+      goto TERMINATE;
 
    SCIP_CALL( SCIPtightenVarLbGlobal(scip, var, bound, TRUE, &infeasible, &tightened) );
    if( infeasible )
@@ -1245,10 +1250,14 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
             SCIPvarGetLbGlobal(var), bound);
          return SCIP_ERROR;
       }
+      submitted = TRUE;
       ++(*nchgbds);
       *result = SCIP_SUCCESS;
    }
 
+TERMINATE:
+   SCIPinfoMessage(scip, NULL, "[feature] name=onehotfloor applicable=%d acted=%d seconds=%.9f\n",
+      (int)admitted, (int)submitted, MAX(0.0, SCIPgetSolvingTime(scip) - started));
    return SCIP_OKAY;
 }
 
