@@ -20,7 +20,7 @@ static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<do
 static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
    SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
 }
-static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false,bool lower=false,bool dynamic=false) {
+static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false,bool lower=false,bool dynamic=false,bool overflow=false) {
    SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",aggregated?-1:0));
    call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",10));
@@ -55,7 +55,7 @@ static void model(bool enabled,bool scaled,bool aggregated,double weight=1,doubl
    call(SCIPsolve(s));
    // A valid tolerance-paid floor stays below the exact optimum 1.
    double bound=SCIPgetDualbound(s);verify(!std::isfinite(bound) || bound<=weight+offset+1e-9);
-   if(enabled && !aggregated && !dynamic) {
+   if(enabled && !aggregated && !dynamic && !overflow) {
       verify(bound>.9*weight+offset);
       int restarts=-1;call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==0);
       // An accepted point outside the exact selected balls must remain above
@@ -76,7 +76,7 @@ static void model(bool enabled,bool scaled,bool aggregated,double weight=1,doubl
       }
       call(SCIPfreeTransform(s));call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);
    }
-   if(dynamic){int restarts=0;call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);}
+   if(dynamic || overflow){int restarts=0;call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);}
    for(SCIP_VAR*v:all)call(SCIPreleaseVar(s,&v));call(SCIPfree(&s));
 }
 int main() {
@@ -99,5 +99,6 @@ int main() {
    model(true,false,false,1,0,true);
    model(true,false,false,1,0,false,true);
    model(true,false,false,1,0,false,false,true);
+   model(true,false,false,1,1e20,false,false,false,true);
    std::puts("exclusive-region certificate and native row checks passed");return 0;
 }

@@ -410,6 +410,7 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
       double internal=down(floor);double reported=SCIPretransformObj(scip,internal);
       for(int i=0;number(reported)>external && i<16;++i) {internal=std::nextafter(internal,-INFINITY);reported=SCIPretransformObj(scip,internal);}
       require(number(internal)<=floor && number(reported)<=external,"outward objective conversion");
+      require(!SCIPisInfinity(scip,std::abs(internal)) && !SCIPisInfinity(scip,std::abs(reported)),"finite native objective bound");
       SCIP_SOL*sol=SCIPgetBestSol(scip);
       require(!sol || reported<=SCIPgetSolOrigObj(scip,sol),"bound exceeds incumbent");
       // No external-to-internal round trip: internal is already rounded down.
