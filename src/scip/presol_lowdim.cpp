@@ -248,13 +248,13 @@ struct Capture {
 };
 /* No premise row is used for a paid bound here. Non-carrier rows, including
  * gcd-scaled/aggregated rows, refuse before any model change. */
-SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeonly = false) {
+SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
    Capture c{scip};
    bool applicable = false, acted = false;
    const char *stage = "header";
    try {
       if (SCIPgetNOrigVars(scip) > 4096 || SCIPgetNOrigConss(scip) != 1 || SCIPgetNOrigBinVars(scip) ||
-          SCIPgetNOrigIntVars(scip))
+          SCIPgetNOrigIntVars(scip) || SCIPgetNOrigBinImplVars(scip) || SCIPgetNOrigIntImplVars(scip))
          throw Decline();
       if (SCIPgetSubscipDepth(scip) > 0 || !SCIPallowStrongDualReds(scip))
          throw Decline();
@@ -477,7 +477,7 @@ SCIP_DECL_PRESOLEXEC(execLowdim) {
    auto data = SCIPpresolGetData(presol);
    if (data->enabled && nrounds == 0) {
       *result = SCIP_DIDNOTFIND;
-      SCIP_CALL(attempt(scip, result, nchgbds));
+      SCIP_CALL(attempt(scip, result));
    }
    return SCIP_OKAY;
 }
@@ -502,6 +502,5 @@ extern "C" SCIP_RETCODE SCIPincludePresolLowdim(SCIP *scip) {
  * solutions or publishes bounds, and caps private proof work at 0.045 seconds. */
 extern "C" SCIP_RETCODE SCIPprobeLowdim(SCIP *scip) {
    SCIP_RESULT result = SCIP_DIDNOTRUN;
-   int changes = 0;
-   return attempt(scip, &result, &changes, true);
+   return attempt(scip, &result, true);
 }
