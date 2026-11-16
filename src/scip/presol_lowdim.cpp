@@ -1,7 +1,8 @@
 /* Certified box minimization. Original expressions and rows remain installed. */
 #include "scip/presol_lowdim.h"
-#include "interval.hpp"
-#include "lowdim.h"
+#include "lowdim/interval.hpp"
+#include "lowdim/lowdim.h"
+#include "scip/booleanlowreach_publication.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
@@ -12,6 +13,7 @@
 using lowdim::Q;
 struct SCIP_PresolData {
    SCIP_Bool enabled;
+   SCIP_Bool attempted;
 };
 namespace {
 struct Decline {};
@@ -367,8 +369,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          throw Decline();
       int numerator = c.put(LD_ADD, c.con(side), c.put(LD_MUL, c.con(-1), normalized.rest));
       int carrierexpr = c.put(LD_DIV, numerator, normalized.coefficient);
-      int root = c.put(LD_ADD, c.put(LD_MUL, c.con(sense * objcoef), carrierexpr),
-                       c.put(LD_MUL, c.con(sense), c.con(0)));
+      int root = c.put(LD_MUL, c.con(sense * objcoef), carrierexpr);
       // Capture the COMPLETE objective, including physical linear terms.
       for (int i = 0; i < nv; ++i) {
          c.check();
@@ -408,8 +409,6 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
                  root,
                  lo.data(),
                  hi.data(),
-                 nullptr,
-                 0,
                  timelimit,
                  target,
                  0,
@@ -496,21 +495,43 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          throw Decline();
       }
       SCIP_CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
+      SCIP_SOL *witness = sol;
       if (feasible) {
-         SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         acted = stored;
       }
-      if (feasible && !stored) {
-         auto existing = SCIPgetBestSol(scip);
-         if (existing) {
-            stored = TRUE;
-            for (int i = 0; i < nv; ++i)
-               if (SCIPgetSolVal(scip, existing, vars[i]) != SCIPgetSolVal(scip, sol, vars[i])) {
-                  stored = FALSE;
-                  break;
+      auto existing = SCIPgetBestSol(scip);
+      if (feasible && (!stored || existing != witness)) {
+         bool same_inputs = existing != nullptr;
+         for (int i = 0; i < nv && same_inputs; ++i)
+            if (vars[i] != c.carrier && SCIPgetSolVal(scip, existing, vars[i]) != witness_values[i])
+               same_inputs = false;
+         if (same_inputs) {
+            double existing_z = SCIPgetSolVal(scip, existing, c.carrier);
+            Q existing_value = Q(sense) * (other + Q(objcoef) * Q(existing_z));
+            Q existing_internal = (existing_value - signedoffset) / Q(scale) - Q(SCIPgetTransObjoffset(scip));
+            // At identical physical inputs a higher objective carrier keeps the
+            // exact row feasible. Certify this retained point independently;
+            // objective proximity alone never certifies another coordinate.
+            if (std::isfinite(existing_z) && !SCIPisInfinity(scip, std::abs(existing_z)) &&
+                existing_value >= value && existing_value - m <= precision &&
+                existing_internal >= Q(transported) && existing_internal - Q(transported) <= Q(epsilon)) {
+               SCIP_Bool checked = FALSE;
+               SCIP_CALL(SCIPcheckSolOrig(scip, existing, &checked, FALSE, TRUE));
+               if (checked) {
+                  witness = existing;
+                  stored = TRUE;
+                  value = existing_value;
+                  internalv = existing_internal;
+                  for (int i = 0; i < nv; ++i)
+                     if (vars[i] == c.carrier)
+                        witness_values[i] = existing_z;
                }
+            }
          }
       }
-      SCIP_CALL(SCIPfreeSol(scip, &sol));
+      if (sol)
+         SCIP_CALL(SCIPfreeSol(scip, &sol));
       if (!stored)
          throw Decline();
       /* Native closure, including native objective summation and cutoff epsilon,
@@ -520,6 +541,10 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       if (!best || !objective_safe(best))
          throw Decline();
       if (!SCIPisGE(scip, transported, SCIPgetCutoffbound(scip)))
+         throw Decline();
+      // The exact certificate belongs to this retained object. A different
+      // tolerance-feasible best point cannot borrow its objective enclosure.
+      if (SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, transported, witness, stored))
          throw Decline();
       // The verified scalar objective certificate closes the cutoff. No
       // variable bound is needed, including when the objective has affine terms.
@@ -556,10 +581,15 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
 SCIP_DECL_PRESOLEXEC(execLowdim) {
    *result = SCIP_DIDNOTRUN;
    auto data = SCIPpresolGetData(presol);
-   if (data->enabled && nrounds == 0) {
+   if (data->enabled && !data->attempted && nrounds == 0) {
+      data->attempted = TRUE;
       *result = SCIP_DIDNOTFIND;
       SCIP_CALL(attempt(scip, result));
    }
+   return SCIP_OKAY;
+}
+SCIP_DECL_PRESOLINIT(initLowdim) {
+   SCIPpresolGetData(presol)->attempted = FALSE;
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLFREE(freeLowdim) {
@@ -569,11 +599,12 @@ SCIP_DECL_PRESOLFREE(freeLowdim) {
 }
 } // namespace
 extern "C" SCIP_RETCODE SCIPincludePresolLowdim(SCIP *scip) {
-   auto data = new SCIP_PresolData{FALSE};
+   auto data = new SCIP_PresolData{FALSE, FALSE};
    SCIP_PRESOL *presol = nullptr;
    SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "lowdim", "certified low dimensional exact optimum",
                                     9000000, 1, SCIP_PRESOLTIMING_FAST, execLowdim, data));
    SCIP_CALL(SCIPsetPresolFree(scip, presol, freeLowdim));
+   SCIP_CALL(SCIPsetPresolInit(scip, presol, initLowdim));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/lowdim/enabled", "enable certified low-dimensional engine",
                               &data->enabled, FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;

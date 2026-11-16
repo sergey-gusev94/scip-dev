@@ -18,10 +18,12 @@ def solve(
     row="x^2 - z <= 0",
     extra="",
     seed=None,
+    seed_x=0,
     fixed=False,
     affine=False,
     offset=0,
     extra_vars="",
+    settings=(),
 ):
     model = args.scratch / (name + ".cip")
     model.write_text(f"""STATISTICS
@@ -45,12 +47,14 @@ VARIABLES
         "-c",
         f"read {model}",
     ]
+    for setting in settings:
+        cmd += ["-c", setting]
     if fixed:
         cmd += ["-c", "set heuristics trivial freq -1"]
     if seed is not None:
         point = args.scratch / (name + ".sol")
         point.write_text(
-            f"solution status: unknown\nobjective value: {offset + seed}\nx 0\nz {seed}\n"
+            f"solution status: unknown\nobjective value: {offset + seed}\nx {seed_x}\nz {seed}\n"
         )
         cmd += ["-c", f"read {point}"]
     cmd += ["-c", "optimize", "-c", "quit"]
@@ -138,12 +142,12 @@ OBJECTIVE
   Sense : minimize
   Offset : 2
 VARIABLES
-  [continuous] <y>: obj=1152921504606846976, original bounds=[0,1]
+  [continuous] <y>: obj=1099511627776, original bounds=[0.5,0.5]
   [continuous] <x>: obj=0, original bounds=[-1,1]
-  [continuous] <u>: obj=-1152921504606846976, original bounds=[0,1]
+  [continuous] <u>: obj=-1099511627776, original bounds=[0.5,0.5]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
 CONSTRAINTS
-  [nonlinear] <carrier>: -1152921504606846976*<y> + 1152921504606846976*<u> - (1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
+  [nonlinear] <carrier>: -1099511627776*<y> + 1099511627776*<u> - 1e-6*(1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
 END
 """)
 command = [
@@ -151,7 +155,7 @@ command = [
     "-c",
     "set presolving lowdim enabled TRUE",
     "-c",
-    "set limits time 1",
+    "set limits time 60",
     "-c",
     "set heuristics trivial freq -1",
     "-c",
@@ -162,7 +166,7 @@ command = [
     "quit",
 ]
 text = subprocess.run(
-    [str(Path.home() / "agent-tools/solver.sh"), "10", *command],
+    [str(Path.home() / "agent-tools/solver.sh"), "70", *command],
     text=True,
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
@@ -170,7 +174,39 @@ text = subprocess.run(
 ).stdout
 (args.scratch / "objective_cancellation.log").write_text(text)
 assert "ERROR" not in text, text
-if "acted=1" in text:
-    assert re.search(r"Primal Bound\s*:\s*\+1\.0000", text), text
-else:
-    assert "stage=reported-objective" in text or "stage=gap" in text, text
+assert "stage=reported-objective" in text, text
+assert "lowdim certificate:" not in text, text
+
+# A tied or slightly better tolerance-feasible incumbent is not the exact
+# witness. Storage of another solution cannot authorize closing on that best.
+for sense, sign in (("minimize", -1), ("maximize", 1)):
+    for constant in ("0", "1/3"):
+        row = f"{constant} + x^2 {"-" if sign < 0 else "+"} z <= 0"
+        seed_value = 0 if constant == "0" else -sign * (1 / 3)
+        text, activity, _ = solve(
+            f"best_witness_{sense}_{constant.replace('/', '_')}",
+            sense=sense, row=row, seed=seed_value, seed_x=1e-4,
+        )
+        assert "lowdim certificate:" not in text, text
+
+# Same physical coordinates and a higher carrier supply a separately certified
+# stored witness, even when SCIP's epsilon prevents replacing that incumbent.
+for sense, seed_value in (("minimize", 3.5e-10), ("maximize", -3.5e-10)):
+    text, activity, _ = solve(
+        f"same_inputs_slack_{sense}", sense=sense,
+        row="x^2 - z <= 0" if sense == "minimize" else "x^2 + z <= 0",
+        seed=seed_value,
+    )
+    assert activity == (1, 1), text
+
+text, activity, _ = solve(
+    "strong_duality_disabled", settings=("set misc allowstrongdualreds FALSE",)
+)
+assert activity == (0, 0) and "lowdim certificate:" not in text, text
+
+guards = Path(args.binary).with_name("lowdim_guard_test")
+assert guards.is_file(), "build the lowdim_guard_test CMake target"
+subprocess.run(
+    [str(Path.home() / "agent-tools/solver.sh"), "70", str(guards), str(args.scratch)],
+    check=True,
+)

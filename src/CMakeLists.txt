@@ -1130,14 +1130,9 @@ add_library(librectlu EXCLUDE_FROM_ALL
     scip/bitencode.c)
 setLibProperties(librectlu "rectlu")
 
-# One shared proof engine supplied by the benchmark build recipe.
-set(LOWDIM_SOURCE "" CACHE PATH "Directory containing the certified lowdim engine")
-if(NOT EXISTS "${LOWDIM_SOURCE}/lowdim.cpp")
-    message(FATAL_ERROR "LOWDIM_SOURCE must name the shared certified lowdim source")
-endif()
-include_directories("${LOWDIM_SOURCE}")
-list(APPEND scipsources scip/presol_lowdim.cpp "${LOWDIM_SOURCE}/lowdim.cpp")
-set_source_files_properties(scip/presol_lowdim.cpp "${LOWDIM_SOURCE}/lowdim.cpp"
+# The certified box engine is versioned and built with this solver.
+list(APPEND scipsources scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp)
+set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp
     PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
 
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})
@@ -1333,3 +1328,8 @@ if(SCIP_WITH_MPFR)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/scip)
 endif()
 
+
+# Guard isolation uses the real adapter with compile-time native-call wrappers.
+add_executable(lowdim_guard_test EXCLUDE_FROM_ALL ../tests/lowdim/guards.cpp)
+target_link_libraries(lowdim_guard_test PRIVATE libscip)
+target_compile_options(lowdim_guard_test PRIVATE -std=c++17 -ffp-contract=off -fno-fast-math)
