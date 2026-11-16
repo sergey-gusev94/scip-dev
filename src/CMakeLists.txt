@@ -1130,6 +1130,16 @@ add_library(librectlu EXCLUDE_FROM_ALL
     scip/bitencode.c)
 setLibProperties(librectlu "rectlu")
 
+# One shared proof engine supplied by the benchmark build recipe.
+set(LOWDIM_SOURCE "" CACHE PATH "Directory containing the certified lowdim engine")
+if(NOT EXISTS "${LOWDIM_SOURCE}/lowdim.cpp")
+    message(FATAL_ERROR "LOWDIM_SOURCE must name the shared certified lowdim source")
+endif()
+include_directories("${LOWDIM_SOURCE}")
+list(APPEND scipsources scip/presol_lowdim.cpp "${LOWDIM_SOURCE}/lowdim.cpp")
+set_source_files_properties(scip/presol_lowdim.cpp "${LOWDIM_SOURCE}/lowdim.cpp"
+    PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
+
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})
 if(MSVC)
    # msvc otherwise is not smart enough and tries to link the scip.exe binary as a library
