@@ -195,3 +195,8 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# This feature's exact arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-exclusive-regions EXCLUDE_FROM_ALL exclusive_regions_test.cpp)
+target_link_libraries(unittest-exclusive-regions libscip)
+target_include_directories(unittest-exclusive-regions PRIVATE ${PROJECT_SOURCE_DIR}/src)

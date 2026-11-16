@@ -1,0 +1,371 @@
+/* Budgeted root dual progress from exclusive ball regions. */
+#include "scip/prop_exclusiveregions.h"
+#include "scip/exclusive_regions.hpp"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_setppc.h"
+#include "scip/cons_varbound.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_expr.h"
+#include <cfenv>
+#include <cstring>
+#include <limits>
+#include <unordered_map>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <gnu/libc-version.h>
+#endif
+using namespace exclusive_regions;
+namespace {
+struct Row { std::map<int,Q> a;Q lo=0,hi=0,allowlo=0,allowhi=0;bool haslo=false,hashi=false; };
+struct Member { int selector,root;std::vector<int> coords;Ball ball; };
+struct Link { int selector;Q coefficient,allowance; };
+struct Data {
+   SCIP_Bool enabled=FALSE;
+   bool attempted=false,failed=false,caught=false,copied=false;
+   bool published=false;
+   double floor=0;
+   int failures=0;
+   SCIP_EVENTHDLR* event=nullptr;
+};
+inline void require(bool ok,const char*reason) {if(!ok)throw Refusal(reason);}
+inline bool platform_ok() {
+#if defined(__GLIBC__) && defined(__x86_64__)
+   const char* version=gnu_get_libc_version();
+   return (std::strcmp(version,"2.34")==0 || std::strcmp(version,"2.39")==0)
+      && std::fegetround()==FE_TONEAREST && std::numeric_limits<double>::digits==53;
+#else
+   return false;
+#endif
+}
+struct Capture {
+   SCIP* scip;
+   Work& work;
+   std::vector<SCIP_VAR*> variables;
+   std::unordered_map<SCIP_VAR*,int> index;
+   std::vector<I> box;
+   std::vector<Q> objectives,boundlower;
+   std::set<int> binaries;
+   std::vector<Row> rows;
+   std::vector<Node> nodes;
+   std::unordered_map<SCIP_EXPR*,int> expressions;
+   std::vector<std::pair<int,Q>> nonlinear;
+   Q epsilon,eta;
+   Capture(SCIP*s,Work&w):scip(s),work(w),epsilon(number(SCIPfeastol(s))),eta(epsilon) {
+      require(platform_ok(),"unverified floating evaluation platform");
+      require(epsilon>0 && epsilon<Q(1)/4,"feasibility tolerance");
+      SCIP_Bool relative=FALSE;
+      SCIP_CALL_ABORT(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relative));
+      require(!relative,"largest-term feasibility scale");
+      require(SCIPgetNVars(scip)<=20000 && SCIPgetNConss(scip)<=20000,"capture size");
+      require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetNActivePricers(scip)==0 && SCIPgetNActiveBenders(scip)==0,"solve semantics");
+      for(int i=0;i<SCIPgetNVars(scip);++i) {
+         work.poll();SCIP_VAR*v=SCIPgetVars(scip)[i];
+         require(SCIPvarGetStatus(v)==SCIP_VARSTATUS_LOOSE || SCIPvarGetStatus(v)==SCIP_VARSTATUS_COLUMN,"inactive source variable");
+         double l=SCIPvarGetLbGlobal(v),u=SCIPvarGetUbGlobal(v);
+         require(!SCIPisInfinity(scip,-l) && !SCIPisInfinity(scip,u),"finite source bounds");
+         require(std::isfinite(l) && std::isfinite(u) && l<=u,"source bounds");
+         variables.push_back(v);index[v]=i;objectives.push_back(number(SCIPvarGetObj(v)));
+         Q el=epsilon*maxq(Q(1),absq(number(l)))/(1-epsilon);
+         Q eu=epsilon*maxq(Q(1),absq(number(u)))/(1-epsilon);
+         boundlower.push_back(el);box.emplace_back(number(l)-el,number(u)+eu);
+         if(SCIPvarIsBinary(v)) {require(l>=0 && u<=1,"binary bounds");binaries.insert(i);box.back()=I(-eta,1+eta);}
+         else require(SCIPvarGetType(v)==SCIP_VARTYPE_CONTINUOUS,"continuous positions and carriers");
+      }
+      require(!binaries.empty(),"binary grid");
+   }
+   int var(SCIP_VAR*v) {auto i=index.find(v);require(i!=index.end(),"unmapped aggregated variable");return i->second;}
+   int expression(SCIP_EXPR*e,int depth=0) {
+      work.poll();require(depth<128,"expression depth");auto old=expressions.find(e);if(old!=expressions.end())return old->second;
+      Node n;const char*kind=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+      if(std::strcmp(kind,"var")==0) {n.kind='v';n.variable=var(SCIPgetVarExprVar(e));}
+      else if(std::strcmp(kind,"val")==0) {n.kind='k';n.value=number(SCIPgetValueExprValue(e));}
+      else {
+         int count=SCIPexprGetNChildren(e);require(count>=1 && count<=1024,"expression arity");
+         for(int i=0;i<count;++i)n.children.push_back(expression(SCIPexprGetChildren(e)[i],depth+1));
+         if(std::strcmp(kind,"sum")==0) {n.kind='+';n.value=number(SCIPgetConstantExprSum(e));for(int i=0;i<count;++i)n.coefficients.push_back(number(SCIPgetCoefsExprSum(e)[i]));}
+         else if(std::strcmp(kind,"prod")==0) {n.kind='*';n.value=number(SCIPgetCoefExprProduct(e));}
+         else if(std::strcmp(kind,"pow")==0) {
+            double p=SCIPgetExponentExprPow(e);require(p==2 || p==-1 || p==-2,"integer square/reciprocal only");
+            require(count==1,"power arity");n.kind='^';n.exponent=static_cast<int>(p);
+         } else throw Refusal("expression handler");
+      }
+      require(nodes.size()<200000,"expression storage");int id=static_cast<int>(nodes.size());nodes.push_back(n);expressions[e]=id;return id;
+   }
+   void coefficient(Row&r,SCIP_VAR*v,double value) {
+      work.poll();int i=var(v);require(r.a.find(i)==r.a.end(),"repeated stored linear column");if(value!=0)r.a[i]=number(value);
+   }
+   Q linear_error(const Row&r) {
+      Q magnitude=0;for(const auto&t:r.a)magnitude+=absq(t.second)*box[t.first].magnitude();
+      return gridhi((Q(r.a.size()+2)/Q(Int(1)<<50))*magnitude+Q(1)/Q(Int(1)<<128));
+   }
+   void sides(Row&r,double lo,double hi,bool nonlinear_row=false) {
+      require(!std::isnan(lo) && !std::isnan(hi),"nonfinite side");
+      r.haslo=!SCIPisInfinity(scip,-lo);r.hashi=!SCIPisInfinity(scip,hi);
+      if(r.haslo) {r.lo=number(lo);r.allowlo=(nonlinear_row?epsilon:epsilon*maxq(Q(1),absq(r.lo))/(1-epsilon))+linear_error(r);}
+      if(r.hashi) {r.hi=number(hi);r.allowhi=(nonlinear_row?epsilon:epsilon*maxq(Q(1),absq(r.hi))/(1-epsilon))+linear_error(r);}
+      require(r.haslo || r.hashi,"finite row side");
+   }
+   void readrows() {
+      for(int i=0;i<SCIPgetNConss(scip);++i) {
+         work.poll();SCIP_CONS*c=SCIPgetConss(scip)[i];
+         if(!SCIPconsIsActive(c) || !SCIPconsIsEnabled(c) || !SCIPconsIsChecked(c) || SCIPconsIsLocal(c) || SCIPconsIsModifiable(c))continue;
+         const char*kind=SCIPconshdlrGetName(SCIPconsGetHdlr(c));Row r;
+         if(std::strcmp(kind,"linear")==0) {
+            int n=SCIPgetNVarsLinear(scip,c);require(n<=20000,"row size");
+            for(int k=0;k<n;++k)coefficient(r,SCIPgetVarsLinear(scip,c)[k],SCIPgetValsLinear(scip,c)[k]);
+            sides(r,SCIPgetLhsLinear(scip,c),SCIPgetRhsLinear(scip,c));rows.push_back(r);
+         } else if(std::strcmp(kind,"setppc")==0) {
+            int n=SCIPgetNVarsSetppc(scip,c);require(n<=20000,"row size");
+            for(int k=0;k<n;++k)coefficient(r,SCIPgetVarsSetppc(scip,c)[k],1);
+            SCIP_SETPPCTYPE type=SCIPgetTypeSetppc(scip,c);
+            sides(r,type==SCIP_SETPPCTYPE_PACKING?-SCIPinfinity(scip):1,type==SCIP_SETPPCTYPE_COVERING?SCIPinfinity(scip):1);rows.push_back(r);
+         } else if(std::strcmp(kind,"varbound")==0) {
+            coefficient(r,SCIPgetVarVarbound(scip,c),1);coefficient(r,SCIPgetVbdvarVarbound(scip,c),SCIPgetVbdcoefVarbound(scip,c));
+            sides(r,SCIPgetLhsVarbound(scip,c),SCIPgetRhsVarbound(scip,c));rows.push_back(r);
+         } else if(std::strcmp(kind,"nonlinear")==0) {
+            require(!SCIPisInfinity(scip,SCIPgetRhsNonlinear(c)),"upper nonlinear side required");
+            nonlinear.push_back({expression(SCIPgetExprNonlinear(c)),number(SCIPgetRhsNonlinear(c))});
+         }
+      }
+   }
+   std::set<int> vars(int root) {
+      std::set<int> result;std::vector<int> todo{root};std::set<int> seen;
+      while(!todo.empty()) {work.poll();int i=todo.back();todo.pop_back();if(!seen.insert(i).second)continue;
+         const Node&n=nodes[i];if(n.kind=='v')result.insert(n.variable);else todo.insert(todo.end(),n.children.begin(),n.children.end());}
+      return result;
+   }
+};
+struct Gate {
+   Capture&capture;
+   std::vector<std::vector<int>> grid,positions;
+   std::vector<std::vector<Member>> members;
+   std::vector<std::pair<int,std::set<int>>> one,capacity;
+   std::map<int,Link> links;
+   std::map<int,std::pair<std::set<int>,Q>> aggregates;
+   std::vector<Q> weights;
+   Q epigraph=0;
+   explicit Gate(Capture&c):capture(c) {}
+   void linear_structure() {
+      auto&c=capture;
+      for(size_t i=0;i<c.rows.size();++i) {
+         const Row&r=c.rows[i];if(r.a.empty())continue;
+         bool allbinary=true,same=true;Q a=r.a.begin()->second;std::set<int> variables;
+         for(const auto&t:r.a) {variables.insert(t.first);allbinary=allbinary && c.binaries.count(t.first);same=same && t.second==a;}
+         if(allbinary && same && a!=0) {
+            if(r.haslo && r.hashi && r.lo==r.hi && r.lo/a==1) {require(Q(r.a.size())*c.eta+maxq(r.allowlo,r.allowhi)/absq(a)<1,"one-hot rounding");one.push_back({static_cast<int>(i),variables});}
+            else if((a>0 && r.hashi && r.hi/a==1) || (a<0 && r.haslo && r.lo/a==1)) {Q allowance=a>0?r.allowhi:r.allowlo;require(Q(r.a.size())*c.eta+allowance/absq(a)<1,"capacity rounding");capacity.push_back({static_cast<int>(i),variables});}
+         }
+         if(r.a.size()==2) {
+            int z=-1,v=-1;for(const auto&t:r.a)(c.binaries.count(t.first)?z:v)=t.first;
+            if(z>=0 && v>=0) {
+               Q av=r.a.at(v),az=r.a.at(z);
+               if(av>0 && az<=0 && r.hashi && r.hi==0)links[v]={z,-az/av,r.allowhi/av};
+               else if(av<0 && az>=0 && r.haslo && r.lo==0)links[v]={z,-az/av,r.allowlo/(-av)};
+            }
+         }
+         if(r.haslo && r.hashi && r.lo==0 && r.hi==0 && r.a.size()>2) {
+            for(const auto&x:r.a) {
+               if(c.binaries.count(x.first))continue;
+               bool ok=x.second!=0;std::set<int> copies;
+               for(const auto&t:r.a)if(t.first!=x.first) {ok=ok && t.second==-x.second;copies.insert(t.first);}
+               if(ok)aggregates[x.first]={copies,maxq(r.allowlo,r.allowhi)/absq(x.second)};
+            }
+         }
+      }
+      int n=static_cast<int>(one.size()),K=static_cast<int>(capacity.size());require(n>=2 && K>=n,"nonempty exclusive grid");
+      auto partition=[&](const std::vector<std::pair<int,std::set<int>>>& rows) {
+         std::set<int> seen;for(const auto&r:rows)for(int z:r.second)require(seen.insert(z).second,"ambiguous grid");return seen==c.binaries;
+      };
+      require(partition(one) && partition(capacity),"complete grid");
+      for(const auto&o:one) {
+         require(static_cast<int>(o.second.size())==K,"one-hot width");std::vector<int> row;
+         for(const auto&a:capacity) {require(static_cast<int>(a.second.size())==n,"capacity height");std::vector<int> intersection;
+            std::set_intersection(o.second.begin(),o.second.end(),a.second.begin(),a.second.end(),std::back_inserter(intersection));require(intersection.size()==1,"grid intersection");row.push_back(intersection[0]);}
+         grid.push_back(row);
+      }
+   }
+   void geometry() {
+      auto&c=capture;std::map<int,Member> found;
+      for(const auto&entry:c.nonlinear) {
+         std::set<int> variables=c.vars(entry.first);std::vector<int> selectors;
+         for(int v:variables)if(c.binaries.count(v))selectors.push_back(v);
+         if(selectors.size()!=1)continue;int z=selectors[0];Poly p=expand(c.nodes,entry.first,z,c.work);
+         p[{}]-=entry.second;if(p[{}]==0)p.erase(Monomial{});
+         std::map<int,Q> diagonal;std::vector<int> coords;
+         for(const auto&t:p)if(t.first.size()==2) {require(t.first[0]==t.first[1],"isotropic slice");diagonal[t.first[0]]=t.second;}
+         require(!diagonal.empty(),"quadratic selected slice");Q scale=diagonal.begin()->second;require(scale>0,"convex selected slice");
+         std::vector<Q> center;for(const auto&t:diagonal) {require(t.second==scale,"isotropic selected slice");coords.push_back(t.first);center.push_back(-p[{t.first}]/(2*scale));}
+         for(const auto&t:p)require(t.first.empty() || (t.first.size()==1 && diagonal.count(t.first[0])) || t.first.size()==2,"foreign selected coordinate");
+         Q r2=-p[{}]/scale;for(const Q&x:center)r2+=x*x;require(r2>=0,"nonempty selected slice");
+         std::vector<I> box=c.box;box[z]=I(1-c.eta,1+c.eta);Jet eval=evaluate(c.nodes,entry.first,z,box,c.work);
+         Q extra=c.epsilon+eval.error+c.eta*eval.derivative.magnitude();Q radius=sqrtup(r2+extra/scale);
+         require(found.find(z)==found.end(),"ambiguous membership");found[z]={z,entry.first,coords,{center,radius}};
+      }
+      require(found.size()==c.binaries.size(),"complete selected ball grid");
+      for(const auto&line:grid) {
+         std::vector<Member> mm;std::vector<int> pp;
+         for(int z:line) {
+            Member m=found.at(z);std::vector<int> pos=m.coords;
+            bool copies=true;for(int v:m.coords)copies=copies && links.count(v) && links[v].selector==z;
+            if(copies) {
+               pos.clear();for(int v:m.coords) {std::vector<int> candidates;for(const auto&a:aggregates)if(a.second.first.count(v))candidates.push_back(a.first);require(candidates.size()==1,"copy aggregate map");pos.push_back(candidates[0]);}
+               std::vector<size_t> order;for(size_t k=0;k<pos.size();++k)order.push_back(k);std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return pos[a]<pos[b];});
+               std::vector<int> sortedpos,sortedcoords;std::vector<Q> sortedcenter;
+               for(size_t k:order) {sortedpos.push_back(pos[k]);sortedcoords.push_back(m.coords[k]);sortedcenter.push_back(m.ball.center[k]);}
+               pos=sortedpos;m.coords=sortedcoords;m.ball.center=sortedcenter;
+            }
+            if(pp.empty())pp=pos;require(pp==pos,"common object coordinates");mm.push_back(m);
+         }
+         positions.push_back(pp);members.push_back(mm);
+      }
+      std::set<int> unique;size_t d=positions[0].size();require(d>0,"positive dimension");
+      for(const auto&p:positions) {require(p.size()==d,"common coordinate dimension");for(int v:p)require(unique.insert(v).second,"disjoint object positions");}
+      for(size_t i=0;i<members.size();++i)for(Member&m:members[i])if(m.coords!=positions[i]) {
+         Q squared=0;
+         for(size_t k=0;k<d;++k) {
+            auto agg=aggregates.find(positions[i][k]);require(agg!=aggregates.end(),"full hull aggregation");std::set<int> expected;for(const Member&other:members[i])expected.insert(other.coords[k]);
+            require(agg->second.first==expected,"complete copy aggregation");Q leak=agg->second.second;
+            for(int v:expected)if(v!=m.coords[k]) {require(links.count(v) && links[v].selector>=0,"off-copy link");require(SCIPvarGetLbGlobal(c.variables[v])==0,"off-copy lower link");leak+=maxq(links[v].coefficient*c.eta+links[v].allowance,c.boundlower[v]);}
+            squared+=leak*leak;
+         }
+         m.ball.radius+=sqrtup(squared);
+      }
+   }
+   void objective() {
+      auto&c=capture;int n=static_cast<int>(positions.size()),d=static_cast<int>(positions[0].size());
+      std::map<int,std::pair<int,int>> position;for(int i=0;i<n;++i)for(int k=0;k<d;++k)position[positions[i][k]]={i,k};
+      // Directed order implications include their presolved acceptance cost.
+      std::map<std::pair<int,int>,Q> paths;
+      for(const Row&r:c.rows)if(r.a.size()==2) {
+         auto a=r.a.begin(),b=std::next(a);if(!position.count(a->first) || !position.count(b->first) || a->second!=-b->second)continue;
+         if(r.hashi) {int u=a->second>0?a->first:b->first,v=a->second>0?b->first:a->first;Q bound=(r.hi+r.allowhi)/absq(a->second);auto key=std::make_pair(u,v);if(!paths.count(key)||bound<paths[key])paths[key]=bound;}
+         if(r.haslo) {int u=a->second<0?a->first:b->first,v=a->second<0?b->first:a->first;Q bound=(-r.lo+r.allowlo)/absq(a->second);auto key=std::make_pair(u,v);if(!paths.count(key)||bound<paths[key])paths[key]=bound;}
+      }
+      for(const auto&k:position)for(const auto&i:position)for(const auto&j:position) {
+         c.work.poll();auto ik=std::make_pair(i.first,k.first),kj=std::make_pair(k.first,j.first),ij=std::make_pair(i.first,j.first);
+         if(paths.count(ik) && paths.count(kj)) {Q v=paths[ik]+paths[kj];if(!paths.count(ij)||v<paths[ij])paths[ij]=v;}
+      }
+      std::map<std::tuple<int,int,int>,Q> triples;
+      for(size_t t=0;t<c.variables.size();++t)if(c.objectives[t]!=0) {
+         require(c.objectives[t]>0 && !c.binaries.count(static_cast<int>(t)),"positive carrier objective");
+         std::map<std::pair<int,int>,Q> signs;int oi=-1,oj=-1,coordinate=-1;
+         for(const Row&r:c.rows)if((c.work.poll(),r.a.size()==3) && r.a.count(static_cast<int>(t))) {
+            auto side=[&](bool upper) {
+               if((upper && !r.hashi)||(!upper && !r.haslo))return;Q factor=upper?Q(1):Q(-1);Q at=factor*r.a.at(static_cast<int>(t));
+               if(at>=0)return;int plus=-1,minus=-1;
+               for(const auto&a:r.a)if(a.first!=static_cast<int>(t)) {Q v=factor*a.second/(-at);if(v==1)plus=a.first;else if(v==-1)minus=a.first;}
+               if(plus<0 || minus<0 || !position.count(plus) || !position.count(minus))return;
+               auto a=position[plus],b=position[minus];if(a.first==b.first || a.second!=b.second)return;
+               int i=std::min(a.first,b.first),j=std::max(a.first,b.first);
+               if(oi>=0)require(oi==i && oj==j && coordinate==a.second,"shared carrier");oi=i;oj=j;coordinate=a.second;
+               Q allowance=(upper?Q(r.hi+r.allowhi):Q(-r.lo+r.allowlo))/(-at);auto key=std::make_pair(plus,minus);
+               if(!signs.count(key)||allowance<signs[key])signs[key]=allowance;
+            };side(true);side(false);
+         }
+         require(oi>=0,"carrier epigraph");int a=positions[oi][coordinate],b=positions[oj][coordinate];Q allowance=0;
+         for(auto sign:{std::make_pair(a,b),std::make_pair(b,a)}) {
+            Q loss;
+            if(signs.count(sign))loss=signs[sign];
+            else {require(SCIPvarGetLbGlobal(c.variables[t])>=0,"nonnegative carrier");require(paths.count(sign),"missing epigraph sign");loss=paths[sign]+c.boundlower[t];}
+            allowance=maxq(allowance,loss);
+         }
+         epigraph+=c.objectives[t]*allowance;auto triple=std::make_tuple(oi,oj,coordinate);
+         require(!triples.count(triple),"duplicate pair carrier");triples[triple]=c.objectives[t];
+      }
+      require(triples.size()==static_cast<size_t>(n*(n-1)/2*d),"complete objective pair graph");
+      for(int k=0;k<d;++k) {auto t=std::make_tuple(0,1,k);require(triples.count(t),"coordinate weights");weights.push_back(triples[t]);}
+      for(const auto&t:triples)require(t.second==weights[std::get<2>(t.first)],"uniform pair weights");
+   }
+   Q floor() {
+      linear_structure();geometry();objective();auto&c=capture;int K=static_cast<int>(capacity.size());
+      require(static_cast<size_t>(K)*K*(64+64*weights.size())<=16*1024*1024,"pair storage");std::vector<Ball> balls;
+      for(int a=0;a<K;++a) {
+         Ball ball=members[0][a].ball;for(size_t i=1;i<members.size();++i) {Q norm=0;for(size_t k=0;k<weights.size();++k)norm+=(members[i][a].ball.center[k]-ball.center[k])*(members[i][a].ball.center[k]-ball.center[k]);ball.radius=maxq(ball.radius,members[i][a].ball.radius+sqrtup(norm));}
+         Q gap=0;for(size_t k=0;k<weights.size();++k) {Q lo=c.box[positions[0][k]].lo,hi=c.box[positions[0][k]].hi;for(const auto&p:positions){lo=minq(lo,c.box[p[k]].lo);hi=maxq(hi,c.box[p[k]].hi);}Q z=maxq(lo,minq(hi,ball.center[k]));gap+=(z-ball.center[k])*(z-ball.center[k]);}
+         require(gap<=ball.radius*ball.radius,"empty candidate region");balls.push_back(ball);
+      }
+      std::vector<std::vector<Q>> costs(K,std::vector<Q>(K));bool positive=false;
+      for(int a=0;a<K;++a)for(int b=a+1;b<K;++b){c.work.poll();costs[a][b]=costs[b][a]=pairfloor(balls[a],balls[b],weights,c.work);positive=positive||costs[a][b]>0;}
+      require(positive,"zero pair information");return subsetfloor(costs,static_cast<int>(members.size()),c.work).floor-epigraph;
+   }
+};
+static SCIP_DECL_EVENTEXEC(eventExecExclusiveRegions)
+{
+   auto*data=reinterpret_cast<Data*>(SCIPeventhdlrGetData(eventhdlr));
+   if(data->published && !data->failed) {
+      SCIP_SOL*sol=SCIPgetBestSol(scip);
+      if(sol && SCIPgetSolOrigObj(scip,sol)<data->floor) {
+         ++data->failures;data->failed=true;
+         SCIPwarningMessage(scip,"exclusive-region-points: later incumbent %.17g below published bound %.17g; contract failure\n",SCIPgetSolOrigObj(scip,sol),data->floor);
+         SCIPinfoMessage(scip,nullptr,"[exclusive-region-points] contract_failures=%d later_incumbent=1\n",data->failures);
+      }
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PROPINITSOL(propInitsolExclusiveRegions)
+{
+   auto*data=reinterpret_cast<Data*>(SCIPpropGetData(prop));
+   if(SCIPgetNRuns(scip)<=1) {data->attempted=false;data->failed=false;data->published=false;data->failures=0;}
+   if(data->enabled && !data->copied && SCIPgetSubscipDepth(scip)==0) {
+      SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,data->event,nullptr,nullptr));data->caught=true;
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PROPEXITSOL(propExitsolExclusiveRegions)
+{
+   auto*data=reinterpret_cast<Data*>(SCIPpropGetData(prop));
+   if(data->caught) {SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,data->event,nullptr,-1));data->caught=false;}
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PROPFREE(propFreeExclusiveRegions)
+{
+   auto*data=reinterpret_cast<Data*>(SCIPpropGetData(prop));
+   SCIPeventhdlrSetData(data->event,nullptr);delete data;SCIPpropSetData(prop,nullptr);return SCIP_OKAY;
+}
+static SCIP_DECL_PROPCOPY(propCopyExclusiveRegions)
+{
+   SCIP_CALL(SCIPincludePropExclusiveRegions(scip));
+   auto*data=reinterpret_cast<Data*>(SCIPpropGetData(SCIPfindProp(scip,"exclusiveregions")));data->copied=true;return SCIP_OKAY;
+}
+static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
+{
+   auto*data=reinterpret_cast<Data*>(SCIPpropGetData(prop));*result=SCIP_DIDNOTRUN;
+   if(!data->enabled || data->attempted || data->failed || data->copied)return SCIP_OKAY;
+   if(SCIPgetStage(scip)!=SCIP_STAGE_SOLVING || SCIPgetDepth(scip)!=0 || SCIPgetSubscipDepth(scip)>0 || SCIPinProbing(scip) || SCIPisStopped(scip))return SCIP_OKAY;
+   data->attempted=true;auto started=std::chrono::steady_clock::now();bool applicable=false,acted=false;
+   try {
+      SCIP_Real limit=0;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
+      double cap=std::min(0.1,0.01*limit);require(cap>0,"positive budget");Work work(cap);
+      Capture capture(scip,work);capture.readrows();Gate gate(capture);Q floor=gate.floor();
+      require(floor>0,"positive certificate");applicable=true;
+      Q external=number(SCIPgetTransObjscale(scip))*(floor+number(SCIPgetTransObjoffset(scip)))+number(SCIPgetOrigObjoffset(scip));
+      double internal=down(floor);double reported=SCIPretransformObj(scip,internal);
+      for(int i=0;number(reported)>external && i<16;++i) {internal=std::nextafter(internal,-INFINITY);reported=SCIPretransformObj(scip,internal);}
+      require(number(internal)<=floor && number(reported)<=external,"outward objective conversion");
+      SCIP_SOL*sol=SCIPgetBestSol(scip);
+      require(!sol || reported<=SCIPgetSolOrigObj(scip,sol),"bound exceeds incumbent");
+      // No external-to-internal round trip: internal is already rounded down.
+      if(internal>SCIPgetNodeLowerbound(scip,SCIPgetCurrentNode(scip))) {
+         SCIP_CALL(SCIPupdateNodeLowerbound(scip,SCIPgetCurrentNode(scip),internal));
+         data->floor=reported;data->published=true;acted=true;
+      }
+   } catch(const Refusal&reason) {
+      SCIPdebugMessage("exclusive-region-points refused: %s\n",reason.what());
+   } catch(const std::bad_alloc&) { /* No model mutation preceded certification. */ }
+   double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+   SCIPinfoMessage(scip,nullptr,"[feature] name=exclusive-region-points applicable=%d acted=%d seconds=%.9f\n",applicable?1:0,acted?1:0,seconds);
+   return SCIP_OKAY;
+}
+}
+extern "C" SCIP_RETCODE SCIPincludePropExclusiveRegions(SCIP*scip)
+{
+   auto*data=new Data;SCIP_PROP*prop=nullptr;
+   SCIP_CALL(SCIPincludeEventhdlrBasic(scip,&data->event,"exclusiveregions","audit later incumbents against a published exclusive-region floor",eventExecExclusiveRegions,reinterpret_cast<SCIP_EVENTHDLRDATA*>(data)));
+   SCIP_CALL(SCIPincludePropBasic(scip,&prop,"exclusiveregions","budgeted pair-floor dual progress on exclusive ball regions",1000000,0,FALSE,SCIP_PROPTIMING_BEFORELP,propExecExclusiveRegions,reinterpret_cast<SCIP_PROPDATA*>(data)));
+   SCIP_CALL(SCIPsetPropFree(scip,prop,propFreeExclusiveRegions));
+   SCIP_CALL(SCIPsetPropCopy(scip,prop,propCopyExclusiveRegions));
+   SCIP_CALL(SCIPsetPropInitsol(scip,prop,propInitsolExclusiveRegions));
+   SCIP_CALL(SCIPsetPropExitsol(scip,prop,propExitsolExclusiveRegions));
+   SCIP_CALL(SCIPaddBoolParam(scip,"presolving/exclusiveregions/enabled","enable budgeted root dual progress from exclusive ball regions",&data->enabled,FALSE,FALSE,nullptr,nullptr));
+   return SCIP_OKAY;
+}

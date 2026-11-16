@@ -1,0 +1,66 @@
+/* Standalone feature checks; no Criterion/GMP build is required.
+ * Build target: unittest-exclusive-regions. Run through agent-tools/solver.sh. */
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/expr_var.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_pow.h"
+#include "scip/exclusive_regions.hpp"
+#include <cassert>
+#include <cstdio>
+#include <stdexcept>
+using namespace exclusive_regions;
+static void call(SCIP_RETCODE code) { if(code!=SCIP_OKAY)throw std::runtime_error("SCIP API failure"); }
+static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<double>coef,double lo,double hi) {
+   SCIP_CONS*c=nullptr;call(SCIPcreateConsBasicLinear(s,&c,name,static_cast<int>(vars.size()),vars.data(),coef.data(),lo,hi));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+}
+static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
+   SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
+}
+static void model(bool enabled,bool scaled,bool aggregated) {
+   SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
+   call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",aggregated?-1:0));
+   call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",10));
+   call(SCIPsetBoolParam(s,"presolving/exclusiveregions/enabled",enabled));
+   SCIP_VAR*x[2],*z[2][3];std::vector<SCIP_VAR*> all;
+   for(int i=0;i<2;++i) {char name[32];std::snprintf(name,sizeof(name),"position_%d",i);x[i]=variable(s,name,SCIP_VARTYPE_CONTINUOUS,10);all.push_back(x[i]);
+      for(int a=0;a<3;++a) {std::snprintf(name,sizeof(name),"assignment_%d_%d",i,a);z[i][a]=variable(s,name,SCIP_VARTYPE_BINARY,1);all.push_back(z[i][a]);}
+      double factor=scaled?2.:1.;row(s,"one hot",{z[i][0],z[i][1],z[i][2]},{factor,factor,factor},factor,factor);
+   }
+   for(int a=0;a<3;++a)row(s,"capacity",{z[0][a],z[1][a]},{1,1},-SCIPinfinity(s),1);
+   SCIP_VAR*t=variable(s,"distance",SCIP_VARTYPE_CONTINUOUS,10,1);all.push_back(t);
+   row(s,"positive epigraph",{x[0],x[1],t},{1,-1,-1},-SCIPinfinity(s),0);
+   row(s,"negative epigraph",{x[0],x[1],t},{-1,1,-1},-SCIPinfinity(s),0);
+   if(aggregated) {
+      SCIP_VAR*alias=variable(s,"carrier alias",SCIP_VARTYPE_CONTINUOUS,20);all.push_back(alias);
+      row(s,"aggregated carrier",{alias,t},{1,-2},0,0);
+   }
+   const double centers[3]={2,5,9};
+   for(int i=0;i<2;++i)for(int a=0;a<3;++a) {
+      SCIP_EXPR *v=nullptr,*shift=nullptr,*square=nullptr,*y=nullptr,*body=nullptr;SCIP_CONS*c=nullptr;
+      call(SCIPcreateExprVar(s,&v,x[i],nullptr,nullptr));double unit=1;
+      call(SCIPcreateExprSum(s,&shift,1,&v,&unit,-centers[a],nullptr,nullptr));call(SCIPcreateExprPow(s,&square,shift,2,nullptr,nullptr));
+      call(SCIPcreateExprVar(s,&y,z[i][a],nullptr,nullptr));SCIP_EXPR*children[2]={square,y};double coeff[2]={1,200};
+      call(SCIPcreateExprSum(s,&body,2,children,coeff,0,nullptr,nullptr));
+      call(SCIPcreateConsBasicNonlinear(s,&c,"selected ball",body,-SCIPinfinity(s),201));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+      for(SCIP_EXPR**e:{&body,&y,&square,&shift,&v})call(SCIPreleaseExpr(s,e));
+   }
+   call(SCIPsolve(s));
+   // A valid tolerance-paid floor stays below the exact optimum 1.
+   double bound=SCIPgetDualbound(s);assert(!std::isfinite(bound) || bound<=1.00001);
+   if(enabled && !aggregated)assert(bound>.9);
+   for(SCIP_VAR*v:all)call(SCIPreleaseVar(s,&v));call(SCIPfree(&s));
+}
+int main() {
+   assert(Q(0.1)*10!=1);assert(floorint(Q(-3)/2)==-2);
+   Q q=Q(7)/13,root=sqrtup(q);assert(root*root>=q);
+   Work w(1);Ball a{{Q(0)},Q(1)},b{{Q(5)},Q(1)};Q value=pairfloor(a,b,{Q(2)},w);assert(value<=6 && value>Q(599999)/100000);
+   std::vector<std::vector<Q>> cost(4,std::vector<Q>(4));for(int i=0;i<4;++i)for(int j=0;j<4;++j)cost[i][j]=std::abs(i-j);
+   Cover full=subsetfloor(cost,2,w);assert(full.floor==1);
+   Work interrupted(0);Cover partial=subsetfloor(cost,2,interrupted);assert(partial.floor<=1);
+   bool refused=false;try{subsetfloor(cost,5,w);}catch(const Refusal&){refused=true;}assert(refused);
+   model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);
+   std::puts("exclusive-region certificate and native row checks passed");return 0;
+}
