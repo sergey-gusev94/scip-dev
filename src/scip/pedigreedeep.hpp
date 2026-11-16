@@ -103,7 +103,7 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
   const int n = s.n;
   if (n <= 0 || s.a.size() != static_cast<std::size_t>(n) * n ||
       s.selected.size() != static_cast<std::size_t>(n) ||
-      static_cast<std::size_t>(n) * n * 24 + budget.terms * 16 > maxbytes)
+      static_cast<std::size_t>(n) * n * 24 + budget.terms * 24 > maxbytes)
     throw Refuse("deep staged-storage ceiling");
   double scale = std::numeric_limits<double>::infinity();
   bool cross = false;

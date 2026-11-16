@@ -164,7 +164,7 @@ static void capture(SCIP *scip, SCIP_CONS *cons, DeepData &data) {
     return SCIPvarGetIndex(a) < SCIPvarGetIndex(b);
   });
   source.n = static_cast<int>(vars.size());
-  if (static_cast<std::size_t>(source.n) * source.n * 24 + terms.size() * 16 >
+  if (static_cast<std::size_t>(source.n) * source.n * 24 + terms.size() * sizeof(CapturedTerm) >
       pd::maxbytes)
     throw pd::Refuse("deep staged-storage ceiling");
   for (int i = 0; i < source.n; ++i) {
