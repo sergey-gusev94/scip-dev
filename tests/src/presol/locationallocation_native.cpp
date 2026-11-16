@@ -66,7 +66,7 @@ nativeModel (const Data &d, std::vector<SCIP_VAR *> &vars)
    return scip;
 }
 static void
-nearToleranceAndGuard ()
+nearToleranceAndGuard (int exponent = 23, bool limitedPool = false)
 {
    auto d = toy ();
    Work work (30);
@@ -77,7 +77,7 @@ nearToleranceAndGuard ()
    work.stage (500000000);
    auto p = partitions (s, f, a.capacity);
    auto point = witness (s, p);
-   double r = std::ldexp (1., -23);
+   double r = std::ldexp (1., -exponent);
    for (auto entry : s.costs)
       {
          int b = entry.first;
@@ -95,6 +95,12 @@ nearToleranceAndGuard ()
       }
    std::vector<SCIP_VAR *> vars;
    SCIP *scip = nativeModel (d, vars);
+   if (limitedPool)
+      {
+         ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+         ok (SCIPsetIntParam (scip, "limits/maxsol", 1));
+         ok (SCIPsetIntParam (scip, "presolving/locationallocation/maxrounds", 1));
+      }
    SCIP_SOL *sol = nullptr;
    ok (SCIPcreateOrigSol (scip, &sol, nullptr));
    ok (SCIPsetSolVals (scip, sol, vars.size (), vars.data (), point.first.data ()));
@@ -108,7 +114,7 @@ nearToleranceAndGuard ()
    assert (stored);
    ok (SCIPfreeSol (scip, &sol));
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
-   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", limitedPool ? 1 : 0));
    ok (SCIPpresolve (scip));
    SCIP_CONS *floorcons = SCIPfindCons (scip, "location_allocation_floor");
    assert (floorcons);
@@ -224,6 +230,7 @@ main ()
 {
    optionalNoiseModeRefuses ();
    nearToleranceAndGuard ();
+   nearToleranceAndGuard (40, true);
    nonidentityMapRefuses ();
    exactCompletion ();
    restartKeepsFloor ();

@@ -425,6 +425,9 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
             {
                SCIP_Bool stored = FALSE;
                SCIP_CALL (SCIPaddSol (scip, candidate.value, &stored));
+               exactcert = exactcert && stored;
+               if (!stored)
+                  plan.reason = "exact witness not stored";
             }
          plan.pending = exactcert;
          plan.unpaid = unpaid;
