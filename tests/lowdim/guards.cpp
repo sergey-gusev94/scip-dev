@@ -136,6 +136,36 @@ int main(int argc, char** argv) {
       okay(SCIPfree(&s));
       std::cout << "isolated guard passed: " << test << '\n';
    }
+   // Calling round zero again models a restart. Only a new transformed solve
+   // (PRESOLINIT) may reset the attempt budget. Use a metadata-refused problem
+   // so this tests the guard rather than a cutoff stopping the next call.
+   fault.clear();
+   SCIP* s=nullptr;
+   okay(SCIPcreate(&s));
+   okay(SCIPincludeDefaultPlugins(s));
+   okay(SCIPsetIntParam(s,"display/verblevel",0));
+   okay(SCIPcreateProbBasic(s,"attempt-budget"));
+   okay(SCIPtransformProb(s));
+   auto presol=SCIPfindPresol(s,"lowdim");
+   require(presol!=nullptr,"missing presolver");
+   int changed=0;
+   auto execute=[&]() {
+      SCIP_RESULT result=SCIP_DIDNOTRUN;
+      okay(execLowdim(s,presol,0,SCIP_PRESOLTIMING_FAST,
+         0,0,0,0,0,0,0,0,0,0,
+         &changed,&changed,&changed,&changed,&changed,
+         &changed,&changed,&changed,&changed,&changed,&result));
+      return result;
+   };
+   require(execute()==SCIP_DIDNOTRUN,"disabled presolver attempted proof");
+   okay(SCIPsetBoolParam(s,"presolving/lowdim/enabled",TRUE));
+   okay(initLowdim(s,presol));
+   require(execute()==SCIP_DIDNOTFIND,"first attempt did not run");
+   require(execute()==SCIP_DIDNOTRUN,"restart repeated the attempt");
+   okay(initLowdim(s,presol));
+   require(execute()==SCIP_DIDNOTFIND,"new solve did not reset attempt budget");
+   okay(SCIPfree(&s));
+   std::cout << "per-solve attempt budget passed\n";
  } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
  return 0;
 }

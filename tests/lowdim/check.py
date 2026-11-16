@@ -4,12 +4,15 @@ import argparse
 from pathlib import Path
 import re
 import subprocess
+import shutil
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--binary", required=True)
 parser.add_argument("--scratch", type=Path, required=True)
 args = parser.parse_args()
 args.scratch.mkdir(parents=True, exist_ok=True)
+solver_sh = shutil.which("solver.sh") or str(Path.home() / "agent-tools/solver.sh")
+assert Path(solver_sh).is_file(), "solver.sh must be on PATH or in ~/agent-tools"
 
 
 def solve(
@@ -59,7 +62,7 @@ VARIABLES
         cmd += ["-c", f"read {point}"]
     cmd += ["-c", "optimize", "-c", "quit"]
     result = subprocess.run(
-        ["/home/sgusev/agent-tools/solver.sh", "70", *cmd],
+        [solver_sh, "70", *cmd],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -166,7 +169,7 @@ command = [
     "quit",
 ]
 text = subprocess.run(
-    [str(Path.home() / "agent-tools/solver.sh"), "70", *command],
+    [solver_sh, "70", *command],
     text=True,
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
@@ -189,6 +192,20 @@ for sense, sign in (("minimize", -1), ("maximize", 1)):
         )
         assert "lowdim certificate:" not in text, text
 
+# A retained carrier at the same physical inputs must stay on the exact
+# feasible side. This binary64 value is immediately below the outward 1/3
+# witness and satisfies SCIP's tolerance, but not the stored exact row.
+below_third = float.fromhex("0x1.5555555555555p-2")
+assert Fraction(below_third) < Fraction(1, 3)
+for sense, seed_value in (("minimize", below_third), ("maximize", -below_third)):
+    text, activity, _ = solve(
+        f"retained_inward_third_{sense}", sense=sense,
+        row="1/3 + x^2 - z <= 0" if sense == "minimize" else "1/3 + x^2 + z <= 0",
+        seed=seed_value, seed_x=0,
+    )
+    assert activity[0] == 1, text
+    assert "lowdim certificate:" not in text, text
+
 # Same physical coordinates and a higher carrier supply a separately certified
 # stored witness, even when SCIP's epsilon prevents replacing that incumbent.
 for sense, seed_value in (("minimize", 3.5e-10), ("maximize", -3.5e-10)):
@@ -207,6 +224,6 @@ assert activity == (0, 0) and "lowdim certificate:" not in text, text
 guards = Path(args.binary).with_name("lowdim_guard_test")
 assert guards.is_file(), "build the lowdim_guard_test CMake target"
 subprocess.run(
-    [str(Path.home() / "agent-tools/solver.sh"), "70", str(guards), str(args.scratch)],
+    [solver_sh, "70", str(guards), str(args.scratch)],
     check=True,
 )
