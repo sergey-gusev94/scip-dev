@@ -28,7 +28,7 @@ struct Fixture
    std::vector<SCIP_VAR *> vars;
    Data data;
    Fixture (bool clipping = false, bool shared = false, double scale = 1., bool search = false,
-            bool cancelled = false)
+            bool cancelled = false, bool nulloption = false)
    {
       checked (SCIPcreate (&scip));
       checked (SCIPincludeDefaultPlugins (scip));
@@ -51,7 +51,7 @@ struct Fixture
       }
       double inf = SCIPinfinity (scip);
       auto x = vars[0], z = vars[1], a = vars[n - 2], b = vars[n - 1];
-      row (scip, { a, b }, { scale, scale }, scale, scale);
+      row (scip, { a, b }, { scale, scale }, nulloption ? -inf : scale, scale);
       if (shared)
       {
          // sol1's norm-infinity counterexample: the true capacity is linear.
@@ -601,6 +601,110 @@ checkSetcoverPublication ()
    checked (SCIPfree (&scip));
 }
 
+static void
+checkBoundaryContainment (bool nulloption)
+{
+   Fixture f (false, false, 1., false, false, nulloption);
+   require (!f.data.comps.empty () && f.data.comps[0].nulloption == nulloption,
+            "exercise the requested explicit or null option path");
+   auto cuts = f.cuts ();
+   require (!cuts.empty (), "boundary fixture must publish rows");
+   std::vector<SCIP_VAR *> vars;
+   std::map<SCIP_VAR *, int> index;
+   for (auto *v : f.vars)
+   {
+      SCIP_VAR *t = nullptr;
+      checked (SCIPgetTransformedVar (f.scip, v, &t));
+      index[t] = vars.size ();
+      vars.push_back (t);
+   }
+   std::vector<Raw> rows;
+   for (int i = 0; i < SCIPgetNConss (f.scip); ++i)
+   {
+      Raw r;
+      require (rawrow (f.scip, SCIPgetConss (f.scip)[i], r), "boundary oracle reads complete native rows");
+      rows.push_back (r);
+   }
+   SCIP_LPI *lp = nullptr;
+   checked (SCIPlpiCreate (&lp, SCIPgetMessagehdlr (f.scip), "independent-native-boundary", SCIP_OBJSEN_MAXIMIZE));
+   checked (SCIPlpiSetRealpar (lp, SCIP_LPPAR_FEASTOL, 1e-10));
+   checked (SCIPlpiSetIntpar (lp, SCIP_LPPAR_LPITLIM, 500));
+   std::vector<double> lhs, rhs, val, obj (vars.size ()), lo, hi;
+   std::vector<int> beg, ind, cols;
+   double eps = SCIPfeastol (f.scip), inside = .9999 * eps;
+   for (auto &r : rows)
+   {
+      lhs.push_back (SCIPisInfinity (f.scip, -r.lhs) ? -SCIPlpiInfinity (lp)
+                     : r.lhs - inside * std::max (1., std::abs (r.lhs)));
+      rhs.push_back (SCIPisInfinity (f.scip, r.rhs) ? SCIPlpiInfinity (lp)
+                     : r.rhs + inside * std::max (1., std::abs (r.rhs)));
+   }
+   for (size_t j = 0; j < vars.size (); ++j)
+   {
+      cols.push_back (j);
+      lo.push_back (SCIPvarGetLbGlobal (vars[j]) - inside);
+      hi.push_back (SCIPvarGetUbGlobal (vars[j]) + inside * std::max (1., std::abs (SCIPvarGetUbGlobal (vars[j]))));
+      beg.push_back (ind.size ());
+      for (size_t i = 0; i < rows.size (); ++i)
+         for (size_t k = 0; k < rows[i].vars.size (); ++k)
+            if (index.at (rows[i].vars[k]) == (int)j)
+            {
+               ind.push_back (i);
+               val.push_back (rows[i].vals[k]);
+            }
+   }
+   checked (SCIPlpiLoadColLP (lp, SCIP_OBJSEN_MAXIMIZE, vars.size (), obj.data (), lo.data (), hi.data (),
+                             nullptr, rows.size (), lhs.data (), rhs.data (), nullptr, ind.size (),
+                             beg.data (), ind.data (), val.data ()));
+   int accepted = 0;
+   for (int option = 0; option < 2 + nulloption; ++option)
+   {
+      for (int j = 2; j < 4; ++j)
+      {
+         lo[j] = (option == j - 2 ? 1. : 0.) - inside;
+         hi[j] = (option == j - 2 ? 1. : 0.) + inside;
+      }
+      checked (SCIPlpiChgBounds (lp, vars.size (), cols.data (), lo.data (), hi.data ()));
+      for (auto &cut : cuts)
+      {
+         std::fill (obj.begin (), obj.end (), 0.);
+         for (auto &kv : cut.a)
+            obj[index.at (kv.first)] = kv.second;
+         checked (SCIPlpiChgObj (lp, vars.size (), cols.data (), obj.data ()));
+         checked (SCIPlpiSolveDual (lp));
+         require (SCIPlpiIsOptimal (lp), "independent boundary LP must solve");
+         std::vector<double> point (vars.size ());
+         checked (SCIPlpiGetSol (lp, nullptr, point.data (), nullptr, nullptr, nullptr));
+         require (acceptedCurrent (f, point), "boundary oracle point must pass the complete native check");
+         ++accepted;
+         for (auto &row : cuts)
+            require (f.activity (row, point) <= exact (row.rhs), "all cuts contain native boundary extrema");
+      }
+   }
+   require (accepted == (int)cuts.size () * (2 + nulloption), "all alternatives and normals tested");
+   checked (SCIPlpiFree (&lp));
+}
+
+static void
+checkCorruptedDuals ()
+{
+   Fixture f;
+   Envelope e;
+   e.vars = { f.vars[0] };
+   e.A = { { 1 }, { 1 } };
+   e.b = { 5, 100 };
+   e.lo = { 0 };
+   e.hi = { 10 };
+   Work w;
+   ProposalLP lp (f.scip, e, w, f.data, {}, -1);
+   double first = (1 / lp.scales[0]).convert_to<double> ();
+   double second = (1 / lp.scales[1]).convert_to<double> ();
+   for (auto dual : std::vector<std::vector<double>>{ { first, -second }, { -first, -second },
+                                                     { NAN, INFINITY }, { 0., 0. } })
+      require (lp.repair ({ 1 }, dual) >= 5,
+               "negative, invalid and missing dual proposals cannot understate exact support");
+}
+
 struct Lifetime
 {
    int oldRun = -1;
@@ -667,6 +771,9 @@ main ()
       checkSelectorTypes ();
       checkStopAndLPBudgets ();
       checkSetcoverPublication ();
+      checkBoundaryContainment (false);
+      checkBoundaryContainment (true);
+      checkCorruptedDuals ();
       Fixture ordinary;
       for (SCIP_Bool enabled : { FALSE, TRUE })
       {
@@ -717,11 +824,18 @@ main ()
          refused = std::string (e.what ()) == "clipped premise";
       }
       require (refused, "independent box must refuse clipped premises");
-      Fixture scaled (false, false, 1e-12);
-      bool ambiguous = scaled.data.comps.empty ();
+      Fixture scaled;
+      require (!scaled.data.comps.empty (), "partition refusal must start with a real component");
+      SCIP_CONS *partition = SCIPgetConss (scaled.scip)[0];
+      checked (SCIPdelCons (scaled.scip, partition));
+      SCIP_VAR *sa = nullptr, *sb = nullptr;
+      checked (SCIPgetTransformedVar (scaled.scip, scaled.vars[2], &sa));
+      checked (SCIPgetTransformedVar (scaled.scip, scaled.vars[3], &sb));
+      row (scaled.scip, { sa, sb }, { 1e-12, 1e-12 }, 1e-12, 1e-12);
+      bool ambiguous = false;
       try
       {
-         ambiguous |= scaled.cuts ().empty ();
+         scaled.cuts ();
       }
       catch (const Refusal &e)
       {

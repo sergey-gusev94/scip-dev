@@ -579,8 +579,7 @@ struct ProposalLP
       w.checkpoint ();
       if (++data.proposals > 4096)
          throw Refusal ("LP proposal budget");
-      // Two exact residual scans, even when every numeric dual is zero.
-      w.charge (2 * A.size () * normal.size () + 4 * A.size () + 8 * normal.size () + 1);
+      w.charge (2 * A.size () + 4 * normal.size () + 1);
       std::vector<double> obj;
       std::vector<int> indices;
       for (size_t i = 0; i < normal.size (); ++i)
@@ -610,6 +609,15 @@ struct ProposalLP
             std::fill (dual.begin (), dual.end (), 0.);
       }
       w.checkpoint ();
+      return repair (normal, dual);
+   }
+   Q
+   repair (const Vec &normal, const std::vector<double> &dual)
+   {
+      // Two exact residual scans, even when every numeric dual is zero.
+      w.charge (2 * A.size () * normal.size () + 2 * A.size () + 4 * normal.size ());
+      if (normal.size () != e.vars.size () || dual.size () != A.size ())
+         throw Refusal ("dual dimensions");
       // Numeric multipliers are proposals. Clamp to nonnegative, interpret
       // dyadically, and repair EVERY residual by exact independent box rows.
       Q best = 0;
@@ -847,7 +855,7 @@ certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native
       for (auto &v : h)
          mean += v / K;
       Q certified
-          = (mean + delta + extra + (exact (side) / sc - base) + mappingError) / normalScale
+          = (mean + delta + extra + (exact (side) - base) / sc + mappingError) / normalScale
             + direction.constant;
       Q sup = dot (dir, comp.comparison[0], w), lo = 0, hi = 0;
       bool first = true;
@@ -1046,6 +1054,10 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
          // SCIP normally globalizes every root cut on entry to sepastore.
          // Restore locality while the shared row is still staged, before the
          // LP consumes it. No pool insertion and no single-column conversion.
+         // There is no public setter for the local flag; the public
+         // SCIPmarkRowNotRemovableLocal changes only removability. This
+         // internal call enforces the run-local lifetime pinned by the native
+         // restart test (local flags, fresh row IDs, no pool additions).
          SCIP_CALL (SCIProwChgLocal (row, TRUE));
          ++d->applied;
          d->acted = true;
@@ -1067,7 +1079,7 @@ SCIPincludeSepaOptionzonotopes (SCIP *scip)
    SCIP_SEPA *sepa = nullptr;
    SCIP_CALL (SCIPincludeConshdlrBasic (scip, &handler, "optionzonotopes",
                                         "native affine option hull capture", -100000001, -100000001, -1,
-                                        FALSE, captureEnfolp, captureEnfops, captureCheck, captureLock,
+                                        TRUE, captureEnfolp, captureEnfops, captureCheck, captureLock,
                                         reinterpret_cast<SCIP_CONSHDLRDATA *> (d)));
    SCIP_CALL (SCIPsetConshdlrInit (scip, handler, captureInit));
    SCIP_CALL (SCIPsetConshdlrInitpre (scip, handler, captureInitpre));
