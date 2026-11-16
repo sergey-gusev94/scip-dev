@@ -37,12 +37,35 @@ minq (Q a, Q b)
 struct Work
 {
    long left = 4000000;
+   bool (*stop) (void *) = nullptr;
+   void *stopdata = nullptr;
+   bool stopped = false;
+   long untilcheck = 0;
+   void
+   checkpoint ()
+   {
+      if (stopped || (stop && stop (stopdata)))
+      {
+         stopped = true;
+         throw Refusal ("caller stopped");
+      }
+   }
    void
    charge (long n = 1)
    {
-      left -= n;
-      if (left < 0)
+      if (n < 0 || n > left)
+      {
+         left = -1;
          throw Refusal ("work limit");
+      }
+      left -= n;
+      if (n >= untilcheck)
+      {
+         checkpoint ();
+         untilcheck = 256;
+      }
+      else
+         untilcheck -= n;
    }
    Q
    number (Q q)
@@ -116,6 +139,7 @@ inline bool
 invert (const Mat &m, Mat &inv, Work &w)
 {
    int n = m.size ();
+   w.charge (2 * n * n + 1);
    Mat a = m;
    for (int i = 0; i < n; ++i)
       for (int j = 0; j < n; ++j)
@@ -147,6 +171,7 @@ invert (const Mat &m, Mat &inv, Work &w)
 inline int
 rank (Mat a, Work &w)
 {
+   w.charge (a.size () + 1);
    if (a.empty ())
       return 0;
    int k = 0, n = a[0].size ();
@@ -220,6 +245,7 @@ struct Coordinates
 inline Coordinates
 coordinates (Mat a, Vec b, int n, Work &w)
 {
+   w.charge (a.size () * (n + 1) + 1);
    for (size_t i = 0; i < a.size (); ++i)
       a[i].push_back (b[i]);
    int k = 0;
@@ -370,6 +396,7 @@ checkBounded (const Mat &A, const Vec &b, const Mat &points, int d, Work &w)
          combinations (active.size (), d,
                        [&] (const std::vector<int> &ix)
                        {
+                          w.charge ();
                           if (found)
                              return;
                           Mat transpose (d, Vec (d)), inv;
@@ -801,7 +828,7 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
          }
          catch (const Refusal &)
          {
-            if (w.left < 0)
+            if (w.left < 0 || w.stopped)
                throw;
          }
       }

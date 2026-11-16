@@ -284,6 +284,188 @@ checkAggregation ()
    checked (SCIPpresolve (f.scip));
 }
 
+SCIP_DECL_PRESOLEXEC (selectorTypeRegression)
+{
+   auto &f = *reinterpret_cast<Fixture *> (SCIPpresolGetData (presol));
+   capture (scip, f.data);
+   for (int j = 2; j < 4; ++j)
+   {
+      SCIP_VAR *v = nullptr;
+      checked (SCIPgetTransformedVar (scip, f.vars[j], &v));
+      SCIP_Bool infeasible = FALSE;
+      checked (SCIPchgVarType (scip, v, SCIP_VARTYPE_CONTINUOUS, &infeasible));
+      checked (SCIPchgVarImplType (scip, v, SCIP_IMPLINTTYPE_STRONG, &infeasible));
+      require (!infeasible && SCIPvarIsBinary (v) && SCIPvarGetType (v) == SCIP_VARTYPE_CONTINUOUS,
+               "continuous implied-integer selector fixture");
+   }
+   require (acceptedCurrent (f, { 0., 10., .5, .5, 0., 0. }),
+            "native check accepts fractional implied-integer selectors");
+   bool refused = false;
+   try
+   {
+      f.cuts ();
+   }
+   catch (const Refusal &e)
+   {
+      refused = std::string (e.what ()) == "selector mapping";
+   }
+   require (refused && f.data.proposals == 0 && f.data.lpstorage == 0,
+            "refuse unchecked selector integrality before any option LP");
+   *result = SCIP_SUCCESS;
+   SCIP_CALL (SCIPinterruptSolve (scip));
+   return SCIP_OKAY;
+}
+
+static void
+checkSelectorTypes ()
+{
+   Fixture f (false, false, 1., true);
+   checked (SCIPsetPresolving (f.scip, SCIP_PARAMSETTING_OFF, TRUE));
+   checked (SCIPsetIntParam (f.scip, "presolving/maxrounds", 1));
+   checked (SCIPincludePresolBasic (f.scip, nullptr, "selector-type-test", "test checked selector types",
+                                  100000000, 1, SCIP_PRESOLTIMING_FAST, selectorTypeRegression,
+                                  reinterpret_cast<SCIP_PRESOLDATA *> (&f)));
+   checked (SCIPpresolve (f.scip));
+}
+
+static void
+checkStopAndLPBudgets ()
+{
+   Fixture expired (false, false, 1., true);
+   checked (SCIPtransformProb (expired.scip));
+   checked (SCIPsetRealParam (expired.scip, "limits/time", 0.));
+   require (SCIPisStopped (expired.scip), "expired caller deadline fixture");
+   bool refused = false;
+   try
+   {
+      capture (expired.scip, expired.data);
+   }
+   catch (const Refusal &e)
+   {
+      refused = std::string (e.what ()) == "caller stopped";
+   }
+   require (refused && expired.data.comps.empty () && expired.data.vars.empty (),
+            "expired capture leaves no partial geometry");
+
+   struct Deadline
+   {
+      Fixture *f;
+      int calls = 0;
+      bool betweenLPs = false;
+   };
+   auto stop = [] (void *p)
+   {
+      auto &d = *static_cast<Deadline *> (p);
+      if ((!d.betweenLPs && ++d.calls == 2) || (d.betweenLPs && d.f->data.proposals >= 3))
+         checked (SCIPsetRealParam (d.f->scip, "limits/time", 0.));
+      return SCIPisStopped (d.f->scip) != FALSE;
+   };
+   Fixture enumeration;
+   Deadline during = { &enumeration, 0, false };
+   Work enumerationWork;
+   enumerationWork.stop = stop;
+   enumerationWork.stopdata = &during;
+   Mat A;
+   Vec b;
+   for (int i = 0; i < 32; ++i)
+   {
+      A.push_back ({ i + 1, 1 });
+      b.push_back (100);
+   }
+   refused = false;
+   try
+   {
+      vertices (A, b, 2, enumerationWork);
+   }
+   catch (const Refusal &e)
+   {
+      refused = std::string (e.what ()) == "caller stopped";
+   }
+   require (refused && during.calls == 2, "deadline observed inside exact enumeration");
+
+   Fixture interrupted;
+   Deadline between = { &interrupted, 0, true };
+   interrupted.data.work.stop = stop;
+   interrupted.data.work.stopdata = &between;
+   refused = false;
+   try
+   {
+      interrupted.cuts ();
+   }
+   catch (const Refusal &e)
+   {
+      refused = std::string (e.what ()) == "caller stopped";
+   }
+   require (refused && interrupted.data.proposals == 3 && interrupted.data.lpstorage == 0,
+            "deadline between proposals discards the unfinished certificate and frees the LP");
+
+   Fixture f;
+   Work w;
+   auto rows = nativeRows (f.scip, w);
+   std::vector<Form> flow, selector;
+   for (int i : f.data.comps[0].B)
+      flow.push_back (expand (f.scip, f.data.vars[i], w));
+   for (int i : f.data.comps[0].G)
+      selector.push_back (expand (f.scip, f.data.vars[i], w));
+   auto e = envelope (f.scip, rows, flow, selector, w);
+   w.left = 0;
+   refused = false;
+   try
+   {
+      ProposalLP lp (f.scip, e, w, f.data, selector, 0);
+   }
+   catch (const Refusal &ex)
+   {
+      refused = std::string (ex.what ()) == "work limit";
+   }
+   require (refused && f.data.lpstorage == 0 && f.data.lppeak == 0,
+            "exhausted work refuses before LP allocation");
+
+   // Maximum admitted dimensions. Retaining two such LPs exceeds the shared
+   // storage cap; sequential LPs release storage but still share counted work.
+   Envelope large;
+   large.vars.resize (64);
+   large.A.assign (2048, Vec (64));
+   large.b.assign (2048, Q (1));
+   large.lo.assign (64, Q (0));
+   large.hi.assign (64, Q (1));
+   for (int i = 0; i < 2048; ++i)
+      large.A[i][i % 64] = 1;
+   Work storageWork;
+   Data storage;
+   {
+      ProposalLP first (f.scip, large, storageWork, storage, {}, -1);
+      long reserved = storage.lpstorage;
+      refused = false;
+      try
+      {
+         ProposalLP second (f.scip, large, storageWork, storage, {}, -1);
+      }
+      catch (const Refusal &ex)
+      {
+         refused = std::string (ex.what ()) == "LP storage limit";
+      }
+      require (refused && storage.lpstorage == reserved && storage.lppeak == reserved,
+               "LP storage admission is cumulative and an unsuccessful reservation is atomic");
+   }
+   require (storage.lpstorage == 0, "native LP destruction releases its storage reservation");
+   Work cumulative;
+   int completed = 0;
+   try
+   {
+      for (; completed < 32; ++completed)
+      {
+         ProposalLP lp (f.scip, large, cumulative, storage, {}, -1);
+      }
+   }
+   catch (const Refusal &ex)
+   {
+      require (std::string (ex.what ()) == "work limit", "sequential LP work refusal");
+   }
+   require (completed > 0 && completed < 32 && cumulative.left < 0 && storage.lpstorage == 0,
+            "sequential option LPs share the lifetime work cap");
+}
+
 struct Lifetime
 {
    int oldRun = -1;
@@ -347,6 +529,8 @@ main ()
       require (unbounded, "a vertex list is not a compactness certificate");
       currentRowRegressions ();
       checkAggregation ();
+      checkSelectorTypes ();
+      checkStopAndLPBudgets ();
       Fixture ordinary;
       for (SCIP_Bool enabled : { FALSE, TRUE })
       {

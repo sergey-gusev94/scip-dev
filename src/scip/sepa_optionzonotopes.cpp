@@ -9,7 +9,6 @@
 #include "scip/scipdefplugins.h"
 #include <chrono>
 #include <cstring>
-#include <memory>
 
 namespace
 {
@@ -37,12 +36,25 @@ struct Data
    int lastRun = -1, proposals = 0, offered = 0, applied = 0, snapshots = 0;
    double seconds = 0;
    std::map<std::string, int> refusals;
+   // Scalar slots cover the rational matrix, numeric load buffers and native
+   // LP copies. The bit limit separately bounds each rational's storage.
+   long lpstorage = 0, lppeak = 0, lpstorageLimit = 1048576;
 };
 inline void
 checked (SCIP_RETCODE r)
 {
    if (r != SCIP_OKAY)
       throw Refusal ("native API");
+}
+void
+watchStop (SCIP *scip, Work &w)
+{
+   if (!w.stop)
+   {
+      w.stop = [] (void *p) { return SCIPisStopped (static_cast<SCIP *> (p)) != FALSE; };
+      w.stopdata = scip;
+   }
+   w.checkpoint ();
 }
 inline double
 elapsed (Clock::time_point t)
@@ -171,6 +183,7 @@ rawrow (SCIP *scip, SCIP_CONS *cons, Raw &out)
 void
 capture (SCIP *scip, Data &d)
 {
+   watchStop (scip, d.work);
    d.captured = true;
    int n = SCIPgetNVars (scip);
    if (n > 262144)
@@ -184,6 +197,7 @@ capture (SCIP *scip, Data &d)
    int binaries = 0;
    for (int i = 0; i < n; ++i)
    {
+      d.work.charge ();
       index[vars[i]] = i;
       auto *v = vars[i];
       Bound b;
@@ -194,7 +208,7 @@ capture (SCIP *scip, Data &d)
          b.lo = exact (lo);
       if (b.upper)
          b.hi = exact (hi);
-      b.integer = SCIPvarGetType (v) != SCIP_VARTYPE_CONTINUOUS;
+      b.integer = SCIPvarGetType (v) == SCIP_VARTYPE_BINARY || SCIPvarGetType (v) == SCIP_VARTYPE_INTEGER;
       binaries += b.integer && b.lower && b.upper && b.lo == 0 && b.hi == 1;
       bounds.push_back (b);
    }
@@ -204,6 +218,7 @@ capture (SCIP *scip, Data &d)
    long refs = 0;
    for (int i = 0; i < SCIPgetNConss (scip); ++i)
    {
+      d.work.charge ();
       SCIP_CONS *con = SCIPgetConss (scip)[i];
       if (!SCIPconsIsChecked (con) || SCIPconsIsLocal (con) || SCIPconsIsModifiable (con))
          continue;
@@ -217,6 +232,7 @@ capture (SCIP *scip, Data &d)
       bool ok = true;
       for (size_t j = 0; j < raw.vars.size (); ++j)
       {
+         d.work.charge ();
          auto it = index.find (raw.vars[j]);
          if (it == index.end ())
          {
@@ -254,12 +270,14 @@ capture (SCIP *scip, Data &d)
 std::vector<Native>
 nativeRows (SCIP *scip, Work &w)
 {
+   watchStop (scip, w);
    std::vector<Native> rows;
    if (SCIPgetNConss (scip) > 32768)
       throw Refusal ("current rows");
    long refs = 0;
    for (int i = 0; i < SCIPgetNConss (scip); ++i)
    {
+      w.charge ();
       auto *cons = SCIPgetConss (scip)[i];
       if (!SCIPconsIsChecked (cons) || SCIPconsIsLocal (cons) || SCIPconsIsModifiable (cons)
           || !SCIPconsIsActive (cons))
@@ -337,6 +355,7 @@ Envelope
 envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &flow,
           const std::vector<Form> &selector, Work &w)
 {
+   watchStop (scip, w);
    std::set<SCIP_VAR *> selected;
    for (auto &f : flow)
       for (auto &kv : f.a)
@@ -370,6 +389,7 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
    e.S = exact (SCIPinfinity (scip));
    for (auto *v : selected)
    {
+      w.charge ();
       if (!SCIPvarIsActive (v))
          throw Refusal ("inactive certificate column");
       double l = SCIPvarGetLbGlobal (v), u = SCIPvarGetUbGlobal (v);
@@ -387,6 +407,7 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
    }
    for (auto &r : rows)
    {
+      w.charge (r.form.a.size () + 1);
       bool subset = true;
       for (auto &kv : r.form.a)
          subset &= selected.count (kv.first) > 0;
@@ -396,6 +417,7 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
       if (magnitude (r.form, e) + err >= e.S)
          throw Refusal ("clipped premise");
       Q tau = maxq (e.eps * maxq (1, absq (r.side)) / (1 - e.eps), e.eps + e.epsn);
+      w.charge (e.vars.size ());
       Vec a (e.vars.size ());
       for (auto &kv : r.form.a)
          a[e.index.at (kv.first)] = kv.second;
@@ -406,22 +428,57 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
    }
    return e;
 }
+struct LPReservation
+{
+   Data &data;
+   long slots;
+   LPReservation (Data &d, const Envelope &e, const std::vector<Form> &sel, int option, Work &w)
+       : data (d), slots (0)
+   {
+      // Check dimensions and reserve every dense copy/scan before allocating
+      // the rational matrix or constructing the native LPI. Use worst-case
+      // dense storage, including its numeric sparse/native representations.
+      w.checkpoint ();
+      long cols = e.vars.size (), rows = e.A.size () + (option >= 0 ? 2 * sel.size () : 0);
+      if (cols < 1 || cols > 64 || rows > 2112 || e.b.size () != e.A.size ())
+         throw Refusal ("LP dimensions");
+      long cells = rows * cols;
+      w.charge (4 * cells + 8 * rows + 8 * cols + 1);
+      long needed = 4 * cells + 8 * rows + 8 * cols + 1;
+      if (needed > data.lpstorageLimit - data.lpstorage)
+         throw Refusal ("LP storage limit");
+      slots = needed;
+      data.lpstorage += slots;
+      data.lppeak = std::max (data.lppeak, data.lpstorage);
+   }
+   ~LPReservation () { data.lpstorage -= slots; }
+   LPReservation (const LPReservation &) = delete;
+   LPReservation &operator= (const LPReservation &) = delete;
+};
 struct ProposalLP
 {
+   LPReservation reservation;
    SCIP_LPI *lpi = nullptr;
+   SCIP *scip;
    Envelope &e;
    Work &w;
    Data &data;
    Mat A;
    Vec b, scales;
    ProposalLP (SCIP *scip, Envelope &env, Work &work, Data &d, const std::vector<Form> &sel, int option)
-       : e (env), w (work), data (d)
+       : reservation (d, env, sel, option, work), scip (scip), e (env), w (work), data (d)
    {
-      A = e.A;
+      A.reserve (e.A.size () + (option >= 0 ? 2 * sel.size () : 0));
+      for (auto &row : e.A)
+      {
+         w.checkpoint ();
+         A.push_back (row);
+      }
       b = e.b;
       if (option >= 0)
          for (size_t k = 0; k < sel.size (); ++k)
          {
+            w.checkpoint ();
             Vec a (e.vars.size ());
             for (auto &kv : sel[k].a)
                a[e.index.at (kv.first)] = kv.second;
@@ -431,35 +488,43 @@ struct ProposalLP
             A.push_back (neg (a));
             b.push_back (-v + e.eps);
          }
-      checked (SCIPlpiCreate (&lpi, SCIPgetMessagehdlr (scip), "option-hull-support", SCIP_OBJSEN_MAXIMIZE));
-      std::vector<double> obj (e.vars.size (), 0.), lb, ub, lhs (A.size (), -SCIPlpiInfinity (lpi)), rhs;
-      std::vector<int> beg, ind;
-      std::vector<double> val;
-      for (size_t j = 0; j < A.size (); ++j)
-      {
-         Q max = absq (b[j]);
-         for (auto &x : A[j])
-            max = maxq (max, absq (x));
-         int ex = 0;
-         std::frexp (max.convert_to<double> (), &ex);
-         Q sc = exact (std::ldexp (1., -ex));
-         scales.push_back (sc);
-         rhs.push_back (up (b[j] * sc));
-      }
-      for (size_t j = 0; j < e.vars.size (); ++j)
-      {
-         lb.push_back (-up (-e.lo[j]));
-         ub.push_back (up (e.hi[j]));
-         beg.push_back (ind.size ());
-         for (size_t i = 0; i < A.size (); ++i)
-            if (A[i][j] != 0)
-            {
-               ind.push_back (i);
-               val.push_back ((A[i][j] * scales[i]).convert_to<double> ());
-            }
-      }
       try
       {
+         w.checkpoint ();
+         checked (SCIPlpiCreate (&lpi, SCIPgetMessagehdlr (scip), "option-hull-support", SCIP_OBJSEN_MAXIMIZE));
+         std::vector<double> obj (e.vars.size (), 0.), lb, ub, lhs (A.size (), -SCIPlpiInfinity (lpi)), rhs;
+         std::vector<int> beg, ind;
+         std::vector<double> val;
+         for (size_t j = 0; j < A.size (); ++j)
+         {
+            w.checkpoint ();
+            Q max = absq (b[j]);
+            for (auto &x : A[j])
+               max = maxq (max, absq (x));
+            int ex = 0;
+            std::frexp (max.convert_to<double> (), &ex);
+            Q sc = exact (std::ldexp (1., -ex));
+            scales.push_back (sc);
+            rhs.push_back (up (b[j] * sc));
+         }
+         for (size_t j = 0; j < e.vars.size (); ++j)
+         {
+            w.checkpoint ();
+            lb.push_back (-up (-e.lo[j]));
+            ub.push_back (up (e.hi[j]));
+            beg.push_back (ind.size ());
+            for (size_t i = 0; i < A.size (); ++i)
+            {
+               if (i % 128 == 0)
+                  w.checkpoint ();
+               if (A[i][j] != 0)
+               {
+                  ind.push_back (i);
+                  val.push_back ((A[i][j] * scales[i]).convert_to<double> ());
+               }
+            }
+         }
+         w.checkpoint ();
          checked (SCIPlpiLoadColLP (lpi, SCIP_OBJSEN_MAXIMIZE, e.vars.size (), obj.data (), lb.data (),
                                     ub.data (), nullptr, A.size (), lhs.data (), rhs.data (), nullptr,
                                     ind.size (), beg.data (), ind.data (), val.data ()));
@@ -472,7 +537,8 @@ struct ProposalLP
       }
       catch (...)
       {
-         SCIPlpiFree (&lpi);
+         if (lpi)
+            SCIPlpiFree (&lpi);
          throw;
       }
    }
@@ -484,9 +550,11 @@ struct ProposalLP
    Q
    support (const Vec &normal)
    {
+      w.checkpoint ();
       if (++data.proposals > 4096)
          throw Refusal ("LP proposal budget");
-      w.charge (A.size () + normal.size ());
+      // Two exact residual scans, even when every numeric dual is zero.
+      w.charge (2 * A.size () * normal.size () + 4 * A.size () + 8 * normal.size () + 1);
       std::vector<double> obj;
       std::vector<int> indices;
       for (size_t i = 0; i < normal.size (); ++i)
@@ -496,11 +564,26 @@ struct ProposalLP
       }
       checked (SCIPlpiChgObj (lpi, normal.size (), indices.data (), obj.data ()));
       std::vector<double> dual (A.size (), 0.);
+      double remaining;
+      checked (SCIPgetRealParam (scip, "limits/time", &remaining));
+      if (!SCIPisInfinity (scip, remaining))
+      {
+         remaining -= SCIPgetSolvingTime (scip);
+         if (remaining <= 0.)
+         {
+            w.stopped = true;
+            throw Refusal ("caller stopped");
+         }
+         // Only the caller's deadline, never a proposal wall-clock slice.
+         checked (SCIPlpiSetRealpar (lpi, SCIP_LPPAR_LPTILIM, remaining));
+      }
+      w.checkpoint ();
       if (SCIPlpiSolveDual (lpi) == SCIP_OKAY && SCIPlpiIsOptimal (lpi))
       {
          if (SCIPlpiGetSol (lpi, nullptr, nullptr, dual.data (), nullptr, nullptr) != SCIP_OKAY)
             std::fill (dual.begin (), dual.end (), 0.);
       }
+      w.checkpoint ();
       // Numeric multipliers are proposals. Clamp to nonnegative, interpret
       // dyadically, and repair EVERY residual by exact independent box rows.
       Q best = 0;
@@ -511,6 +594,8 @@ struct ProposalLP
          Vec residual = normal;
          Q h = 0;
          for (size_t i = 0; i < A.size (); ++i)
+         {
+            w.checkpoint ();
             if (std::isfinite (dual[i]) && sign * dual[i] > 0)
             {
                Q lam = exact (sign * dual[i]) * scales[i];
@@ -519,6 +604,7 @@ struct ProposalLP
                   if (A[i][j] != 0)
                      residual[j] = w.number (residual[j] - lam * A[i][j]);
             }
+         }
          for (size_t j = 0; j < normal.size (); ++j)
             if (residual[j] != 0)
                h = w.number (h + maxq (residual[j] * e.lo[j], residual[j] * e.hi[j]));
@@ -526,6 +612,8 @@ struct ProposalLP
       }
       return best;
    }
+   ProposalLP (const ProposalLP &) = delete;
+   ProposalLP &operator= (const ProposalLP &) = delete;
 };
 struct Cut
 {
@@ -536,14 +624,22 @@ std::vector<Cut>
 certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native> &current)
 {
    Work &w = data.work;
+   watchStop (scip, w);
    std::vector<Form> flow, selector;
    for (int i : comp.B)
       flow.push_back (expand (scip, data.vars[i], w));
    for (int i : comp.G)
    {
       Form f = expand (scip, data.vars[i], w);
+      // SCIPvarIsBinary also accepts continuous implied-integer variables;
+      // the integral handler does not check those. Only explicit native types
+      // and a unit/complement mapping establish our selector slabs.
+      auto *v = f.a.size () == 1 ? f.a.begin ()->first : nullptr;
+      bool integral = v && (SCIPvarGetType (v) == SCIP_VARTYPE_BINARY
+                            || SCIPvarGetType (v) == SCIP_VARTYPE_INTEGER)
+                      && SCIPvarGetLbGlobal (v) >= 0. && SCIPvarGetUbGlobal (v) <= 1.;
       bool ok = f.a.empty () ? (f.c == 0 || f.c == 1)
-                             : f.a.size () == 1 && SCIPvarIsBinary (f.a.begin ()->first)
+                             : integral
                                    && ((f.a.begin ()->second == 1 && f.c == 0)
                                        || (f.a.begin ()->second == -1 && f.c == 1));
       if (!ok)
@@ -557,22 +653,29 @@ certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native
    Vec groupnormal (e.vars.size ());
    for (auto &kv : group.a)
       groupnormal[e.index.at (kv.first)] = kv.second;
-   ProposalLP global (scip, e, w, data, selector, -1);
-   Q uppergroup = global.support (groupnormal) + group.c;
-   Q lowergroup = -global.support (neg (groupnormal)) + group.c;
+   Q uppergroup, lowergroup;
+   {
+      ProposalLP global (scip, e, w, data, selector, -1);
+      uppergroup = global.support (groupnormal) + group.c;
+      lowergroup = -global.support (neg (groupnormal)) + group.c;
+   }
    Q tau = maxq (absq (uppergroup - 1), absq (lowergroup - 1));
    if (comp.nulloption)
       tau = maxq (Q (0), uppergroup - 1);
    if (Q (selector.size ()) * e.eps + tau >= 1)
       throw Refusal ("partition acceptance envelope");
    int K = comp.G.size () + comp.nulloption;
-   std::vector<std::unique_ptr<ProposalLP>> lp;
-   for (int k = 0; k < K; ++k)
-      lp.emplace_back (new ProposalLP (scip, e, w, data, selector, k));
-   std::vector<Cut> cuts;
-   bool deep = false;
+   struct Direction
+   {
+      const Vec *dir;
+      Vec n, h;
+      Q scale, mappingError, constant;
+   };
+   w.charge (comp.normals.size () * (3 * e.vars.size () + K + 1));
+   std::vector<Direction> directions;
    for (auto &dir : comp.normals)
    {
+      w.checkpoint ();
       Form normal;
       for (size_t j = 0; j < comp.coordinates.free.size (); ++j)
          add (normal, flow[comp.coordinates.free[j]], dir[j], w);
@@ -596,9 +699,28 @@ certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native
          Q residual = normalScale * normal.a[e.vars[j]] - n[j];
          mappingError += maxq (residual * e.lo[j], residual * e.hi[j]);
       }
-      Vec h;
-      for (int k = 0; k < K; ++k)
-         h.push_back (exact (up (lp[k]->support (n))));
+      directions.push_back ({ &dir, n, {}, normalScale, mappingError, normal.c });
+   }
+   // Retain support values, never K dense LPs. The reservation also protects
+   // future callers from retaining multiple LPs beyond the cumulative cap.
+   for (int k = 0; k < K; ++k)
+   {
+      w.checkpoint ();
+      ProposalLP lp (scip, e, w, data, selector, k);
+      for (auto &direction : directions)
+         direction.h.push_back (exact (up (lp.support (direction.n))));
+   }
+   std::vector<Cut> cuts;
+   bool deep = false;
+   for (auto &direction : directions)
+   {
+      w.checkpoint ();
+      auto &dir = *direction.dir;
+      auto &n = direction.n;
+      auto &h = direction.h;
+      Q normalScale = direction.scale, mappingError = direction.mappingError;
+      Q sc;
+      int ex;
       Form out;
       for (size_t j = 0; j < e.vars.size (); ++j)
          if (n[j] != 0)
@@ -699,7 +821,8 @@ certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native
       for (auto &v : h)
          mean += v / K;
       Q certified
-          = (mean + delta + extra + (exact (side) / sc - base) + mappingError) / normalScale + normal.c;
+          = (mean + delta + extra + (exact (side) / sc - base) + mappingError) / normalScale
+            + direction.constant;
       Q sup = dot (dir, comp.comparison[0], w), lo = 0, hi = 0;
       bool first = true;
       for (auto &p : comp.comparison)
@@ -722,6 +845,7 @@ certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native
       deep |= sup - certified > maxq (Q (1) / 1000000, (hi - lo) / 20);
       cuts.push_back (cut);
    }
+   w.checkpoint ();
    if (!deep)
       throw Refusal ("numerical depth");
    return cuts;
@@ -737,6 +861,7 @@ SCIP_DECL_CONSINIT (captureInit)
       d->acted = false;
       d->lastRun = -1;
       d->proposals = d->offered = d->applied = d->snapshots = 0;
+      d->lpstorage = d->lppeak = 0;
       d->seconds = 0.;
       d->refusals.clear ();
    }
@@ -826,6 +951,7 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
    std::vector<Cut> staged;
    try
    {
+      watchStop (scip, d->work);
       SCIP_Bool relmax = FALSE;
       SCIP_Real factor = 1.;
       checked (SCIPgetBoolParam (scip, "constraints/linear/checkrelmaxabs", &relmax));
@@ -846,6 +972,8 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
          catch (const Refusal &e)
          {
             ++d->refusals[e.what ()];
+            if (d->work.stopped)
+               throw;
             if (d->work.left < 0)
                break;
          }
@@ -853,6 +981,8 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
    }
    catch (const Refusal &e)
    {
+      if (d->work.stopped)
+         staged.clear ();
       ++d->refusals[e.what ()];
    }
    catch (const std::bad_alloc &)
@@ -861,7 +991,7 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
       ++d->refusals["allocation"];
    }
    d->seconds += elapsed (t);
-   if (SCIPisStopped (scip))
+   if (d->work.stopped || SCIPisStopped (scip))
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
    for (auto &cut : staged)
