@@ -967,11 +967,22 @@ Test(finitefibers, maximization_incumbent_guard_with_original_offset)
 
 Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
 {
+   SCIP_SOL* witness;
+   SCIP_Bool feasible;
    variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
    variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
    variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
-   constraint("[linear] <lift>: 3<y> == 1;");
+   constraint("[linear] <lift>: 3<y> == 2;");
    constraint("[nonlinear] <cost>: 100000000+<y>+<x>^2-<t> <= 0;");
+   /* The native witness rounds 1e8 + 2/3 upward by more than epsilon. */
+   SCIP_CALL( SCIPcreateOrigSol(scip, &witness, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, witness, SCIPfindVar(scip, "x"), 0) );
+   SCIP_CALL( SCIPsetSolVal(scip, witness, SCIPfindVar(scip, "y"), 2.0/3.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, witness, SCIPfindVar(scip, "t"), 1e8 + 2.0/3.0) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, witness, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   cr_assert_gt((SCIPgetSolOrigObj(scip, witness) - 1e8) - 2.0/3.0, SCIPepsilon(scip));
+   SCIP_CALL( SCIPfreeSol(scip, &witness) );
    isolateNumericalWitness();
    SCIP_CALL( SCIPsetRealParam(scip, "limits/absgap", 1) );
    SCIP_CALL( SCIPpresolve(scip) );
