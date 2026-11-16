@@ -3,115 +3,277 @@
  * Every stored double is interpreted as its exact dyadic value. */
 #ifndef SCIP_ONOFFHULL_MATH_HPP
 #define SCIP_ONOFFHULL_MATH_HPP
-#include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <cmath>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
-namespace onoffhull {
+namespace onoffhull
+{
 using Q = boost::multiprecision::cpp_rational;
 using Z = boost::multiprecision::cpp_int;
 using Mon = std::vector<int>;
-using Poly = std::map<Mon,Q>;
-struct Refusal : std::runtime_error { explicit Refusal(const std::string& s):std::runtime_error(s){} };
-inline Q exact(double x) {
- if(!std::isfinite(x)) throw Refusal("nonfinite");
- if(x==0) return 0;
- int e; double f=std::frexp(x,&e); Z n=static_cast<long long>(std::ldexp(f,53));
- Q q(n); e-=53; if(e>=0) q*=Z(1)<<e; else q/=Z(1)<<(-e); return q;
-}
-inline void check(const Q& q) {
- if((q!=0 && (boost::multiprecision::msb(abs(numerator(q)))>4096 || boost::multiprecision::msb(denominator(q))>4096))) throw Refusal("coefficient-bits");
-}
-inline void add(Poly& a,const Poly& b,Q factor=1) {
- for(const auto& p:b) { Q& z=a[p.first]; z+=factor*p.second; check(z); if(z==0) a.erase(p.first); }
- if(a.size()>512) throw Refusal("polynomial-size");
-}
-inline Poly constant(Q x) { return x==0 ? Poly{} : Poly{{{},x}}; }
-inline Poly variable(int x) { return {{{x},Q(1)}}; }
-inline Poly mul(const Poly& a,const Poly& b) {
- if(a.size()*b.size()>4096)throw Refusal("polynomial-work");
- Poly c;
- for(const auto& x:a) for(const auto& y:b) {
-  Mon m=x.first; m.insert(m.end(),y.first.begin(),y.first.end());
-  if(m.size()>6) throw Refusal("polynomial-degree"); std::sort(m.begin(),m.end());
-  Q& z=c[m]; z+=x.second*y.second; check(z); if(z==0)c.erase(m);
- }
- if(c.size()>512)throw Refusal("polynomial-size"); return c;
-}
-inline Q coeff(const Poly& p,const Mon& m) { auto it=p.find(m);return it==p.end()?Q(0):it->second; }
-inline Poly scale(Poly p,const Q& a) { for(auto& z:p) {z.second*=a;check(z.second);} if(a==0)p.clear();return p; }
-// Divide a polynomial by alpha+beta*y, regarding the other variables as coefficients.
-inline std::pair<Poly,Poly> divide(Poly p,int y,const Q& alpha,const Q& beta) {
- Poly quot;
- while(true) {
-  auto best=p.end(); int degree=0;
-  for(auto it=p.begin();it!=p.end();++it) {
-   int d=std::count(it->first.begin(),it->first.end(),y);
-   if(d>degree){degree=d;best=it;}
-  }
-  if(best==p.end())break;
-  Mon m=best->first; m.erase(std::find(m.begin(),m.end(),y)); Q c=best->second/beta;
-  add(quot,{{m,c}}); add(p,mul({{m,c}},{{{},alpha},{{y},beta}}),-1);
- }
- return {quot,p};
-}
-struct RF { Poly num; int power=0; };
-struct Algebra {
- int y; Q alpha,beta; Poly t;
- Algebra(int yy,Q a,Q b):y(yy),alpha(a),beta(b),t{{{},a},{{yy},b}}{}
- RF reduce(RF r) const {
-  if(r.num.empty()){r.power=0;return r;}
-  while(r.power>0) {auto qr=divide(r.num,y,alpha,beta);if(!qr.second.empty())break;r.num=qr.first;--r.power;}
-  return r;
- }
- RF sum(RF a,RF b) const {
-  while(a.power<b.power){a.num=mul(a.num,t);++a.power;}
-  while(b.power<a.power){b.num=mul(b.num,t);++b.power;}
-  add(a.num,b.num);return reduce(a);
- }
- RF product(const RF& a,const RF& b) const {
-  if(a.power+b.power>4)throw Refusal("denominator-degree");return reduce({mul(a.num,b.num),a.power+b.power});
- }
+using Poly = std::map<Mon, Q>;
+struct Refusal : std::runtime_error
+{
+   explicit Refusal(const std::string &s) : std::runtime_error(s) {}
 };
-struct Interval {Q lo,hi;};
-inline Interval plus(Interval a,Interval b){return {a.lo+b.lo,a.hi+b.hi};}
-inline Interval times(Interval a,Interval b) {
- Q p[4]={a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi}; return {*std::min_element(p,p+4),*std::max_element(p,p+4)};
+inline Q exact(double x)
+{
+   if (!std::isfinite(x))
+      throw Refusal("nonfinite");
+   if (x == 0)
+      return 0;
+   int e;
+   double f = std::frexp(x, &e);
+   Z n = static_cast<long long>(std::ldexp(f, 53));
+   Q q(n);
+   e -= 53;
+   if (e >= 0)
+      q *= Z(1) << e;
+   else
+      q /= Z(1) << (-e);
+   return q;
 }
-inline Interval range(const Poly& p,const std::vector<Interval>& box) {
- Interval r{0,0};
- for(const auto& term:p) {Interval a{term.second,term.second};for(int i:term.first){if(box.at(i).lo>box.at(i).hi)throw Refusal("unbounded-context");a=times(a,box.at(i));}r=plus(r,a);}return r;
+inline void check(const Q &q)
+{
+   if ((q != 0 && (boost::multiprecision::msb(abs(numerator(q))) > 4096 ||
+                   boost::multiprecision::msb(denominator(q)) > 4096)))
+      throw Refusal("coefficient-bits");
 }
-inline Interval range(const RF& r,const Algebra& alg,const std::vector<Interval>& box) {
- Interval a=range(r.num,box),t=range(alg.t,box);
- if(t.lo<=0)throw Refusal("scale-domain");
- for(int i=0;i<r.power;++i)a=times(a,{Q(1)/t.hi,Q(1)/t.lo});return a;
+inline void add(Poly &a, const Poly &b, Q factor = 1)
+{
+   for (const auto &p : b)
+   {
+      Q &z = a[p.first];
+      z += factor * p.second;
+      check(z);
+      if (z == 0)
+         a.erase(p.first);
+   }
+   if (a.size() > 512)
+      throw Refusal("polynomial-size");
+}
+inline Poly constant(Q x) { return x == 0 ? Poly{} : Poly{{{}, x}}; }
+inline Poly variable(int x) { return {{{x}, Q(1)}}; }
+inline Poly mul(const Poly &a, const Poly &b)
+{
+   if (a.size() * b.size() > 4096)
+      throw Refusal("polynomial-work");
+   Poly c;
+   for (const auto &x : a)
+      for (const auto &y : b)
+      {
+         Mon m = x.first;
+         m.insert(m.end(), y.first.begin(), y.first.end());
+         if (m.size() > 6)
+            throw Refusal("polynomial-degree");
+         std::sort(m.begin(), m.end());
+         Q &z = c[m];
+         z += x.second * y.second;
+         check(z);
+         if (z == 0)
+            c.erase(m);
+      }
+   if (c.size() > 512)
+      throw Refusal("polynomial-size");
+   return c;
+}
+inline Q coeff(const Poly &p, const Mon &m)
+{
+   auto it = p.find(m);
+   return it == p.end() ? Q(0) : it->second;
+}
+inline Poly scale(Poly p, const Q &a)
+{
+   for (auto &z : p)
+   {
+      z.second *= a;
+      check(z.second);
+   }
+   if (a == 0)
+      p.clear();
+   return p;
+}
+// Divide a polynomial by alpha+beta*y, regarding the other variables as coefficients.
+inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta)
+{
+   Poly quot;
+   while (true)
+   {
+      auto best = p.end();
+      int degree = 0;
+      for (auto it = p.begin(); it != p.end(); ++it)
+      {
+         int d = std::count(it->first.begin(), it->first.end(), y);
+         if (d > degree)
+         {
+            degree = d;
+            best = it;
+         }
+      }
+      if (best == p.end())
+         break;
+      Mon m = best->first;
+      m.erase(std::find(m.begin(), m.end(), y));
+      Q c = best->second / beta;
+      add(quot, {{m, c}});
+      add(p, mul({{m, c}}, {{{}, alpha}, {{y}, beta}}), -1);
+   }
+   return {quot, p};
+}
+struct RF
+{
+   Poly num;
+   int power = 0;
+};
+struct Algebra
+{
+   int y;
+   Q alpha, beta;
+   Poly t;
+   Algebra(int yy, Q a, Q b) : y(yy), alpha(a), beta(b), t{{{}, a}, {{yy}, b}} {}
+   RF reduce(RF r) const
+   {
+      if (r.num.empty())
+      {
+         r.power = 0;
+         return r;
+      }
+      while (r.power > 0)
+      {
+         auto qr = divide(r.num, y, alpha, beta);
+         if (!qr.second.empty())
+            break;
+         r.num = qr.first;
+         --r.power;
+      }
+      return r;
+   }
+   RF sum(RF a, RF b) const
+   {
+      while (a.power < b.power)
+      {
+         a.num = mul(a.num, t);
+         ++a.power;
+      }
+      while (b.power < a.power)
+      {
+         b.num = mul(b.num, t);
+         ++b.power;
+      }
+      add(a.num, b.num);
+      return reduce(a);
+   }
+   RF product(const RF &a, const RF &b) const
+   {
+      if (a.power + b.power > 4)
+         throw Refusal("denominator-degree");
+      return reduce({mul(a.num, b.num), a.power + b.power});
+   }
+};
+struct Interval
+{
+   Q lo, hi;
+};
+inline Interval plus(Interval a, Interval b) { return {a.lo + b.lo, a.hi + b.hi}; }
+inline Interval times(Interval a, Interval b)
+{
+   Q p[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+   return {*std::min_element(p, p + 4), *std::max_element(p, p + 4)};
+}
+inline Interval range(const Poly &p, const std::vector<Interval> &box)
+{
+   Interval r{0, 0};
+   for (const auto &term : p)
+   {
+      Interval a{term.second, term.second};
+      for (int i : term.first)
+      {
+         if (box.at(i).lo > box.at(i).hi)
+            throw Refusal("unbounded-context");
+         a = times(a, box.at(i));
+      }
+      r = plus(r, a);
+   }
+   return r;
+}
+inline Interval range(const RF &r, const Algebra &alg, const std::vector<Interval> &box)
+{
+   Interval a = range(r.num, box), t = range(alg.t, box);
+   if (t.lo <= 0)
+      throw Refusal("scale-domain");
+   for (int i = 0; i < r.power; ++i)
+      a = times(a, {Q(1) / t.hi, Q(1) / t.lo});
+   return a;
 }
 // Rational log enclosure: range reduction and the atanh series, including its tail.
-inline Interval logunit(Q u) {
- if(u<1 || u>2)throw Refusal("log-reduction");
- const Z S=Z(1)<<160; Q z=(u-1)/(u+1); Z zl=(numerator(z)*S)/denominator(z);
- Z zh=zl+(Q(zl)/Q(S)<z ? 1:0);
- auto lower=[&](const Z& a,const Z& b)->Z{return (a*b)/S;};
- auto upper=[&](const Z& a,const Z& b)->Z{return (a*b+S-1)/S;};
- Z z2l=lower(zl,zl),z2h=upper(zh,zh),pl=zl,ph=zh,sl=0,sh=0;
- for(int j=0;j<64;++j){int d=2*j+1;sl+=pl/d;sh+=(ph+d-1)/d;pl=lower(pl,z2l);ph=upper(ph,z2h);}
- Z threepow=1;for(int j=0;j<129;++j)threepow*=3;
- Q tail=Q(9)/(Q(4)*129*Q(threepow));
- return {Q(2*sl)/Q(S),Q(2*sh)/Q(S)+tail};
+inline Interval logunit(Q u)
+{
+   if (u < 1 || u > 2)
+      throw Refusal("log-reduction");
+   const Z S = Z(1) << 160;
+   Q z = (u - 1) / (u + 1);
+   Z zl = (numerator(z) * S) / denominator(z);
+   Z zh = zl + (Q(zl) / Q(S) < z ? 1 : 0);
+   auto lower = [&](const Z &a, const Z &b) -> Z { return (a * b) / S; };
+   auto upper = [&](const Z &a, const Z &b) -> Z { return (a * b + S - 1) / S; };
+   Z z2l = lower(zl, zl), z2h = upper(zh, zh), pl = zl, ph = zh, sl = 0, sh = 0;
+   for (int j = 0; j < 64; ++j)
+   {
+      int d = 2 * j + 1;
+      sl += pl / d;
+      sh += (ph + d - 1) / d;
+      pl = lower(pl, z2l);
+      ph = upper(ph, z2h);
+   }
+   Z threepow = 1;
+   for (int j = 0; j < 129; ++j)
+      threepow *= 3;
+   Q tail = Q(9) / (Q(4) * 129 * Q(threepow));
+   return {Q(2 * sl) / Q(S), Q(2 * sh) / Q(S) + tail};
 }
-inline Interval logarithm(Q x) {
- if(x<=0)throw Refusal("log-domain");
- int k=0;
- while(x<1){x*=2;if(--k< -1024)throw Refusal("log-range");}
- while(x>=2){x/=2;if(++k>1024)throw Refusal("log-range");}
- Interval u=logunit(x); static const Interval two=logunit(Q(2));
- return k>=0 ? Interval{u.lo+k*two.lo,u.hi+k*two.hi}:Interval{u.lo+k*two.hi,u.hi+k*two.lo};
+inline Interval logarithm(Q x)
+{
+   if (x <= 0)
+      throw Refusal("log-domain");
+   int k = 0;
+   while (x < 1)
+   {
+      x *= 2;
+      if (--k < -1024)
+         throw Refusal("log-range");
+   }
+   while (x >= 2)
+   {
+      x /= 2;
+      if (++k > 1024)
+         throw Refusal("log-range");
+   }
+   Interval u = logunit(x);
+   static const Interval two = logunit(Q(2));
+   return k >= 0 ? Interval{u.lo + k * two.lo, u.hi + k * two.hi}
+                 : Interval{u.lo + k * two.hi, u.hi + k * two.lo};
 }
-inline double down(const Q& x) {double d=x.convert_to<double>();if(!std::isfinite(d))throw Refusal("conversion");if(exact(d)>x)d=std::nextafter(d,-INFINITY);return d;}
-inline double up(const Q& x) {double d=x.convert_to<double>();if(!std::isfinite(d))throw Refusal("conversion");if(exact(d)<x)d=std::nextafter(d,INFINITY);return d;}
+inline double down(const Q &x)
+{
+   double d = x.convert_to<double>();
+   if (!std::isfinite(d))
+      throw Refusal("conversion");
+   if (exact(d) > x)
+      d = std::nextafter(d, -INFINITY);
+   return d;
 }
+inline double up(const Q &x)
+{
+   double d = x.convert_to<double>();
+   if (!std::isfinite(d))
+      throw Refusal("conversion");
+   if (exact(d) < x)
+      d = std::nextafter(d, INFINITY);
+   return d;
+}
+} // namespace onoffhull
 #endif

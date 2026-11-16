@@ -5,9 +5,10 @@
 #include "scip/type_retcode.h"
 #include "scip/type_scip.h"
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP* scip);
+   SCIP_EXPORT SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif
