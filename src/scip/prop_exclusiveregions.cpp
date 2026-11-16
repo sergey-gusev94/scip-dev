@@ -44,6 +44,7 @@ struct Data
    int failures = 0;
    int savedrestarts = -1;
    bool restrictedrestarts = false;
+   bool restrictedepsilon = false;
    SCIP_EVENTHDLR *event = nullptr;
 };
 inline void require(bool ok, const char *reason)
@@ -907,7 +908,7 @@ static SCIP_DECL_EVENTEXEC(eventExecExclusiveRegions)
          return SCIP_INVALIDDATA;
       }
       // BESTSOLFOUND runs before the native cutoff bound is changed. A paid
-      // bound must never close this gap, including after an epsilon change.
+      // bound must never close this gap. Its epsilon remains fixed until teardown.
       if (sol && (SCIPisObjIntegral(scip) || SCIPisGE(scip, data->internal, SCIPgetSolTransObj(scip, sol))))
       {
          data->failed = true;
@@ -942,6 +943,11 @@ static SCIP_DECL_PROPEXITSOL(propExitsolExclusiveRegions)
    {
       SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, data->event, nullptr, -1));
       data->caught = false;
+   }
+   if (data->restrictedepsilon)
+   {
+      SCIP_CALL(SCIPunfixParam(scip, "numerics/epsilon"));
+      data->restrictedepsilon = false;
    }
    if (data->restrictedrestarts)
    {
@@ -989,7 +995,7 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
       SCIP_Real limit = 0;
       SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
       require(limit > 0, "positive solve limit");
-      Work work(1.5);
+      Work work(5.0);
       Capture capture(scip, work);
       capture.readrows();
       Gate gate(capture);
@@ -1033,6 +1039,14 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
          SCIP_CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &data->savedrestarts));
          require(data->savedrestarts == 0 || !SCIPisParamFixed(scip, "presolving/maxrestarts"),
                  "fixed restart parameter");
+         // Native pruning can run before this propagator or any new incumbent
+         // event after an interrupt. Keep the comparison setting fixed for the
+         // entire installed-bound lifetime, including interrupted solves.
+         if (!SCIPisParamFixed(scip, "numerics/epsilon"))
+         {
+            require(SCIPfixParam(scip, "numerics/epsilon") == SCIP_OKAY, "cannot fix objective epsilon");
+            data->restrictedepsilon = true;
+         }
          if (data->savedrestarts != 0)
          {
             SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 0));

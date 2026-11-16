@@ -101,7 +101,7 @@ static void rejected_dense_equality(bool grid)
    size_t marker = messages.find(prefix);
    verify(marker != std::string::npos);
    double seconds = std::stod(messages.substr(marker + prefix.size()));
-   // Deterministic work bounds the gate; the 1.5 s wall clock is a backstop.
+   // Deterministic work bounds the gate; the 5 s wall clock is a backstop.
    // This tighter regression guard catches the former 1.7 s quadratic scan.
    verify(seconds < 0.3);
    verify(messages.find("refusal=work/deadline") != std::string::npos ||
@@ -110,6 +110,7 @@ static void rejected_dense_equality(bool grid)
    int restarts = 0;
    call(SCIPgetIntParam(s, "presolving/maxrestarts", &restarts));
    verify(restarts == -1);
+   verify(!SCIPisParamFixed(s, "numerics/epsilon"));
    std::printf("dense equality refusal grid=%d seconds=%.9f\n", grid ? 1 : 0, seconds);
    for (SCIP_VAR *v : all)
       call(SCIPreleaseVar(s, &v));
@@ -154,7 +155,9 @@ enum class PublicationCase
    Initial,
    Later,
    NearCutoff,
-   ChangedEpsilon
+   ChangedEpsilon,
+   Resume,
+   ResumeFixed
 };
 static void model(bool enabled, bool scaled, bool aggregated, double weight = 1, double offset = 0,
                   bool contradict = false, bool lower = false, bool dynamic = false, bool overflow = false,
@@ -171,6 +174,10 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
    call(SCIPsetLongintParam(s, "limits/nodes", 1));
    call(SCIPsetRealParam(s, "limits/time", 10));
    call(SCIPsetBoolParam(s, "presolving/exclusiveregions/enabled", enabled));
+   bool resume = scenario == PublicationCase::Resume || scenario == PublicationCase::ResumeFixed;
+   bool epsilonwasfixed = scenario == PublicationCase::ResumeFixed;
+   if (epsilonwasfixed)
+      call(SCIPfixParam(s, "numerics/epsilon"));
    std::string messages;
    if (scenario != PublicationCase::Normal)
    {
@@ -191,7 +198,8 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
    }
    if (scenario != PublicationCase::Normal)
    {
-      weight = 1e-8;
+      if (!resume)
+         weight = 1e-8;
       call(SCIPsetBoolParam(s, "misc/scaleobj", FALSE));
    }
    if (scenario == PublicationCase::NearCutoff)
@@ -270,7 +278,7 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
       call(SCIPsetSolVal(s, sol, t, 1 - 2 * delta - slack));
       return sol;
    };
-   if (scenario == PublicationCase::Initial)
+   if (scenario == PublicationCase::Initial || resume)
    {
       SCIP_SOL *sol = point(0.);
       SCIP_Bool stored = FALSE;
@@ -284,12 +292,39 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
    // A valid tolerance-paid floor stays below the exact optimum 1.
    double bound = SCIPgetDualbound(s);
    verify(!std::isfinite(bound) || bound <= weight + offset + 1e-9);
-   if (enabled && !aggregated && !dynamic && !overflow && scenario != PublicationCase::NearCutoff)
+   if (resume)
+   {
+      verify(SCIPgetStatus(s) == SCIP_STATUS_USERINTERRUPT && SCIPgetNLPIterations(s) == 0);
+      verify(SCIPgetPrimalbound(s) == weight + offset);
+      verify(SCIPisParamFixed(s, "numerics/epsilon") == (enabled || epsilonwasfixed));
+      double epsilon = SCIPepsilon(s);
+      SCIP_RETCODE code = SCIPsetRealParam(s, "numerics/epsilon", 1e-3);
+      if (enabled || epsilonwasfixed)
+         verify(code == SCIP_PARAMETERWRONGVAL && SCIPepsilon(s) == epsilon);
+      else
+      {
+         call(code);
+         verify(SCIPepsilon(s) == 1e-3);
+      }
+      stopped = false;
+      call(SCIPsolve(s));
+      verify(stopped && SCIPgetStatus(s) == SCIP_STATUS_USERINTERRUPT);
+      verify(SCIPgetNLPIterations(s) == 0 && SCIPgetDualbound(s) == bound);
+      verify(!enabled || bound > .9 * weight + offset);
+      call(SCIPfreeTransform(s));
+      verify(SCIPisParamFixed(s, "numerics/epsilon") == epsilonwasfixed);
+      if (!epsilonwasfixed)
+         call(SCIPsetRealParam(s, "numerics/epsilon", epsilon));
+      std::printf("existing-incumbent resume enabled=%d originally_fixed=%d stays interrupted\n",
+                  enabled ? 1 : 0, epsilonwasfixed ? 1 : 0);
+   }
+   if (!resume && enabled && !aggregated && !dynamic && !overflow && scenario != PublicationCase::NearCutoff)
    {
       verify(bound > (scenario == PublicationCase::Normal ? .9 : .7) * weight + offset);
       int restarts = -1;
       call(SCIPgetIntParam(s, "presolving/maxrestarts", &restarts));
       verify(restarts == 0);
+      verify(SCIPisParamFixed(s, "numerics/epsilon"));
       // An accepted point outside the exact selected balls must remain above
       // the paid floor. This tests the native row check, not just the formula.
       SCIP_SOL *sol = point(1e-7);
@@ -334,17 +369,16 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
          if (scenario != PublicationCase::Initial)
          {
             if (scenario == PublicationCase::ChangedEpsilon)
-               call(SCIPsetRealParam(s, "numerics/epsilon", 1e-7));
+            {
+               double epsilon = SCIPepsilon(s);
+               verify(SCIPsetRealParam(s, "numerics/epsilon", 1e-7) == SCIP_PARAMETERWRONGVAL);
+               verify(SCIPepsilon(s) == epsilon);
+            }
             sol = point(0.);
             SCIP_Bool stored = FALSE;
             SCIP_RETCODE code = SCIPaddSol(s, sol, &stored);
-            if (scenario == PublicationCase::ChangedEpsilon)
-               verify(code == SCIP_INVALIDDATA && SCIPgetCutoffbound(s) == cutoff);
-            else
-            {
-               call(code);
-               verify(stored && !SCIPisGE(s, bound, SCIPgetCutoffbound(s)));
-            }
+            call(code);
+            verify(stored && !SCIPisGE(s, bound, SCIPgetCutoffbound(s)));
             call(SCIPfreeSol(s, &sol));
          }
          else
@@ -365,6 +399,7 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
       call(SCIPfreeTransform(s));
       call(SCIPgetIntParam(s, "presolving/maxrestarts", &restarts));
       verify(restarts == -1);
+      verify(!SCIPisParamFixed(s, "numerics/epsilon"));
    }
    if (scenario == PublicationCase::NearCutoff)
       verify(messages.find("refusal=paid bound near cutoff") != std::string::npos);
@@ -373,6 +408,7 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
       int restarts = 0;
       call(SCIPgetIntParam(s, "presolving/maxrestarts", &restarts));
       verify(restarts == -1);
+      verify(!SCIPisParamFixed(s, "numerics/epsilon"));
    }
    for (SCIP_VAR *v : all)
       call(SCIPreleaseVar(s, &v));
@@ -451,6 +487,9 @@ int main()
    for (PublicationCase scenario : {PublicationCase::Initial, PublicationCase::Later,
                                     PublicationCase::NearCutoff, PublicationCase::ChangedEpsilon})
       model(true, false, false, 1, 0, false, false, false, false, scenario);
+   for (PublicationCase scenario : {PublicationCase::Resume, PublicationCase::ResumeFixed})
+      for (bool enabled : {false, true})
+         model(enabled, false, false, 1, 0, false, false, false, false, scenario);
    std::puts("exclusive-region certificate and native row checks passed");
    return 0;
 }
