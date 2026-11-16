@@ -1,4 +1,7 @@
 /* Exact signed certificates, independently compared with complete enumeration. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "scip/conditioned_assignment.hpp"
 #include <cassert>
 #include <random>
