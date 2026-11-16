@@ -706,6 +706,32 @@ checkCorruptedDuals ()
                "negative, invalid and missing dual proposals cannot understate exact support");
 }
 
+static void
+checkUnrelatedRowsDoNotRepeatPerComponent ()
+{
+   Fixture f (false, false, 1., true);
+   SCIP_VAR *noise = nullptr;
+   checked (SCIPcreateVarBasic (f.scip, &noise, "unrelated", 0., 1., 0., SCIP_VARTYPE_CONTINUOUS));
+   checked (SCIPaddVar (f.scip, noise));
+   for (int i = 0; i < 500; ++i)
+      row (f.scip, { noise }, { 1. }, -SCIPinfinity (f.scip), 1.);
+   checked (SCIPtransformProb (f.scip));
+   capture (f.scip, f.data);
+   Work scan;
+   auto snapshot = nativeRows (f.scip, scan);
+   std::vector<Form> flow, selectors;
+   for (int i : f.data.comps[0].B)
+      flow.push_back (expand (f.scip, f.data.vars[i], scan));
+   for (int i : f.data.comps[0].G)
+      selectors.push_back (expand (f.scip, f.data.vars[i], scan));
+   Work component;
+   component.left = 2000;
+   auto env = envelope (f.scip, snapshot, flow, selectors, component);
+   require (!env.index.count (noise) && component.left > 0,
+            "unrelated rows must not be scanned again for every component");
+   checked (SCIPreleaseVar (f.scip, &noise));
+}
+
 struct Lifetime
 {
    int oldRun = -1;
@@ -775,6 +801,7 @@ main ()
       checkBoundaryContainment (false);
       checkBoundaryContainment (true);
       checkCorruptedDuals ();
+      checkUnrelatedRowsDoNotRepeatPerComponent ();
       Fixture ordinary;
       for (SCIP_Bool enabled : { FALSE, TRUE })
       {

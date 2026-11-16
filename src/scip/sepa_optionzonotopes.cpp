@@ -279,7 +279,15 @@ capture (SCIP *scip, Data &d)
          checked (SCIPcaptureVar (scip, v));
    }
 }
-std::vector<Native>
+struct Snapshot
+{
+   std::vector<Native> rows;
+   std::map<SCIP_VAR *, std::vector<int>> incidence;
+   std::vector<int> constants;
+   auto begin () const { return rows.begin (); }
+   auto end () const { return rows.end (); }
+};
+Snapshot
 nativeRows (SCIP *scip, Work &w)
 {
    watchStop (scip, w);
@@ -339,7 +347,18 @@ nativeRows (SCIP *scip, Work &w)
          rows.push_back ({ g, -exact (r.lhs), r.kind });
       }
    }
-   return rows;
+   Snapshot snapshot;
+   snapshot.rows.swap (rows);
+   for (size_t i = 0; i < snapshot.rows.size (); ++i)
+   {
+      auto &a = snapshot.rows[i].form.a;
+      w.charge (a.size () + 1);
+      if (a.empty ())
+         snapshot.constants.push_back (i);
+      for (auto &kv : a)
+         snapshot.incidence[kv.first].push_back (i);
+   }
+   return snapshot;
 }
 struct Envelope
 {
@@ -375,7 +394,7 @@ magnitude (const Form &f, const Envelope &e)
    return a;
 }
 Envelope
-envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &flow,
+envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
           const std::vector<Form> &selector, Work &w)
 {
    watchStop (scip, w);
@@ -386,10 +405,29 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
    for (auto &f : selector)
       for (auto &kv : f.a)
          selected.insert (kv.first);
-   // A bounded incident closure; wide plant/budget rows are not expanded.
+   auto incident = [&] (SCIP_VAR *v, std::set<int> &out, int after)
+   {
+      auto found = snapshot.incidence.find (v);
+      if (found == snapshot.incidence.end ())
+         return;
+      w.charge (found->second.size () + 1);
+      for (int i : found->second)
+         if (i > after)
+            out.insert (i);
+   };
+   // Same three ordered closure passes as a full scan. If a new variable
+   // touches an earlier row, the next pass sees it; later rows enter this
+   // pass's ordered queue. Unrelated rows are never scanned per component.
    for (int pass = 0; pass < 3; ++pass)
-      for (auto &r : rows)
+   {
+      std::set<int> todo;
+      for (auto *v : selected)
+         incident (v, todo, -1);
+      while (!todo.empty ())
       {
+         int i = *todo.begin ();
+         todo.erase (todo.begin ());
+         auto &r = snapshot.rows[i];
          w.charge (r.form.a.size () + 1);
          if (r.kind == RowKind::Covering)
             continue;
@@ -404,8 +442,13 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
                extra.insert (kv.first);
          }
          if (touch && extra.size () <= 1 && selected.size () + extra.size () <= 64)
-            selected.insert (extra.begin (), extra.end ());
+            for (auto *v : extra)
+            {
+               selected.insert (v);
+               incident (v, todo, i);
+            }
       }
+   }
    if (selected.empty () || selected.size () > 64)
       throw Refusal ("certificate columns");
    Envelope e;
@@ -430,8 +473,13 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
       e.lo.push_back (lo);
       e.hi.push_back (hi);
    }
-   for (auto &r : rows)
+   w.charge (snapshot.constants.size () + 1);
+   std::set<int> candidates (snapshot.constants.begin (), snapshot.constants.end ());
+   for (auto *v : selected)
+      incident (v, candidates, -1);
+   for (int i : candidates)
    {
+      auto &r = snapshot.rows[i];
       w.charge (r.form.a.size () + 1);
       if (r.kind == RowKind::Covering)
          continue;
@@ -666,7 +714,7 @@ struct Cut
    double rhs;
 };
 std::vector<Cut>
-certify (SCIP *scip, Data &data, const Component &comp, const std::vector<Native> &current)
+certify (SCIP *scip, Data &data, const Component &comp, const Snapshot &current)
 {
    Work &w = data.work;
    watchStop (scip, w);
