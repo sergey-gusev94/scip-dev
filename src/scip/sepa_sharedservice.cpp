@@ -105,7 +105,7 @@ struct Parser {
       throw Decline();
    }
 };
-struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0,upper=0; };
+struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0,upper=0; bool conditional=false; };
 using Group=std::vector<Mode>;
 struct Side { Poly p; };
 // Exact interval bounds, including the forward error of binary64 evaluation.
@@ -257,7 +257,7 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
 }
 
 
-std::vector<Group> discover(SCIP* scip) {
+std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
    int certificatework=0,attempts=0;
    Parser parser; std::vector<Side> affine; std::vector<Source> nonlinear;
    auto conss=SCIPgetOrigConss(scip); int nconss=SCIPgetNOrigConss(scip);
@@ -341,7 +341,13 @@ std::vector<Group> discover(SCIP* scip) {
             if(c>0 && al>0 && a==expected) {
                bool duplicate=false;
                for(const auto& m:modes) if(m.s==s && m.t==t && m.y==y && m.c==c/q && m.alpha==al/q) duplicate=true;
-               if(!duplicate) modes.push_back({s,t,y,c/q,al/q,(int)index,link.second});
+               if(!duplicate) {
+                  modes.push_back({s,t,y,c/q,al/q,(int)index,link.second});
+                  // Test the complete source polynomial before y=1 substitution.
+                  Poly first{{mon(s,t),q},{{t},c},{mon(s,y),-al}};
+                  Poly second{{mon(s,t),q},{mon(t,y),c},{mon(s,y),-al}};
+                  modes.back().conditional=(p==first || p==second);
+               }
                if(modes.size()>4096) throw Budget();
             }
          }
@@ -358,6 +364,7 @@ std::vector<Group> discover(SCIP* scip) {
          Q coefficient=get(pack,{g[0].y}); bool valid=true; Key key{entry.first};
          std::set<SCIP_VAR*,VarLess> selectors;
          for(auto& m:g) {
+            if(conditionalonly && !m.conditional) valid=false;
             if(get(pack,{m.y})!=coefficient || !selectors.insert(m.y).second) valid=false;
             key.push_back(m.t);key.push_back(m.y);
          }
@@ -508,6 +515,7 @@ struct SCIP_SepaData {
    struct Saved {Row row;double side;SCIP_VAR* service;};
    std::vector<Saved> saved;
    SCIP_Bool enabled=FALSE;
+   SCIP_Bool conditionalonly=FALSE;
    bool tried=false;
    int rounds=0,rows=0;
    double seconds=0.0;
@@ -558,7 +566,7 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
    auto start=std::chrono::steady_clock::now();
    try {
       if(!d->tried) {
-         d->tried=true;d->groups=discover(scip);
+         d->tried=true;d->groups=discover(scip,d->conditionalonly);
          // Keep cached variables alive even when a restart removes their columns.
          for(const auto& group:d->groups) for(const auto& mode:group)
             for(auto var:{mode.s,mode.t,mode.y}) { SCIP_CALL( SCIPcaptureVar(scip,var) ); }
@@ -630,5 +638,6 @@ SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
    SCIP_CALL( SCIPsetSepaFree(scip,sepa,freeSharedservice) );
    SCIP_CALL( SCIPsetSepaCopy(scip,sepa,copySharedservice) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/conditionalonly","require the source -alpha*s*y monomial in every retained mode",&data->conditionalonly,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
