@@ -659,8 +659,12 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
          throw Refusal();
       if (!precisionGap(Q(bl), internal(data->value), SCIPepsilon(scip)))
          throw Refusal();
-      if (SCIPgetBestSol(scip) && SCIPisLT(scip, SCIPgetUpperbound(scip), bl))
-         throw Refusal();
+      if (SCIPgetBestSol(scip))
+      {
+         double incumbent = SCIPgetUpperbound(scip);
+         if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
+            throw Refusal();
+      }
       call(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (size_t i = 0; i < data->point.size(); ++i)
          call(SCIPsetSolVal(scip, sol, data->vars[i], data->point[i]));
@@ -677,8 +681,10 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
          if (!stored)
             throw Refusal();
          acted = true;
-         double incumbent = SCIPgetCutoffbound(scip);
-         if (std::isfinite(incumbent) && !SCIPisLT(scip, incumbent, bl) && SCIPisGE(scip, bl, incumbent) &&
+         double incumbent = SCIPgetUpperbound(scip);
+         if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
+            throw Refusal();
+         if (SCIPisGE(scip, bl, SCIPgetCutoffbound(scip)) &&
              precisionGap(Q(bl), std::max(internal(data->value), Q(incumbent)), SCIPepsilon(scip)))
          {
             call(SCIPupdateLocalDualbound(scip, bound));
@@ -702,7 +708,7 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
    SCIPinfoMessage(scip, nullptr, "[rectanglelayouts] incumbent_submitted=%d bound_published=%d\n",
                    acted ? 1 : 0, published ? 1 : 0);
    SCIPinfoMessage(scip, nullptr, "[feature] name=rectanglelayouts applicable=1 acted=%d seconds=%.6f\n",
-                   published ? 1 : 0, seconds);
+                   acted ? 1 : 0, seconds);
    return retcode;
 }
 static SCIP_DECL_EVENTINITSOL(startRectanglelayouts)

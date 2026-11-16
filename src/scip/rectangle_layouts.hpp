@@ -45,6 +45,10 @@ inline bool precisionGap(const Q &lower, const Q &upper, double epsilon)
    return std::isfinite(epsilon) && epsilon >= 0 && upper >= lower &&
           upper - lower <= Q(std::min(epsilon, 1e-9));
 }
+inline bool incumbentBelow(const Q &lower, const Q &incumbent, double epsilon)
+{
+   return incumbent < lower && !precisionGap(incumbent, lower, epsilon);
+}
 struct Row
 {
    int s, t;
