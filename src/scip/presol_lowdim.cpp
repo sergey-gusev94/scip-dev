@@ -339,7 +339,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (target <= 0 || c.elapsed() >= .045)
          throw Decline();
       if (probeonly)
-         timelimit = std::min(timelimit, .675);
+         timelimit = std::min(timelimit, 15 * std::max(1e-6, .045 - c.elapsed()));
       stage = "engine";
       LDInput in{c.nodes.data(),
                  int(c.nodes.size()),
@@ -436,10 +436,16 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
    } catch (const lowdim::Refused &) {
    } catch (const std::exception &) {
    }
+   auto nodes = c.nodes.size(), free = c.free.size();
+   std::vector<LDNode>().swap(c.nodes);
+   std::vector<SCIP_VAR *>().swap(c.free);
+   c.memo.clear();
+   c.intern.clear();
+   c.carrier_cache.clear();
    SCIPinfoMessage(scip, nullptr, "[feature] name=low-dimension-engine applicable=%d acted=%d seconds=%.9f\n",
                    int(applicable), int(acted), c.elapsed());
-   SCIPinfoMessage(scip, nullptr, "lowdim: stage=%s last=%s nodes=%zu free=%zu\n", stage, c.last,
-                   c.nodes.size(), c.free.size());
+   SCIPinfoMessage(scip, nullptr, "lowdim: stage=%s last=%s nodes=%zu free=%zu\n", stage, c.last, nodes,
+                   free);
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLEXEC(execLowdim) {
