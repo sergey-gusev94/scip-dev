@@ -3,31 +3,92 @@
 #include <cstdlib>
 #include <iostream>
 using namespace service_models;
-static void check(bool ok) {if(!ok)std::abort();}
-static Work budget() {return {std::chrono::steady_clock::now()+std::chrono::seconds(5)};}
+static void check(bool ok) {
+   if (!ok)
+      std::abort();
+}
+static Work budget() { return {std::chrono::steady_clock::now() + std::chrono::seconds(5)}; }
 int main() {
- Q m=Q(1LL<<30)+Q(1)/3;
- check(!precision(m,Q(down(m)),1e-6)); // equal stored doubles cannot certify the gap
- check(!precision(Q(1)+Q(1)/100000000000LL,Q(1),1e-12));
- check(precision(Q(1)+Q(1)/100000000000LL,Q(1),1e-9));
- check(!precision(Q(1),Q(1),0));
- // Both near-integral substitution counterexamples: no binary substitution is
- // performed; a cheaper accepted incumbent must instead veto exact publication.
- for(long long b:{1LL<<20,1LL<<30}) {
-  Q delta=Q(1)/(1LL<<21);check(Q(b)-Q(b)*(1-delta)==(b==(1LL<<20)?Q(1)/2:Q(512)));
- }
- Model model;model.items=3;
- for(int j=0;j<2;++j){Station s;s.F=3;s.lo=0;s.d={1,2,3};s.a={Q(j),2,1};s.modes={{12,Q(j+1),1,1,1,1}};model.stations.push_back(s);}
- std::vector<Q> prices{4,5,6};auto work=budget();
- for(int j=0;j<2;++j){Q expected=0;bool first=true;for(int bits=0;bits<8;++bits){std::vector<int> items;for(int i=0;i<3;++i)if(bits&(1<<i))items.push_back(i);Q c;check(value(model.stations[j],0,items,c));for(int i:items)c-=prices[i];if(first||c<expected){first=false;expected=c;}}
-  expected=std::min(expected,Q(0));check(exactPrice(model,j,prices,work)==expected);
- }
- // The exact cover proof agrees with independent exhaustive assignment/mode
- // enumeration, including negative empty-open modes.
- model.stations[0].modes.push_back({6,-2,1,1,1,1});
- Q expected;bool first=true;
- for(int bits=0;bits<8;++bits)for(int k=-1;k<2;++k)for(int l=-1;l<1;++l){std::vector<int>a,b;for(int i=0;i<3;++i)((bits&(1<<i))?a:b).push_back(i);Q ca,cb;if(value(model.stations[0],k,a,ca)&&value(model.stations[1],l,b,cb)){Q c=ca+cb;if(first||c<expected){first=false;expected=c;}}}
- auto certificate=solve(model,[](const std::vector<Pattern>&){return std::vector<double>{4,5,6};},work);check(certificate.optimum==expected);
- auto expired=budget();expired.end=std::chrono::steady_clock::now();bool refused=false;try{solve(model,[](const std::vector<Pattern>&){return std::vector<double>{4,5,6};},expired);}catch(const Refuse&){refused=true;}check(refused);
- std::cout<<"exact oracle, cover, precision and resource regressions passed\n";
+   Q m = Q(1LL << 30) + Q(1) / 3;
+   check(!precision(m, Q(down(m)), 1e-6)); // equal stored doubles cannot certify the gap
+   check(!precision(Q(1) + Q(1) / 100000000000LL, Q(1), 1e-12));
+   check(precision(Q(1) + Q(1) / 100000000000LL, Q(1), 1e-9));
+   check(!precision(Q(1), Q(1), 0));
+   check(!publicationReady(Q(1), Q(1), 1e-9, false));
+   check(publicationReady(Q(1), Q(1), 1e-9, true));
+   // Both near-integral substitution counterexamples: no binary substitution is
+   // performed; a cheaper accepted incumbent must instead veto exact publication.
+   for (long long b : {1LL << 20, 1LL << 30}) {
+      Q delta = Q(1) / (1LL << 21);
+      check(!incumbentPermits(Q(b) * (1 - delta) + Q(1) / 3, Q(b) + Q(1) / 3, 1e-9));
+      check(Q(b) - Q(b) * (1 - delta) == (b == (1LL << 20) ? Q(1) / 2 : Q(512)));
+   }
+   Model model;
+   model.items = 3;
+   for (int j = 0; j < 2; ++j) {
+      Station s;
+      s.F = 3;
+      s.lo = 0;
+      s.d = {1, 2, 3};
+      s.a = {Q(j), 2, 1};
+      s.modes = {{12, Q(j + 1), 1, 1, 1, 1}};
+      model.stations.push_back(s);
+   }
+   std::vector<Q> prices{4, 5, 6};
+   auto work = budget();
+   for (int j = 0; j < 2; ++j) {
+      Q expected = 0;
+      bool first = true;
+      for (int bits = 0; bits < 8; ++bits) {
+         std::vector<int> items;
+         for (int i = 0; i < 3; ++i)
+            if (bits & (1 << i))
+               items.push_back(i);
+         Q c;
+         check(value(model.stations[j], 0, items, c));
+         for (int i : items)
+            c -= prices[i];
+         if (first || c < expected) {
+            first = false;
+            expected = c;
+         }
+      }
+      expected = std::min(expected, Q(0));
+      check(exactPrice(model, j, prices, work) == expected);
+   }
+   // The exact cover proof agrees with independent exhaustive assignment/mode
+   // enumeration, including negative empty-open modes.
+   model.stations[0].modes.push_back({6, -2, 1, 1, 1, 1});
+   Q expected;
+   bool first = true;
+   for (int bits = 0; bits < 8; ++bits)
+      for (int k = -1; k < 2; ++k)
+         for (int l = -1; l < 1; ++l) {
+            std::vector<int> a, b;
+            for (int i = 0; i < 3; ++i)
+               ((bits & (1 << i)) ? a : b).push_back(i);
+            Q ca, cb;
+            if (value(model.stations[0], k, a, ca) && value(model.stations[1], l, b, cb)) {
+               Q c = ca + cb;
+               if (first || c < expected) {
+                  first = false;
+                  expected = c;
+               }
+            }
+         }
+   auto certificate = solve(
+       model, [](const std::vector<Pattern> &) { return std::vector<double>{4, 5, 6}; }, work);
+   check(certificate.optimum == expected);
+   auto expired = budget();
+   expired.end = std::chrono::steady_clock::now();
+   bool refused = false;
+   try {
+      solve(
+          model, [](const std::vector<Pattern> &) { return std::vector<double>{4, 5, 6}; },
+          expired);
+   } catch (const Refuse &) {
+      refused = true;
+   }
+   check(refused);
+   std::cout << "exact oracle, cover, precision and resource regressions passed\n";
 }

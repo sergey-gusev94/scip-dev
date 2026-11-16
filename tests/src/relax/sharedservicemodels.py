@@ -1,0 +1,101 @@
+"""Native publication regressions; run with SCIP_TEST_BINARY set."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+BINARY = os.environ.get('SCIP_TEST_BINARY')
+
+
+def model(opening, conditional=False, mixed=False):
+    law = '<s>*<t0>+<t0>-<s>*<y0>' if conditional else '<s>*<t0>+<t0>-<s>'
+    law1 = '<s>*<t1>+<t1>-<s>*<y1>' if conditional else '<s>*<t1>+<t1>-<s>'
+    if mixed:
+        law = '<s>*<t0>+<t0>*<y0>-<s>'  # broad recognizer also matches this
+    return f'''STATISTICS
+  Problem name : station-contract
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <s>: obj=1, original bounds=[0,+inf]
+  [continuous] <t0>: obj=0, original bounds=[0,1]
+  [continuous] <t1>: obj=0, original bounds=[0,1]
+  [binary] <y0>: obj={opening}, original bounds=[0,1]
+  [binary] <y1>: obj={2*opening+1}, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <assign>: <z>[B] == 1;
+  [linear] <pack>: <y0>[B]+<y1>[B] <= 1;
+  [linear] <off0>: <t0>[C]-<y0>[B] <= 0;
+  [linear] <off1>: <t1>[C]-<y1>[B] <= 0;
+  [linear] <load>: <z>[B]-4<t0>[C]-8<t1>[C] == 0;
+  [nonlinear] <capacity0>: {law} <= 0;
+  [nonlinear] <capacity1>: {law1} <= 0;
+END
+'''
+
+
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp)/'model.cip'
+        source.write_text(model(opening, conditional, mixed))
+        commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
+                    'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
+        if near:
+            sol = Path(tmp)/'near.sol'
+            sol.write_text(f's 0.3333333333333333\nt0 0.25\ny0 {1-2**-21:.17g}\nz 1\n')
+            commands.append(f'read {sol}')
+        if gate:
+            commands += ['set separating sharedservice enabled TRUE',
+                         'set separating sharedservice conditionalonly TRUE']
+        else:
+            commands += ['set presolving sharedservicemodels enabled TRUE']
+        commands += ['optimize', 'quit']
+        args = [BINARY]
+        for command in commands:
+            args += ['-c', command]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        output = result.stdout+result.stderr
+        if result.returncode or 'error reading' in output.lower():
+            raise AssertionError(output)
+        return output
+
+
+@unittest.skipUnless(BINARY, 'set SCIP_TEST_BINARY')
+class Publication(unittest.TestCase):
+    def test_exact_closure(self):
+        output = run()
+        self.assertIn('name=shared-service-models applicable=1 acted=1', output)
+        self.assertIn('optimal solution found', output)
+
+    def test_coarse_transport_leaves_no_unpaid_bound(self):
+        output = run(2**30, epsilon=1e-6)
+        self.assertIn('refusal=precision', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_epsilon_smaller_than_cap(self):
+        output = run(2**20, epsilon=1e-12)
+        self.assertIn('refusal=precision', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_both_substitution_counterexamples_hit_incumbent_guard(self):
+        for b in (2**20, 2**30):
+            with self.subTest(b=b):
+                output = run(b, near=True)
+                self.assertIn('refusal=incumbent-guard', output)
+                self.assertIn('guard_refusals=1', output)
+                self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_gate_requires_source_indicator_monomial(self):
+        for conditional, mixed in ((False, False), (False, True)):
+            with self.subTest(conditional=conditional, mixed=mixed):
+                output = run(conditional=conditional, mixed=mixed, gate=True)
+                self.assertIn('name=shared-service-perspective applicable=0 acted=0', output)
+        output = run(conditional=True, gate=True)
+        self.assertIn('name=shared-service-perspective applicable=1 acted=1', output)
+
+
+if __name__ == '__main__':
+    unittest.main()
