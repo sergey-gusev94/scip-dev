@@ -43,10 +43,11 @@ struct Data {
  std::vector<FCand> f;
  std::map<int,Link> links;
  std::map<std::string,int> refusals;
+ std::set<SCIP_CONS*> disabledf;
  std::vector<Interval> box;
  long visits=0,serial=0,node=-1;int passes=0,rootrun=-1,capturerun=-1;
  bool applicable=false,acted=false,capturedfirst=false;
- double seconds=0;Clock::time_point deadline;
+ double seconds=0,fseconds=0;Clock::time_point deadline;
  void charge(){if(++visits>250000 || (visits%64==0 && Clock::now()>deadline))throw Refusal("work-limit");}
 };
 struct Scope {Data* d;Clock::time_point start;explicit Scope(Data* p):d(p),start(Clock::now()){}~Scope(){d->seconds+=std::chrono::duration<double>(Clock::now()-start).count();}};
@@ -113,8 +114,8 @@ static Form collect(SCIP* scip,Data* d,SCIP_EXPR* e,const Algebra& alg,int depth
  }
  if(SCIPisExprPower(scip,e)) {
   double p=SCIPgetExponentExprPow(e);
-  if(p==-1.0) {if(affine(scip,d,SCIPexprGetChildren(e)[0])!=alg.t)throw Refusal("different-scale");return {{constant(1),1},{}};}
-  if(p==2.0){Form a=collect(scip,d,SCIPexprGetChildren(e)[0],alg,depth+1);return product(a,a,alg);}
+  if(p<=-1.0&&p>=-4.0&&p==std::floor(p)) {if(affine(scip,d,SCIPexprGetChildren(e)[0])!=alg.t)throw Refusal("different-scale");return {{constant(1),static_cast<int>(-p)},{}};}
+  if(p>=0.0&&p<=4.0&&p==std::floor(p)){Form a=collect(scip,d,SCIPexprGetChildren(e)[0],alg,depth+1),r{{constant(1),0},{}};for(int k=0;k<p;++k)r=product(r,a,alg);return r;}
   throw Refusal("power");
  }
  if(std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(e)),"log")==0) {
@@ -127,7 +128,7 @@ static Q magnitude(Interval a){return std::max(abs(a.lo),abs(a.hi));}
 static Interval exprange(SCIP* scip,Data* d,SCIP_EXPR* e,Q& error,int depth=0) {
  d->charge();if(depth>64)throw Refusal("expression-depth");
  Interval r{0,0};Q eps=Q(1)/(Z(1)<<48);
- if(SCIPisExprVar(scip,e))return d->box.at(vid(d,SCIPgetVarExprVar(e)));
+ if(SCIPisExprVar(scip,e)){Interval v=d->box.at(vid(d,SCIPgetVarExprVar(e)));if(v.lo>v.hi)throw Refusal("unbounded-context");return v;}
  if(SCIPisExprValue(scip,e)){Q q=exact(SCIPgetValueExprValue(e));return {q,q};}
  if(SCIPisExprSum(scip,e)) {
   r={exact(SCIPgetConstantExprSum(e)),exact(SCIPgetConstantExprSum(e))};
@@ -137,8 +138,8 @@ static Interval exprange(SCIP* scip,Data* d,SCIP_EXPR* e,Q& error,int depth=0) {
   for(int j=0;j<SCIPexprGetNChildren(e);++j){Q er=0;Interval a=exprange(scip,d,SCIPexprGetChildren(e)[j],er,depth+1);error=error*magnitude(a)+er*magnitude(r)+error*er;r=times(r,a);error+=eps*magnitude(r);}
  } else if(SCIPisExprPower(scip,e)) {
   Q er=0;Interval a=exprange(scip,d,SCIPexprGetChildren(e)[0],er,depth+1);double p=SCIPgetExponentExprPow(e);
-  if(p==2){r=times(a,a);error=2*magnitude(a)*er+er*er+eps*magnitude(r);}
-  else if(p==-1) {if(a.lo<=er)throw Refusal("inverse-domain");r={Q(1)/a.hi,Q(1)/a.lo};error=er/(a.lo*(a.lo-er))+eps/(a.lo-er);}
+  if(p>=0&&p<=4&&p==std::floor(p)){r={1,1};Q m=magnitude(a),lo=1,hi=1;for(int k=0;k<p;++k){r=times(r,a);lo*=m;hi*=m+er;}error=hi-lo+eps*(hi+1);}
+  else if(p<=-1&&p>=-4&&p==std::floor(p)) {if(a.lo<=er)throw Refusal("inverse-domain");r={1,1};Q lo=1,hi=1;for(int k=0;k<-p;++k){r=times(r,{Q(1)/a.hi,Q(1)/a.lo});lo/=a.lo;hi/=a.lo-er;}error=hi-lo+eps*(hi+1);}
   else throw Refusal("power-error");
  } else if(std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(e)),"log")==0) {
   Q er=0;Interval a=exprange(scip,d,SCIPexprGetChildren(e)[0],er,depth+1);if(a.lo<=er)throw Refusal("log-domain");
@@ -148,8 +149,9 @@ static Interval exprange(SCIP* scip,Data* d,SCIP_EXPR* e,Q& error,int depth=0) {
 }
 static bool librarysupported() {
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
- // glibc's dbl-64 e_log.c (2.34/2.39) documents <0.521 ulp; our
- // envelope pays 8 binary64 unit roundoffs. Other libms abstain.
+ // glibc 2.34/2.39 dbl-64 e_log.c documents <0.521 ulp, e_pow.c
+ // documents 0.54 ulp. 2^-48 covers these and arithmetic rounding.
+ // Source: https://sourceware.org/git/glibc.git (release tags, dbl-64).
  if(std::fegetround()!=FE_TONEAREST||DBL_MANT_DIG!=53)return false;
  const char* v=gnu_get_libc_version();return !strcmp(v,"2.34")||!strcmp(v,"2.39");
 #else
@@ -175,7 +177,11 @@ static Poly plane(SCIP* scip,Data* d,const FCand& c,SCIP_SOL* sol,Q& slack) {
  auto tbox=range(alg.t,d->box);if(tbox.lo<=0)throw Refusal("scale-domain");
  double t=down(a+b*exact(SCIPgetSolVal(scip,sol,d->vars[y])));if(t<=0)throw Refusal("anchor-scale");
  Poly out;Q h=0;RF rest=f.r;bool nonlinear=false;
- if(rest.power>1)throw Refusal("current-denominator");
+ while(rest.power>1) {
+  auto qr=divide(rest.num,y,a,b);
+  add(out,constant(range(RF{qr.second,rest.power},alg,d->box).lo));
+  rest={qr.first,rest.power-1};
+ }
  Poly p;
  if(rest.power==1) {
   auto qr=divide(rest.num,y,a,b);p=qr.first;rest.num=qr.second;
@@ -313,18 +319,28 @@ static Q linearallowance(SCIP* scip,Data* d,int index) {
  Q er=Q(now.a.size()+4)/(Z(1)<<50)*(activity+1);
  return (tau*side/(1-tau)+er)/factor;
 }
-static SCIP_RETCODE addconstraint(SCIP* scip,Data* d,Poly p,Q rhs) {
+struct Ready {std::vector<SCIP_VAR*> vars;std::vector<double> vals;double rhs;};
+static Ready prepareconstraint(SCIP* scip,Data* d,Poly p,Q rhs) {
  Q largest=1;for(auto& z:p)largest=std::max(largest,Q(abs(z.second)));
  int exp;std::frexp(up(largest),&exp);Q scaleq=Q(1)/(Z(1)<<std::max(0,exp));
  p=scale(p,scaleq);rhs*=scaleq;
- std::vector<SCIP_VAR*> vars;std::vector<double> vals;
- for(auto& z:p){if(z.first.size()!=1)throw Refusal("nonlinear-compact");int i=z.first[0];double a=down(z.second);rhs+=abs(exact(a)-z.second)*magnitude(d->box.at(i));vars.push_back(d->vars[i]);vals.push_back(a);}
+ Ready r;
+ for(auto& z:p){if(z.first.size()!=1)throw Refusal("nonlinear-compact");int i=z.first[0];double a=down(z.second);if(SCIPisZero(scip,a))a=0;rhs+=abs(exact(a)-z.second)*magnitude(d->box.at(i));if(a!=0){r.vars.push_back(d->vars[i]);r.vals.push_back(a);}}
+ r.rhs=up(rhs);return r;
+}
+static SCIP_RETCODE addconstraint(SCIP* scip,Data* d,const Ready& r) {
  char name[80];std::snprintf(name,sizeof name,"%sH_%ld",d->prefix.c_str(),++d->serial);SCIP_CONS* c=nullptr;
- SCIP_CALL(SCIPcreateConsLinear(scip,&c,name,vars.size(),vars.data(),vals.data(),-SCIPinfinity(scip),up(rhs),TRUE,TRUE,FALSE,FALSE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE));
+ SCIP_CALL(SCIPcreateConsLinear(scip,&c,name,r.vars.size(),const_cast<SCIP_VAR**>(r.vars.data()),const_cast<double*>(r.vals.data()),-SCIPinfinity(scip),r.rhs,TRUE,TRUE,FALSE,FALSE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE));
  SCIP_CALL(SCIPaddCons(scip,c));d->added.push_back(c);d->acted=true;return SCIP_OKAY;
 }
 static SCIP_RETCODE publishH(SCIP* scip,Data* d,const Block& block,int bi) {
  std::string refusal;
+ int upgraded=0,aggregated=0,changed=0;
+ std::set<int> sources(block.agg.begin(),block.agg.end());sources.insert(block.terms.begin(),block.terms.end());sources.insert(block.partition);
+ for(const auto& z:block.copyx){const auto& l=d->links.at(z.first);if(l.low>=0)sources.insert(l.low);if(l.high>=0)sources.insert(l.high);}
+ for(int r:sources)if(!SCIPconsIsActive(d->rows[r].cons)||!linearcons(d->rows[r].cons))++upgraded;
+ for(const auto& z:block.copyx)if(!activevar(d->vars[z.first])||!activevar(d->vars[z.second]))++aggregated;
+ for(int r:block.terms)if(SCIPconsIsActive(d->rows[r].cons)&&linearcons(d->rows[r].cons))try{Linear now=readlinear(scip,d,d->rows[r].cons);if(now.a!=d->rows[r].a)++changed;}catch(const Refusal&){++changed;}
  try {
   if(block.ys.size()*SCIPfeastol(scip)>=0.1)throw Refusal("partition-tolerance");
   std::set<int> xs;for(auto& z:block.copyx)xs.insert(z.second);
@@ -384,11 +400,12 @@ static SCIP_RETCODE publishH(SCIP* scip,Data* d,const Block& block,int bi) {
    Poly p=f;Q rhs=-coeff(p,{})+G;p.erase(Mon{});for(auto& m:Ms)add(p,variable(m.first),-m.second);
    pending.push_back({p,rhs});
   }
+  std::vector<Ready> ready;for(auto& p:pending)ready.push_back(prepareconstraint(scip,d,p.first,p.second));
   d->applicable=true;
-  for(auto& p:pending)SCIP_CALL(addconstraint(scip,d,p.first,p.second));
+  for(auto& r:ready)SCIP_CALL(addconstraint(scip,d,r));
   for(int r:block.terms){SCIP_CALL(SCIPsetConsInitial(scip,d->rows[r].cons,FALSE));SCIP_CALL(SCIPsetConsSeparated(scip,d->rows[r].cons,FALSE));}
  }catch(const Refusal& e){refusal=e.what();}
- SCIPinfoMessage(scip,nullptr,"[onoffhull-block] block=%d admitted=%d reason=%s\n",bi,refusal.empty(),refusal.empty()?"linear":refusal.c_str());
+ SCIPinfoMessage(scip,nullptr,"[onoffhull-block] block=%d admitted=%d upgraded=%d aggregated=%d changed-terms=%d reason=%s\n",bi,refusal.empty(),upgraded,aggregated,changed,refusal.empty()?"linear":refusal.c_str());
  return SCIP_OKAY;
 }
 static SCIP_RETCODE cleanup(SCIP* scip,Data* d) {
@@ -398,7 +415,7 @@ static SCIP_RETCODE cleanup(SCIP* scip,Data* d) {
  for(auto* c:del)SCIP_CALL(SCIPdelCons(scip,c));
  std::set<int> terms;for(const auto& b:d->blocks)terms.insert(b.terms.begin(),b.terms.end());
  for(int ri:terms){auto& row=d->rows[ri];if(SCIPconsIsActive(row.cons)&&linearcons(row.cons)){SCIP_CALL(SCIPsetConsInitial(scip,row.cons,row.initial));SCIP_CALL(SCIPsetConsSeparated(scip,row.cons,row.separate));}}
- for(auto* c:d->added)SCIP_CALL(SCIPreleaseCons(scip,&c));d->added.clear();return SCIP_OKAY;
+ for(auto* c:d->added)SCIP_CALL(SCIPreleaseCons(scip,&c));d->added.clear();d->disabledf.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC(exec) {
  Data* d=data(presol);*result=SCIP_DIDNOTRUN;if(!d->enabled)return SCIP_OKAY;Scope clock(d);
@@ -425,15 +442,18 @@ static SCIP_DECL_EVENTEXIT(eventexit) {
 }
 static SCIP_DECL_SEPAEXECLP(sepaexec) {
  Data* d=reinterpret_cast<Data*>(SCIPsepaGetData(sepa));*result=SCIP_DIDNOTRUN;
- if(!d->enabled||!d->capturedfirst||!librarysupported()||d->f.empty())return SCIP_OKAY;
+ if(!d->enabled||!d->capturedfirst||!librarysupported()||d->f.empty()||d->fseconds>=0.5)return SCIP_OKAY;
+ auto fstart=Clock::now();
  Scope clock(d);SCIP_Longint node=SCIPnodeGetNumber(SCIPgetCurrentNode(scip));if(d->node!=node){d->node=node;d->passes=0;}
  if(d->passes>=(SCIPgetDepth(scip)==0?64:2))return SCIP_OKAY;
  d->deadline=Clock::now()+std::chrono::milliseconds(100);d->visits=0;int submitted=0;
  for(auto& c:d->f) {
+  if(d->disabledf.count(c.cons))continue;
+  struct RowOwner{SCIP* scip;SCIP_ROW* row=nullptr;~RowOwner(){if(row)SCIPreleaseRow(scip,&row);}}owner{scip};
   try {
    Q slack;Poly p=plane(scip,d,c,nullptr,slack);Q rhs=exact(SCIPgetRhsNonlinear(c.cons))+slack-coeff(p,{});p.erase(Mon{});
    Q largest=1;for(auto& z:p)largest=std::max(largest,Q(abs(z.second)));int e;std::frexp(up(largest),&e);Q sq=Q(1)/(Z(1)<<std::max(0,e));p=scale(p,sq);rhs*=sq;
-   char name[80];std::snprintf(name,sizeof name,"%sF_%ld",d->prefix.c_str(),++d->serial);SCIP_ROW* row=nullptr;
+   char name[80];std::snprintf(name,sizeof name,"%sF_%ld",d->prefix.c_str(),++d->serial);SCIP_ROW*& row=owner.row;
    SCIP_CALL(SCIPcreateEmptyRowSepa(scip,&row,sepa,name,-SCIPinfinity(scip),up(rhs),FALSE,FALSE,TRUE));
    SCIP_CALL(SCIPcacheRowExtensions(scip,row));
    for(auto& z:p){if(z.first.size()!=1)throw Refusal("support-degree");SCIP_CALL(SCIPaddVarToRow(scip,row,d->vars[z.first[0]],down(z.second)));}
@@ -447,10 +467,15 @@ static SCIP_DECL_SEPAEXECLP(sepaexec) {
     SCIP_Bool infeasible=FALSE;SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible));d->acted=true;++submitted;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
    }
    SCIP_CALL(SCIPreleaseRow(scip,&row));if(submitted>=512||*result==SCIP_CUTOFF)break;
-  }catch(const Refusal& e){++d->refusals[e.what()];}
+  }catch(const Refusal& e){++d->refusals[e.what()];if(std::strcmp(e.what(),"work-limit"))d->disabledf.insert(c.cons);}
   if(d->visits>250000||Clock::now()>d->deadline)break;
  }
+ d->fseconds+=std::chrono::duration<double>(Clock::now()-fstart).count();
  if(submitted)++d->passes;return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLINIT(init) {
+ Data* d=data(presol);d->seconds=0;d->fseconds=0;d->applicable=false;d->acted=false;
+ d->refusals.clear();d->disabledf.clear();d->node=-1;d->passes=0;return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXIT(exit) {
  Data* d=data(presol);if(d->enabled)SCIPinfoMessage(scip,nullptr,"[feature] name=onoffhull applicable=%d acted=%d seconds=%.9f\n",d->applicable,d->acted,d->seconds);
@@ -468,7 +493,7 @@ static SCIP_DECL_PRESOLFREE(freeplugin) {
 extern "C" SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP* scip) {
  auto* d=new Data;SCIP_PRESOL* p=nullptr;SCIP_SEPA* sep=nullptr;SCIP_EVENTHDLR* event=nullptr;
  SCIP_CALL(SCIPincludePresolBasic(scip,&p,NAME,"source-preserving on/off hull forms",10000000,-1,SCIP_PRESOLTIMING_FAST,exec,reinterpret_cast<SCIP_PRESOLDATA*>(d)));
- SCIP_CALL(SCIPsetPresolFree(scip,p,freeplugin));SCIP_CALL(SCIPsetPresolExit(scip,p,exit));
+ SCIP_CALL(SCIPsetPresolFree(scip,p,freeplugin));SCIP_CALL(SCIPsetPresolInit(scip,p,init));SCIP_CALL(SCIPsetPresolExit(scip,p,exit));
  SCIP_CALL(SCIPincludeSepaBasic(scip,&sep,NAME,"verified whole-perspective supports",100,1,1.0,FALSE,FALSE,sepaexec,nullptr,reinterpret_cast<SCIP_SEPADATA*>(d)));
  SCIP_CALL(SCIPincludeEventhdlrBasic(scip,&event,NAME,"publish on/off relaxation before initial root LP",eventexec,reinterpret_cast<SCIP_EVENTHDLRDATA*>(d)));
  SCIP_CALL(SCIPsetEventhdlrInit(scip,event,eventinit));SCIP_CALL(SCIPsetEventhdlrExit(scip,event,eventexit));

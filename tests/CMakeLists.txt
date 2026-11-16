@@ -28,6 +28,13 @@
 
 include(CTest)
 
+add_executable(unittest-onoffhull-math EXCLUDE_FROM_ALL src/presol/onoffhull_math.cpp)
+target_include_directories(unittest-onoffhull-math PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME unittest-onoffhull-math-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-onoffhull-math)
+add_test(NAME unittest-onoffhull-math COMMAND unittest-onoffhull-math)
+set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhull-math-build)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #

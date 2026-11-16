@@ -1,0 +1,175 @@
+/* On/off publication must run after EXITPRE and before the initial root LP. */
+#include <criterion/criterion.h>
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "blockmemshell/memory.h"
+#include <string.h>
+
+typedef struct {
+   SCIP_CONS* source;
+   int published;
+   int restarted;
+   int refuse;
+   int changed;
+   int restart;
+} Context;
+
+static SCIP_DECL_PRESOLEXEC(observePresolve)
+{
+   Context* ctx = (Context*)SCIPpresolGetData(presol);
+   SCIP_CONS* source;
+   *result = SCIP_DIDNOTRUN;
+   SCIP_CALL( SCIPgetTransformedCons(scip, ctx->source, &source) );
+   if( SCIPgetNRuns(scip) >= 2 )
+   {
+      SCIP_CONS* stale = SCIPfindCons(scip, "onoffhull_0_F_restart_1");
+      cr_assert(stale == NULL || SCIPconsIsDeleted(stale));
+      cr_assert(SCIPconsIsInitial(source));
+      cr_assert(SCIPconsIsSeparated(source));
+      ctx->restarted++;
+   }
+   if( ctx->refuse && !ctx->changed )
+   {
+      SCIP_VAR* y;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "y0"), &y) );
+      SCIP_CALL( SCIPchgCoefLinear(scip, source, y, -0.75) );
+      ctx->changed = 1;
+      *result = SCIP_SUCCESS;
+   }
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXEC(observeLP)
+{
+   Context* ctx = (Context*)SCIPeventhdlrGetData(eventhdlr);
+   SCIP_CONS* source;
+   SCIP_CONS** conss = SCIPgetConss(scip);
+   int n = 0;
+   int i;
+   cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_SOLVING);
+   for( i = 0; i < SCIPgetNConss(scip); ++i )
+   {
+      if( strncmp(SCIPconsGetName(conss[i]), "onoffhull_0_H_", 14) != 0 )
+         continue;
+      ++n;
+      cr_assert(SCIPconsIsInitial(conss[i]));
+      cr_assert(SCIPconsIsSeparated(conss[i]));
+      cr_assert(SCIPconsIsPropagated(conss[i]));
+      cr_assert(!SCIPconsIsChecked(conss[i]));
+      cr_assert(!SCIPconsIsEnforced(conss[i]));
+      cr_assert(!SCIPconsIsModifiable(conss[i]));
+   }
+   for( i = 0; i < SCIPgetNLPRows(scip); ++i )
+      cr_assert(strcmp(SCIProwGetName(SCIPgetLPRows(scip)[i]), "term0") != 0 || ctx->refuse);
+   SCIP_CALL( SCIPgetTransformedCons(scip, ctx->source, &source) );
+   cr_assert(SCIPconsIsChecked(source));
+   cr_assert(SCIPconsIsEnforced(source));
+   if( ctx->refuse )
+   {
+      cr_assert_eq(n, 0);
+      cr_assert(SCIPconsIsInitial(source));
+      cr_assert(SCIPconsIsSeparated(source));
+   }
+   else
+   {
+      cr_assert_gt(n, 0);
+      cr_assert(!SCIPconsIsInitial(source));
+      cr_assert(!SCIPconsIsSeparated(source));
+      ++ctx->published;
+   }
+   if( ctx->restart && SCIPgetNRuns(scip) == 1 )
+   {
+      SCIP_CONS* stale;
+      SCIP_VAR* x;
+      SCIP_Real a = 1.0;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &x) );
+      /* Same name/flags as a converted global F cut. Its certificate is
+       * deliberately absent: cleanup must remove it before presolve propagation. */
+      SCIP_CALL( SCIPcreateConsLinear(scip, &stale, "onoffhull_0_F_restart_1", 1, &x, &a,
+            -SCIPinfinity(scip), 2.0, TRUE, TRUE, FALSE, FALSE, TRUE,
+            FALSE, FALSE, FALSE, TRUE, FALSE) );
+      SCIP_CALL( SCIPaddCons(scip, stale) );
+      SCIP_CALL( SCIPreleaseCons(scip, &stale) );
+      SCIP_CALL( SCIPrestartSolve(scip) );
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(initEvent)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_FIRSTLPSOLVED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXIT(exitEvent)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_FIRSTLPSOLVED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static void addrow(SCIP* scip, const char* text, Context* ctx)
+{
+   SCIP_CONS* cons;
+   SCIP_Bool success;
+   SCIP_CALL_ABORT( SCIPparseCons(scip, &cons, text, TRUE, TRUE, TRUE, TRUE, TRUE,
+         FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success);
+   SCIP_CALL_ABORT( SCIPaddCons(scip, cons) );
+   if( strcmp(SCIPconsGetName(cons), "term0") == 0 )
+   {
+      SCIP_CALL_ABORT( SCIPcaptureCons(scip, cons) );
+      ctx->source = cons;
+   }
+   SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
+}
+static void run(int refuse, int restart)
+{
+   SCIP* scip;
+   SCIP_EVENTHDLR* event;
+   SCIP_PRESOL* observer;
+   Context ctx = {NULL, 0, 0, 0, 0, 0};
+   const char* names[] = {"x", "v0", "v1", "y0", "y1", "z"};
+   int i;
+   ctx.refuse = refuse;
+   ctx.restart = restart;
+   SCIP_CALL_ABORT( SCIPcreate(&scip) );
+   SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
+   SCIP_CALL_ABORT( SCIPsetRealParam(scip, "limits/time", 20.0) );
+   SCIP_CALL_ABORT( SCIPincludePresolBasic(scip, &observer, "hull-observer", "test restart cleanup",
+         9999999, -1, SCIP_PRESOLTIMING_FAST, observePresolve, (SCIP_PRESOLDATA*)&ctx) );
+   SCIP_CALL_ABORT( SCIPincludeEventhdlrBasic(scip, &event, "hull-observer", "test publication",
+         observeLP, (SCIP_EVENTHDLRDATA*)&ctx) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrInit(scip, event, initEvent) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrExit(scip, event, exitEvent) );
+   SCIP_CALL_ABORT( SCIPcreateProbBasic(scip, "two-term-hull") );
+   for( i = 0; i < 6; ++i )
+   {
+      SCIP_VAR* v;
+      SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &v, names[i], i >= 3 ? 0.0 : -2.0,
+            i == 3 || i == 4 ? 1.0 : 4.0, i == 5 ? 1.0 : 0.0,
+            i == 3 || i == 4 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL_ABORT( SCIPaddVar(scip, v) );
+      SCIP_CALL_ABORT( SCIPreleaseVar(scip, &v) );
+   }
+   addrow(scip, "[linear] <partition>: <y0> + <y1> == 1;", &ctx);
+   addrow(scip, "[linear] <aggregate>: <x> - <v0> - <v1> == 0;", &ctx);
+   addrow(scip, "[linear] <lo0>: <v0> + 2 <y0> >= 0;", &ctx);
+   addrow(scip, "[linear] <hi0>: <v0> - 2 <y0> <= 0;", &ctx);
+   addrow(scip, "[linear] <lo1>: <v1> + 2 <y1> >= 0;", &ctx);
+   addrow(scip, "[linear] <hi1>: <v1> - 2 <y1> <= 0;", &ctx);
+   addrow(scip, "[linear] <term0>: <v0> - 0.5 <y0> >= 0;", &ctx);
+   addrow(scip, "[linear] <term1>: <v1> + 0.5 <y1> <= 0;", &ctx);
+   addrow(scip, "[nonlinear] <cost>: <x>^2 - <z> <= 0;", &ctx);
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert(ctx.published > 0 || refuse);
+   if( restart ) cr_assert_gt(ctx.restarted, 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse ? 0.25 : 0.25, 1e-5);
+   SCIP_CALL_ABORT( SCIPreleaseCons(scip, &ctx.source) );
+   SCIP_CALL_ABORT( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+Test(onoffhull, publication) { run(0, 0); }
+Test(onoffhull, refusal) { run(1, 0); }
+Test(onoffhull, restart) { run(0, 1); }
