@@ -1,5 +1,6 @@
 """Native publication regressions; run with SCIP_TEST_BINARY set."""
 import os
+from fractions import Fraction
 from pathlib import Path
 import re
 import subprocess
@@ -37,12 +38,14 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False, improvingsols=True):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
         commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
                     'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
+        if not improvingsols:
+            commands.append('set misc improvingsols FALSE')
         if near or existing_exact or warm_text is not None:
             sol = Path(tmp)/'near.sol'
             y = 1-2**-21 if near else 1.
@@ -158,6 +161,28 @@ class Publication(unittest.TestCase):
         self.assertIn('refusal=witness-rejected', output)
         self.assertIn('exact_finishes=0', output)
         self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_stored_witness_must_remain_the_best_solution(self):
+        # Mode 0 has exact optimum 4/3. The stored binary64 opening cost
+        # makes mode 1 slightly dearer, but its tolerance-feasible service
+        # can save less than epsilon. Its distinct selector vector keeps
+        # both points in the pool when non-improving solutions are enabled.
+        text = model(1).replace('[binary] <y1>: obj=3,',
+                                '[binary] <y1>: obj=1.1904761904761907,')
+        service = 1/7-2**-32
+        minimum = Fraction(4, 3)
+        opening = Fraction(1.1904761904761907)
+        self.assertGreater(opening + Fraction(1, 7), minimum)
+        saving = minimum - opening - Fraction(service)
+        self.assertGreater(saving, 0)
+        self.assertLess(saving, Fraction(1, 10**9))
+        warm = f's {service:.17g}\nt1 0.125\ny1 1\nz 1\n'
+        output = run(text=text, warm_text=warm, improvingsols=False)
+        self.assertIn('1/1 feasible solution given by solution candidate storage', output)
+        self.assertIn('refusal=witness-not-best', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=1', output)
+        self.assertIn('guard_refusals=1 exact_finishes=0', output)
+        self.assertNotIn('optimal solution found', output)
 
     def test_integer_recourse_is_not_an_exact_witness(self):
         # Native integrality accepts these near-integer recourse values. They

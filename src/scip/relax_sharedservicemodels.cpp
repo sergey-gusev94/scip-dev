@@ -568,6 +568,12 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
              publicationReady(upper, Q(m), SCIPepsilon(scip),
                               SCIPisGE(scip, m, v) && SCIPisGE(scip, m, SCIPgetCutoffbound(scip))),
              "does-not-close");
+         // A distinct tolerance-feasible incumbent can lie within epsilon of
+         // the optimum. Only the checked witness may close this exact route.
+         if (SCIPgetBestSol(scip) != storedwitness) {
+            ++guard;
+            throw Refuse("witness-not-best");
+         }
          *lowerbound = m;
          *result = SCIP_SUCCESS;
          acted = true;
