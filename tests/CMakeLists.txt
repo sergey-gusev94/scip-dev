@@ -195,3 +195,9 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# The layout certificate tests do not require Criterion.
+add_executable(rectanglelayouts_test src/presol/rectanglelayouts.cpp)
+target_include_directories(rectanglelayouts_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(rectanglelayouts_test PRIVATE libscip)
+add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
