@@ -41,17 +41,17 @@ struct Capture
    std::vector<int> centerorig;
    int epi = -1, visits = 0;
    explicit Capture(SCIP *s, Budget &b) : scip(s), budget(b) {}
-   void require(bool yes)
+   static void require(bool yes)
    {
       if (!yes)
          throw Refusal();
    }
-   Q number(double d)
+   static Q number(double d)
    {
       require(std::isfinite(d) && std::abs(d) <= std::ldexp(1.0, 40));
       return Q(d);
    }
-   double exactdouble(const Q &q)
+   static double exactdouble(const Q &q)
    {
       double d = finite(q);
       require(Q(d) == q);
