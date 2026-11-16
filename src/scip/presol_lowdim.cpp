@@ -138,6 +138,13 @@ struct Capture {
             yes |= hascarrier(SCIPexprGetChildren(e)[j], depth + 1);
       return carrier_cache[e] = yes;
    }
+   void checkexact(const Q &value) {
+      check();
+      Q positive = value < 0 ? -value : value;
+      if (positive != 0 && (boost::multiprecision::msb(numerator(positive)) > 4095 ||
+                            boost::multiprecision::msb(denominator(positive)) > 4095))
+         throw Decline();
+   }
    Q exactconstant(SCIP_EXPR *e, int depth = 0) {
       check();
       if (depth > 128)
@@ -151,12 +158,16 @@ struct Capture {
       else if (!strcmp(name, "sum")) {
          value = Q(SCIPgetConstantExprSum(e));
          auto co = SCIPgetCoefsExprSum(e);
-         for (int j = 0; j < n; ++j)
+         for (int j = 0; j < n; ++j) {
             value += Q(co[j]) * exactconstant(children[j], depth + 1);
+            checkexact(value);
+         }
       } else if (!strcmp(name, "prod")) {
          value = Q(SCIPgetCoefExprProduct(e));
-         for (int j = 0; j < n; ++j)
+         for (int j = 0; j < n; ++j) {
             value *= exactconstant(children[j], depth + 1);
+            checkexact(value);
+         }
       } else if (!strcmp(name, "pow")) {
          double exponent = SCIPgetExponentExprPow(e);
          if (std::abs(exponent) > 32 || exponent != int(exponent))
@@ -170,8 +181,10 @@ struct Capture {
             k = -k;
          }
          value = 1;
-         for (int j = 0; j < k; ++j)
+         for (int j = 0; j < k; ++j) {
             value *= base;
+            checkexact(value);
+         }
       } else
          throw Decline();
       Q positive = value < 0 ? -value : value;
@@ -202,6 +215,7 @@ struct Capture {
          for (int j = 0; j < n; ++j) {
             auto part = split(children[j], depth + 1);
             a += Q(co[j]) * part.a;
+            checkexact(a);
             coefficients.push_back(put(LD_MUL, con(co[j]), part.coefficient));
             rest.push_back(put(LD_MUL, con(co[j]), part.rest));
          }
@@ -218,6 +232,7 @@ struct Capture {
                active = j;
             } else {
                factor *= exactconstant(children[j]);
+               checkexact(factor);
                factor_node = put(LD_MUL, factor_node, read(children[j]));
             }
          }
