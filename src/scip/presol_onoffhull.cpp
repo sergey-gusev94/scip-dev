@@ -85,6 +85,7 @@ struct Data
    std::set<SCIP_CONS *> disabledf;
    std::vector<Interval> box;
    long visits = 0, serial = 0, node = -1;
+   size_t cursor = 0;
    int passes = 0, rootrun = -1, capturerun = -1;
    bool applicable = false, acted = false, capturedfirst = false;
    bool live = false, relativefixed = false;
@@ -1252,8 +1253,10 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
    d->deadline = Clock::now() + std::chrono::milliseconds(100);
    d->visits = 0;
    int submitted = 0;
-   for (auto &c : d->f)
+   for (size_t examined = 0; examined < d->f.size(); ++examined)
    {
+      FCand &c = d->f[d->cursor];
+      d->cursor = (d->cursor + 1) % d->f.size();
       if (d->disabledf.count(c.cons))
          continue;
       struct RowOwner
@@ -1345,6 +1348,7 @@ static SCIP_DECL_PRESOLINIT(init)
    d->refusals.clear();
    d->disabledf.clear();
    d->node = -1;
+   d->cursor = 0;
    d->passes = 0;
    return SCIP_OKAY;
 }

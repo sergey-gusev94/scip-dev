@@ -1,91 +1,90 @@
 STATISTICS
   Problem name     : p_ball_10b_5p_2d_h
-  Variables        : 180 (0 binary, 50 integer, 0 implicit integer, 130 continuous)
-  Constraints      : 0 initial, 219 maximal
+  Variables        : 180 (50 binary, 0 integer, 0 implicit integer, 130 continuous)
+  Constraints      : 0 initial, 269 maximal
 OBJECTIVE
   Sense            : minimize
 VARIABLES
-  [integer] <i100>: obj=0, original bounds=[0,1]
-  [integer] <i101>: obj=0, original bounds=[0,1]
-  [integer] <i102>: obj=0, original bounds=[0,1]
-  [integer] <i103>: obj=0, original bounds=[0,1]
-  [integer] <i104>: obj=0, original bounds=[0,1]
-  [integer] <i105>: obj=0, original bounds=[0,1]
-  [integer] <i106>: obj=0, original bounds=[0,1]
-  [integer] <i107>: obj=0, original bounds=[0,1]
-  [integer] <i108>: obj=0, original bounds=[0,1]
-  [integer] <i109>: obj=0, original bounds=[0,1]
-  [integer] <i110>: obj=0, original bounds=[0,1]
-  [integer] <i111>: obj=0, original bounds=[0,1]
-  [integer] <i112>: obj=0, original bounds=[0,1]
-  [integer] <i113>: obj=0, original bounds=[0,1]
-  [integer] <i114>: obj=0, original bounds=[0,1]
-  [integer] <i115>: obj=0, original bounds=[0,1]
-  [integer] <i116>: obj=0, original bounds=[0,1]
-  [integer] <i117>: obj=0, original bounds=[0,1]
-  [integer] <i118>: obj=0, original bounds=[0,1]
-  [integer] <i119>: obj=0, original bounds=[0,1]
-  [integer] <i120>: obj=0, original bounds=[0,1]
-  [integer] <i121>: obj=0, original bounds=[0,1]
-  [integer] <i122>: obj=0, original bounds=[0,1]
-  [integer] <i123>: obj=0, original bounds=[0,1]
-  [integer] <i124>: obj=0, original bounds=[0,1]
-  [integer] <i125>: obj=0, original bounds=[0,1]
-  [integer] <i126>: obj=0, original bounds=[0,1]
-  [integer] <i127>: obj=0, original bounds=[0,1]
-  [integer] <i128>: obj=0, original bounds=[0,1]
-  [integer] <i129>: obj=0, original bounds=[0,1]
-  [integer] <i130>: obj=0, original bounds=[0,1]
-  [integer] <i131>: obj=0, original bounds=[0,1]
-  [integer] <i132>: obj=0, original bounds=[0,1]
-  [integer] <i133>: obj=0, original bounds=[0,1]
-  [integer] <i134>: obj=0, original bounds=[0,1]
-  [integer] <i135>: obj=0, original bounds=[0,1]
-  [integer] <i136>: obj=0, original bounds=[0,1]
-  [integer] <i137>: obj=0, original bounds=[0,1]
-  [integer] <i138>: obj=0, original bounds=[0,1]
-  [integer] <i139>: obj=0, original bounds=[0,1]
-  [integer] <i140>: obj=0, original bounds=[0,1]
-  [integer] <i141>: obj=0, original bounds=[0,1]
-  [integer] <i142>: obj=0, original bounds=[0,1]
-  [integer] <i143>: obj=0, original bounds=[0,1]
-  [integer] <i144>: obj=0, original bounds=[0,1]
-  [integer] <i145>: obj=0, original bounds=[0,1]
-  [integer] <i146>: obj=0, original bounds=[0,1]
-  [integer] <i147>: obj=0, original bounds=[0,1]
-  [integer] <i148>: obj=0, original bounds=[0,1]
-  [integer] <i149>: obj=0, original bounds=[0,1]
-  [continuous] <x50>: obj=0, original bounds=[0,10]
+  [binary] <b1>: obj=0, original bounds=[-0,1]
+  [binary] <b2>: obj=0, original bounds=[-0,1]
+  [binary] <b3>: obj=0, original bounds=[-0,1]
+  [binary] <b4>: obj=0, original bounds=[-0,1]
+  [binary] <b5>: obj=0, original bounds=[-0,1]
+  [binary] <b6>: obj=0, original bounds=[-0,1]
+  [binary] <b7>: obj=0, original bounds=[-0,1]
+  [binary] <b8>: obj=0, original bounds=[-0,1]
+  [binary] <b9>: obj=0, original bounds=[-0,1]
+  [binary] <b10>: obj=0, original bounds=[-0,1]
+  [binary] <b11>: obj=0, original bounds=[-0,1]
+  [binary] <b12>: obj=0, original bounds=[-0,1]
+  [binary] <b13>: obj=0, original bounds=[-0,1]
+  [binary] <b14>: obj=0, original bounds=[-0,1]
+  [binary] <b15>: obj=0, original bounds=[-0,1]
+  [binary] <b16>: obj=0, original bounds=[-0,1]
+  [binary] <b17>: obj=0, original bounds=[-0,1]
+  [binary] <b18>: obj=0, original bounds=[-0,1]
+  [binary] <b19>: obj=0, original bounds=[-0,1]
+  [binary] <b20>: obj=0, original bounds=[-0,1]
+  [binary] <b21>: obj=0, original bounds=[-0,1]
+  [binary] <b22>: obj=0, original bounds=[-0,1]
+  [binary] <b23>: obj=0, original bounds=[-0,1]
+  [binary] <b24>: obj=0, original bounds=[-0,1]
+  [binary] <b25>: obj=0, original bounds=[-0,1]
+  [binary] <b26>: obj=0, original bounds=[-0,1]
+  [binary] <b27>: obj=0, original bounds=[-0,1]
+  [binary] <b28>: obj=0, original bounds=[-0,1]
+  [binary] <b29>: obj=0, original bounds=[-0,1]
+  [binary] <b30>: obj=0, original bounds=[-0,1]
+  [binary] <b31>: obj=0, original bounds=[-0,1]
+  [binary] <b32>: obj=0, original bounds=[-0,1]
+  [binary] <b33>: obj=0, original bounds=[-0,1]
+  [binary] <b34>: obj=0, original bounds=[-0,1]
+  [binary] <b35>: obj=0, original bounds=[-0,1]
+  [binary] <b36>: obj=0, original bounds=[-0,1]
+  [binary] <b37>: obj=0, original bounds=[-0,1]
+  [binary] <b38>: obj=0, original bounds=[-0,1]
+  [binary] <b39>: obj=0, original bounds=[-0,1]
+  [binary] <b40>: obj=0, original bounds=[-0,1]
+  [binary] <b41>: obj=0, original bounds=[-0,1]
+  [binary] <b42>: obj=0, original bounds=[-0,1]
+  [binary] <b43>: obj=0, original bounds=[-0,1]
+  [binary] <b44>: obj=0, original bounds=[-0,1]
+  [binary] <b45>: obj=0, original bounds=[-0,1]
+  [binary] <b46>: obj=0, original bounds=[-0,1]
+  [binary] <b47>: obj=0, original bounds=[-0,1]
+  [binary] <b48>: obj=0, original bounds=[-0,1]
+  [binary] <b49>: obj=0, original bounds=[-0,1]
+  [binary] <b50>: obj=0, original bounds=[-0,1]
   [continuous] <x51>: obj=0, original bounds=[0,10]
   [continuous] <x52>: obj=0, original bounds=[0,10]
-  [continuous] <x53>: obj=0, original bounds=[0,10]
+  [continuous] <x53>: obj=1, original bounds=[0,10]
   [continuous] <x54>: obj=0, original bounds=[0,10]
   [continuous] <x55>: obj=0, original bounds=[0,10]
-  [continuous] <x56>: obj=0, original bounds=[0,10]
+  [continuous] <x56>: obj=1, original bounds=[0,10]
   [continuous] <x57>: obj=0, original bounds=[0,10]
-  [continuous] <x58>: obj=0, original bounds=[0,10]
+  [continuous] <x58>: obj=1, original bounds=[0,10]
   [continuous] <x59>: obj=0, original bounds=[0,10]
-  [continuous] <x60>: obj=0, original bounds=[0,10]
+  [continuous] <x60>: obj=1, original bounds=[0,10]
   [continuous] <x61>: obj=0, original bounds=[0,10]
-  [continuous] <x62>: obj=0, original bounds=[0,10]
+  [continuous] <x62>: obj=1, original bounds=[0,10]
   [continuous] <x63>: obj=0, original bounds=[0,10]
-  [continuous] <x64>: obj=0, original bounds=[0,10]
+  [continuous] <x64>: obj=1, original bounds=[0,10]
   [continuous] <x65>: obj=0, original bounds=[0,10]
-  [continuous] <x66>: obj=0, original bounds=[0,10]
+  [continuous] <x66>: obj=1, original bounds=[0,10]
   [continuous] <x67>: obj=0, original bounds=[0,10]
-  [continuous] <x68>: obj=0, original bounds=[0,10]
-  [continuous] <x69>: obj=0, original bounds=[0,10]
-  [continuous] <x70>: obj=0, original bounds=[0,10]
-  [continuous] <x71>: obj=0, original bounds=[0,10]
-  [continuous] <x72>: obj=0, original bounds=[0,10]
-  [continuous] <x73>: obj=0, original bounds=[0,10]
-  [continuous] <x74>: obj=0, original bounds=[0,10]
-  [continuous] <x75>: obj=0, original bounds=[0,10]
-  [continuous] <x76>: obj=0, original bounds=[0,10]
-  [continuous] <x77>: obj=0, original bounds=[0,10]
-  [continuous] <x78>: obj=0, original bounds=[0,10]
-  [continuous] <x79>: obj=0, original bounds=[0,10]
-  [continuous] <x80>: obj=0, original bounds=[0,10]
+  [continuous] <x68>: obj=1, original bounds=[0,10]
+  [continuous] <x69>: obj=1, original bounds=[0,10]
+  [continuous] <x70>: obj=1, original bounds=[0,10]
+  [continuous] <x71>: obj=1, original bounds=[0,10]
+  [continuous] <x72>: obj=1, original bounds=[0,10]
+  [continuous] <x73>: obj=1, original bounds=[0,10]
+  [continuous] <x74>: obj=1, original bounds=[0,10]
+  [continuous] <x75>: obj=1, original bounds=[0,10]
+  [continuous] <x76>: obj=1, original bounds=[0,10]
+  [continuous] <x77>: obj=1, original bounds=[0,10]
+  [continuous] <x78>: obj=1, original bounds=[0,10]
+  [continuous] <x79>: obj=1, original bounds=[0,10]
+  [continuous] <x80>: obj=1, original bounds=[0,10]
   [continuous] <x81>: obj=0, original bounds=[0,10]
   [continuous] <x82>: obj=0, original bounds=[0,10]
   [continuous] <x83>: obj=0, original bounds=[0,10]
@@ -105,354 +104,355 @@ VARIABLES
   [continuous] <x97>: obj=0, original bounds=[0,10]
   [continuous] <x98>: obj=0, original bounds=[0,10]
   [continuous] <x99>: obj=0, original bounds=[0,10]
-  [continuous] <x0>: obj=0, original bounds=[0,10]
-  [continuous] <x1>: obj=0, original bounds=[0,10]
-  [continuous] <x2>: obj=0, original bounds=[0,10]
-  [continuous] <x3>: obj=0, original bounds=[0,10]
-  [continuous] <x4>: obj=0, original bounds=[0,10]
-  [continuous] <x5>: obj=0, original bounds=[0,10]
-  [continuous] <x6>: obj=0, original bounds=[0,10]
-  [continuous] <x7>: obj=0, original bounds=[0,10]
-  [continuous] <x8>: obj=0, original bounds=[0,10]
-  [continuous] <x9>: obj=0, original bounds=[0,10]
-  [continuous] <x10>: obj=0, original bounds=[0,10]
-  [continuous] <x11>: obj=0, original bounds=[0,10]
-  [continuous] <x12>: obj=0, original bounds=[0,10]
-  [continuous] <x13>: obj=0, original bounds=[0,10]
-  [continuous] <x14>: obj=0, original bounds=[0,10]
-  [continuous] <x15>: obj=0, original bounds=[0,10]
-  [continuous] <x16>: obj=0, original bounds=[0,10]
-  [continuous] <x17>: obj=0, original bounds=[0,10]
-  [continuous] <x18>: obj=0, original bounds=[0,10]
-  [continuous] <x19>: obj=0, original bounds=[0,10]
-  [continuous] <x20>: obj=0, original bounds=[0,10]
-  [continuous] <x21>: obj=0, original bounds=[0,10]
-  [continuous] <x22>: obj=0, original bounds=[0,10]
-  [continuous] <x23>: obj=0, original bounds=[0,10]
-  [continuous] <x24>: obj=0, original bounds=[0,10]
-  [continuous] <x25>: obj=0, original bounds=[0,10]
-  [continuous] <x26>: obj=0, original bounds=[0,10]
-  [continuous] <x27>: obj=0, original bounds=[0,10]
-  [continuous] <x28>: obj=0, original bounds=[0,10]
-  [continuous] <x29>: obj=0, original bounds=[0,10]
-  [continuous] <x30>: obj=0, original bounds=[0,10]
-  [continuous] <x31>: obj=0, original bounds=[0,10]
-  [continuous] <x32>: obj=0, original bounds=[0,10]
-  [continuous] <x33>: obj=0, original bounds=[0,10]
-  [continuous] <x34>: obj=0, original bounds=[0,10]
-  [continuous] <x35>: obj=0, original bounds=[0,10]
-  [continuous] <x36>: obj=0, original bounds=[0,10]
-  [continuous] <x37>: obj=0, original bounds=[0,10]
-  [continuous] <x38>: obj=0, original bounds=[0,10]
-  [continuous] <x39>: obj=0, original bounds=[0,10]
-  [continuous] <x40>: obj=0, original bounds=[0,10]
-  [continuous] <x41>: obj=0, original bounds=[0,10]
-  [continuous] <x42>: obj=0, original bounds=[0,10]
-  [continuous] <x43>: obj=0, original bounds=[0,10]
-  [continuous] <x44>: obj=0, original bounds=[0,10]
-  [continuous] <x45>: obj=0, original bounds=[0,10]
-  [continuous] <x46>: obj=0, original bounds=[0,10]
-  [continuous] <x47>: obj=0, original bounds=[0,10]
-  [continuous] <x48>: obj=0, original bounds=[0,10]
-  [continuous] <x49>: obj=0, original bounds=[0,10]
+  [continuous] <x100>: obj=0, original bounds=[0,10]
+  [continuous] <x101>: obj=0, original bounds=[0,10]
+  [continuous] <x102>: obj=0, original bounds=[0,10]
+  [continuous] <x103>: obj=0, original bounds=[0,10]
+  [continuous] <x104>: obj=0, original bounds=[0,10]
+  [continuous] <x105>: obj=0, original bounds=[0,10]
+  [continuous] <x106>: obj=0, original bounds=[0,10]
+  [continuous] <x107>: obj=0, original bounds=[0,10]
+  [continuous] <x108>: obj=0, original bounds=[0,10]
+  [continuous] <x109>: obj=0, original bounds=[0,10]
+  [continuous] <x110>: obj=0, original bounds=[0,10]
+  [continuous] <x111>: obj=0, original bounds=[0,10]
+  [continuous] <x112>: obj=0, original bounds=[0,10]
+  [continuous] <x113>: obj=0, original bounds=[0,10]
+  [continuous] <x114>: obj=0, original bounds=[0,10]
+  [continuous] <x115>: obj=0, original bounds=[0,10]
+  [continuous] <x116>: obj=0, original bounds=[0,10]
+  [continuous] <x117>: obj=0, original bounds=[0,10]
+  [continuous] <x118>: obj=0, original bounds=[0,10]
+  [continuous] <x119>: obj=0, original bounds=[0,10]
+  [continuous] <x120>: obj=0, original bounds=[0,10]
+  [continuous] <x121>: obj=0, original bounds=[0,10]
+  [continuous] <x122>: obj=0, original bounds=[0,10]
+  [continuous] <x123>: obj=0, original bounds=[0,10]
+  [continuous] <x124>: obj=0, original bounds=[0,10]
+  [continuous] <x125>: obj=0, original bounds=[0,10]
+  [continuous] <x126>: obj=0, original bounds=[0,10]
+  [continuous] <x127>: obj=0, original bounds=[0,10]
+  [continuous] <x128>: obj=0, original bounds=[0,10]
+  [continuous] <x129>: obj=0, original bounds=[0,10]
+  [continuous] <x130>: obj=0, original bounds=[0,10]
+  [continuous] <x131>: obj=0, original bounds=[0,10]
+  [continuous] <x132>: obj=0, original bounds=[0,10]
+  [continuous] <x133>: obj=0, original bounds=[0,10]
+  [continuous] <x134>: obj=0, original bounds=[0,10]
+  [continuous] <x135>: obj=0, original bounds=[0,10]
+  [continuous] <x136>: obj=0, original bounds=[0,10]
+  [continuous] <x137>: obj=0, original bounds=[0,10]
+  [continuous] <x138>: obj=0, original bounds=[0,10]
+  [continuous] <x139>: obj=0, original bounds=[0,10]
+  [continuous] <x140>: obj=0, original bounds=[0,10]
+  [continuous] <x141>: obj=0, original bounds=[0,10]
+  [continuous] <x142>: obj=0, original bounds=[0,10]
+  [continuous] <x143>: obj=0, original bounds=[0,10]
+  [continuous] <x144>: obj=0, original bounds=[0,10]
+  [continuous] <x145>: obj=0, original bounds=[0,10]
+  [continuous] <x146>: obj=0, original bounds=[0,10]
+  [continuous] <x147>: obj=0, original bounds=[0,10]
+  [continuous] <x148>: obj=0, original bounds=[0,10]
+  [continuous] <x149>: obj=0, original bounds=[0,10]
   [continuous] <x150>: obj=0, original bounds=[0,10]
   [continuous] <x151>: obj=0, original bounds=[0,10]
-  [continuous] <x152>: obj=1, original bounds=[0,10]
+  [continuous] <x152>: obj=0, original bounds=[0,10]
   [continuous] <x153>: obj=0, original bounds=[0,10]
   [continuous] <x154>: obj=0, original bounds=[0,10]
-  [continuous] <x155>: obj=1, original bounds=[0,10]
+  [continuous] <x155>: obj=0, original bounds=[0,10]
   [continuous] <x156>: obj=0, original bounds=[0,10]
-  [continuous] <x157>: obj=1, original bounds=[0,10]
+  [continuous] <x157>: obj=0, original bounds=[0,10]
   [continuous] <x158>: obj=0, original bounds=[0,10]
-  [continuous] <x159>: obj=1, original bounds=[0,10]
+  [continuous] <x159>: obj=0, original bounds=[0,10]
   [continuous] <x160>: obj=0, original bounds=[0,10]
-  [continuous] <x161>: obj=1, original bounds=[0,10]
+  [continuous] <x161>: obj=0, original bounds=[0,10]
   [continuous] <x162>: obj=0, original bounds=[0,10]
-  [continuous] <x163>: obj=1, original bounds=[0,10]
+  [continuous] <x163>: obj=0, original bounds=[0,10]
   [continuous] <x164>: obj=0, original bounds=[0,10]
-  [continuous] <x165>: obj=1, original bounds=[0,10]
+  [continuous] <x165>: obj=0, original bounds=[0,10]
   [continuous] <x166>: obj=0, original bounds=[0,10]
-  [continuous] <x167>: obj=1, original bounds=[0,10]
-  [continuous] <x168>: obj=1, original bounds=[0,10]
-  [continuous] <x169>: obj=1, original bounds=[0,10]
-  [continuous] <x170>: obj=1, original bounds=[0,10]
-  [continuous] <x171>: obj=1, original bounds=[0,10]
-  [continuous] <x172>: obj=1, original bounds=[0,10]
-  [continuous] <x173>: obj=1, original bounds=[0,10]
-  [continuous] <x174>: obj=1, original bounds=[0,10]
-  [continuous] <x175>: obj=1, original bounds=[0,10]
-  [continuous] <x176>: obj=1, original bounds=[0,10]
-  [continuous] <x177>: obj=1, original bounds=[0,10]
-  [continuous] <x178>: obj=1, original bounds=[0,10]
-  [continuous] <x179>: obj=1, original bounds=[0,10]
+  [continuous] <x167>: obj=0, original bounds=[0,10]
+  [continuous] <x168>: obj=0, original bounds=[0,10]
+  [continuous] <x169>: obj=0, original bounds=[0,10]
+  [continuous] <x170>: obj=0, original bounds=[0,10]
+  [continuous] <x171>: obj=0, original bounds=[0,10]
+  [continuous] <x172>: obj=0, original bounds=[0,10]
+  [continuous] <x173>: obj=0, original bounds=[0,10]
+  [continuous] <x174>: obj=0, original bounds=[0,10]
+  [continuous] <x175>: obj=0, original bounds=[0,10]
+  [continuous] <x176>: obj=0, original bounds=[0,10]
+  [continuous] <x177>: obj=0, original bounds=[0,10]
+  [continuous] <x178>: obj=0, original bounds=[0,10]
+  [continuous] <x179>: obj=0, original bounds=[0,10]
+  [continuous] <x180>: obj=0, original bounds=[0,10]
 CONSTRAINTS
-  [nonlinear] <nlc0>: (((0.648386267690458-<x0>*((0.0001+0.9999*<i100>))^(-1)))^2+((5.34198386756466-<x1>*((0.0001+0.9999*<i100>))^(-1)))^2+(-1))*(0.0001+0.9999*<i100>)+0.00279571963934506*<i100> <= 0.00279571963934506;
-  [nonlinear] <nlc1>: (((0.38028139143083-<x2>*((0.0001+0.9999*<i101>))^(-1)))^2+((4.79200736168083-<x3>*((0.0001+0.9999*<i101>))^(-1)))^2+(-1))*(0.0001+0.9999*<i101>)+0.00221079484910719*<i101> <= 0.00221079484910719;
-  [nonlinear] <nlc2>: (((4.59553989190787-<x4>*((0.0001+0.9999*<i102>))^(-1)))^2+((2.92927044373959-<x5>*((0.0001+0.9999*<i102>))^(-1)))^2+(-1))*(0.0001+0.9999*<i102>)+0.00286996122306829*<i102> <= 0.00286996122306829;
-  [nonlinear] <nlc3>: (((7.79089239319392-<x6>*((0.0001+0.9999*<i103>))^(-1)))^2+((3.09688601355012-<x7>*((0.0001+0.9999*<i103>))^(-1)))^2+(-1))*(0.0001+0.9999*<i103>)+0.00692887072632492*<i103> <= 0.00692887072632492;
-  [nonlinear] <nlc4>: (((2.20597420581599-<x8>*((0.0001+0.9999*<i104>))^(-1)))^2+((0.880296019425143-<x9>*((0.0001+0.9999*<i104>))^(-1)))^2+(-1))*(0.0001+0.9999*<i104>)+0.000464124327854123*<i104> <= 0.000464124327854123;
-  [nonlinear] <nlc5>: (((4.31093077060147-<x10>*((0.0001+0.9999*<i105>))^(-1)))^2+((5.42555328385657-<x11>*((0.0001+0.9999*<i105>))^(-1)))^2+(-1))*(0.0001+0.9999*<i105>)+0.00470207525448854*<i105> <= 0.00470207525448854;
-  [nonlinear] <nlc6>: (((8.68776252232421-<x12>*((0.0001+0.9999*<i106>))^(-1)))^2+((7.42106012944621-<x13>*((0.0001+0.9999*<i106>))^(-1)))^2+(-1))*(0.0001+0.9999*<i106>)+0.0129549351089157*<i106> <= 0.0129549351089157;
-  [nonlinear] <nlc7>: (((3.86794113528858-<x14>*((0.0001+0.9999*<i107>))^(-1)))^2+((9.34863265837716-<x15>*((0.0001+0.9999*<i107>))^(-1)))^2+(-1))*(0.0001+0.9999*<i107>)+0.0101357901207334*<i107> <= 0.0101357901207334;
-  [nonlinear] <nlc8>: (((8.94294324678777-<x16>*((0.0001+0.9999*<i108>))^(-1)))^2+((0.712193380632226-<x17>*((0.0001+0.9999*<i108>))^(-1)))^2+(-1))*(0.0001+0.9999*<i108>)+0.00794834533266834*<i108> <= 0.00794834533266834;
-  [nonlinear] <nlc9>: (((1.56734614217404-<x18>*((0.0001+0.9999*<i109>))^(-1)))^2+((5.6469805099144-<x19>*((0.0001+0.9999*<i109>))^(-1)))^2+(-1))*(0.0001+0.9999*<i109>)+0.00333449628087409*<i109> <= 0.00333449628087409;
-  [nonlinear] <nlc10>: (((0.648386267690458-<x20>*((0.0001+0.9999*<i110>))^(-1)))^2+((5.34198386756466-<x21>*((0.0001+0.9999*<i110>))^(-1)))^2+(-1))*(0.0001+0.9999*<i110>)+0.00279571963934506*<i110> <= 0.00279571963934506;
-  [nonlinear] <nlc11>: (((0.38028139143083-<x22>*((0.0001+0.9999*<i111>))^(-1)))^2+((4.79200736168083-<x23>*((0.0001+0.9999*<i111>))^(-1)))^2+(-1))*(0.0001+0.9999*<i111>)+0.00221079484910719*<i111> <= 0.00221079484910719;
-  [nonlinear] <nlc12>: (((4.59553989190787-<x24>*((0.0001+0.9999*<i112>))^(-1)))^2+((2.92927044373959-<x25>*((0.0001+0.9999*<i112>))^(-1)))^2+(-1))*(0.0001+0.9999*<i112>)+0.00286996122306829*<i112> <= 0.00286996122306829;
-  [nonlinear] <nlc13>: (((7.79089239319392-<x26>*((0.0001+0.9999*<i113>))^(-1)))^2+((3.09688601355012-<x27>*((0.0001+0.9999*<i113>))^(-1)))^2+(-1))*(0.0001+0.9999*<i113>)+0.00692887072632492*<i113> <= 0.00692887072632492;
-  [nonlinear] <nlc14>: (((2.20597420581599-<x28>*((0.0001+0.9999*<i114>))^(-1)))^2+((0.880296019425143-<x29>*((0.0001+0.9999*<i114>))^(-1)))^2+(-1))*(0.0001+0.9999*<i114>)+0.000464124327854123*<i114> <= 0.000464124327854123;
-  [nonlinear] <nlc15>: (((4.31093077060147-<x30>*((0.0001+0.9999*<i115>))^(-1)))^2+((5.42555328385657-<x31>*((0.0001+0.9999*<i115>))^(-1)))^2+(-1))*(0.0001+0.9999*<i115>)+0.00470207525448854*<i115> <= 0.00470207525448854;
-  [nonlinear] <nlc16>: (((8.68776252232421-<x32>*((0.0001+0.9999*<i116>))^(-1)))^2+((7.42106012944621-<x33>*((0.0001+0.9999*<i116>))^(-1)))^2+(-1))*(0.0001+0.9999*<i116>)+0.0129549351089157*<i116> <= 0.0129549351089157;
-  [nonlinear] <nlc17>: (((3.86794113528858-<x34>*((0.0001+0.9999*<i117>))^(-1)))^2+((9.34863265837716-<x35>*((0.0001+0.9999*<i117>))^(-1)))^2+(-1))*(0.0001+0.9999*<i117>)+0.0101357901207334*<i117> <= 0.0101357901207334;
-  [nonlinear] <nlc18>: (((8.94294324678777-<x36>*((0.0001+0.9999*<i118>))^(-1)))^2+((0.712193380632226-<x37>*((0.0001+0.9999*<i118>))^(-1)))^2+(-1))*(0.0001+0.9999*<i118>)+0.00794834533266834*<i118> <= 0.00794834533266834;
-  [nonlinear] <nlc19>: (((1.56734614217404-<x38>*((0.0001+0.9999*<i119>))^(-1)))^2+((5.6469805099144-<x39>*((0.0001+0.9999*<i119>))^(-1)))^2+(-1))*(0.0001+0.9999*<i119>)+0.00333449628087409*<i119> <= 0.00333449628087409;
-  [nonlinear] <nlc20>: (((0.648386267690458-<x40>*((0.0001+0.9999*<i120>))^(-1)))^2+((5.34198386756466-<x41>*((0.0001+0.9999*<i120>))^(-1)))^2+(-1))*(0.0001+0.9999*<i120>)+0.00279571963934506*<i120> <= 0.00279571963934506;
-  [nonlinear] <nlc21>: (((0.38028139143083-<x42>*((0.0001+0.9999*<i121>))^(-1)))^2+((4.79200736168083-<x43>*((0.0001+0.9999*<i121>))^(-1)))^2+(-1))*(0.0001+0.9999*<i121>)+0.00221079484910719*<i121> <= 0.00221079484910719;
-  [nonlinear] <nlc22>: (((4.59553989190787-<x44>*((0.0001+0.9999*<i122>))^(-1)))^2+((2.92927044373959-<x45>*((0.0001+0.9999*<i122>))^(-1)))^2+(-1))*(0.0001+0.9999*<i122>)+0.00286996122306829*<i122> <= 0.00286996122306829;
-  [nonlinear] <nlc23>: (((7.79089239319392-<x46>*((0.0001+0.9999*<i123>))^(-1)))^2+((3.09688601355012-<x47>*((0.0001+0.9999*<i123>))^(-1)))^2+(-1))*(0.0001+0.9999*<i123>)+0.00692887072632492*<i123> <= 0.00692887072632492;
-  [nonlinear] <nlc24>: (((2.20597420581599-<x48>*((0.0001+0.9999*<i124>))^(-1)))^2+((0.880296019425143-<x49>*((0.0001+0.9999*<i124>))^(-1)))^2+(-1))*(0.0001+0.9999*<i124>)+0.000464124327854123*<i124> <= 0.000464124327854123;
-  [nonlinear] <nlc25>: (((4.31093077060147-<x50>*((0.0001+0.9999*<i125>))^(-1)))^2+((5.42555328385657-<x51>*((0.0001+0.9999*<i125>))^(-1)))^2+(-1))*(0.0001+0.9999*<i125>)+0.00470207525448854*<i125> <= 0.00470207525448854;
-  [nonlinear] <nlc26>: (((8.68776252232421-<x52>*((0.0001+0.9999*<i126>))^(-1)))^2+((7.42106012944621-<x53>*((0.0001+0.9999*<i126>))^(-1)))^2+(-1))*(0.0001+0.9999*<i126>)+0.0129549351089157*<i126> <= 0.0129549351089157;
-  [nonlinear] <nlc27>: (((3.86794113528858-<x54>*((0.0001+0.9999*<i127>))^(-1)))^2+((9.34863265837716-<x55>*((0.0001+0.9999*<i127>))^(-1)))^2+(-1))*(0.0001+0.9999*<i127>)+0.0101357901207334*<i127> <= 0.0101357901207334;
-  [nonlinear] <nlc28>: (((8.94294324678777-<x56>*((0.0001+0.9999*<i128>))^(-1)))^2+((0.712193380632226-<x57>*((0.0001+0.9999*<i128>))^(-1)))^2+(-1))*(0.0001+0.9999*<i128>)+0.00794834533266834*<i128> <= 0.00794834533266834;
-  [nonlinear] <nlc29>: (((1.56734614217404-<x58>*((0.0001+0.9999*<i129>))^(-1)))^2+((5.6469805099144-<x59>*((0.0001+0.9999*<i129>))^(-1)))^2+(-1))*(0.0001+0.9999*<i129>)+0.00333449628087409*<i129> <= 0.00333449628087409;
-  [nonlinear] <nlc30>: (((0.648386267690458-<x60>*((0.0001+0.9999*<i130>))^(-1)))^2+((5.34198386756466-<x61>*((0.0001+0.9999*<i130>))^(-1)))^2+(-1))*(0.0001+0.9999*<i130>)+0.00279571963934506*<i130> <= 0.00279571963934506;
-  [nonlinear] <nlc31>: (((0.38028139143083-<x62>*((0.0001+0.9999*<i131>))^(-1)))^2+((4.79200736168083-<x63>*((0.0001+0.9999*<i131>))^(-1)))^2+(-1))*(0.0001+0.9999*<i131>)+0.00221079484910719*<i131> <= 0.00221079484910719;
-  [nonlinear] <nlc32>: (((4.59553989190787-<x64>*((0.0001+0.9999*<i132>))^(-1)))^2+((2.92927044373959-<x65>*((0.0001+0.9999*<i132>))^(-1)))^2+(-1))*(0.0001+0.9999*<i132>)+0.00286996122306829*<i132> <= 0.00286996122306829;
-  [nonlinear] <nlc33>: (((7.79089239319392-<x66>*((0.0001+0.9999*<i133>))^(-1)))^2+((3.09688601355012-<x67>*((0.0001+0.9999*<i133>))^(-1)))^2+(-1))*(0.0001+0.9999*<i133>)+0.00692887072632492*<i133> <= 0.00692887072632492;
-  [nonlinear] <nlc34>: (((2.20597420581599-<x68>*((0.0001+0.9999*<i134>))^(-1)))^2+((0.880296019425143-<x69>*((0.0001+0.9999*<i134>))^(-1)))^2+(-1))*(0.0001+0.9999*<i134>)+0.000464124327854123*<i134> <= 0.000464124327854123;
-  [nonlinear] <nlc35>: (((4.31093077060147-<x70>*((0.0001+0.9999*<i135>))^(-1)))^2+((5.42555328385657-<x71>*((0.0001+0.9999*<i135>))^(-1)))^2+(-1))*(0.0001+0.9999*<i135>)+0.00470207525448854*<i135> <= 0.00470207525448854;
-  [nonlinear] <nlc36>: (((8.68776252232421-<x72>*((0.0001+0.9999*<i136>))^(-1)))^2+((7.42106012944621-<x73>*((0.0001+0.9999*<i136>))^(-1)))^2+(-1))*(0.0001+0.9999*<i136>)+0.0129549351089157*<i136> <= 0.0129549351089157;
-  [nonlinear] <nlc37>: (((3.86794113528858-<x74>*((0.0001+0.9999*<i137>))^(-1)))^2+((9.34863265837716-<x75>*((0.0001+0.9999*<i137>))^(-1)))^2+(-1))*(0.0001+0.9999*<i137>)+0.0101357901207334*<i137> <= 0.0101357901207334;
-  [nonlinear] <nlc38>: (((8.94294324678777-<x76>*((0.0001+0.9999*<i138>))^(-1)))^2+((0.712193380632226-<x77>*((0.0001+0.9999*<i138>))^(-1)))^2+(-1))*(0.0001+0.9999*<i138>)+0.00794834533266834*<i138> <= 0.00794834533266834;
-  [nonlinear] <nlc39>: (((1.56734614217404-<x78>*((0.0001+0.9999*<i139>))^(-1)))^2+((5.6469805099144-<x79>*((0.0001+0.9999*<i139>))^(-1)))^2+(-1))*(0.0001+0.9999*<i139>)+0.00333449628087409*<i139> <= 0.00333449628087409;
-  [nonlinear] <nlc40>: (((0.648386267690458-<x80>*((0.0001+0.9999*<i140>))^(-1)))^2+((5.34198386756466-<x81>*((0.0001+0.9999*<i140>))^(-1)))^2+(-1))*(0.0001+0.9999*<i140>)+0.00279571963934506*<i140> <= 0.00279571963934506;
-  [nonlinear] <nlc41>: (((0.38028139143083-<x82>*((0.0001+0.9999*<i141>))^(-1)))^2+((4.79200736168083-<x83>*((0.0001+0.9999*<i141>))^(-1)))^2+(-1))*(0.0001+0.9999*<i141>)+0.00221079484910719*<i141> <= 0.00221079484910719;
-  [nonlinear] <nlc42>: (((4.59553989190787-<x84>*((0.0001+0.9999*<i142>))^(-1)))^2+((2.92927044373959-<x85>*((0.0001+0.9999*<i142>))^(-1)))^2+(-1))*(0.0001+0.9999*<i142>)+0.00286996122306829*<i142> <= 0.00286996122306829;
-  [nonlinear] <nlc43>: (((7.79089239319392-<x86>*((0.0001+0.9999*<i143>))^(-1)))^2+((3.09688601355012-<x87>*((0.0001+0.9999*<i143>))^(-1)))^2+(-1))*(0.0001+0.9999*<i143>)+0.00692887072632492*<i143> <= 0.00692887072632492;
-  [nonlinear] <nlc44>: (((2.20597420581599-<x88>*((0.0001+0.9999*<i144>))^(-1)))^2+((0.880296019425143-<x89>*((0.0001+0.9999*<i144>))^(-1)))^2+(-1))*(0.0001+0.9999*<i144>)+0.000464124327854123*<i144> <= 0.000464124327854123;
-  [nonlinear] <nlc45>: (((4.31093077060147-<x90>*((0.0001+0.9999*<i145>))^(-1)))^2+((5.42555328385657-<x91>*((0.0001+0.9999*<i145>))^(-1)))^2+(-1))*(0.0001+0.9999*<i145>)+0.00470207525448854*<i145> <= 0.00470207525448854;
-  [nonlinear] <nlc46>: (((8.68776252232421-<x92>*((0.0001+0.9999*<i146>))^(-1)))^2+((7.42106012944621-<x93>*((0.0001+0.9999*<i146>))^(-1)))^2+(-1))*(0.0001+0.9999*<i146>)+0.0129549351089157*<i146> <= 0.0129549351089157;
-  [nonlinear] <nlc47>: (((3.86794113528858-<x94>*((0.0001+0.9999*<i147>))^(-1)))^2+((9.34863265837716-<x95>*((0.0001+0.9999*<i147>))^(-1)))^2+(-1))*(0.0001+0.9999*<i147>)+0.0101357901207334*<i147> <= 0.0101357901207334;
-  [nonlinear] <nlc48>: (((8.94294324678777-<x96>*((0.0001+0.9999*<i148>))^(-1)))^2+((0.712193380632226-<x97>*((0.0001+0.9999*<i148>))^(-1)))^2+(-1))*(0.0001+0.9999*<i148>)+0.00794834533266834*<i148> <= 0.00794834533266834;
-  [nonlinear] <nlc49>: (((1.56734614217404-<x98>*((0.0001+0.9999*<i149>))^(-1)))^2+((5.6469805099144-<x99>*((0.0001+0.9999*<i149>))^(-1)))^2+(-1))*(0.0001+0.9999*<i149>)+0.00333449628087409*<i149> <= 0.00333449628087409;
-  [linear] <lc50>: <x150>[C] -<x151>[C] -<x152>[C] <= 0;
-  [linear] <lc51>:  -<x150>[C] +<x151>[C] -<x152>[C] <= 0;
-  [linear] <lc52>: <x153>[C] -<x154>[C] -<x155>[C] <= 0;
-  [linear] <lc53>:  -<x153>[C] +<x154>[C] -<x155>[C] <= 0;
-  [linear] <lc54>: <x150>[C] -<x156>[C] -<x157>[C] <= 0;
-  [linear] <lc55>:  -<x150>[C] +<x156>[C] -<x157>[C] <= 0;
-  [linear] <lc56>: <x153>[C] -<x158>[C] -<x159>[C] <= 0;
-  [linear] <lc57>:  -<x153>[C] +<x158>[C] -<x159>[C] <= 0;
-  [linear] <lc58>: <x150>[C] -<x160>[C] -<x161>[C] <= 0;
-  [linear] <lc59>:  -<x150>[C] +<x160>[C] -<x161>[C] <= 0;
-  [linear] <lc60>: <x153>[C] -<x162>[C] -<x163>[C] <= 0;
-  [linear] <lc61>:  -<x153>[C] +<x162>[C] -<x163>[C] <= 0;
-  [linear] <lc62>: <x150>[C] -<x164>[C] -<x165>[C] <= 0;
-  [linear] <lc63>:  -<x150>[C] +<x164>[C] -<x165>[C] <= 0;
-  [linear] <lc64>: <x153>[C] -<x166>[C] -<x167>[C] <= 0;
-  [linear] <lc65>:  -<x153>[C] +<x166>[C] -<x167>[C] <= 0;
-  [linear] <lc66>: <x151>[C] -<x156>[C] -<x168>[C] <= 0;
-  [linear] <lc67>:  -<x151>[C] +<x156>[C] -<x168>[C] <= 0;
-  [linear] <lc68>: <x154>[C] -<x158>[C] -<x169>[C] <= 0;
-  [linear] <lc69>:  -<x154>[C] +<x158>[C] -<x169>[C] <= 0;
-  [linear] <lc70>: <x151>[C] -<x160>[C] -<x170>[C] <= 0;
-  [linear] <lc71>:  -<x151>[C] +<x160>[C] -<x170>[C] <= 0;
-  [linear] <lc72>: <x154>[C] -<x162>[C] -<x171>[C] <= 0;
-  [linear] <lc73>:  -<x154>[C] +<x162>[C] -<x171>[C] <= 0;
-  [linear] <lc74>: <x151>[C] -<x164>[C] -<x172>[C] <= 0;
-  [linear] <lc75>:  -<x151>[C] +<x164>[C] -<x172>[C] <= 0;
-  [linear] <lc76>: <x154>[C] -<x166>[C] -<x173>[C] <= 0;
-  [linear] <lc77>:  -<x154>[C] +<x166>[C] -<x173>[C] <= 0;
-  [linear] <lc78>: <x156>[C] -<x160>[C] -<x174>[C] <= 0;
-  [linear] <lc79>:  -<x156>[C] +<x160>[C] -<x174>[C] <= 0;
-  [linear] <lc80>: <x158>[C] -<x162>[C] -<x175>[C] <= 0;
-  [linear] <lc81>:  -<x158>[C] +<x162>[C] -<x175>[C] <= 0;
-  [linear] <lc82>: <x156>[C] -<x164>[C] -<x176>[C] <= 0;
-  [linear] <lc83>:  -<x156>[C] +<x164>[C] -<x176>[C] <= 0;
-  [linear] <lc84>: <x158>[C] -<x166>[C] -<x177>[C] <= 0;
-  [linear] <lc85>:  -<x158>[C] +<x166>[C] -<x177>[C] <= 0;
-  [linear] <lc86>: <x160>[C] -<x164>[C] -<x178>[C] <= 0;
-  [linear] <lc87>:  -<x160>[C] +<x164>[C] -<x178>[C] <= 0;
-  [linear] <lc88>: <x162>[C] -<x166>[C] -<x179>[C] <= 0;
-  [linear] <lc89>:  -<x162>[C] +<x166>[C] -<x179>[C] <= 0;
-  [linear] <lc90>: <i100>[I] +<i101>[I] +<i102>[I] +<i103>[I] +<i104>[I] +<i105>[I] +<i106>[I] +<i107>[I] +<i108>[I] +<i109>[I] == 1;
-  [linear] <lc91>: <i110>[I] +<i111>[I] +<i112>[I] +<i113>[I] +<i114>[I] +<i115>[I] +<i116>[I] +<i117>[I] +<i118>[I] +<i119>[I] == 1;
-  [linear] <lc92>: <i120>[I] +<i121>[I] +<i122>[I] +<i123>[I] +<i124>[I] +<i125>[I] +<i126>[I] +<i127>[I] +<i128>[I] +<i129>[I] == 1;
-  [linear] <lc93>: <i130>[I] +<i131>[I] +<i132>[I] +<i133>[I] +<i134>[I] +<i135>[I] +<i136>[I] +<i137>[I] +<i138>[I] +<i139>[I] == 1;
-  [linear] <lc94>: <i140>[I] +<i141>[I] +<i142>[I] +<i143>[I] +<i144>[I] +<i145>[I] +<i146>[I] +<i147>[I] +<i148>[I] +<i149>[I] == 1;
-  [linear] <lc95>: <i100>[I] +<i110>[I] +<i120>[I] +<i130>[I] +<i140>[I] <= 1;
-  [linear] <lc96>: <i101>[I] +<i111>[I] +<i121>[I] +<i131>[I] +<i141>[I] <= 1;
-  [linear] <lc97>: <i102>[I] +<i112>[I] +<i122>[I] +<i132>[I] +<i142>[I] <= 1;
-  [linear] <lc98>: <i103>[I] +<i113>[I] +<i123>[I] +<i133>[I] +<i143>[I] <= 1;
-  [linear] <lc99>: <i104>[I] +<i114>[I] +<i124>[I] +<i134>[I] +<i144>[I] <= 1;
-  [linear] <lc100>: <i105>[I] +<i115>[I] +<i125>[I] +<i135>[I] +<i145>[I] <= 1;
-  [linear] <lc101>: <i106>[I] +<i116>[I] +<i126>[I] +<i136>[I] +<i146>[I] <= 1;
-  [linear] <lc102>: <i107>[I] +<i117>[I] +<i127>[I] +<i137>[I] +<i147>[I] <= 1;
-  [linear] <lc103>: <i108>[I] +<i118>[I] +<i128>[I] +<i138>[I] +<i148>[I] <= 1;
-  [linear] <lc104>: <i109>[I] +<i119>[I] +<i129>[I] +<i139>[I] +<i149>[I] <= 1;
-  [linear] <lc105>: <x0>[C] +<x2>[C] +<x4>[C] +<x6>[C] +<x8>[C] +<x10>[C] +<x12>[C] +<x14>[C] +<x16>[C] +<x18>[C] -<x150>[C] == 0;
-  [linear] <lc106>: <x1>[C] +<x3>[C] +<x5>[C] +<x7>[C] +<x9>[C] +<x11>[C] +<x13>[C] +<x15>[C] +<x17>[C] +<x19>[C] -<x153>[C] == 0;
-  [linear] <lc107>: <x20>[C] +<x22>[C] +<x24>[C] +<x26>[C] +<x28>[C] +<x30>[C] +<x32>[C] +<x34>[C] +<x36>[C] +<x38>[C] -<x151>[C] == 0;
-  [linear] <lc108>: <x21>[C] +<x23>[C] +<x25>[C] +<x27>[C] +<x29>[C] +<x31>[C] +<x33>[C] +<x35>[C] +<x37>[C] +<x39>[C] -<x154>[C] == 0;
-  [linear] <lc109>: <x40>[C] +<x42>[C] +<x44>[C] +<x46>[C] +<x48>[C] +<x50>[C] +<x52>[C] +<x54>[C] +<x56>[C] +<x58>[C] -<x156>[C] == 0;
-  [linear] <lc110>: <x41>[C] +<x43>[C] +<x45>[C] +<x47>[C] +<x49>[C] +<x51>[C] +<x53>[C] +<x55>[C] +<x57>[C] +<x59>[C] -<x158>[C] == 0;
-  [linear] <lc111>: <x60>[C] +<x62>[C] +<x64>[C] +<x66>[C] +<x68>[C] +<x70>[C] +<x72>[C] +<x74>[C] +<x76>[C] +<x78>[C] -<x160>[C] == 0;
-  [linear] <lc112>: <x61>[C] +<x63>[C] +<x65>[C] +<x67>[C] +<x69>[C] +<x71>[C] +<x73>[C] +<x75>[C] +<x77>[C] +<x79>[C] -<x162>[C] == 0;
-  [linear] <lc113>: <x80>[C] +<x82>[C] +<x84>[C] +<x86>[C] +<x88>[C] +<x90>[C] +<x92>[C] +<x94>[C] +<x96>[C] +<x98>[C] -<x164>[C] == 0;
-  [linear] <lc114>: <x81>[C] +<x83>[C] +<x85>[C] +<x87>[C] +<x89>[C] +<x91>[C] +<x93>[C] +<x95>[C] +<x97>[C] +<x99>[C] -<x166>[C] == 0;
-  [linear] <lc115>: <x0>[C] -10<i100>[I] <= 0;
-  [linear] <lc116>: <x2>[C] -10<i101>[I] <= 0;
-  [linear] <lc117>: <x4>[C] -10<i102>[I] <= 0;
-  [linear] <lc118>: <x6>[C] -10<i103>[I] <= 0;
-  [linear] <lc119>: <x8>[C] -10<i104>[I] <= 0;
-  [linear] <lc120>: <x10>[C] -10<i105>[I] <= 0;
-  [linear] <lc121>: <x12>[C] -10<i106>[I] <= 0;
-  [linear] <lc122>: <x14>[C] -10<i107>[I] <= 0;
-  [linear] <lc123>: <x16>[C] -10<i108>[I] <= 0;
-  [linear] <lc124>: <x18>[C] -10<i109>[I] <= 0;
-  [linear] <lc125>: <x1>[C] -10<i100>[I] <= 0;
-  [linear] <lc126>: <x3>[C] -10<i101>[I] <= 0;
-  [linear] <lc127>: <x5>[C] -10<i102>[I] <= 0;
-  [linear] <lc128>: <x7>[C] -10<i103>[I] <= 0;
-  [linear] <lc129>: <x9>[C] -10<i104>[I] <= 0;
-  [linear] <lc130>: <x11>[C] -10<i105>[I] <= 0;
-  [linear] <lc131>: <x13>[C] -10<i106>[I] <= 0;
-  [linear] <lc132>: <x15>[C] -10<i107>[I] <= 0;
-  [linear] <lc133>: <x17>[C] -10<i108>[I] <= 0;
-  [linear] <lc134>: <x19>[C] -10<i109>[I] <= 0;
-  [linear] <lc135>: <x20>[C] -10<i110>[I] <= 0;
-  [linear] <lc136>: <x22>[C] -10<i111>[I] <= 0;
-  [linear] <lc137>: <x24>[C] -10<i112>[I] <= 0;
-  [linear] <lc138>: <x26>[C] -10<i113>[I] <= 0;
-  [linear] <lc139>: <x28>[C] -10<i114>[I] <= 0;
-  [linear] <lc140>: <x30>[C] -10<i115>[I] <= 0;
-  [linear] <lc141>: <x32>[C] -10<i116>[I] <= 0;
-  [linear] <lc142>: <x34>[C] -10<i117>[I] <= 0;
-  [linear] <lc143>: <x36>[C] -10<i118>[I] <= 0;
-  [linear] <lc144>: <x38>[C] -10<i119>[I] <= 0;
-  [linear] <lc145>: <x21>[C] -10<i110>[I] <= 0;
-  [linear] <lc146>: <x23>[C] -10<i111>[I] <= 0;
-  [linear] <lc147>: <x25>[C] -10<i112>[I] <= 0;
-  [linear] <lc148>: <x27>[C] -10<i113>[I] <= 0;
-  [linear] <lc149>: <x29>[C] -10<i114>[I] <= 0;
-  [linear] <lc150>: <x31>[C] -10<i115>[I] <= 0;
-  [linear] <lc151>: <x33>[C] -10<i116>[I] <= 0;
-  [linear] <lc152>: <x35>[C] -10<i117>[I] <= 0;
-  [linear] <lc153>: <x37>[C] -10<i118>[I] <= 0;
-  [linear] <lc154>: <x39>[C] -10<i119>[I] <= 0;
-  [linear] <lc155>: <x40>[C] -10<i120>[I] <= 0;
-  [linear] <lc156>: <x42>[C] -10<i121>[I] <= 0;
-  [linear] <lc157>: <x44>[C] -10<i122>[I] <= 0;
-  [linear] <lc158>: <x46>[C] -10<i123>[I] <= 0;
-  [linear] <lc159>: <x48>[C] -10<i124>[I] <= 0;
-  [linear] <lc160>: <x50>[C] -10<i125>[I] <= 0;
-  [linear] <lc161>: <x52>[C] -10<i126>[I] <= 0;
-  [linear] <lc162>: <x54>[C] -10<i127>[I] <= 0;
-  [linear] <lc163>: <x56>[C] -10<i128>[I] <= 0;
-  [linear] <lc164>: <x58>[C] -10<i129>[I] <= 0;
-  [linear] <lc165>: <x41>[C] -10<i120>[I] <= 0;
-  [linear] <lc166>: <x43>[C] -10<i121>[I] <= 0;
-  [linear] <lc167>: <x45>[C] -10<i122>[I] <= 0;
-  [linear] <lc168>: <x47>[C] -10<i123>[I] <= 0;
-  [linear] <lc169>: <x49>[C] -10<i124>[I] <= 0;
-  [linear] <lc170>: <x51>[C] -10<i125>[I] <= 0;
-  [linear] <lc171>: <x53>[C] -10<i126>[I] <= 0;
-  [linear] <lc172>: <x55>[C] -10<i127>[I] <= 0;
-  [linear] <lc173>: <x57>[C] -10<i128>[I] <= 0;
-  [linear] <lc174>: <x59>[C] -10<i129>[I] <= 0;
-  [linear] <lc175>: <x60>[C] -10<i130>[I] <= 0;
-  [linear] <lc176>: <x62>[C] -10<i131>[I] <= 0;
-  [linear] <lc177>: <x64>[C] -10<i132>[I] <= 0;
-  [linear] <lc178>: <x66>[C] -10<i133>[I] <= 0;
-  [linear] <lc179>: <x68>[C] -10<i134>[I] <= 0;
-  [linear] <lc180>: <x70>[C] -10<i135>[I] <= 0;
-  [linear] <lc181>: <x72>[C] -10<i136>[I] <= 0;
-  [linear] <lc182>: <x74>[C] -10<i137>[I] <= 0;
-  [linear] <lc183>: <x76>[C] -10<i138>[I] <= 0;
-  [linear] <lc184>: <x78>[C] -10<i139>[I] <= 0;
-  [linear] <lc185>: <x61>[C] -10<i130>[I] <= 0;
-  [linear] <lc186>: <x63>[C] -10<i131>[I] <= 0;
-  [linear] <lc187>: <x65>[C] -10<i132>[I] <= 0;
-  [linear] <lc188>: <x67>[C] -10<i133>[I] <= 0;
-  [linear] <lc189>: <x69>[C] -10<i134>[I] <= 0;
-  [linear] <lc190>: <x71>[C] -10<i135>[I] <= 0;
-  [linear] <lc191>: <x73>[C] -10<i136>[I] <= 0;
-  [linear] <lc192>: <x75>[C] -10<i137>[I] <= 0;
-  [linear] <lc193>: <x77>[C] -10<i138>[I] <= 0;
-  [linear] <lc194>: <x79>[C] -10<i139>[I] <= 0;
-  [linear] <lc195>: <x80>[C] -10<i140>[I] <= 0;
-  [linear] <lc196>: <x82>[C] -10<i141>[I] <= 0;
-  [linear] <lc197>: <x84>[C] -10<i142>[I] <= 0;
-  [linear] <lc198>: <x86>[C] -10<i143>[I] <= 0;
-  [linear] <lc199>: <x88>[C] -10<i144>[I] <= 0;
-  [linear] <lc200>: <x90>[C] -10<i145>[I] <= 0;
-  [linear] <lc201>: <x92>[C] -10<i146>[I] <= 0;
-  [linear] <lc202>: <x94>[C] -10<i147>[I] <= 0;
-  [linear] <lc203>: <x96>[C] -10<i148>[I] <= 0;
-  [linear] <lc204>: <x98>[C] -10<i149>[I] <= 0;
-  [linear] <lc205>: <x81>[C] -10<i140>[I] <= 0;
-  [linear] <lc206>: <x83>[C] -10<i141>[I] <= 0;
-  [linear] <lc207>: <x85>[C] -10<i142>[I] <= 0;
-  [linear] <lc208>: <x87>[C] -10<i143>[I] <= 0;
-  [linear] <lc209>: <x89>[C] -10<i144>[I] <= 0;
-  [linear] <lc210>: <x91>[C] -10<i145>[I] <= 0;
-  [linear] <lc211>: <x93>[C] -10<i146>[I] <= 0;
-  [linear] <lc212>: <x95>[C] -10<i147>[I] <= 0;
-  [linear] <lc213>: <x97>[C] -10<i148>[I] <= 0;
-  [linear] <lc214>: <x99>[C] -10<i149>[I] <= 0;
-  [linear] <lc215>: <x150>[C] -<x151>[C] <= 0;
-  [linear] <lc216>: <x151>[C] -<x156>[C] <= 0;
-  [linear] <lc217>: <x156>[C] -<x160>[C] <= 0;
-  [linear] <lc218>: <x160>[C] -<x164>[C] <= 0;
-  [nonlinear] <compact_regression_0>: +27.957196393450644 -1.2967725353809161*<x150> +1*<x150>*<x150> -10.68396773512932*<x153> +1*<x153>*<x153> -114.98947103964149*<i101> -114.98947103964149*<i102> -114.98947103964149*<i103> -114.98947103964149*<i104> -114.98947103964149*<i105> -114.98947103964149*<i106> -114.98947103964149*<i107> -114.98947103964149*<i108> -114.98947103964149*<i109> <= 0;
-  [nonlinear] <compact_regression_1>: +22.107948491071838 -0.76056278286166001*<x150> +1*<x150>*<x150> -9.5840147233616602*<x153> +1*<x153>*<x153> -118.66217342883863*<i100> -118.66217342883863*<i102> -118.66217342883863*<i103> -118.66217342883863*<i104> -118.66217342883863*<i105> -118.66217342883863*<i106> -118.66217342883863*<i107> -118.66217342883863*<i108> -118.66217342883863*<i109> <= 0;
-  [nonlinear] <compact_regression_2>: +28.699612230682931 -9.1910797838157396*<x150> +1*<x150>*<x150> -5.8585408874791796*<x153> +1*<x153>*<x153> -78.203405517733742*<i100> -78.203405517733742*<i101> -78.203405517733742*<i103> -78.203405517733742*<i104> -78.203405517733742*<i105> -78.203405517733742*<i106> -78.203405517733742*<i107> -78.203405517733742*<i108> -78.203405517733742*<i109> <= 0;
-  [nonlinear] <compact_regression_3>: +69.288707263249236 -15.581784786387839*<x150> +1*<x150>*<x150> -6.1937720271002403*<x153> +1*<x153>*<x153> -107.35098699224683*<i100> -107.35098699224683*<i101> -107.35098699224683*<i102> -107.35098699224683*<i104> -107.35098699224683*<i105> -107.35098699224683*<i106> -107.35098699224683*<i107> -107.35098699224683*<i108> -107.35098699224683*<i109> <= 0;
-  [nonlinear] <compact_regression_4>: +4.6412432785412392 -4.4119484116319798*<x150> +1*<x150>*<x150> -1.760592038850286*<x153> +1*<x153>*<x153> -142.91583877371858*<i100> -142.91583877371858*<i101> -142.91583877371858*<i102> -142.91583877371858*<i103> -142.91583877371858*<i105> -142.91583877371858*<i106> -142.91583877371858*<i107> -142.91583877371858*<i108> -142.91583877371858*<i109> <= 0;
-  [nonlinear] <compact_regression_5>: +47.02075254488539 -8.6218615412029393*<x150> +1*<x150>*<x150> -10.85110656771314*<x153> +1*<x153>*<x153> -60.802137132855997*<i100> -60.802137132855997*<i101> -60.802137132855997*<i102> -60.802137132855997*<i103> -60.802137132855997*<i104> -60.802137132855997*<i106> -60.802137132855997*<i107> -60.802137132855997*<i108> -60.802137132855997*<i109> <= 0;
-  [nonlinear] <compact_regression_6>: +129.54935108915731 -17.37552504464842*<x150> +1*<x150>*<x150> -14.84212025889242*<x153> +1*<x153>*<x153> -129.54935108915731*<i100> -129.54935108915731*<i101> -129.54935108915731*<i102> -129.54935108915731*<i103> -129.54935108915731*<i104> -129.54935108915731*<i105> -129.54935108915731*<i107> -129.54935108915731*<i108> -129.54935108915731*<i109> <= 0;
-  [nonlinear] <compact_regression_7>: +101.3579012073335 -7.7358822705771599*<x150> +1*<x150>*<x150> -18.697265316754319*<x153> +1*<x153>*<x153> -123.9990785015619*<i100> -123.9990785015619*<i101> -123.9990785015619*<i102> -123.9990785015619*<i103> -123.9990785015619*<i104> -123.9990785015619*<i105> -123.9990785015619*<i106> -123.9990785015619*<i108> -123.9990785015619*<i109> <= 0;
-  [nonlinear] <compact_regression_8>: +79.483453326683346 -17.885886493575541*<x150> +1*<x150>*<x150> -1.4243867612644521*<x153> +1*<x153>*<x153> -165.23958571403884*<i100> -165.23958571403884*<i101> -165.23958571403884*<i102> -165.23958571403884*<i103> -165.23958571403884*<i104> -165.23958571403884*<i105> -165.23958571403884*<i106> -165.23958571403884*<i107> -165.23958571403884*<i109> <= 0;
-  [nonlinear] <compact_regression_9>: +33.344962808740938 -3.13469228434808*<x150> +1*<x150>*<x150> -11.293961019828799*<x153> +1*<x153>*<x153> -101.99803996526013*<i100> -101.99803996526013*<i101> -101.99803996526013*<i102> -101.99803996526013*<i103> -101.99803996526013*<i104> -101.99803996526013*<i105> -101.99803996526013*<i106> -101.99803996526013*<i107> -101.99803996526013*<i108> <= 0;
-  [nonlinear] <compact_regression_10>: +27.957196393450644 -1.2967725353809161*<x151> +1*<x151>*<x151> -10.68396773512932*<x154> +1*<x154>*<x154> -114.98947103964149*<i111> -114.98947103964149*<i112> -114.98947103964149*<i113> -114.98947103964149*<i114> -114.98947103964149*<i115> -114.98947103964149*<i116> -114.98947103964149*<i117> -114.98947103964149*<i118> -114.98947103964149*<i119> <= 0;
-  [nonlinear] <compact_regression_11>: +22.107948491071838 -0.76056278286166001*<x151> +1*<x151>*<x151> -9.5840147233616602*<x154> +1*<x154>*<x154> -118.66217342883863*<i110> -118.66217342883863*<i112> -118.66217342883863*<i113> -118.66217342883863*<i114> -118.66217342883863*<i115> -118.66217342883863*<i116> -118.66217342883863*<i117> -118.66217342883863*<i118> -118.66217342883863*<i119> <= 0;
-  [nonlinear] <compact_regression_12>: +28.699612230682931 -9.1910797838157396*<x151> +1*<x151>*<x151> -5.8585408874791796*<x154> +1*<x154>*<x154> -78.203405517733742*<i110> -78.203405517733742*<i111> -78.203405517733742*<i113> -78.203405517733742*<i114> -78.203405517733742*<i115> -78.203405517733742*<i116> -78.203405517733742*<i117> -78.203405517733742*<i118> -78.203405517733742*<i119> <= 0;
-  [nonlinear] <compact_regression_13>: +69.288707263249236 -15.581784786387839*<x151> +1*<x151>*<x151> -6.1937720271002403*<x154> +1*<x154>*<x154> -107.35098699224683*<i110> -107.35098699224683*<i111> -107.35098699224683*<i112> -107.35098699224683*<i114> -107.35098699224683*<i115> -107.35098699224683*<i116> -107.35098699224683*<i117> -107.35098699224683*<i118> -107.35098699224683*<i119> <= 0;
-  [nonlinear] <compact_regression_14>: +4.6412432785412392 -4.4119484116319798*<x151> +1*<x151>*<x151> -1.760592038850286*<x154> +1*<x154>*<x154> -142.91583877371858*<i110> -142.91583877371858*<i111> -142.91583877371858*<i112> -142.91583877371858*<i113> -142.91583877371858*<i115> -142.91583877371858*<i116> -142.91583877371858*<i117> -142.91583877371858*<i118> -142.91583877371858*<i119> <= 0;
-  [nonlinear] <compact_regression_15>: +47.02075254488539 -8.6218615412029393*<x151> +1*<x151>*<x151> -10.85110656771314*<x154> +1*<x154>*<x154> -60.802137132855997*<i110> -60.802137132855997*<i111> -60.802137132855997*<i112> -60.802137132855997*<i113> -60.802137132855997*<i114> -60.802137132855997*<i116> -60.802137132855997*<i117> -60.802137132855997*<i118> -60.802137132855997*<i119> <= 0;
-  [nonlinear] <compact_regression_16>: +129.54935108915731 -17.37552504464842*<x151> +1*<x151>*<x151> -14.84212025889242*<x154> +1*<x154>*<x154> -129.54935108915731*<i110> -129.54935108915731*<i111> -129.54935108915731*<i112> -129.54935108915731*<i113> -129.54935108915731*<i114> -129.54935108915731*<i115> -129.54935108915731*<i117> -129.54935108915731*<i118> -129.54935108915731*<i119> <= 0;
-  [nonlinear] <compact_regression_17>: +101.3579012073335 -7.7358822705771599*<x151> +1*<x151>*<x151> -18.697265316754319*<x154> +1*<x154>*<x154> -123.9990785015619*<i110> -123.9990785015619*<i111> -123.9990785015619*<i112> -123.9990785015619*<i113> -123.9990785015619*<i114> -123.9990785015619*<i115> -123.9990785015619*<i116> -123.9990785015619*<i118> -123.9990785015619*<i119> <= 0;
-  [nonlinear] <compact_regression_18>: +79.483453326683346 -17.885886493575541*<x151> +1*<x151>*<x151> -1.4243867612644521*<x154> +1*<x154>*<x154> -165.23958571403884*<i110> -165.23958571403884*<i111> -165.23958571403884*<i112> -165.23958571403884*<i113> -165.23958571403884*<i114> -165.23958571403884*<i115> -165.23958571403884*<i116> -165.23958571403884*<i117> -165.23958571403884*<i119> <= 0;
-  [nonlinear] <compact_regression_19>: +33.344962808740938 -3.13469228434808*<x151> +1*<x151>*<x151> -11.293961019828799*<x154> +1*<x154>*<x154> -101.99803996526013*<i110> -101.99803996526013*<i111> -101.99803996526013*<i112> -101.99803996526013*<i113> -101.99803996526013*<i114> -101.99803996526013*<i115> -101.99803996526013*<i116> -101.99803996526013*<i117> -101.99803996526013*<i118> <= 0;
-  [nonlinear] <compact_regression_20>: +27.957196393450644 -1.2967725353809161*<x156> +1*<x156>*<x156> -10.68396773512932*<x158> +1*<x158>*<x158> -114.98947103964149*<i121> -114.98947103964149*<i122> -114.98947103964149*<i123> -114.98947103964149*<i124> -114.98947103964149*<i125> -114.98947103964149*<i126> -114.98947103964149*<i127> -114.98947103964149*<i128> -114.98947103964149*<i129> <= 0;
-  [nonlinear] <compact_regression_21>: +22.107948491071838 -0.76056278286166001*<x156> +1*<x156>*<x156> -9.5840147233616602*<x158> +1*<x158>*<x158> -118.66217342883863*<i120> -118.66217342883863*<i122> -118.66217342883863*<i123> -118.66217342883863*<i124> -118.66217342883863*<i125> -118.66217342883863*<i126> -118.66217342883863*<i127> -118.66217342883863*<i128> -118.66217342883863*<i129> <= 0;
-  [nonlinear] <compact_regression_22>: +28.699612230682931 -9.1910797838157396*<x156> +1*<x156>*<x156> -5.8585408874791796*<x158> +1*<x158>*<x158> -78.203405517733742*<i120> -78.203405517733742*<i121> -78.203405517733742*<i123> -78.203405517733742*<i124> -78.203405517733742*<i125> -78.203405517733742*<i126> -78.203405517733742*<i127> -78.203405517733742*<i128> -78.203405517733742*<i129> <= 0;
-  [nonlinear] <compact_regression_23>: +69.288707263249236 -15.581784786387839*<x156> +1*<x156>*<x156> -6.1937720271002403*<x158> +1*<x158>*<x158> -107.35098699224683*<i120> -107.35098699224683*<i121> -107.35098699224683*<i122> -107.35098699224683*<i124> -107.35098699224683*<i125> -107.35098699224683*<i126> -107.35098699224683*<i127> -107.35098699224683*<i128> -107.35098699224683*<i129> <= 0;
-  [nonlinear] <compact_regression_24>: +4.6412432785412392 -4.4119484116319798*<x156> +1*<x156>*<x156> -1.760592038850286*<x158> +1*<x158>*<x158> -142.91583877371858*<i120> -142.91583877371858*<i121> -142.91583877371858*<i122> -142.91583877371858*<i123> -142.91583877371858*<i125> -142.91583877371858*<i126> -142.91583877371858*<i127> -142.91583877371858*<i128> -142.91583877371858*<i129> <= 0;
-  [nonlinear] <compact_regression_25>: +47.02075254488539 -8.6218615412029393*<x156> +1*<x156>*<x156> -10.85110656771314*<x158> +1*<x158>*<x158> -60.802137132855997*<i120> -60.802137132855997*<i121> -60.802137132855997*<i122> -60.802137132855997*<i123> -60.802137132855997*<i124> -60.802137132855997*<i126> -60.802137132855997*<i127> -60.802137132855997*<i128> -60.802137132855997*<i129> <= 0;
-  [nonlinear] <compact_regression_26>: +129.54935108915731 -17.37552504464842*<x156> +1*<x156>*<x156> -14.84212025889242*<x158> +1*<x158>*<x158> -129.54935108915731*<i120> -129.54935108915731*<i121> -129.54935108915731*<i122> -129.54935108915731*<i123> -129.54935108915731*<i124> -129.54935108915731*<i125> -129.54935108915731*<i127> -129.54935108915731*<i128> -129.54935108915731*<i129> <= 0;
-  [nonlinear] <compact_regression_27>: +101.3579012073335 -7.7358822705771599*<x156> +1*<x156>*<x156> -18.697265316754319*<x158> +1*<x158>*<x158> -123.9990785015619*<i120> -123.9990785015619*<i121> -123.9990785015619*<i122> -123.9990785015619*<i123> -123.9990785015619*<i124> -123.9990785015619*<i125> -123.9990785015619*<i126> -123.9990785015619*<i128> -123.9990785015619*<i129> <= 0;
-  [nonlinear] <compact_regression_28>: +79.483453326683346 -17.885886493575541*<x156> +1*<x156>*<x156> -1.4243867612644521*<x158> +1*<x158>*<x158> -165.23958571403884*<i120> -165.23958571403884*<i121> -165.23958571403884*<i122> -165.23958571403884*<i123> -165.23958571403884*<i124> -165.23958571403884*<i125> -165.23958571403884*<i126> -165.23958571403884*<i127> -165.23958571403884*<i129> <= 0;
-  [nonlinear] <compact_regression_29>: +33.344962808740938 -3.13469228434808*<x156> +1*<x156>*<x156> -11.293961019828799*<x158> +1*<x158>*<x158> -101.99803996526013*<i120> -101.99803996526013*<i121> -101.99803996526013*<i122> -101.99803996526013*<i123> -101.99803996526013*<i124> -101.99803996526013*<i125> -101.99803996526013*<i126> -101.99803996526013*<i127> -101.99803996526013*<i128> <= 0;
-  [nonlinear] <compact_regression_30>: +28.699612230682931 -9.1910797838157396*<x160> +1*<x160>*<x160> -5.8585408874791796*<x162> +1*<x162>*<x162> -78.203405517733742*<i130> -78.203405517733742*<i131> -78.203405517733742*<i133> -78.203405517733742*<i134> -78.203405517733742*<i135> -78.203405517733742*<i136> -78.203405517733742*<i137> -78.203405517733742*<i138> -78.203405517733742*<i139> <= 0;
-  [nonlinear] <compact_regression_31>: +69.288707263249236 -15.581784786387839*<x160> +1*<x160>*<x160> -6.1937720271002403*<x162> +1*<x162>*<x162> -107.35098699224683*<i130> -107.35098699224683*<i131> -107.35098699224683*<i132> -107.35098699224683*<i134> -107.35098699224683*<i135> -107.35098699224683*<i136> -107.35098699224683*<i137> -107.35098699224683*<i138> -107.35098699224683*<i139> <= 0;
-  [nonlinear] <compact_regression_32>: +4.6412432785412392 -4.4119484116319798*<x160> +1*<x160>*<x160> -1.760592038850286*<x162> +1*<x162>*<x162> -142.91583877371858*<i130> -142.91583877371858*<i131> -142.91583877371858*<i132> -142.91583877371858*<i133> -142.91583877371858*<i135> -142.91583877371858*<i136> -142.91583877371858*<i137> -142.91583877371858*<i138> -142.91583877371858*<i139> <= 0;
-  [nonlinear] <compact_regression_33>: +47.02075254488539 -8.6218615412029393*<x160> +1*<x160>*<x160> -10.85110656771314*<x162> +1*<x162>*<x162> -60.802137132855997*<i130> -60.802137132855997*<i131> -60.802137132855997*<i132> -60.802137132855997*<i133> -60.802137132855997*<i134> -60.802137132855997*<i136> -60.802137132855997*<i137> -60.802137132855997*<i138> -60.802137132855997*<i139> <= 0;
-  [nonlinear] <compact_regression_34>: +129.54935108915731 -17.37552504464842*<x160> +1*<x160>*<x160> -14.84212025889242*<x162> +1*<x162>*<x162> -129.54935108915731*<i130> -129.54935108915731*<i131> -129.54935108915731*<i132> -129.54935108915731*<i133> -129.54935108915731*<i134> -129.54935108915731*<i135> -129.54935108915731*<i137> -129.54935108915731*<i138> -129.54935108915731*<i139> <= 0;
-  [nonlinear] <compact_regression_35>: +101.3579012073335 -7.7358822705771599*<x160> +1*<x160>*<x160> -18.697265316754319*<x162> +1*<x162>*<x162> -123.9990785015619*<i130> -123.9990785015619*<i131> -123.9990785015619*<i132> -123.9990785015619*<i133> -123.9990785015619*<i134> -123.9990785015619*<i135> -123.9990785015619*<i136> -123.9990785015619*<i138> -123.9990785015619*<i139> <= 0;
-  [nonlinear] <compact_regression_36>: +79.483453326683346 -17.885886493575541*<x160> +1*<x160>*<x160> -1.4243867612644521*<x162> +1*<x162>*<x162> -165.23958571403884*<i130> -165.23958571403884*<i131> -165.23958571403884*<i132> -165.23958571403884*<i133> -165.23958571403884*<i134> -165.23958571403884*<i135> -165.23958571403884*<i136> -165.23958571403884*<i137> -165.23958571403884*<i139> <= 0;
-  [nonlinear] <compact_regression_37>: +33.344962808740938 -3.13469228434808*<x160> +1*<x160>*<x160> -11.293961019828799*<x162> +1*<x162>*<x162> -101.99803996526013*<i130> -101.99803996526013*<i131> -101.99803996526013*<i132> -101.99803996526013*<i133> -101.99803996526013*<i134> -101.99803996526013*<i135> -101.99803996526013*<i136> -101.99803996526013*<i137> -101.99803996526013*<i138> <= 0;
-  [nonlinear] <compact_regression_38>: +27.957196393450644 -1.2967725353809161*<x160> +1*<x160>*<x160> -10.68396773512932*<x162> +1*<x162>*<x162> -114.98947103964149*<i131> -114.98947103964149*<i132> -114.98947103964149*<i133> -114.98947103964149*<i134> -114.98947103964149*<i135> -114.98947103964149*<i136> -114.98947103964149*<i137> -114.98947103964149*<i138> -114.98947103964149*<i139> <= 0;
-  [nonlinear] <compact_regression_39>: +22.107948491071838 -0.76056278286166001*<x160> +1*<x160>*<x160> -9.5840147233616602*<x162> +1*<x162>*<x162> -118.66217342883863*<i130> -118.66217342883863*<i132> -118.66217342883863*<i133> -118.66217342883863*<i134> -118.66217342883863*<i135> -118.66217342883863*<i136> -118.66217342883863*<i137> -118.66217342883863*<i138> -118.66217342883863*<i139> <= 0;
-  [nonlinear] <compact_regression_40>: +27.957196393450644 -1.2967725353809161*<x164> +1*<x164>*<x164> -10.68396773512932*<x166> +1*<x166>*<x166> -114.98947103964149*<i141> -114.98947103964149*<i142> -114.98947103964149*<i143> -114.98947103964149*<i144> -114.98947103964149*<i145> -114.98947103964149*<i146> -114.98947103964149*<i147> -114.98947103964149*<i148> -114.98947103964149*<i149> <= 0;
-  [nonlinear] <compact_regression_41>: +22.107948491071838 -0.76056278286166001*<x164> +1*<x164>*<x164> -9.5840147233616602*<x166> +1*<x166>*<x166> -118.66217342883863*<i140> -118.66217342883863*<i142> -118.66217342883863*<i143> -118.66217342883863*<i144> -118.66217342883863*<i145> -118.66217342883863*<i146> -118.66217342883863*<i147> -118.66217342883863*<i148> -118.66217342883863*<i149> <= 0;
-  [nonlinear] <compact_regression_42>: +28.699612230682931 -9.1910797838157396*<x164> +1*<x164>*<x164> -5.8585408874791796*<x166> +1*<x166>*<x166> -78.203405517733742*<i140> -78.203405517733742*<i141> -78.203405517733742*<i143> -78.203405517733742*<i144> -78.203405517733742*<i145> -78.203405517733742*<i146> -78.203405517733742*<i147> -78.203405517733742*<i148> -78.203405517733742*<i149> <= 0;
-  [nonlinear] <compact_regression_43>: +69.288707263249236 -15.581784786387839*<x164> +1*<x164>*<x164> -6.1937720271002403*<x166> +1*<x166>*<x166> -107.35098699224683*<i140> -107.35098699224683*<i141> -107.35098699224683*<i142> -107.35098699224683*<i144> -107.35098699224683*<i145> -107.35098699224683*<i146> -107.35098699224683*<i147> -107.35098699224683*<i148> -107.35098699224683*<i149> <= 0;
-  [nonlinear] <compact_regression_44>: +4.6412432785412392 -4.4119484116319798*<x164> +1*<x164>*<x164> -1.760592038850286*<x166> +1*<x166>*<x166> -142.91583877371858*<i140> -142.91583877371858*<i141> -142.91583877371858*<i142> -142.91583877371858*<i143> -142.91583877371858*<i145> -142.91583877371858*<i146> -142.91583877371858*<i147> -142.91583877371858*<i148> -142.91583877371858*<i149> <= 0;
-  [nonlinear] <compact_regression_45>: +47.02075254488539 -8.6218615412029393*<x164> +1*<x164>*<x164> -10.85110656771314*<x166> +1*<x166>*<x166> -60.802137132855997*<i140> -60.802137132855997*<i141> -60.802137132855997*<i142> -60.802137132855997*<i143> -60.802137132855997*<i144> -60.802137132855997*<i146> -60.802137132855997*<i147> -60.802137132855997*<i148> -60.802137132855997*<i149> <= 0;
-  [nonlinear] <compact_regression_46>: +129.54935108915731 -17.37552504464842*<x164> +1*<x164>*<x164> -14.84212025889242*<x166> +1*<x166>*<x166> -129.54935108915731*<i140> -129.54935108915731*<i141> -129.54935108915731*<i142> -129.54935108915731*<i143> -129.54935108915731*<i144> -129.54935108915731*<i145> -129.54935108915731*<i147> -129.54935108915731*<i148> -129.54935108915731*<i149> <= 0;
-  [nonlinear] <compact_regression_47>: +101.3579012073335 -7.7358822705771599*<x164> +1*<x164>*<x164> -18.697265316754319*<x166> +1*<x166>*<x166> -123.9990785015619*<i140> -123.9990785015619*<i141> -123.9990785015619*<i142> -123.9990785015619*<i143> -123.9990785015619*<i144> -123.9990785015619*<i145> -123.9990785015619*<i146> -123.9990785015619*<i148> -123.9990785015619*<i149> <= 0;
-  [nonlinear] <compact_regression_48>: +79.483453326683346 -17.885886493575541*<x164> +1*<x164>*<x164> -1.4243867612644521*<x166> +1*<x166>*<x166> -165.23958571403884*<i140> -165.23958571403884*<i141> -165.23958571403884*<i142> -165.23958571403884*<i143> -165.23958571403884*<i144> -165.23958571403884*<i145> -165.23958571403884*<i146> -165.23958571403884*<i147> -165.23958571403884*<i149> <= 0;
-  [nonlinear] <compact_regression_49>: +33.344962808740938 -3.13469228434808*<x164> +1*<x164>*<x164> -11.293961019828799*<x166> +1*<x166>*<x166> -101.99803996526013*<i140> -101.99803996526013*<i141> -101.99803996526013*<i142> -101.99803996526013*<i143> -101.99803996526013*<i144> -101.99803996526013*<i145> -101.99803996526013*<i146> -101.99803996526013*<i147> -101.99803996526013*<i148> <= 0;
+  [linear] <e1>: <x51>[C] -<x52>[C] -<x53>[C] <= 0;
+  [linear] <e2>:  -<x51>[C] +<x52>[C] -<x53>[C] <= 0;
+  [linear] <e3>: <x54>[C] -<x55>[C] -<x56>[C] <= 0;
+  [linear] <e4>:  -<x54>[C] +<x55>[C] -<x56>[C] <= 0;
+  [linear] <e5>: <x51>[C] -<x57>[C] -<x58>[C] <= 0;
+  [linear] <e6>:  -<x51>[C] +<x57>[C] -<x58>[C] <= 0;
+  [linear] <e7>: <x54>[C] -<x59>[C] -<x60>[C] <= 0;
+  [linear] <e8>:  -<x54>[C] +<x59>[C] -<x60>[C] <= 0;
+  [linear] <e9>: <x51>[C] -<x61>[C] -<x62>[C] <= 0;
+  [linear] <e10>:  -<x51>[C] +<x61>[C] -<x62>[C] <= 0;
+  [linear] <e11>: <x54>[C] -<x63>[C] -<x64>[C] <= 0;
+  [linear] <e12>:  -<x54>[C] +<x63>[C] -<x64>[C] <= 0;
+  [linear] <e13>: <x51>[C] -<x65>[C] -<x66>[C] <= 0;
+  [linear] <e14>:  -<x51>[C] +<x65>[C] -<x66>[C] <= 0;
+  [linear] <e15>: <x54>[C] -<x67>[C] -<x68>[C] <= 0;
+  [linear] <e16>:  -<x54>[C] +<x67>[C] -<x68>[C] <= 0;
+  [linear] <e17>: <x52>[C] -<x57>[C] -<x69>[C] <= 0;
+  [linear] <e18>:  -<x52>[C] +<x57>[C] -<x69>[C] <= 0;
+  [linear] <e19>: <x55>[C] -<x59>[C] -<x70>[C] <= 0;
+  [linear] <e20>:  -<x55>[C] +<x59>[C] -<x70>[C] <= 0;
+  [linear] <e21>: <x52>[C] -<x61>[C] -<x71>[C] <= 0;
+  [linear] <e22>:  -<x52>[C] +<x61>[C] -<x71>[C] <= 0;
+  [linear] <e23>: <x55>[C] -<x63>[C] -<x72>[C] <= 0;
+  [linear] <e24>:  -<x55>[C] +<x63>[C] -<x72>[C] <= 0;
+  [linear] <e25>: <x52>[C] -<x65>[C] -<x73>[C] <= 0;
+  [linear] <e26>:  -<x52>[C] +<x65>[C] -<x73>[C] <= 0;
+  [linear] <e27>: <x55>[C] -<x67>[C] -<x74>[C] <= 0;
+  [linear] <e28>:  -<x55>[C] +<x67>[C] -<x74>[C] <= 0;
+  [linear] <e29>: <x57>[C] -<x61>[C] -<x75>[C] <= 0;
+  [linear] <e30>:  -<x57>[C] +<x61>[C] -<x75>[C] <= 0;
+  [linear] <e31>: <x59>[C] -<x63>[C] -<x76>[C] <= 0;
+  [linear] <e32>:  -<x59>[C] +<x63>[C] -<x76>[C] <= 0;
+  [linear] <e33>: <x57>[C] -<x65>[C] -<x77>[C] <= 0;
+  [linear] <e34>:  -<x57>[C] +<x65>[C] -<x77>[C] <= 0;
+  [linear] <e35>: <x59>[C] -<x67>[C] -<x78>[C] <= 0;
+  [linear] <e36>:  -<x59>[C] +<x67>[C] -<x78>[C] <= 0;
+  [linear] <e37>: <x61>[C] -<x65>[C] -<x79>[C] <= 0;
+  [linear] <e38>:  -<x61>[C] +<x65>[C] -<x79>[C] <= 0;
+  [linear] <e39>: <x63>[C] -<x67>[C] -<x80>[C] <= 0;
+  [linear] <e40>:  -<x63>[C] +<x67>[C] -<x80>[C] <= 0;
+  [nonlinear] <cmp_e41>: <x51>*<x51>-1.29677253538092*<x51>+<x54>*<x54>-10.6839677351293*<x54>-114.989471039641*<b2>-114.989471039641*<b3>-114.989471039641*<b4>-114.989471039641*<b5>-114.989471039641*<b6>-114.989471039641*<b7>-114.989471039641*<b8>-114.989471039641*<b9>-114.989471039641*<b10> <= -27.9571963934506;
+  [nonlinear] <cmp_e42>: <x51>*<x51>-0.76056278286166*<x51>+<x54>*<x54>-9.58401472336166*<x54>-118.662173428839*<b1>-118.662173428839*<b3>-118.662173428839*<b4>-118.662173428839*<b5>-118.662173428839*<b6>-118.662173428839*<b7>-118.662173428839*<b8>-118.662173428839*<b9>-118.662173428839*<b10> <= -22.1079484910718;
+  [nonlinear] <cmp_e43>: <x51>*<x51>-9.19107978381574*<x51>+<x54>*<x54>-5.85854088747918*<x54>-78.2034055177337*<b1>-78.2034055177337*<b2>-78.2034055177337*<b4>-78.2034055177337*<b5>-78.2034055177337*<b6>-78.2034055177337*<b7>-78.2034055177337*<b8>-78.2034055177337*<b9>-78.2034055177337*<b10> <= -28.6996122306829;
+  [nonlinear] <cmp_e44>: <x51>*<x51>-15.5817847863878*<x51>+<x54>*<x54>-6.19377202710024*<x54>-107.350986992247*<b1>-107.350986992247*<b2>-107.350986992247*<b3>-107.350986992247*<b5>-107.350986992247*<b6>-107.350986992247*<b7>-107.350986992247*<b8>-107.350986992247*<b9>-107.350986992247*<b10> <= -69.2887072632492;
+  [nonlinear] <cmp_e45>: <x51>*<x51>-4.41194841163198*<x51>+<x54>*<x54>-1.76059203885029*<x54>-142.915838773719*<b1>-142.915838773719*<b2>-142.915838773719*<b3>-142.915838773719*<b4>-142.915838773719*<b6>-142.915838773719*<b7>-142.915838773719*<b8>-142.915838773719*<b9>-142.915838773719*<b10> <= -4.64124327854124;
+  [nonlinear] <cmp_e46>: <x51>*<x51>-8.62186154120294*<x51>+<x54>*<x54>-10.8511065677131*<x54>-60.802137132856*<b1>-60.802137132856*<b2>-60.802137132856*<b3>-60.802137132856*<b4>-60.802137132856*<b5>-60.802137132856*<b7>-60.802137132856*<b8>-60.802137132856*<b9>-60.802137132856*<b10> <= -47.0207525448854;
+  [nonlinear] <cmp_e47>: <x51>*<x51>-17.3755250446484*<x51>+<x54>*<x54>-14.8421202588924*<x54>-129.549351089157*<b1>-129.549351089157*<b2>-129.549351089157*<b3>-129.549351089157*<b4>-129.549351089157*<b5>-129.549351089157*<b6>-129.549351089157*<b8>-129.549351089157*<b9>-129.549351089157*<b10> <= -129.549351089157;
+  [nonlinear] <cmp_e48>: <x51>*<x51>-7.73588227057716*<x51>+<x54>*<x54>-18.6972653167543*<x54>-123.999078501562*<b1>-123.999078501562*<b2>-123.999078501562*<b3>-123.999078501562*<b4>-123.999078501562*<b5>-123.999078501562*<b6>-123.999078501562*<b7>-123.999078501562*<b9>-123.999078501562*<b10> <= -101.357901207333;
+  [nonlinear] <cmp_e49>: <x51>*<x51>-17.8858864935755*<x51>+<x54>*<x54>-1.42438676126445*<x54>-165.239585714039*<b1>-165.239585714039*<b2>-165.239585714039*<b3>-165.239585714039*<b4>-165.239585714039*<b5>-165.239585714039*<b6>-165.239585714039*<b7>-165.239585714039*<b8>-165.239585714039*<b10> <= -79.4834533266833;
+  [nonlinear] <cmp_e50>: <x51>*<x51>-3.13469228434808*<x51>+<x54>*<x54>-11.2939610198288*<x54>-101.99803996526*<b1>-101.99803996526*<b2>-101.99803996526*<b3>-101.99803996526*<b4>-101.99803996526*<b5>-101.99803996526*<b6>-101.99803996526*<b7>-101.99803996526*<b8>-101.99803996526*<b9> <= -33.3449628087409;
+  [linear] <e51>: <b1>[B] +<b2>[B] +<b3>[B] +<b4>[B] +<b5>[B] +<b6>[B] +<b7>[B] +<b8>[B] +<b9>[B] +<b10>[B] == 1;
+  [nonlinear] <cmp_e52>: <x52>*<x52>-1.29677253538092*<x52>+<x55>*<x55>-10.6839677351293*<x55>-114.989471039641*<b12>-114.989471039641*<b13>-114.989471039641*<b14>-114.989471039641*<b15>-114.989471039641*<b16>-114.989471039641*<b17>-114.989471039641*<b18>-114.989471039641*<b19>-114.989471039641*<b20> <= -27.9571963934506;
+  [nonlinear] <cmp_e53>: <x52>*<x52>-0.76056278286166*<x52>+<x55>*<x55>-9.58401472336166*<x55>-118.662173428839*<b11>-118.662173428839*<b13>-118.662173428839*<b14>-118.662173428839*<b15>-118.662173428839*<b16>-118.662173428839*<b17>-118.662173428839*<b18>-118.662173428839*<b19>-118.662173428839*<b20> <= -22.1079484910718;
+  [nonlinear] <cmp_e54>: <x52>*<x52>-9.19107978381574*<x52>+<x55>*<x55>-5.85854088747918*<x55>-78.2034055177337*<b11>-78.2034055177337*<b12>-78.2034055177337*<b14>-78.2034055177337*<b15>-78.2034055177337*<b16>-78.2034055177337*<b17>-78.2034055177337*<b18>-78.2034055177337*<b19>-78.2034055177337*<b20> <= -28.6996122306829;
+  [nonlinear] <cmp_e55>: <x52>*<x52>-15.5817847863878*<x52>+<x55>*<x55>-6.19377202710024*<x55>-107.350986992247*<b11>-107.350986992247*<b12>-107.350986992247*<b13>-107.350986992247*<b15>-107.350986992247*<b16>-107.350986992247*<b17>-107.350986992247*<b18>-107.350986992247*<b19>-107.350986992247*<b20> <= -69.2887072632492;
+  [nonlinear] <cmp_e56>: <x52>*<x52>-4.41194841163198*<x52>+<x55>*<x55>-1.76059203885029*<x55>-142.915838773719*<b11>-142.915838773719*<b12>-142.915838773719*<b13>-142.915838773719*<b14>-142.915838773719*<b16>-142.915838773719*<b17>-142.915838773719*<b18>-142.915838773719*<b19>-142.915838773719*<b20> <= -4.64124327854124;
+  [nonlinear] <cmp_e57>: <x52>*<x52>-8.62186154120294*<x52>+<x55>*<x55>-10.8511065677131*<x55>-60.802137132856*<b11>-60.802137132856*<b12>-60.802137132856*<b13>-60.802137132856*<b14>-60.802137132856*<b15>-60.802137132856*<b17>-60.802137132856*<b18>-60.802137132856*<b19>-60.802137132856*<b20> <= -47.0207525448854;
+  [nonlinear] <cmp_e58>: <x52>*<x52>-17.3755250446484*<x52>+<x55>*<x55>-14.8421202588924*<x55>-129.549351089157*<b11>-129.549351089157*<b12>-129.549351089157*<b13>-129.549351089157*<b14>-129.549351089157*<b15>-129.549351089157*<b16>-129.549351089157*<b18>-129.549351089157*<b19>-129.549351089157*<b20> <= -129.549351089157;
+  [nonlinear] <cmp_e59>: <x52>*<x52>-7.73588227057716*<x52>+<x55>*<x55>-18.6972653167543*<x55>-123.999078501562*<b11>-123.999078501562*<b12>-123.999078501562*<b13>-123.999078501562*<b14>-123.999078501562*<b15>-123.999078501562*<b16>-123.999078501562*<b17>-123.999078501562*<b19>-123.999078501562*<b20> <= -101.357901207333;
+  [nonlinear] <cmp_e60>: <x52>*<x52>-17.8858864935755*<x52>+<x55>*<x55>-1.42438676126445*<x55>-165.239585714039*<b11>-165.239585714039*<b12>-165.239585714039*<b13>-165.239585714039*<b14>-165.239585714039*<b15>-165.239585714039*<b16>-165.239585714039*<b17>-165.239585714039*<b18>-165.239585714039*<b20> <= -79.4834533266833;
+  [nonlinear] <cmp_e61>: <x52>*<x52>-3.13469228434808*<x52>+<x55>*<x55>-11.2939610198288*<x55>-101.99803996526*<b11>-101.99803996526*<b12>-101.99803996526*<b13>-101.99803996526*<b14>-101.99803996526*<b15>-101.99803996526*<b16>-101.99803996526*<b17>-101.99803996526*<b18>-101.99803996526*<b19> <= -33.3449628087409;
+  [linear] <e62>: <b11>[B] +<b12>[B] +<b13>[B] +<b14>[B] +<b15>[B] +<b16>[B] +<b17>[B] +<b18>[B] +<b19>[B] +<b20>[B] == 1;
+  [nonlinear] <cmp_e63>: <x57>*<x57>-1.29677253538092*<x57>+<x59>*<x59>-10.6839677351293*<x59>-114.989471039641*<b22>-114.989471039641*<b23>-114.989471039641*<b24>-114.989471039641*<b25>-114.989471039641*<b26>-114.989471039641*<b27>-114.989471039641*<b28>-114.989471039641*<b29>-114.989471039641*<b30> <= -27.9571963934506;
+  [nonlinear] <cmp_e64>: <x57>*<x57>-0.76056278286166*<x57>+<x59>*<x59>-9.58401472336166*<x59>-118.662173428839*<b21>-118.662173428839*<b23>-118.662173428839*<b24>-118.662173428839*<b25>-118.662173428839*<b26>-118.662173428839*<b27>-118.662173428839*<b28>-118.662173428839*<b29>-118.662173428839*<b30> <= -22.1079484910718;
+  [nonlinear] <cmp_e65>: <x57>*<x57>-9.19107978381574*<x57>+<x59>*<x59>-5.85854088747918*<x59>-78.2034055177337*<b21>-78.2034055177337*<b22>-78.2034055177337*<b24>-78.2034055177337*<b25>-78.2034055177337*<b26>-78.2034055177337*<b27>-78.2034055177337*<b28>-78.2034055177337*<b29>-78.2034055177337*<b30> <= -28.6996122306829;
+  [nonlinear] <cmp_e66>: <x57>*<x57>-15.5817847863878*<x57>+<x59>*<x59>-6.19377202710024*<x59>-107.350986992247*<b21>-107.350986992247*<b22>-107.350986992247*<b23>-107.350986992247*<b25>-107.350986992247*<b26>-107.350986992247*<b27>-107.350986992247*<b28>-107.350986992247*<b29>-107.350986992247*<b30> <= -69.2887072632492;
+  [nonlinear] <cmp_e67>: <x57>*<x57>-4.41194841163198*<x57>+<x59>*<x59>-1.76059203885029*<x59>-142.915838773719*<b21>-142.915838773719*<b22>-142.915838773719*<b23>-142.915838773719*<b24>-142.915838773719*<b26>-142.915838773719*<b27>-142.915838773719*<b28>-142.915838773719*<b29>-142.915838773719*<b30> <= -4.64124327854124;
+  [nonlinear] <cmp_e68>: <x57>*<x57>-8.62186154120294*<x57>+<x59>*<x59>-10.8511065677131*<x59>-60.802137132856*<b21>-60.802137132856*<b22>-60.802137132856*<b23>-60.802137132856*<b24>-60.802137132856*<b25>-60.802137132856*<b27>-60.802137132856*<b28>-60.802137132856*<b29>-60.802137132856*<b30> <= -47.0207525448854;
+  [nonlinear] <cmp_e69>: <x57>*<x57>-17.3755250446484*<x57>+<x59>*<x59>-14.8421202588924*<x59>-129.549351089157*<b21>-129.549351089157*<b22>-129.549351089157*<b23>-129.549351089157*<b24>-129.549351089157*<b25>-129.549351089157*<b26>-129.549351089157*<b28>-129.549351089157*<b29>-129.549351089157*<b30> <= -129.549351089157;
+  [nonlinear] <cmp_e70>: <x57>*<x57>-7.73588227057716*<x57>+<x59>*<x59>-18.6972653167543*<x59>-123.999078501562*<b21>-123.999078501562*<b22>-123.999078501562*<b23>-123.999078501562*<b24>-123.999078501562*<b25>-123.999078501562*<b26>-123.999078501562*<b27>-123.999078501562*<b29>-123.999078501562*<b30> <= -101.357901207333;
+  [nonlinear] <cmp_e71>: <x57>*<x57>-17.8858864935755*<x57>+<x59>*<x59>-1.42438676126445*<x59>-165.239585714039*<b21>-165.239585714039*<b22>-165.239585714039*<b23>-165.239585714039*<b24>-165.239585714039*<b25>-165.239585714039*<b26>-165.239585714039*<b27>-165.239585714039*<b28>-165.239585714039*<b30> <= -79.4834533266833;
+  [nonlinear] <cmp_e72>: <x57>*<x57>-3.13469228434808*<x57>+<x59>*<x59>-11.2939610198288*<x59>-101.99803996526*<b21>-101.99803996526*<b22>-101.99803996526*<b23>-101.99803996526*<b24>-101.99803996526*<b25>-101.99803996526*<b26>-101.99803996526*<b27>-101.99803996526*<b28>-101.99803996526*<b29> <= -33.3449628087409;
+  [linear] <e73>: <b21>[B] +<b22>[B] +<b23>[B] +<b24>[B] +<b25>[B] +<b26>[B] +<b27>[B] +<b28>[B] +<b29>[B] +<b30>[B] == 1;
+  [nonlinear] <cmp_e74>: <x61>*<x61>-1.29677253538092*<x61>+<x63>*<x63>-10.6839677351293*<x63>-114.989471039641*<b32>-114.989471039641*<b33>-114.989471039641*<b34>-114.989471039641*<b35>-114.989471039641*<b36>-114.989471039641*<b37>-114.989471039641*<b38>-114.989471039641*<b39>-114.989471039641*<b40> <= -27.9571963934506;
+  [nonlinear] <cmp_e75>: <x61>*<x61>-0.76056278286166*<x61>+<x63>*<x63>-9.58401472336166*<x63>-118.662173428839*<b31>-118.662173428839*<b33>-118.662173428839*<b34>-118.662173428839*<b35>-118.662173428839*<b36>-118.662173428839*<b37>-118.662173428839*<b38>-118.662173428839*<b39>-118.662173428839*<b40> <= -22.1079484910718;
+  [nonlinear] <cmp_e76>: <x61>*<x61>-9.19107978381574*<x61>+<x63>*<x63>-5.85854088747918*<x63>-78.2034055177337*<b31>-78.2034055177337*<b32>-78.2034055177337*<b34>-78.2034055177337*<b35>-78.2034055177337*<b36>-78.2034055177337*<b37>-78.2034055177337*<b38>-78.2034055177337*<b39>-78.2034055177337*<b40> <= -28.6996122306829;
+  [nonlinear] <cmp_e77>: <x61>*<x61>-15.5817847863878*<x61>+<x63>*<x63>-6.19377202710024*<x63>-107.350986992247*<b31>-107.350986992247*<b32>-107.350986992247*<b33>-107.350986992247*<b35>-107.350986992247*<b36>-107.350986992247*<b37>-107.350986992247*<b38>-107.350986992247*<b39>-107.350986992247*<b40> <= -69.2887072632492;
+  [nonlinear] <cmp_e78>: <x61>*<x61>-4.41194841163198*<x61>+<x63>*<x63>-1.76059203885029*<x63>-142.915838773719*<b31>-142.915838773719*<b32>-142.915838773719*<b33>-142.915838773719*<b34>-142.915838773719*<b36>-142.915838773719*<b37>-142.915838773719*<b38>-142.915838773719*<b39>-142.915838773719*<b40> <= -4.64124327854124;
+  [nonlinear] <cmp_e79>: <x61>*<x61>-8.62186154120294*<x61>+<x63>*<x63>-10.8511065677131*<x63>-60.802137132856*<b31>-60.802137132856*<b32>-60.802137132856*<b33>-60.802137132856*<b34>-60.802137132856*<b35>-60.802137132856*<b37>-60.802137132856*<b38>-60.802137132856*<b39>-60.802137132856*<b40> <= -47.0207525448854;
+  [nonlinear] <cmp_e80>: <x61>*<x61>-17.3755250446484*<x61>+<x63>*<x63>-14.8421202588924*<x63>-129.549351089157*<b31>-129.549351089157*<b32>-129.549351089157*<b33>-129.549351089157*<b34>-129.549351089157*<b35>-129.549351089157*<b36>-129.549351089157*<b38>-129.549351089157*<b39>-129.549351089157*<b40> <= -129.549351089157;
+  [nonlinear] <cmp_e81>: <x61>*<x61>-7.73588227057716*<x61>+<x63>*<x63>-18.6972653167543*<x63>-123.999078501562*<b31>-123.999078501562*<b32>-123.999078501562*<b33>-123.999078501562*<b34>-123.999078501562*<b35>-123.999078501562*<b36>-123.999078501562*<b37>-123.999078501562*<b39>-123.999078501562*<b40> <= -101.357901207333;
+  [nonlinear] <cmp_e82>: <x61>*<x61>-17.8858864935755*<x61>+<x63>*<x63>-1.42438676126445*<x63>-165.239585714039*<b31>-165.239585714039*<b32>-165.239585714039*<b33>-165.239585714039*<b34>-165.239585714039*<b35>-165.239585714039*<b36>-165.239585714039*<b37>-165.239585714039*<b38>-165.239585714039*<b40> <= -79.4834533266833;
+  [nonlinear] <cmp_e83>: <x61>*<x61>-3.13469228434808*<x61>+<x63>*<x63>-11.2939610198288*<x63>-101.99803996526*<b31>-101.99803996526*<b32>-101.99803996526*<b33>-101.99803996526*<b34>-101.99803996526*<b35>-101.99803996526*<b36>-101.99803996526*<b37>-101.99803996526*<b38>-101.99803996526*<b39> <= -33.3449628087409;
+  [linear] <e84>: <b31>[B] +<b32>[B] +<b33>[B] +<b34>[B] +<b35>[B] +<b36>[B] +<b37>[B] +<b38>[B] +<b39>[B] +<b40>[B] == 1;
+  [nonlinear] <cmp_e85>: <x65>*<x65>-1.29677253538092*<x65>+<x67>*<x67>-10.6839677351293*<x67>-114.989471039641*<b42>-114.989471039641*<b43>-114.989471039641*<b44>-114.989471039641*<b45>-114.989471039641*<b46>-114.989471039641*<b47>-114.989471039641*<b48>-114.989471039641*<b49>-114.989471039641*<b50> <= -27.9571963934506;
+  [nonlinear] <cmp_e86>: <x65>*<x65>-0.76056278286166*<x65>+<x67>*<x67>-9.58401472336166*<x67>-118.662173428839*<b41>-118.662173428839*<b43>-118.662173428839*<b44>-118.662173428839*<b45>-118.662173428839*<b46>-118.662173428839*<b47>-118.662173428839*<b48>-118.662173428839*<b49>-118.662173428839*<b50> <= -22.1079484910718;
+  [nonlinear] <cmp_e87>: <x65>*<x65>-9.19107978381574*<x65>+<x67>*<x67>-5.85854088747918*<x67>-78.2034055177337*<b41>-78.2034055177337*<b42>-78.2034055177337*<b44>-78.2034055177337*<b45>-78.2034055177337*<b46>-78.2034055177337*<b47>-78.2034055177337*<b48>-78.2034055177337*<b49>-78.2034055177337*<b50> <= -28.6996122306829;
+  [nonlinear] <cmp_e88>: <x65>*<x65>-15.5817847863878*<x65>+<x67>*<x67>-6.19377202710024*<x67>-107.350986992247*<b41>-107.350986992247*<b42>-107.350986992247*<b43>-107.350986992247*<b45>-107.350986992247*<b46>-107.350986992247*<b47>-107.350986992247*<b48>-107.350986992247*<b49>-107.350986992247*<b50> <= -69.2887072632492;
+  [nonlinear] <cmp_e89>: <x65>*<x65>-4.41194841163198*<x65>+<x67>*<x67>-1.76059203885029*<x67>-142.915838773719*<b41>-142.915838773719*<b42>-142.915838773719*<b43>-142.915838773719*<b44>-142.915838773719*<b46>-142.915838773719*<b47>-142.915838773719*<b48>-142.915838773719*<b49>-142.915838773719*<b50> <= -4.64124327854124;
+  [nonlinear] <cmp_e90>: <x65>*<x65>-8.62186154120294*<x65>+<x67>*<x67>-10.8511065677131*<x67>-60.802137132856*<b41>-60.802137132856*<b42>-60.802137132856*<b43>-60.802137132856*<b44>-60.802137132856*<b45>-60.802137132856*<b47>-60.802137132856*<b48>-60.802137132856*<b49>-60.802137132856*<b50> <= -47.0207525448854;
+  [nonlinear] <cmp_e91>: <x65>*<x65>-17.3755250446484*<x65>+<x67>*<x67>-14.8421202588924*<x67>-129.549351089157*<b41>-129.549351089157*<b42>-129.549351089157*<b43>-129.549351089157*<b44>-129.549351089157*<b45>-129.549351089157*<b46>-129.549351089157*<b48>-129.549351089157*<b49>-129.549351089157*<b50> <= -129.549351089157;
+  [nonlinear] <cmp_e92>: <x65>*<x65>-7.73588227057716*<x65>+<x67>*<x67>-18.6972653167543*<x67>-123.999078501562*<b41>-123.999078501562*<b42>-123.999078501562*<b43>-123.999078501562*<b44>-123.999078501562*<b45>-123.999078501562*<b46>-123.999078501562*<b47>-123.999078501562*<b49>-123.999078501562*<b50> <= -101.357901207333;
+  [nonlinear] <cmp_e93>: <x65>*<x65>-17.8858864935755*<x65>+<x67>*<x67>-1.42438676126445*<x67>-165.239585714039*<b41>-165.239585714039*<b42>-165.239585714039*<b43>-165.239585714039*<b44>-165.239585714039*<b45>-165.239585714039*<b46>-165.239585714039*<b47>-165.239585714039*<b48>-165.239585714039*<b50> <= -79.4834533266833;
+  [nonlinear] <cmp_e94>: <x65>*<x65>-3.13469228434808*<x65>+<x67>*<x67>-11.2939610198288*<x67>-101.99803996526*<b41>-101.99803996526*<b42>-101.99803996526*<b43>-101.99803996526*<b44>-101.99803996526*<b45>-101.99803996526*<b46>-101.99803996526*<b47>-101.99803996526*<b48>-101.99803996526*<b49> <= -33.3449628087409;
+  [linear] <e95>: <b41>[B] +<b42>[B] +<b43>[B] +<b44>[B] +<b45>[B] +<b46>[B] +<b47>[B] +<b48>[B] +<b49>[B] +<b50>[B] == 1;
+  [linear] <e96>: <b1>[B] +<b11>[B] +<b21>[B] +<b31>[B] +<b41>[B] <= 1;
+  [linear] <e97>: <b2>[B] +<b12>[B] +<b22>[B] +<b32>[B] +<b42>[B] <= 1;
+  [linear] <e98>: <b3>[B] +<b13>[B] +<b23>[B] +<b33>[B] +<b43>[B] <= 1;
+  [linear] <e99>: <b4>[B] +<b14>[B] +<b24>[B] +<b34>[B] +<b44>[B] <= 1;
+  [linear] <e100>: <b5>[B] +<b15>[B] +<b25>[B] +<b35>[B] +<b45>[B] <= 1;
+  [linear] <e101>: <b6>[B] +<b16>[B] +<b26>[B] +<b36>[B] +<b46>[B] <= 1;
+  [linear] <e102>: <b7>[B] +<b17>[B] +<b27>[B] +<b37>[B] +<b47>[B] <= 1;
+  [linear] <e103>: <b8>[B] +<b18>[B] +<b28>[B] +<b38>[B] +<b48>[B] <= 1;
+  [linear] <e104>: <b9>[B] +<b19>[B] +<b29>[B] +<b39>[B] +<b49>[B] <= 1;
+  [linear] <e105>: <b10>[B] +<b20>[B] +<b30>[B] +<b40>[B] +<b50>[B] <= 1;
+  [linear] <e106>:  -<x51>[C] +<x81>[C] +<x83>[C] +<x85>[C] +<x87>[C] +<x89>[C] +<x91>[C] +<x93>[C] +<x95>[C] +<x97>[C] +<x99>[C] == 0;
+  [linear] <e107>:  -<x54>[C] +<x82>[C] +<x84>[C] +<x86>[C] +<x88>[C] +<x90>[C] +<x92>[C] +<x94>[C] +<x96>[C] +<x98>[C] +<x100>[C] == 0;
+  [linear] <e108>:  -<x52>[C] +<x101>[C] +<x103>[C] +<x105>[C] +<x107>[C] +<x109>[C] +<x111>[C] +<x113>[C] +<x115>[C] +<x117>[C] +<x119>[C] == 0;
+  [linear] <e109>:  -<x55>[C] +<x102>[C] +<x104>[C] +<x106>[C] +<x108>[C] +<x110>[C] +<x112>[C] +<x114>[C] +<x116>[C] +<x118>[C] +<x120>[C] == 0;
+  [linear] <e110>:  -<x57>[C] +<x121>[C] +<x123>[C] +<x125>[C] +<x127>[C] +<x129>[C] +<x131>[C] +<x133>[C] +<x135>[C] +<x137>[C] +<x139>[C] == 0;
+  [linear] <e111>:  -<x59>[C] +<x122>[C] +<x124>[C] +<x126>[C] +<x128>[C] +<x130>[C] +<x132>[C] +<x134>[C] +<x136>[C] +<x138>[C] +<x140>[C] == 0;
+  [linear] <e112>:  -<x61>[C] +<x141>[C] +<x143>[C] +<x145>[C] +<x147>[C] +<x149>[C] +<x151>[C] +<x153>[C] +<x155>[C] +<x157>[C] +<x159>[C] == 0;
+  [linear] <e113>:  -<x63>[C] +<x142>[C] +<x144>[C] +<x146>[C] +<x148>[C] +<x150>[C] +<x152>[C] +<x154>[C] +<x156>[C] +<x158>[C] +<x160>[C] == 0;
+  [linear] <e114>:  -<x65>[C] +<x161>[C] +<x163>[C] +<x165>[C] +<x167>[C] +<x169>[C] +<x171>[C] +<x173>[C] +<x175>[C] +<x177>[C] +<x179>[C] == 0;
+  [linear] <e115>:  -<x67>[C] +<x162>[C] +<x164>[C] +<x166>[C] +<x168>[C] +<x170>[C] +<x172>[C] +<x174>[C] +<x176>[C] +<x178>[C] +<x180>[C] == 0;
+  [linear] <e116>:  -10<b1>[B] +<x81>[C] <= 0;
+  [linear] <e117>:  -10<b2>[B] +<x83>[C] <= 0;
+  [linear] <e118>:  -10<b3>[B] +<x85>[C] <= 0;
+  [linear] <e119>:  -10<b4>[B] +<x87>[C] <= 0;
+  [linear] <e120>:  -10<b5>[B] +<x89>[C] <= 0;
+  [linear] <e121>:  -10<b6>[B] +<x91>[C] <= 0;
+  [linear] <e122>:  -10<b7>[B] +<x93>[C] <= 0;
+  [linear] <e123>:  -10<b8>[B] +<x95>[C] <= 0;
+  [linear] <e124>:  -10<b9>[B] +<x97>[C] <= 0;
+  [linear] <e125>:  -10<b10>[B] +<x99>[C] <= 0;
+  [linear] <e126>:  -10<b1>[B] +<x82>[C] <= 0;
+  [linear] <e127>:  -10<b2>[B] +<x84>[C] <= 0;
+  [linear] <e128>:  -10<b3>[B] +<x86>[C] <= 0;
+  [linear] <e129>:  -10<b4>[B] +<x88>[C] <= 0;
+  [linear] <e130>:  -10<b5>[B] +<x90>[C] <= 0;
+  [linear] <e131>:  -10<b6>[B] +<x92>[C] <= 0;
+  [linear] <e132>:  -10<b7>[B] +<x94>[C] <= 0;
+  [linear] <e133>:  -10<b8>[B] +<x96>[C] <= 0;
+  [linear] <e134>:  -10<b9>[B] +<x98>[C] <= 0;
+  [linear] <e135>:  -10<b10>[B] +<x100>[C] <= 0;
+  [linear] <e136>:  -10<b11>[B] +<x101>[C] <= 0;
+  [linear] <e137>:  -10<b12>[B] +<x103>[C] <= 0;
+  [linear] <e138>:  -10<b13>[B] +<x105>[C] <= 0;
+  [linear] <e139>:  -10<b14>[B] +<x107>[C] <= 0;
+  [linear] <e140>:  -10<b15>[B] +<x109>[C] <= 0;
+  [linear] <e141>:  -10<b16>[B] +<x111>[C] <= 0;
+  [linear] <e142>:  -10<b17>[B] +<x113>[C] <= 0;
+  [linear] <e143>:  -10<b18>[B] +<x115>[C] <= 0;
+  [linear] <e144>:  -10<b19>[B] +<x117>[C] <= 0;
+  [linear] <e145>:  -10<b20>[B] +<x119>[C] <= 0;
+  [linear] <e146>:  -10<b11>[B] +<x102>[C] <= 0;
+  [linear] <e147>:  -10<b12>[B] +<x104>[C] <= 0;
+  [linear] <e148>:  -10<b13>[B] +<x106>[C] <= 0;
+  [linear] <e149>:  -10<b14>[B] +<x108>[C] <= 0;
+  [linear] <e150>:  -10<b15>[B] +<x110>[C] <= 0;
+  [linear] <e151>:  -10<b16>[B] +<x112>[C] <= 0;
+  [linear] <e152>:  -10<b17>[B] +<x114>[C] <= 0;
+  [linear] <e153>:  -10<b18>[B] +<x116>[C] <= 0;
+  [linear] <e154>:  -10<b19>[B] +<x118>[C] <= 0;
+  [linear] <e155>:  -10<b20>[B] +<x120>[C] <= 0;
+  [linear] <e156>:  -10<b21>[B] +<x121>[C] <= 0;
+  [linear] <e157>:  -10<b22>[B] +<x123>[C] <= 0;
+  [linear] <e158>:  -10<b23>[B] +<x125>[C] <= 0;
+  [linear] <e159>:  -10<b24>[B] +<x127>[C] <= 0;
+  [linear] <e160>:  -10<b25>[B] +<x129>[C] <= 0;
+  [linear] <e161>:  -10<b26>[B] +<x131>[C] <= 0;
+  [linear] <e162>:  -10<b27>[B] +<x133>[C] <= 0;
+  [linear] <e163>:  -10<b28>[B] +<x135>[C] <= 0;
+  [linear] <e164>:  -10<b29>[B] +<x137>[C] <= 0;
+  [linear] <e165>:  -10<b30>[B] +<x139>[C] <= 0;
+  [linear] <e166>:  -10<b21>[B] +<x122>[C] <= 0;
+  [linear] <e167>:  -10<b22>[B] +<x124>[C] <= 0;
+  [linear] <e168>:  -10<b23>[B] +<x126>[C] <= 0;
+  [linear] <e169>:  -10<b24>[B] +<x128>[C] <= 0;
+  [linear] <e170>:  -10<b25>[B] +<x130>[C] <= 0;
+  [linear] <e171>:  -10<b26>[B] +<x132>[C] <= 0;
+  [linear] <e172>:  -10<b27>[B] +<x134>[C] <= 0;
+  [linear] <e173>:  -10<b28>[B] +<x136>[C] <= 0;
+  [linear] <e174>:  -10<b29>[B] +<x138>[C] <= 0;
+  [linear] <e175>:  -10<b30>[B] +<x140>[C] <= 0;
+  [linear] <e176>:  -10<b31>[B] +<x141>[C] <= 0;
+  [linear] <e177>:  -10<b32>[B] +<x143>[C] <= 0;
+  [linear] <e178>:  -10<b33>[B] +<x145>[C] <= 0;
+  [linear] <e179>:  -10<b34>[B] +<x147>[C] <= 0;
+  [linear] <e180>:  -10<b35>[B] +<x149>[C] <= 0;
+  [linear] <e181>:  -10<b36>[B] +<x151>[C] <= 0;
+  [linear] <e182>:  -10<b37>[B] +<x153>[C] <= 0;
+  [linear] <e183>:  -10<b38>[B] +<x155>[C] <= 0;
+  [linear] <e184>:  -10<b39>[B] +<x157>[C] <= 0;
+  [linear] <e185>:  -10<b40>[B] +<x159>[C] <= 0;
+  [linear] <e186>:  -10<b31>[B] +<x142>[C] <= 0;
+  [linear] <e187>:  -10<b32>[B] +<x144>[C] <= 0;
+  [linear] <e188>:  -10<b33>[B] +<x146>[C] <= 0;
+  [linear] <e189>:  -10<b34>[B] +<x148>[C] <= 0;
+  [linear] <e190>:  -10<b35>[B] +<x150>[C] <= 0;
+  [linear] <e191>:  -10<b36>[B] +<x152>[C] <= 0;
+  [linear] <e192>:  -10<b37>[B] +<x154>[C] <= 0;
+  [linear] <e193>:  -10<b38>[B] +<x156>[C] <= 0;
+  [linear] <e194>:  -10<b39>[B] +<x158>[C] <= 0;
+  [linear] <e195>:  -10<b40>[B] +<x160>[C] <= 0;
+  [linear] <e196>:  -10<b41>[B] +<x161>[C] <= 0;
+  [linear] <e197>:  -10<b42>[B] +<x163>[C] <= 0;
+  [linear] <e198>:  -10<b43>[B] +<x165>[C] <= 0;
+  [linear] <e199>:  -10<b44>[B] +<x167>[C] <= 0;
+  [linear] <e200>:  -10<b45>[B] +<x169>[C] <= 0;
+  [linear] <e201>:  -10<b46>[B] +<x171>[C] <= 0;
+  [linear] <e202>:  -10<b47>[B] +<x173>[C] <= 0;
+  [linear] <e203>:  -10<b48>[B] +<x175>[C] <= 0;
+  [linear] <e204>:  -10<b49>[B] +<x177>[C] <= 0;
+  [linear] <e205>:  -10<b50>[B] +<x179>[C] <= 0;
+  [linear] <e206>:  -10<b41>[B] +<x162>[C] <= 0;
+  [linear] <e207>:  -10<b42>[B] +<x164>[C] <= 0;
+  [linear] <e208>:  -10<b43>[B] +<x166>[C] <= 0;
+  [linear] <e209>:  -10<b44>[B] +<x168>[C] <= 0;
+  [linear] <e210>:  -10<b45>[B] +<x170>[C] <= 0;
+  [linear] <e211>:  -10<b46>[B] +<x172>[C] <= 0;
+  [linear] <e212>:  -10<b47>[B] +<x174>[C] <= 0;
+  [linear] <e213>:  -10<b48>[B] +<x176>[C] <= 0;
+  [linear] <e214>:  -10<b49>[B] +<x178>[C] <= 0;
+  [linear] <e215>:  -10<b50>[B] +<x180>[C] <= 0;
+  [linear] <e216>: <x51>[C] -<x52>[C] <= 0;
+  [linear] <e217>: <x52>[C] -<x57>[C] <= 0;
+  [linear] <e218>: <x57>[C] -<x61>[C] <= 0;
+  [linear] <e219>: <x61>[C] -<x65>[C] <= 0;
+  [nonlinear] <src_e41>: ((((<x81>)*((<b1>*0.9999+0.0001))^(-1)*(-1)+0.648386267690458))^2+(((<x82>)*((<b1>*0.9999+0.0001))^(-1)*(-1)+5.34198386756466))^2+(-1))*(<b1>*0.9999+0.0001)+<b1>*0.00279571963934506 <= 0.00279571963934506;
+  [nonlinear] <src_e42>: ((((<x83>)*((<b2>*0.9999+0.0001))^(-1)*(-1)+0.38028139143083))^2+(((<x84>)*((<b2>*0.9999+0.0001))^(-1)*(-1)+4.79200736168083))^2+(-1))*(<b2>*0.9999+0.0001)+<b2>*0.00221079484910719 <= 0.00221079484910719;
+  [nonlinear] <src_e43>: ((((<x85>)*((<b3>*0.9999+0.0001))^(-1)*(-1)+4.59553989190787))^2+(((<x86>)*((<b3>*0.9999+0.0001))^(-1)*(-1)+2.92927044373959))^2+(-1))*(<b3>*0.9999+0.0001)+<b3>*0.00286996122306829 <= 0.00286996122306829;
+  [nonlinear] <src_e44>: ((((<x87>)*((<b4>*0.9999+0.0001))^(-1)*(-1)+7.79089239319392))^2+(((<x88>)*((<b4>*0.9999+0.0001))^(-1)*(-1)+3.09688601355012))^2+(-1))*(<b4>*0.9999+0.0001)+<b4>*0.00692887072632492 <= 0.00692887072632492;
+  [nonlinear] <src_e45>: ((((<x89>)*((<b5>*0.9999+0.0001))^(-1)*(-1)+2.20597420581599))^2+(((<x90>)*((<b5>*0.9999+0.0001))^(-1)*(-1)+0.880296019425143))^2+(-1))*(<b5>*0.9999+0.0001)+<b5>*0.000464124327854123 <= 0.000464124327854123;
+  [nonlinear] <src_e46>: ((((<x91>)*((<b6>*0.9999+0.0001))^(-1)*(-1)+4.31093077060147))^2+(((<x92>)*((<b6>*0.9999+0.0001))^(-1)*(-1)+5.42555328385657))^2+(-1))*(<b6>*0.9999+0.0001)+<b6>*0.00470207525448854 <= 0.00470207525448854;
+  [nonlinear] <src_e47>: ((((<x93>)*((<b7>*0.9999+0.0001))^(-1)*(-1)+8.68776252232421))^2+(((<x94>)*((<b7>*0.9999+0.0001))^(-1)*(-1)+7.42106012944621))^2+(-1))*(<b7>*0.9999+0.0001)+<b7>*0.0129549351089157 <= 0.0129549351089157;
+  [nonlinear] <src_e48>: ((((<x95>)*((<b8>*0.9999+0.0001))^(-1)*(-1)+3.86794113528858))^2+(((<x96>)*((<b8>*0.9999+0.0001))^(-1)*(-1)+9.34863265837716))^2+(-1))*(<b8>*0.9999+0.0001)+<b8>*0.0101357901207334 <= 0.0101357901207334;
+  [nonlinear] <src_e49>: ((((<x97>)*((<b9>*0.9999+0.0001))^(-1)*(-1)+8.94294324678777))^2+(((<x98>)*((<b9>*0.9999+0.0001))^(-1)*(-1)+0.712193380632226))^2+(-1))*(<b9>*0.9999+0.0001)+<b9>*0.00794834533266834 <= 0.00794834533266834;
+  [nonlinear] <src_e50>: ((((<x99>)*((<b10>*0.9999+0.0001))^(-1)*(-1)+1.56734614217404))^2+(((<x100>)*((<b10>*0.9999+0.0001))^(-1)*(-1)+5.6469805099144))^2+(-1))*(<b10>*0.9999+0.0001)+<b10>*0.00333449628087409 <= 0.00333449628087409;
+  [nonlinear] <src_e52>: ((((<x101>)*((<b11>*0.9999+0.0001))^(-1)*(-1)+0.648386267690458))^2+(((<x102>)*((<b11>*0.9999+0.0001))^(-1)*(-1)+5.34198386756466))^2+(-1))*(<b11>*0.9999+0.0001)+<b11>*0.00279571963934506 <= 0.00279571963934506;
+  [nonlinear] <src_e53>: ((((<x103>)*((<b12>*0.9999+0.0001))^(-1)*(-1)+0.38028139143083))^2+(((<x104>)*((<b12>*0.9999+0.0001))^(-1)*(-1)+4.79200736168083))^2+(-1))*(<b12>*0.9999+0.0001)+<b12>*0.00221079484910719 <= 0.00221079484910719;
+  [nonlinear] <src_e54>: ((((<x105>)*((<b13>*0.9999+0.0001))^(-1)*(-1)+4.59553989190787))^2+(((<x106>)*((<b13>*0.9999+0.0001))^(-1)*(-1)+2.92927044373959))^2+(-1))*(<b13>*0.9999+0.0001)+<b13>*0.00286996122306829 <= 0.00286996122306829;
+  [nonlinear] <src_e55>: ((((<x107>)*((<b14>*0.9999+0.0001))^(-1)*(-1)+7.79089239319392))^2+(((<x108>)*((<b14>*0.9999+0.0001))^(-1)*(-1)+3.09688601355012))^2+(-1))*(<b14>*0.9999+0.0001)+<b14>*0.00692887072632492 <= 0.00692887072632492;
+  [nonlinear] <src_e56>: ((((<x109>)*((<b15>*0.9999+0.0001))^(-1)*(-1)+2.20597420581599))^2+(((<x110>)*((<b15>*0.9999+0.0001))^(-1)*(-1)+0.880296019425143))^2+(-1))*(<b15>*0.9999+0.0001)+<b15>*0.000464124327854123 <= 0.000464124327854123;
+  [nonlinear] <src_e57>: ((((<x111>)*((<b16>*0.9999+0.0001))^(-1)*(-1)+4.31093077060147))^2+(((<x112>)*((<b16>*0.9999+0.0001))^(-1)*(-1)+5.42555328385657))^2+(-1))*(<b16>*0.9999+0.0001)+<b16>*0.00470207525448854 <= 0.00470207525448854;
+  [nonlinear] <src_e58>: ((((<x113>)*((<b17>*0.9999+0.0001))^(-1)*(-1)+8.68776252232421))^2+(((<x114>)*((<b17>*0.9999+0.0001))^(-1)*(-1)+7.42106012944621))^2+(-1))*(<b17>*0.9999+0.0001)+<b17>*0.0129549351089157 <= 0.0129549351089157;
+  [nonlinear] <src_e59>: ((((<x115>)*((<b18>*0.9999+0.0001))^(-1)*(-1)+3.86794113528858))^2+(((<x116>)*((<b18>*0.9999+0.0001))^(-1)*(-1)+9.34863265837716))^2+(-1))*(<b18>*0.9999+0.0001)+<b18>*0.0101357901207334 <= 0.0101357901207334;
+  [nonlinear] <src_e60>: ((((<x117>)*((<b19>*0.9999+0.0001))^(-1)*(-1)+8.94294324678777))^2+(((<x118>)*((<b19>*0.9999+0.0001))^(-1)*(-1)+0.712193380632226))^2+(-1))*(<b19>*0.9999+0.0001)+<b19>*0.00794834533266834 <= 0.00794834533266834;
+  [nonlinear] <src_e61>: ((((<x119>)*((<b20>*0.9999+0.0001))^(-1)*(-1)+1.56734614217404))^2+(((<x120>)*((<b20>*0.9999+0.0001))^(-1)*(-1)+5.6469805099144))^2+(-1))*(<b20>*0.9999+0.0001)+<b20>*0.00333449628087409 <= 0.00333449628087409;
+  [nonlinear] <src_e63>: ((((<x121>)*((<b21>*0.9999+0.0001))^(-1)*(-1)+0.648386267690458))^2+(((<x122>)*((<b21>*0.9999+0.0001))^(-1)*(-1)+5.34198386756466))^2+(-1))*(<b21>*0.9999+0.0001)+<b21>*0.00279571963934506 <= 0.00279571963934506;
+  [nonlinear] <src_e64>: ((((<x123>)*((<b22>*0.9999+0.0001))^(-1)*(-1)+0.38028139143083))^2+(((<x124>)*((<b22>*0.9999+0.0001))^(-1)*(-1)+4.79200736168083))^2+(-1))*(<b22>*0.9999+0.0001)+<b22>*0.00221079484910719 <= 0.00221079484910719;
+  [nonlinear] <src_e65>: ((((<x125>)*((<b23>*0.9999+0.0001))^(-1)*(-1)+4.59553989190787))^2+(((<x126>)*((<b23>*0.9999+0.0001))^(-1)*(-1)+2.92927044373959))^2+(-1))*(<b23>*0.9999+0.0001)+<b23>*0.00286996122306829 <= 0.00286996122306829;
+  [nonlinear] <src_e66>: ((((<x127>)*((<b24>*0.9999+0.0001))^(-1)*(-1)+7.79089239319392))^2+(((<x128>)*((<b24>*0.9999+0.0001))^(-1)*(-1)+3.09688601355012))^2+(-1))*(<b24>*0.9999+0.0001)+<b24>*0.00692887072632492 <= 0.00692887072632492;
+  [nonlinear] <src_e67>: ((((<x129>)*((<b25>*0.9999+0.0001))^(-1)*(-1)+2.20597420581599))^2+(((<x130>)*((<b25>*0.9999+0.0001))^(-1)*(-1)+0.880296019425143))^2+(-1))*(<b25>*0.9999+0.0001)+<b25>*0.000464124327854123 <= 0.000464124327854123;
+  [nonlinear] <src_e68>: ((((<x131>)*((<b26>*0.9999+0.0001))^(-1)*(-1)+4.31093077060147))^2+(((<x132>)*((<b26>*0.9999+0.0001))^(-1)*(-1)+5.42555328385657))^2+(-1))*(<b26>*0.9999+0.0001)+<b26>*0.00470207525448854 <= 0.00470207525448854;
+  [nonlinear] <src_e69>: ((((<x133>)*((<b27>*0.9999+0.0001))^(-1)*(-1)+8.68776252232421))^2+(((<x134>)*((<b27>*0.9999+0.0001))^(-1)*(-1)+7.42106012944621))^2+(-1))*(<b27>*0.9999+0.0001)+<b27>*0.0129549351089157 <= 0.0129549351089157;
+  [nonlinear] <src_e70>: ((((<x135>)*((<b28>*0.9999+0.0001))^(-1)*(-1)+3.86794113528858))^2+(((<x136>)*((<b28>*0.9999+0.0001))^(-1)*(-1)+9.34863265837716))^2+(-1))*(<b28>*0.9999+0.0001)+<b28>*0.0101357901207334 <= 0.0101357901207334;
+  [nonlinear] <src_e71>: ((((<x137>)*((<b29>*0.9999+0.0001))^(-1)*(-1)+8.94294324678777))^2+(((<x138>)*((<b29>*0.9999+0.0001))^(-1)*(-1)+0.712193380632226))^2+(-1))*(<b29>*0.9999+0.0001)+<b29>*0.00794834533266834 <= 0.00794834533266834;
+  [nonlinear] <src_e72>: ((((<x139>)*((<b30>*0.9999+0.0001))^(-1)*(-1)+1.56734614217404))^2+(((<x140>)*((<b30>*0.9999+0.0001))^(-1)*(-1)+5.6469805099144))^2+(-1))*(<b30>*0.9999+0.0001)+<b30>*0.00333449628087409 <= 0.00333449628087409;
+  [nonlinear] <src_e74>: ((((<x141>)*((<b31>*0.9999+0.0001))^(-1)*(-1)+0.648386267690458))^2+(((<x142>)*((<b31>*0.9999+0.0001))^(-1)*(-1)+5.34198386756466))^2+(-1))*(<b31>*0.9999+0.0001)+<b31>*0.00279571963934506 <= 0.00279571963934506;
+  [nonlinear] <src_e75>: ((((<x143>)*((<b32>*0.9999+0.0001))^(-1)*(-1)+0.38028139143083))^2+(((<x144>)*((<b32>*0.9999+0.0001))^(-1)*(-1)+4.79200736168083))^2+(-1))*(<b32>*0.9999+0.0001)+<b32>*0.00221079484910719 <= 0.00221079484910719;
+  [nonlinear] <src_e76>: ((((<x145>)*((<b33>*0.9999+0.0001))^(-1)*(-1)+4.59553989190787))^2+(((<x146>)*((<b33>*0.9999+0.0001))^(-1)*(-1)+2.92927044373959))^2+(-1))*(<b33>*0.9999+0.0001)+<b33>*0.00286996122306829 <= 0.00286996122306829;
+  [nonlinear] <src_e77>: ((((<x147>)*((<b34>*0.9999+0.0001))^(-1)*(-1)+7.79089239319392))^2+(((<x148>)*((<b34>*0.9999+0.0001))^(-1)*(-1)+3.09688601355012))^2+(-1))*(<b34>*0.9999+0.0001)+<b34>*0.00692887072632492 <= 0.00692887072632492;
+  [nonlinear] <src_e78>: ((((<x149>)*((<b35>*0.9999+0.0001))^(-1)*(-1)+2.20597420581599))^2+(((<x150>)*((<b35>*0.9999+0.0001))^(-1)*(-1)+0.880296019425143))^2+(-1))*(<b35>*0.9999+0.0001)+<b35>*0.000464124327854123 <= 0.000464124327854123;
+  [nonlinear] <src_e79>: ((((<x151>)*((<b36>*0.9999+0.0001))^(-1)*(-1)+4.31093077060147))^2+(((<x152>)*((<b36>*0.9999+0.0001))^(-1)*(-1)+5.42555328385657))^2+(-1))*(<b36>*0.9999+0.0001)+<b36>*0.00470207525448854 <= 0.00470207525448854;
+  [nonlinear] <src_e80>: ((((<x153>)*((<b37>*0.9999+0.0001))^(-1)*(-1)+8.68776252232421))^2+(((<x154>)*((<b37>*0.9999+0.0001))^(-1)*(-1)+7.42106012944621))^2+(-1))*(<b37>*0.9999+0.0001)+<b37>*0.0129549351089157 <= 0.0129549351089157;
+  [nonlinear] <src_e81>: ((((<x155>)*((<b38>*0.9999+0.0001))^(-1)*(-1)+3.86794113528858))^2+(((<x156>)*((<b38>*0.9999+0.0001))^(-1)*(-1)+9.34863265837716))^2+(-1))*(<b38>*0.9999+0.0001)+<b38>*0.0101357901207334 <= 0.0101357901207334;
+  [nonlinear] <src_e82>: ((((<x157>)*((<b39>*0.9999+0.0001))^(-1)*(-1)+8.94294324678777))^2+(((<x158>)*((<b39>*0.9999+0.0001))^(-1)*(-1)+0.712193380632226))^2+(-1))*(<b39>*0.9999+0.0001)+<b39>*0.00794834533266834 <= 0.00794834533266834;
+  [nonlinear] <src_e83>: ((((<x159>)*((<b40>*0.9999+0.0001))^(-1)*(-1)+1.56734614217404))^2+(((<x160>)*((<b40>*0.9999+0.0001))^(-1)*(-1)+5.6469805099144))^2+(-1))*(<b40>*0.9999+0.0001)+<b40>*0.00333449628087409 <= 0.00333449628087409;
+  [nonlinear] <src_e85>: ((((<x161>)*((<b41>*0.9999+0.0001))^(-1)*(-1)+0.648386267690458))^2+(((<x162>)*((<b41>*0.9999+0.0001))^(-1)*(-1)+5.34198386756466))^2+(-1))*(<b41>*0.9999+0.0001)+<b41>*0.00279571963934506 <= 0.00279571963934506;
+  [nonlinear] <src_e86>: ((((<x163>)*((<b42>*0.9999+0.0001))^(-1)*(-1)+0.38028139143083))^2+(((<x164>)*((<b42>*0.9999+0.0001))^(-1)*(-1)+4.79200736168083))^2+(-1))*(<b42>*0.9999+0.0001)+<b42>*0.00221079484910719 <= 0.00221079484910719;
+  [nonlinear] <src_e87>: ((((<x165>)*((<b43>*0.9999+0.0001))^(-1)*(-1)+4.59553989190787))^2+(((<x166>)*((<b43>*0.9999+0.0001))^(-1)*(-1)+2.92927044373959))^2+(-1))*(<b43>*0.9999+0.0001)+<b43>*0.00286996122306829 <= 0.00286996122306829;
+  [nonlinear] <src_e88>: ((((<x167>)*((<b44>*0.9999+0.0001))^(-1)*(-1)+7.79089239319392))^2+(((<x168>)*((<b44>*0.9999+0.0001))^(-1)*(-1)+3.09688601355012))^2+(-1))*(<b44>*0.9999+0.0001)+<b44>*0.00692887072632492 <= 0.00692887072632492;
+  [nonlinear] <src_e89>: ((((<x169>)*((<b45>*0.9999+0.0001))^(-1)*(-1)+2.20597420581599))^2+(((<x170>)*((<b45>*0.9999+0.0001))^(-1)*(-1)+0.880296019425143))^2+(-1))*(<b45>*0.9999+0.0001)+<b45>*0.000464124327854123 <= 0.000464124327854123;
+  [nonlinear] <src_e90>: ((((<x171>)*((<b46>*0.9999+0.0001))^(-1)*(-1)+4.31093077060147))^2+(((<x172>)*((<b46>*0.9999+0.0001))^(-1)*(-1)+5.42555328385657))^2+(-1))*(<b46>*0.9999+0.0001)+<b46>*0.00470207525448854 <= 0.00470207525448854;
+  [nonlinear] <src_e91>: ((((<x173>)*((<b47>*0.9999+0.0001))^(-1)*(-1)+8.68776252232421))^2+(((<x174>)*((<b47>*0.9999+0.0001))^(-1)*(-1)+7.42106012944621))^2+(-1))*(<b47>*0.9999+0.0001)+<b47>*0.0129549351089157 <= 0.0129549351089157;
+  [nonlinear] <src_e92>: ((((<x175>)*((<b48>*0.9999+0.0001))^(-1)*(-1)+3.86794113528858))^2+(((<x176>)*((<b48>*0.9999+0.0001))^(-1)*(-1)+9.34863265837716))^2+(-1))*(<b48>*0.9999+0.0001)+<b48>*0.0101357901207334 <= 0.0101357901207334;
+  [nonlinear] <src_e93>: ((((<x177>)*((<b49>*0.9999+0.0001))^(-1)*(-1)+8.94294324678777))^2+(((<x178>)*((<b49>*0.9999+0.0001))^(-1)*(-1)+0.712193380632226))^2+(-1))*(<b49>*0.9999+0.0001)+<b49>*0.00794834533266834 <= 0.00794834533266834;
+  [nonlinear] <src_e94>: ((((<x179>)*((<b50>*0.9999+0.0001))^(-1)*(-1)+1.56734614217404))^2+(((<x180>)*((<b50>*0.9999+0.0001))^(-1)*(-1)+5.6469805099144))^2+(-1))*(<b50>*0.9999+0.0001)+<b50>*0.00333449628087409 <= 0.00333449628087409;
 END

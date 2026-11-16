@@ -30,7 +30,7 @@ static SCIP_DECL_PRESOLEXEC(observePresolve)
       cr_assert(SCIPconsIsSeparated(source));
       ctx->restarted++;
    }
-   if (ctx->refuse && !ctx->changed)
+   if (ctx->refuse == 1 && !ctx->changed)
    {
       SCIP_CALL(SCIPchgLhsLinear(scip, source, -0.125));
       ctx->changed = 1;
@@ -179,7 +179,8 @@ static void run(int refuse, int restart)
    ctx.restart = restart;
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
-   SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   if (refuse != 2)
+      SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/onoffhull/maxrounds", -1));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
@@ -223,13 +224,14 @@ static void run(int refuse, int restart)
    if (restart)
       cr_assert_gt(ctx.restarted, 0);
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse ? 0.140625 : 0.25, 1e-5);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse == 1 ? 0.140625 : 0.25, 1e-5);
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &ctx.source));
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
 Test(onoffhull, publication) { run(0, 0); }
 Test(onoffhull, refusal) { run(1, 0); }
+Test(onoffhull, aggregated_or_upgraded_refusal) { run(2, 0); }
 Test(onoffhull, restart) { run(0, 1); }
 Test(onoffhull, hull_plus_compact_wrong_answer)
 {
