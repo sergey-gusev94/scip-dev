@@ -148,8 +148,8 @@ inline Jet evaluate(const std::vector<Node>& nodes,int index,int selector,const 
    std::vector<Jet> children;for(int child:n.children)children.push_back(evaluate(nodes,child,selector,box,w,depth+1));
    Jet out{I(n.value),I(Q(0)),Q(0)};
    if(n.kind=='+') {
-      for(size_t i=0;i<children.size();++i)out=add(out,multiply({I(n.coefficients[i]),I(Q(0)),Q(0)},children[i]));
-   } else if(n.kind=='*') { for(const Jet& child:children)out=multiply(out,child); }
+      for(size_t i=0;i<children.size();++i) {w.poll();out=add(out,multiply({I(n.coefficients[i]),I(Q(0)),Q(0)},children[i]));}
+   } else if(n.kind=='*') { for(const Jet& child:children) {w.poll();out=multiply(out,child);} }
    else if(n.kind=='^') {
       out=children[0];
       if(n.exponent<0)out=reciprocal(out);
@@ -167,14 +167,15 @@ inline Q pairfloor(const Ball&a,const Ball&b,const std::vector<Q>&weights,Work&w
    for(size_t k=0;k<d;++k) {w.poll();if(weights[k]<=0)throw Refusal("weight");z[k]=a.center[k]-b.center[k];norm2+=z[k]*z[k];}
    if(norm2<=R*R)return Q(0);
    double lo=0,hi=0;
-   for(size_t k=0;k<d;++k)hi=std::max(hi,absq(z[k]).convert_to<double>()/weights[k].convert_to<double>());
+   for(size_t k=0;k<d;++k) {w.poll();hi=std::max(hi,absq(z[k]).convert_to<double>()/weights[k].convert_to<double>());}
    if(R!=0)for(int i=0;i<64;++i) {
       double mid=(lo+hi)/2,save=0;
-      for(size_t k=0;k<d;++k) {double v=std::min(absq(z[k]).convert_to<double>(),mid*weights[k].convert_to<double>());save+=v*v;}
+      for(size_t k=0;k<d;++k) {w.poll();double v=std::min(absq(z[k]).convert_to<double>(),mid*weights[k].convert_to<double>());save+=v*v;}
       if(save<(R*R).convert_to<double>())lo=mid;else hi=mid;
    }
    Q dot=0,sq=0;
    for(size_t k=0;k<d;++k) {
+      w.poll();
       if(R==0)s[k]=z[k]<0?-weights[k]:z[k]>0?weights[k]:Q(0);
       else {double v=std::min(weights[k].convert_to<double>(),absq(z[k]).convert_to<double>()/hi);s[k]=number(std::copysign(v,z[k].convert_to<double>()));s[k]=maxq(-weights[k],minq(weights[k],s[k]));}
       dot+=s[k]*z[k];sq+=s[k]*s[k];
@@ -194,11 +195,12 @@ inline Cover subsetfloor(const std::vector<std::vector<Q>>&costs,int count,Work&
       if(static_cast<int>(R.size())<m)throw Refusal("empty completion");
       std::vector<Int> values;
       for(int a:R) {
-         w.poll();Int v=0;for(int b:T)v+=2*q[a][b];
-         std::vector<Int> neighbors;for(int b:R)if(a!=b)neighbors.push_back(q[a][b]);
-         std::sort(neighbors.begin(),neighbors.end());for(int j=0;j<m-1;++j)v+=neighbors[j];values.push_back(v);
+         w.poll();Int v=0;for(int b:T) {w.poll();v+=2*q[a][b];}
+         std::vector<Int> neighbors;for(int b:R) {w.poll();if(a!=b)neighbors.push_back(q[a][b]);}
+         auto less=[&](const Int&a,const Int&b) {w.poll();return a<b;};
+         std::sort(neighbors.begin(),neighbors.end(),less);for(int j=0;j<m-1;++j) {w.poll();v+=neighbors[j];}values.push_back(v);
       }
-      std::sort(values.begin(),values.end());Int result=2*F;for(int j=0;j<m;++j)result+=values[j];return result;
+      std::sort(values.begin(),values.end(),[&](const Int&a,const Int&b) {w.poll();return a<b;});Int result=2*F;for(int j=0;j<m;++j) {w.poll();result+=values[j];}return result;
    };
    State root;root.value=0;for(int a=0;a<K;++a)root.eligible.push_back(a);root.key=key(root.selected,root.eligible,root.value);
    std::priority_queue<State,std::vector<State>,Compare> open;open.push(root);
@@ -216,9 +218,9 @@ inline Cover subsetfloor(const std::vector<std::vector<Q>>&costs,int count,Work&
          for(size_t i=0;i+m<=pending.eligible.size();++i) {
             w.poll();State child;int a=pending.eligible[i];child.selected=pending.selected;child.selected.push_back(a);
             child.eligible.assign(pending.eligible.begin()+i+1,pending.eligible.end());child.value=pending.value;
-            for(int b:pending.selected)child.value+=q[a][b];child.key=key(child.selected,child.eligible,child.value);children.push_back(child);
+            for(int b:pending.selected) {w.poll();child.value+=q[a][b];}child.key=key(child.selected,child.eligible,child.value);children.push_back(child);
          }
-         for(const State&child:children)open.push(child);havepending=false;++expansions;
+         for(const State&child:children) {w.poll();open.push(child);}havepending=false;++expansions;
       }
    } catch(const Refusal&) { /* All interrupted work retains pending coverage. */ }
    if(!havebest && !havepending && open.empty())throw Refusal("empty cover");

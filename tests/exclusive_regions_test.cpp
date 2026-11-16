@@ -7,10 +7,12 @@
 #include "scip/expr_var.h"
 #include "scip/expr_sum.h"
 #include "scip/expr_pow.h"
+#include "scip/pub_message.h"
 #include "scip/exclusive_regions.hpp"
 #include <iostream>
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 using namespace exclusive_regions;
 static void verify(bool ok) { if(!ok)throw std::runtime_error("feature contract failed"); }
 static void call(SCIP_RETCODE code) { if(code!=SCIP_OKAY)throw std::runtime_error("SCIP API failure"); }
@@ -19,6 +21,46 @@ static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<do
 }
 static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
    SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
+}
+static SCIP_DECL_MESSAGEINFO(collect_message) {
+   (void)file;
+   if(msg)*reinterpret_cast<std::string*>(SCIPmessagehdlrGetData(messagehdlr))+=msg;
+}
+static void rejected_dense_equality(bool grid) {
+   SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"dense equality budget"));
+   std::string messages;SCIP_MESSAGEHDLR*handler=nullptr;
+   call(SCIPmessagehdlrCreate(&handler,FALSE,nullptr,FALSE,collect_message,collect_message,collect_message,nullptr,reinterpret_cast<SCIP_MESSAGEHDLRDATA*>(&messages)));
+   call(SCIPsetMessagehdlr(s,handler));call(SCIPmessagehdlrRelease(&handler));
+   call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetIntParam(s,"misc/usesymmetry",0));
+   call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
+   call(SCIPsetBoolParam(s,"presolving/exclusiveregions/enabled",TRUE));
+   call(SCIPsetRealParam(s,"limits/time",10));call(SCIPsetLongintParam(s,"limits/nodes",1));
+   std::vector<SCIP_VAR*> all,continuous;std::vector<double>coefficients;
+   for(int j=0;j<5000;++j) {
+      SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,"continuous",-1,1,0,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,v));
+      all.push_back(v);continuous.push_back(v);coefficients.push_back(1);
+   }
+   row(s,"dense equality",continuous,coefficients,0,0);
+   if(grid) {
+      SCIP_VAR*z[2][3];
+      for(int i=0;i<2;++i) {
+         for(int a=0;a<3;++a) {z[i][a]=variable(s,"selector",SCIP_VARTYPE_BINARY,1);all.push_back(z[i][a]);}
+         row(s,"one hot",{z[i][0],z[i][1],z[i][2]},{1,1,1},1,1);
+      }
+      for(int a=0;a<3;++a)row(s,"capacity",{z[0][a],z[1][a]},{1,1},-SCIPinfinity(s),1);
+   } else all.push_back(variable(s,"selector",SCIP_VARTYPE_BINARY,1));
+   call(SCIPsolve(s));
+   std::string prefix="[feature] name=exclusive-region-points applicable=0 acted=0 seconds=";
+   size_t marker=messages.find(prefix);verify(marker!=std::string::npos);
+   double seconds=std::stod(messages.substr(marker+prefix.size()));
+   // The allocation is 0.1 s. Allow scheduling/primitive slack, while catching
+   // the former unpolled quadratic scan (about 1.7 s on this fixture).
+   verify(seconds<0.3);
+   verify(messages.find("refusal=work/deadline")!=std::string::npos ||
+      messages.find(grid?"refusal=complete selected ball grid":"refusal=nonempty exclusive grid")!=std::string::npos);
+   int restarts=0;call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);
+   std::printf("dense equality refusal grid=%d seconds=%.9f\n",grid?1:0,seconds);
+   for(SCIP_VAR*v:all)call(SCIPreleaseVar(s,&v));call(SCIPfree(&s));
 }
 static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false,bool lower=false,bool dynamic=false,bool overflow=false) {
    SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
@@ -93,12 +135,14 @@ int main() {
    bool invalid=false;try{pairfloor(Ball{{Q(0)},Q(-1)},b,{Q(1)},w);}catch(const Refusal&){invalid=true;}verify(invalid);
    std::vector<std::vector<Q>> cost(4,std::vector<Q>(4));for(int i=0;i<4;++i)for(int j=0;j<4;++j)cost[i][j]=std::abs(i-j);
    Cover full=subsetfloor(cost,2,w);verify(full.floor==1);
-   Work interrupted(0);Cover partial=subsetfloor(cost,2,interrupted);verify(partial.floor<=1);
+   Work interrupted(1);interrupted.count=1000000-100;
+   Cover partial=subsetfloor(cost,2,interrupted);verify(partial.floor<=1 && partial.expansions<full.expansions);
    bool refused=false;try{subsetfloor(cost,5,w);}catch(const Refusal&){refused=true;}verify(refused);
    model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);model(true,true,false,.25,7);
    model(true,false,false,1,0,true);
    model(true,false,false,1,0,false,true);
    model(true,false,false,1,0,false,false,true);
    model(true,false,false,1,1e20,false,false,false,true);
+   rejected_dense_equality(false);rejected_dense_equality(true);
    std::puts("exclusive-region certificate and native row checks passed");return 0;
 }

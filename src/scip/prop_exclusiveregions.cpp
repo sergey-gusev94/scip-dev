@@ -85,7 +85,7 @@ struct Capture {
       else {
          int count=SCIPexprGetNChildren(e);require(count>=1 && count<=1024,"expression arity");
          for(int i=0;i<count;++i)n.children.push_back(expression(SCIPexprGetChildren(e)[i],depth+1));
-         if(std::strcmp(kind,"sum")==0) {n.kind='+';n.value=number(SCIPgetConstantExprSum(e));for(int i=0;i<count;++i)n.coefficients.push_back(number(SCIPgetCoefsExprSum(e)[i]));}
+         if(std::strcmp(kind,"sum")==0) {n.kind='+';n.value=number(SCIPgetConstantExprSum(e));for(int i=0;i<count;++i) {work.poll();n.coefficients.push_back(number(SCIPgetCoefsExprSum(e)[i]));}}
          else if(std::strcmp(kind,"prod")==0) {n.kind='*';n.value=number(SCIPgetCoefExprProduct(e));}
          else if(std::strcmp(kind,"pow")==0) {
             double p=SCIPgetExponentExprPow(e);require(p==2 || p==-1 || p==-2,"integer square/reciprocal only");
@@ -98,7 +98,7 @@ struct Capture {
       work.poll();int i=var(v);require(r.a.find(i)==r.a.end(),"repeated stored linear column");if(value!=0)r.a[i]=number(value);
    }
    Q linear_error(const Row&r) {
-      Q magnitude=0;for(const auto&t:r.a)magnitude+=absq(t.second)*box[t.first].magnitude();
+      Q magnitude=0;for(const auto&t:r.a) {work.poll();magnitude+=absq(t.second)*box[t.first].magnitude();}
       return gridhi((Q(r.a.size()+2)/Q(Int(1)<<50))*magnitude+Q(1)/Q(Int(1)<<128));
    }
    void sides(Row&r,double lo,double hi,bool nonlinear_row=false) {
@@ -159,16 +159,41 @@ struct Gate {
    explicit Gate(Capture&c):capture(c) {}
    void linear_structure() {
       auto&c=capture;
+      // Establish the complete binary grid before discovering any copy maps.
       for(size_t i=0;i<c.rows.size();++i) {
-         const Row&r=c.rows[i];if(r.a.empty())continue;
-         bool allbinary=true,same=true;Q a=r.a.begin()->second;std::set<int> variables;
-         for(const auto&t:r.a) {variables.insert(t.first);allbinary=allbinary && c.binaries.count(t.first);same=same && t.second==a;}
-         if(allbinary && same && a!=0) {
+         c.work.poll();const Row&r=c.rows[i];if(r.a.empty())continue;
+         bool gridrow=true;Q a=r.a.begin()->second;std::set<int> variables;
+         for(const auto&t:r.a) {
+            c.work.poll();
+            if(!c.binaries.count(t.first) || t.second!=a) {gridrow=false;break;}
+            variables.insert(t.first);
+         }
+         if(gridrow && a!=0) {
             if(r.haslo && r.hashi && r.lo==r.hi && r.lo/a==1) {require(Q(r.a.size())*c.eta+maxq(r.allowlo,r.allowhi)/absq(a)<1,"one-hot rounding");one.push_back({static_cast<int>(i),variables});}
             else if((a>0 && r.hashi && r.hi/a==1) || (a<0 && r.haslo && r.lo/a==1)) {Q allowance=a>0?r.allowhi:r.allowlo;require(Q(r.a.size())*c.eta+allowance/absq(a)<1,"capacity rounding");capacity.push_back({static_cast<int>(i),variables});}
          }
+      }
+      int n=static_cast<int>(one.size()),K=static_cast<int>(capacity.size());require(n>=2 && K>=n,"nonempty exclusive grid");
+      auto partition=[&](const std::vector<std::pair<int,std::set<int>>>& rows) {
+         std::set<int> seen;
+         for(const auto&r:rows)for(int z:r.second) {c.work.poll();require(seen.insert(z).second,"ambiguous grid");}
+         c.work.poll(seen.size());return seen==c.binaries;
+      };
+      require(partition(one) && partition(capacity),"complete grid");
+      std::map<int,int> region;
+      for(int a=0;a<K;++a) {
+         c.work.poll();require(static_cast<int>(capacity[a].second.size())==n,"capacity height");
+         for(int z:capacity[a].second) {c.work.poll();region[z]=a;}
+      }
+      for(const auto&o:one) {
+         c.work.poll();require(static_cast<int>(o.second.size())==K,"one-hot width");std::vector<int> row(K,-1);
+         for(int z:o.second) {c.work.poll();int a=region.at(z);require(row[a]==-1,"grid intersection");row[a]=z;}
+         grid.push_back(row);
+      }
+      for(const Row&r:c.rows) {
+         c.work.poll();
          if(r.a.size()==2) {
-            int z=-1,v=-1;for(const auto&t:r.a)(c.binaries.count(t.first)?z:v)=t.first;
+            int z=-1,v=-1;for(const auto&t:r.a) {c.work.poll();(c.binaries.count(t.first)?z:v)=t.first;}
             if(z>=0 && v>=0) {
                Q av=r.a.at(v),az=r.a.at(z);
                if(av>0 && az<=0 && r.hashi && r.hi==0)links[v]={z,-az/av,r.allowhi/av};
@@ -176,24 +201,22 @@ struct Gate {
             }
          }
          if(r.haslo && r.hashi && r.lo==0 && r.hi==0 && r.a.size()>2) {
-            for(const auto&x:r.a) {
-               if(c.binaries.count(x.first))continue;
-               bool ok=x.second!=0;std::set<int> copies;
-               for(const auto&t:r.a)if(t.first!=x.first) {ok=ok && t.second==-x.second;copies.insert(t.first);}
-               if(ok)aggregates[x.first]={copies,maxq(r.allowlo,r.allowhi)/absq(x.second)};
+            // A copy sum has one exceptional coefficient and otherwise its
+            // negative. Count the two signs once, rather than try every column.
+            Q a=r.a.begin()->second;int same=0,opposite=0,x=-1,y=-1;bool valid=true;
+            for(const auto&t:r.a) {
+               c.work.poll();
+               if(t.second==a) {++same;x=t.first;}
+               else if(t.second==-a) {++opposite;y=t.first;}
+               else {valid=false;break;}
+            }
+            int position=same==1?x:opposite==1?y:-1;
+            if(valid && position>=0 && !c.binaries.count(position)) {
+               std::set<int> copies;
+               for(const auto&t:r.a) {c.work.poll();if(t.first!=position)copies.insert(t.first);}
+               aggregates[position]={copies,maxq(r.allowlo,r.allowhi)/absq(a)};
             }
          }
-      }
-      int n=static_cast<int>(one.size()),K=static_cast<int>(capacity.size());require(n>=2 && K>=n,"nonempty exclusive grid");
-      auto partition=[&](const std::vector<std::pair<int,std::set<int>>>& rows) {
-         std::set<int> seen;for(const auto&r:rows)for(int z:r.second)require(seen.insert(z).second,"ambiguous grid");return seen==c.binaries;
-      };
-      require(partition(one) && partition(capacity),"complete grid");
-      for(const auto&o:one) {
-         require(static_cast<int>(o.second.size())==K,"one-hot width");std::vector<int> row;
-         for(const auto&a:capacity) {require(static_cast<int>(a.second.size())==n,"capacity height");std::vector<int> intersection;
-            std::set_intersection(o.second.begin(),o.second.end(),a.second.begin(),a.second.end(),std::back_inserter(intersection));require(intersection.size()==1,"grid intersection");row.push_back(intersection[0]);}
-         grid.push_back(row);
       }
    }
    void geometry() {
@@ -205,11 +228,12 @@ struct Gate {
       std::map<std::string,Cached> cache;
       for(const auto&entry:c.nonlinear) {
          std::set<int> variables=c.vars(entry.first);std::vector<int> selectors;
-         for(int v:variables)if(c.binaries.count(v))selectors.push_back(v);
+         for(int v:variables) {c.work.poll();if(c.binaries.count(v))selectors.push_back(v);}
          if(selectors.size()!=1)continue;
          int z=selectors[0];std::vector<int> continuous;std::map<int,int> roles;
          std::string key=entry.second.str()+":";
          for(int v:variables)if(v!=z) {
+            c.work.poll();
             roles[v]=static_cast<int>(continuous.size());continuous.push_back(v);
             key+=c.box[v].lo.str()+","+c.box[v].hi.str()+";";
          }
@@ -220,7 +244,7 @@ struct Gate {
             if(node.kind=='v')s+=node.variable==z?"z":std::to_string(roles.at(node.variable));
             else {
                s+=node.value.str()+","+std::to_string(node.exponent)+":";
-               for(const Q&q:node.coefficients)s+=q.str()+",";
+               for(const Q&q:node.coefficients) {c.work.poll();s+=q.str()+",";}
                for(int child:node.children)s+="("+signature(child)+")";
             }
             require(s.size()<=1000000,"expression identity storage");
@@ -228,39 +252,39 @@ struct Gate {
          };
          key+=signature(entry.first);auto prior=cache.find(key);
          if(prior!=cache.end()) {
-            std::vector<int> coords;for(int role:prior->second.roles)coords.push_back(continuous.at(role));
+            std::vector<int> coords;for(int role:prior->second.roles) {c.work.poll();coords.push_back(continuous.at(role));}
             require(!found.count(z),"ambiguous membership");
             found[z]={z,entry.first,coords,prior->second.ball};continue;
          }
          Poly p=expand(c.nodes,entry.first,z,c.work);
          p[{}]-=entry.second;if(p[{}]==0)p.erase(Monomial{});
          std::map<int,Q> diagonal;std::vector<int> coords;
-         for(const auto&t:p)if(t.first.size()==2) {require(t.first[0]==t.first[1],"isotropic slice");diagonal[t.first[0]]=t.second;}
+         for(const auto&t:p)if((c.work.poll(),t.first.size()==2)) {require(t.first[0]==t.first[1],"isotropic slice");diagonal[t.first[0]]=t.second;}
          // A band contributes both signed sides. Only its convex ball side
          // supplies an outer region; ignoring the other side relaxes the model.
          if(diagonal.empty())continue;
          Q scale=diagonal.begin()->second;if(scale<=0)continue;
-         std::vector<Q> center;for(const auto&t:diagonal) {require(t.second==scale,"isotropic selected slice");coords.push_back(t.first);center.push_back(-p[{t.first}]/(2*scale));}
-         for(const auto&t:p)require(t.first.empty() || (t.first.size()==1 && diagonal.count(t.first[0])) || t.first.size()==2,"foreign selected coordinate");
-         Q r2=-p[{}]/scale;for(const Q&x:center)r2+=x*x;require(r2>=0,"nonempty selected slice");
-         std::vector<I> box=c.box;box[z]=I(1-c.eta,1+c.eta);Jet eval=evaluate(c.nodes,entry.first,z,box,c.work);
+         std::vector<Q> center;for(const auto&t:diagonal) {c.work.poll();require(t.second==scale,"isotropic selected slice");coords.push_back(t.first);center.push_back(-p[{t.first}]/(2*scale));}
+         for(const auto&t:p) {c.work.poll();require(t.first.empty() || (t.first.size()==1 && diagonal.count(t.first[0])) || t.first.size()==2,"foreign selected coordinate");}
+         Q r2=-p[{}]/scale;for(const Q&x:center) {c.work.poll();r2+=x*x;}require(r2>=0,"nonempty selected slice");
+         c.work.poll(c.box.size());std::vector<I> box=c.box;box[z]=I(1-c.eta,1+c.eta);Jet eval=evaluate(c.nodes,entry.first,z,box,c.work);
          Q comparison=(eval.value.magnitude()+eval.error+absq(entry.second))/Q(Int(1)<<50)+Q(1)/Q(Int(1)<<128);
          Q extra=c.epsilon+eval.error+comparison+c.eta*eval.derivative.magnitude();Q radius=sqrtup(r2+extra/scale);
          require(found.find(z)==found.end(),"ambiguous membership");found[z]={z,entry.first,coords,{center,radius}};
-         std::vector<int> coordinateRoles;for(int v:coords)coordinateRoles.push_back(roles.at(v));
+         std::vector<int> coordinateRoles;for(int v:coords) {c.work.poll();coordinateRoles.push_back(roles.at(v));}
          cache[key]={{center,radius},coordinateRoles};
       }
       require(found.size()==c.binaries.size(),"complete selected ball grid");
       for(const auto&line:grid) {
          std::vector<Member> mm;std::vector<int> pp;
          for(int z:line) {
-            Member m=found.at(z);std::vector<int> pos=m.coords;
-            bool copies=true;for(int v:m.coords)copies=copies && links.count(v) && links[v].selector==z;
+            c.work.poll(found.at(z).coords.size()+1);Member m=found.at(z);std::vector<int> pos=m.coords;
+            bool copies=true;for(int v:m.coords) {c.work.poll();copies=copies && links.count(v) && links[v].selector==z;}
             if(copies) {
-               pos.clear();for(int v:m.coords) {std::vector<int> candidates;for(const auto&a:aggregates)if(a.second.first.count(v))candidates.push_back(a.first);require(candidates.size()==1,"copy aggregate map");pos.push_back(candidates[0]);}
-               std::vector<size_t> order;for(size_t k=0;k<pos.size();++k)order.push_back(k);std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return pos[a]<pos[b];});
+               pos.clear();for(int v:m.coords) {std::vector<int> candidates;for(const auto&a:aggregates) {c.work.poll();if(a.second.first.count(v))candidates.push_back(a.first);}require(candidates.size()==1,"copy aggregate map");pos.push_back(candidates[0]);}
+               std::vector<size_t> order;for(size_t k=0;k<pos.size();++k) {c.work.poll();order.push_back(k);}std::sort(order.begin(),order.end(),[&](size_t a,size_t b){c.work.poll();return pos[a]<pos[b];});
                std::vector<int> sortedpos,sortedcoords;std::vector<Q> sortedcenter;
-               for(size_t k:order) {sortedpos.push_back(pos[k]);sortedcoords.push_back(m.coords[k]);sortedcenter.push_back(m.ball.center[k]);}
+               for(size_t k:order) {c.work.poll();sortedpos.push_back(pos[k]);sortedcoords.push_back(m.coords[k]);sortedcenter.push_back(m.ball.center[k]);}
                pos=sortedpos;m.coords=sortedcoords;m.ball.center=sortedcenter;
             }
             if(pp.empty())pp=pos;require(pp==pos,"common object coordinates");mm.push_back(m);
@@ -268,13 +292,14 @@ struct Gate {
          positions.push_back(pp);members.push_back(mm);
       }
       std::set<int> unique;size_t d=positions[0].size();require(d>0,"positive dimension");
-      for(const auto&p:positions) {require(p.size()==d,"common coordinate dimension");for(int v:p)require(unique.insert(v).second,"disjoint object positions");}
-      for(size_t i=0;i<members.size();++i)for(Member&m:members[i])if(m.coords!=positions[i]) {
+      for(const auto&p:positions) {require(p.size()==d,"common coordinate dimension");for(int v:p) {c.work.poll();require(unique.insert(v).second,"disjoint object positions");}}
+      for(size_t i=0;i<members.size();++i)for(Member&m:members[i]) {
+         c.work.poll(m.coords.size()+1);if(m.coords==positions[i])continue;
          Q squared=0;
          for(size_t k=0;k<d;++k) {
-            auto agg=aggregates.find(positions[i][k]);require(agg!=aggregates.end(),"full hull aggregation");std::set<int> expected;for(const Member&other:members[i])expected.insert(other.coords[k]);
+            c.work.poll();auto agg=aggregates.find(positions[i][k]);require(agg!=aggregates.end(),"full hull aggregation");std::set<int> expected;for(const Member&other:members[i]) {c.work.poll();expected.insert(other.coords[k]);}
             require(agg->second.first==expected,"complete copy aggregation");Q leak=agg->second.second;
-            for(int v:expected)if(v!=m.coords[k]) {require(links.count(v) && links[v].selector>=0,"off-copy link");require(SCIPvarGetLbGlobal(c.variables[v])==0,"off-copy lower link");leak+=maxq(links[v].coefficient*c.eta+links[v].allowance,c.boundlower[v]);}
+            for(int v:expected)if(v!=m.coords[k]) {c.work.poll();require(links.count(v) && links[v].selector>=0,"off-copy link");require(SCIPvarGetLbGlobal(c.variables[v])==0,"off-copy lower link");leak+=maxq(links[v].coefficient*c.eta+links[v].allowance,c.boundlower[v]);}
             squared+=leak*leak;
          }
          m.ball.radius+=sqrtup(squared);
@@ -282,10 +307,10 @@ struct Gate {
    }
    void objective() {
       auto&c=capture;int n=static_cast<int>(positions.size()),d=static_cast<int>(positions[0].size());
-      std::map<int,std::pair<int,int>> position;for(int i=0;i<n;++i)for(int k=0;k<d;++k)position[positions[i][k]]={i,k};
+      std::map<int,std::pair<int,int>> position;for(int i=0;i<n;++i)for(int k=0;k<d;++k) {c.work.poll();position[positions[i][k]]={i,k};}
       // Directed order implications include their presolved acceptance cost.
       std::map<std::pair<int,int>,Q> paths;
-      for(const Row&r:c.rows)if(r.a.size()==2) {
+      for(const Row&r:c.rows)if((c.work.poll(),r.a.size()==2)) {
          auto a=r.a.begin(),b=std::next(a);if(!position.count(a->first) || !position.count(b->first) || a->second!=-b->second)continue;
          if(r.hashi) {int u=a->second>0?a->first:b->first,v=a->second>0?b->first:a->first;Q bound=(r.hi+r.allowhi)/absq(a->second);auto key=std::make_pair(u,v);if(!paths.count(key)||bound<paths[key])paths[key]=bound;}
          if(r.haslo) {int u=a->second<0?a->first:b->first,v=a->second<0?b->first:a->first;Q bound=(-r.lo+r.allowlo)/absq(a->second);auto key=std::make_pair(u,v);if(!paths.count(key)||bound<paths[key])paths[key]=bound;}
@@ -295,7 +320,7 @@ struct Gate {
          if(paths.count(ik) && paths.count(kj)) {Q v=paths[ik]+paths[kj];if(!paths.count(ij)||v<paths[ij])paths[ij]=v;}
       }
       std::map<std::tuple<int,int,int>,Q> triples;
-      for(size_t t=0;t<c.variables.size();++t)if(c.objectives[t]!=0) {
+      for(size_t t=0;t<c.variables.size();++t)if((c.work.poll(),c.objectives[t]!=0)) {
          require(c.objectives[t]>0 && !c.binaries.count(static_cast<int>(t)),"positive carrier objective");
          std::map<std::pair<int,int>,Q> signs;int oi=-1,oj=-1,coordinate=-1;
          for(const Row&r:c.rows)if((c.work.poll(),r.a.size()==3) && r.a.count(static_cast<int>(t))) {
@@ -323,14 +348,24 @@ struct Gate {
       }
       require(triples.size()==static_cast<size_t>(n*(n-1)/2*d),"complete objective pair graph");
       for(int k=0;k<d;++k) {auto t=std::make_tuple(0,1,k);require(triples.count(t),"coordinate weights");weights.push_back(triples[t]);}
-      for(const auto&t:triples)require(t.second==weights[std::get<2>(t.first)],"uniform pair weights");
+      for(const auto&t:triples) {c.work.poll();require(t.second==weights[std::get<2>(t.first)],"uniform pair weights");}
    }
    Q floor() {
       linear_structure();geometry();objective();auto&c=capture;int K=static_cast<int>(capacity.size());
       require(static_cast<size_t>(K)*K*(64+64*weights.size())<=16*1024*1024,"pair storage");std::vector<Ball> balls;
       for(int a=0;a<K;++a) {
-         Ball ball=members[0][a].ball;for(size_t i=1;i<members.size();++i) {Q norm=0;for(size_t k=0;k<weights.size();++k)norm+=(members[i][a].ball.center[k]-ball.center[k])*(members[i][a].ball.center[k]-ball.center[k]);ball.radius=maxq(ball.radius,members[i][a].ball.radius+sqrtup(norm));}
-         Q gap=0;for(size_t k=0;k<weights.size();++k) {Q lo=c.box[positions[0][k]].lo,hi=c.box[positions[0][k]].hi;for(const auto&p:positions){lo=minq(lo,c.box[p[k]].lo);hi=maxq(hi,c.box[p[k]].hi);}Q z=maxq(lo,minq(hi,ball.center[k]));gap+=(z-ball.center[k])*(z-ball.center[k]);}
+         c.work.poll();Ball ball=members[0][a].ball;
+         for(size_t i=1;i<members.size();++i) {
+            Q norm=0;
+            for(size_t k=0;k<weights.size();++k) {c.work.poll();norm+=(members[i][a].ball.center[k]-ball.center[k])*(members[i][a].ball.center[k]-ball.center[k]);}
+            ball.radius=maxq(ball.radius,members[i][a].ball.radius+sqrtup(norm));
+         }
+         Q gap=0;
+         for(size_t k=0;k<weights.size();++k) {
+            c.work.poll();Q lo=c.box[positions[0][k]].lo,hi=c.box[positions[0][k]].hi;
+            for(const auto&p:positions) {c.work.poll();lo=minq(lo,c.box[p[k]].lo);hi=maxq(hi,c.box[p[k]].hi);}
+            Q z=maxq(lo,minq(hi,ball.center[k]));gap+=(z-ball.center[k])*(z-ball.center[k]);
+         }
          require(gap<=ball.radius*ball.radius,"empty candidate region");balls.push_back(ball);
       }
       std::vector<std::vector<Q>> costs(K,std::vector<Q>(K));bool positive=false;
