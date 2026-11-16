@@ -230,7 +230,7 @@ struct ConsOwner
 struct Plan
 {
    bool attempted = false, applicable = false, acted = false, closed = false, pending = false;
-   double seconds = 0, paid = 0, unpaid = 0;
+   double seconds = 0, budget = 0, paid = 0, unpaid = 0;
    Q witnessvalue = 0;
    std::vector<SCIP_VAR *> witnessvars;
    std::vector<double> witnesspoint;
@@ -338,6 +338,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          double limit;
          SCIP_CALL (SCIPgetRealParam (scip, "limits/time", &limit));
          double budget = std::min (5., std::max (0., limit - SCIPgetSolvingTime (scip)) / 10);
+         plan.budget = budget;
          Work work (0.9 * budget);
          Data source;
          std::vector<SCIP_VAR *> originals, variables;
@@ -467,11 +468,23 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
 static SCIP_DECL_PRESOLEXEC (execLocation)
 {
    *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
+}
+SCIP_RETCODE
+SCIPgetLocationallocationRootCertificate (SCIP *scip, SCIP_Real *external,
+                                         SCIP_Real *internal, SCIP_Bool *valid)
+{
+   *valid = FALSE;
+   auto presol = SCIPfindPresol (scip, "locationallocation");
+   if (!presol)
+      return SCIP_OKAY;
    auto data = SCIPpresolGetData (presol);
    auto &p = data->plan;
    if (!data->enabled || !p.pending)
       return SCIP_OKAY;
    p.pending = false;
+   auto start = std::chrono::steady_clock::now ();
    try
       {
          SCIP_SOL *best = SCIPgetBestSol (scip);
@@ -484,24 +497,32 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
          Q scale (SCIPgetTransObjscale (scip));
          need (scale > 0 && SCIPgetOrigObjscale (scip) == 1);
          Q offset (SCIPgetOrigObjoffset (scip)), shift (SCIPgetTransObjoffset (scip));
-         Q exactinternal = (Q (p.unpaid) - offset) / scale - shift;
-         double internal = std::min (SCIPtransformObj (scip, p.unpaid), down (exactinternal));
-         Q transported = (Q (internal) + shift) * scale + offset;
-         Q epsilon = std::min (Q (SCIPepsilon (scip)), Q (1, 1000000000));
-         Q epsoriginal = epsilon * scale;
-         need (precision (transported, p.witnessvalue, std::min (epsoriginal, Q (1, 1000000000)), &incumbent),
-               "transported enclosure or incumbent guard");
+         // Presolve has finished: use its final affine objective map, round the
+         // actual root bound outward, and check that exact value in v-m.
+         double lower = transportLower (Q (p.unpaid), scale, offset, shift);
+         double reported = SCIPretransformObj (scip, lower);
+         for (int j = 0; j < 8 && Q (reported) > Q (p.unpaid); ++j)
+            {
+               lower = std::nextafter (lower, -INFINITY);
+               reported = SCIPretransformObj (scip, lower);
+            }
+         need (std::isfinite (reported) && Q (reported) <= Q (p.unpaid), "outward objective report");
+         Q transported = std::min (Q (reported), Q ((Q (lower) + shift) * scale + offset));
+         Q epsilon = std::min (Q (SCIPepsilon (scip)) * scale, Q (1, 1000000000));
          double native = SCIPgetSolTransObj (scip, best);
-         need (SCIPisEQ (scip, native, internal), "native comparison");
-         double external = down (transported);
-         // External is rounded below the exact affine transport. Require the
-         // host's return conversion to stay below the checked internal bound.
-         need (SCIPtransformObj (scip, external) <= internal, "bound round trip");
-         SCIP_CALL (SCIPupdateLocalDualbound (scip, external));
+         Q upper = std::max (p.witnessvalue, incumbent);
+         upper = std::max (upper, Q ((Q (native) + shift) * scale + offset));
+         need (incumbent >= Q (p.unpaid) - epsilon, "incumbent below certificate");
+         need (precision (transported, upper, epsilon, &incumbent), "transported objective enclosure");
+         need (SCIPisEQ (scip, native, lower), "native comparison");
+         need (p.seconds + std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ()
+                   <= p.budget, "publication deadline");
+         *external = p.unpaid;
+         *internal = lower;
+         *valid = TRUE;
          p.closed = true;
          SCIPinfoMessage (scip, nullptr,
                           "location-allocation: optimal within objective-comparison precision\n");
-         *result = SCIP_DIDNOTFIND;
       }
    catch (const Refuse &e)
       {
@@ -512,7 +533,6 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
          p.reason = "internal-error";
       }
    return SCIP_OKAY;
-}
 }
 SCIP_RETCODE
 SCIPincludePresolLocationallocation (SCIP *scip)

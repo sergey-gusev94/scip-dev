@@ -101,6 +101,36 @@ differentCustomerAxes ()
 }
 
 static Data
+scenarioToy ()
+{
+   Data d = toy ();
+   Work work (30);
+   Structure original (d, work);
+   int z = variable (d, 0, 1, true), implied = variable (d, 0, 1, true);
+   for (int c = 0; c < original.n; ++c)
+      {
+         int w = variable (d, 1, 2);
+         row (d, { { { w }, 1 }, { { z }, -1 } }, 1, true);
+         for (int b : original.b[c])
+            {
+               auto &r = d.rows[original.costs[b].row];
+               Poly p;
+               for (auto term : r.p)
+                  {
+                     Mon monomial = term.first;
+                     if (monomial.size () > 1)
+                        monomial.push_back (w);
+                     p[monomial] = term.second;
+                  }
+               r.p = std::move (p);
+            }
+      }
+   row (d, { { { z }, 1 } }, 1);
+   row (d, { { { implied }, 1 }, { { z }, -1 } }, 0);
+   return d;
+}
+
+static Data
 malformedCoordinateIncidence (bool duplicate)
 {
    Data d = toy ();

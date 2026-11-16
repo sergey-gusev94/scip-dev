@@ -4,6 +4,8 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_message.h"
+#include "scip/presol.h"
+#include "scip/struct_scip.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <cstring>
@@ -179,6 +181,78 @@ nonidentityMapRefuses ()
    ok (SCIPfree (&scip));
 }
 static void
+gcdScaledRowRefuses ()
+{
+   Data d = toy ();
+   Work work (30);
+   Structure original (d, work);
+   int r = original.absolute.begin ()->second[0].row;
+   for (auto &term : d.rows[r].p)
+      term.second *= 2;
+   d.rows[r].rhs *= 2;
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPtransformProb (scip));
+   SCIP_CONS *working = nullptr;
+   ok (SCIPgetTransformedCons (scip, SCIPgetOrigConss (scip)[r], &working));
+   for (auto term : d.rows[r].p)
+      {
+         SCIP_VAR *v = nullptr;
+         ok (SCIPgetTransformedVar (scip, vars[term.first[0]], &v));
+         ok (SCIPchgCoefLinear (scip, working, v, down (term.second / 2)));
+      }
+   ok (SCIPchgLhsLinear (scip, working, down (d.rows[r].rhs / 2)));
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPpresolve (scip));
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+}
+static SCIP_VAR *aggregateLeft = nullptr, *aggregateRight = nullptr;
+static bool aggregateDone = false;
+static SCIP_DECL_PRESOLEXEC (aggregateDistance)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (!aggregateDone)
+      {
+         SCIP_Bool infeasible = FALSE, redundant = FALSE, aggregated = FALSE;
+         SCIP_CALL (SCIPaggregateVars (scip, aggregateLeft, aggregateRight, 1., -1., 0.,
+                                      &infeasible, &redundant, &aggregated));
+         assert (!infeasible && aggregated);
+         aggregateDone = true;
+         ++*naggrvars;
+         *result = SCIP_SUCCESS;
+      }
+   return SCIP_OKAY;
+}
+static void
+aggregatedRowRefuses ()
+{
+   auto d = toy ();
+   Work work (30);
+   Structure original (d, work);
+   auto distance = original.distance.at ({ 0, 0 });
+   int t = std::get<2> (original.absolute.begin ()->first);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_PRESOL *helper = nullptr;
+   aggregateDone = false;
+   ok (SCIPincludePresolBasic (scip, &helper, "test-aggregate-location", "test", 100000000, 1,
+                               SCIP_PRESOLTIMING_FAST, aggregateDistance, nullptr));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
+   ok (SCIPtransformProb (scip));
+   ok (SCIPgetTransformedVar (scip, vars[distance.first], &aggregateLeft));
+   ok (SCIPgetTransformedVar (scip, vars[t], &aggregateRight));
+   ok (SCIPpresolve (scip));
+   assert (aggregateDone);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   // Invoke the publication gate against the actual aggregated working model.
+   ok (SCIPpresolInitpre (SCIPfindPresol (scip, "locationallocation"), scip->set));
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+}
+static void
 exactCompletion ()
 {
    std::vector<SCIP_VAR *> vars;
@@ -267,6 +341,8 @@ main ()
    nearToleranceAndGuard ();
    nearToleranceAndGuard (40, true);
    nonidentityMapRefuses ();
+   gcdScaledRowRefuses ();
+   aggregatedRowRefuses ();
    exactCompletion ();
    malformedCoordinatesFallBack ();
    restartKeepsFloor ();

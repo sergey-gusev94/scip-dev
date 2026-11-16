@@ -53,6 +53,37 @@ main ()
    Q incumbent = Q (result.lower) - Q (1, 10000);
    assert (!precision (Q (result.lower), point.second, Q (1, 1000000000), &incumbent));
    {
+      Q m = 1, epsilon (1, 1000000000), feastol (1e-6);
+      Q old = m - Q (1, 10000000);
+      assert (m - feastol < old && old < m - epsilon);
+      assert (!precision (m, m, epsilon, &old));
+      Q offset (std::ldexp (1., 50));
+      double external = std::nextafter (10., -INFINITY);
+      Q exact = Q (external) - offset;
+      double nearest = external - offset.convert_to<double> ();
+      double outward = transportLower (Q (external), Q (1), offset, Q (0));
+      assert (Q (nearest) > exact && Q (outward) <= exact);
+      assert (!precision (Q (outward) + offset, Q (10), epsilon));
+   }
+   for (bool implication : { false, true })
+      {
+         Data d = scenarioToy ();
+         Work work (30);
+         Structure scenario (d, work);
+         int r = implication ? scenario.implicationrows[0] : scenario.coverrows[0];
+         scenario.rows[r].error = 2.;
+         bool refused = false;
+         try
+            {
+               allowances (scenario, 1e-6);
+            }
+         catch (const Refuse &e)
+            {
+               refused = std::string (e.what ()) == "scenario band";
+            }
+         assert (refused);
+      }
+   {
       Data bad = toy (true, true);
       Work work (30);
       bool refused = false;

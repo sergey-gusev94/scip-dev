@@ -184,6 +184,7 @@ struct Structure
    std::map<std::pair<int, int>, std::pair<int, int>> distance;
    std::map<std::tuple<int, int, int>, std::vector<Absolute>> absolute;
    std::vector<std::set<int>> cover;
+   std::vector<int> coverrows, implicationrows;
    std::vector<std::pair<int, int>> implications;
    Q capacity = 0;
    int n = 0, K = 0, m = 0;
@@ -557,11 +558,15 @@ struct Structure
                      for (auto &t : a)
                         z.insert (t.first);
                      if (row.rhs == 1 && allvalue (a, 1))
-                        cover.push_back (keys (a));
+                        {
+                           cover.push_back (keys (a));
+                           coverrows.push_back (r);
+                        }
                      else
                         {
                            need (row.rhs == 0 && pos >= 0 && neg >= 0);
                            implications.emplace_back (neg, pos);
+                           implicationrows.push_back (r);
                         }
                   }
                take (r);
@@ -774,9 +779,10 @@ allowances (Structure &s, double feastol)
          need (eta[r] + s.K * eps < 1, "simplex band");
          maxsimplex = std::max (maxsimplex, eta[r]);
       }
-   for (auto &row : s.cover)
-      need (tau * (1 + row.size ()) < 1, "scenario band");
-   need (3 * tau < 1);
+   for (int r : s.coverrows)
+      need (eta[r] + s.rows[r].p.size () * eps < 1, "scenario band");
+   for (int r : s.implicationrows)
+      need (eta[r] + 2 * eps < 1, "scenario band");
    Q qb = 0, qs = 0;
    for (int r : s.caprows)
       {
@@ -1235,6 +1241,12 @@ precision (const Q &lower, const Q &value, const Q &eps, const Q *incumbent = nu
 {
    return eps > 0 && eps <= Q (1, 1000000000) && value - lower <= eps
           && (!incumbent || *incumbent >= lower - eps);
+}
+inline double
+transportLower (const Q &external, const Q &scale, const Q &offset, const Q &shift)
+{
+   need (scale > 0, "objective scale");
+   return down ((external - offset) / scale - shift);
 }
 }
 #endif

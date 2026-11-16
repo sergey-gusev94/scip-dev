@@ -6,6 +6,9 @@ extern "C"
 {
 #endif
    SCIP_EXPORT SCIP_RETCODE SCIPincludePresolLocationallocation (SCIP *scip);
+   /* Called once after presolve, at root initialization; outputs stay unused on refusal. */
+   SCIP_EXPORT SCIP_RETCODE SCIPgetLocationallocationRootCertificate (
+       SCIP *scip, SCIP_Real *external, SCIP_Real *internal, SCIP_Bool *valid);
 #ifdef __cplusplus
 }
 #endif
