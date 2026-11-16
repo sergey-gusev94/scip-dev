@@ -25,6 +25,8 @@ struct Data {
    bool published=false;
    double floor=0;
    int failures=0;
+   int savedrestarts=-1;
+   bool restrictedrestarts=false;
    SCIP_EVENTHDLR* event=nullptr;
 };
 inline void require(bool ok,const char*reason) {if(!ok)throw Refusal(reason);}
@@ -57,7 +59,7 @@ struct Capture {
       SCIP_CALL_ABORT(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relative));
       require(!relative,"largest-term feasibility scale");
       require(SCIPgetNVars(scip)<=20000 && SCIPgetNConss(scip)<=20000,"capture size");
-      require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetNActivePricers(scip)==0 && SCIPgetNActiveBenders(scip)==0,"solve semantics");
+      require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetNActivePricers(scip)==0 && SCIPgetNActiveBenders(scip)==0 && !SCIPisReoptEnabled(scip),"solve semantics");
       for(int i=0;i<SCIPgetNVars(scip);++i) {
          work.poll();SCIP_VAR*v=SCIPgetVars(scip)[i];
          require(SCIPvarGetStatus(v)==SCIP_VARSTATUS_LOOSE || SCIPvarGetStatus(v)==SCIP_VARSTATUS_COLUMN,"inactive source variable");
@@ -315,6 +317,16 @@ static SCIP_DECL_PROPEXITSOL(propExitsolExclusiveRegions)
 {
    auto*data=reinterpret_cast<Data*>(SCIPpropGetData(prop));
    if(data->caught) {SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,data->event,nullptr,-1));data->caught=false;}
+   if(data->restrictedrestarts) {
+      SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrestarts",data->savedrestarts));
+      data->restrictedrestarts=false;
+   }
+   // A caller can explicitly force a restart despite maxrestarts=0. Never
+   // transfer a tolerance-paid certificate into another presolve acceptance set.
+   if(restart && data->published) {
+      SCIPerrorMessage("exclusive-region-points: an explicit restart after publication is unsupported\n");
+      return SCIP_INVALIDCALL;
+   }
    return SCIP_OKAY;
 }
 static SCIP_DECL_PROPFREE(propFreeExclusiveRegions)
@@ -346,11 +358,20 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
       require(!sol || reported<=SCIPgetSolOrigObj(scip,sol),"bound exceeds incumbent");
       // No external-to-internal round trip: internal is already rounded down.
       if(internal>SCIPgetNodeLowerbound(scip,SCIPgetCurrentNode(scip))) {
+         // The proof uses this presolved model. Restrict only admitted solves
+         // to one tree and restore the caller's setting on exit. Refusals and
+         // the disabled path leave every parameter unchanged.
+         SCIP_CALL(SCIPgetIntParam(scip,"presolving/maxrestarts",&data->savedrestarts));
+         require(data->savedrestarts==0 || !SCIPisParamFixed(scip,"presolving/maxrestarts"),"fixed restart parameter");
+         if(data->savedrestarts!=0) {
+            SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrestarts",0));
+            data->restrictedrestarts=true;
+         }
          SCIP_CALL(SCIPupdateNodeLowerbound(scip,SCIPgetCurrentNode(scip),internal));
          data->floor=reported;data->published=true;acted=true;
       }
    } catch(const Refusal&reason) {
-      SCIPdebugMessage("exclusive-region-points refused: %s\n",reason.what());
+      SCIPinfoMessage(scip,nullptr,"[exclusive-region-points] refusal=%s\n",reason.what());
    } catch(const std::bad_alloc&) { /* No model mutation preceded certification. */ }
    double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
    SCIPinfoMessage(scip,nullptr,"[feature] name=exclusive-region-points applicable=%d acted=%d seconds=%.9f\n",applicable?1:0,acted?1:0,seconds);

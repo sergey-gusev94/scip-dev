@@ -20,18 +20,19 @@ static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<do
 static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
    SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
 }
-static void model(bool enabled,bool scaled,bool aggregated) {
+static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0) {
    SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",aggregated?-1:0));
    call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",10));
    call(SCIPsetBoolParam(s,"presolving/exclusiveregions/enabled",enabled));
+   call(SCIPaddOrigObjoffset(s,offset));
    SCIP_VAR*x[2],*z[2][3];std::vector<SCIP_VAR*> all;
    for(int i=0;i<2;++i) {char name[32];std::snprintf(name,sizeof(name),"position_%d",i);x[i]=variable(s,name,SCIP_VARTYPE_CONTINUOUS,10);all.push_back(x[i]);
       for(int a=0;a<3;++a) {std::snprintf(name,sizeof(name),"assignment_%d_%d",i,a);z[i][a]=variable(s,name,SCIP_VARTYPE_BINARY,1);all.push_back(z[i][a]);}
       double factor=scaled?2.:1.;row(s,"one hot",{z[i][0],z[i][1],z[i][2]},{factor,factor,factor},factor,factor);
    }
    for(int a=0;a<3;++a)row(s,"capacity",{z[0][a],z[1][a]},{1,1},-SCIPinfinity(s),1);
-   SCIP_VAR*t=variable(s,"distance",SCIP_VARTYPE_CONTINUOUS,10,1);all.push_back(t);
+   SCIP_VAR*t=variable(s,"distance",SCIP_VARTYPE_CONTINUOUS,10,weight);all.push_back(t);
    row(s,"positive epigraph",{x[0],x[1],t},{1,-1,-1},-SCIPinfinity(s),0);
    row(s,"negative epigraph",{x[0],x[1],t},{-1,1,-1},-SCIPinfinity(s),0);
    if(aggregated) {
@@ -50,18 +51,32 @@ static void model(bool enabled,bool scaled,bool aggregated) {
    }
    call(SCIPsolve(s));
    // A valid tolerance-paid floor stays below the exact optimum 1.
-   double bound=SCIPgetDualbound(s);verify(!std::isfinite(bound) || bound<=1.00001);
-   if(enabled && !aggregated)verify(bound>.9);
+   double bound=SCIPgetDualbound(s);verify(!std::isfinite(bound) || bound<=weight+offset+1e-9);
+   if(enabled && !aggregated) {
+      verify(bound>.9*weight+offset);
+      int restarts=-1;call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==0);
+      // An accepted point outside the exact selected balls must remain above
+      // the paid floor. This tests the native row check, not just the formula.
+      SCIP_SOL*sol=nullptr;call(SCIPcreateSol(s,&sol,nullptr));
+      for(SCIP_VAR*v:all)call(SCIPsetSolVal(s,sol,v,0));
+      call(SCIPsetSolVal(s,sol,x[0],3+1e-7));call(SCIPsetSolVal(s,sol,x[1],4-1e-7));
+      call(SCIPsetSolVal(s,sol,z[0][0],1));call(SCIPsetSolVal(s,sol,z[1][1],1));
+      call(SCIPsetSolVal(s,sol,t,1-2e-7));
+      SCIP_Bool feasible=FALSE;call(SCIPcheckSol(s,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible));
+      verify(feasible && bound<=SCIPgetSolOrigObj(s,sol));call(SCIPfreeSol(s,&sol));
+      call(SCIPfreeTransform(s));call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);
+   }
    for(SCIP_VAR*v:all)call(SCIPreleaseVar(s,&v));call(SCIPfree(&s));
 }
 int main() {
    verify(Q(0.1)*10!=1);verify(floorint(Q(-3)/2)==-2);
    Q q=Q(7)/13,root=sqrtup(q);verify(root*root>=q);
    Work w(1);Ball a{{Q(0)},Q(1)},b{{Q(5)},Q(1)};Q value=pairfloor(a,b,{Q(2)},w);verify(value<=6 && value>Q(599999)/100000);
+   bool invalid=false;try{pairfloor(Ball{{Q(0)},Q(-1)},b,{Q(1)},w);}catch(const Refusal&){invalid=true;}verify(invalid);
    std::vector<std::vector<Q>> cost(4,std::vector<Q>(4));for(int i=0;i<4;++i)for(int j=0;j<4;++j)cost[i][j]=std::abs(i-j);
    Cover full=subsetfloor(cost,2,w);verify(full.floor==1);
    Work interrupted(0);Cover partial=subsetfloor(cost,2,interrupted);verify(partial.floor<=1);
    bool refused=false;try{subsetfloor(cost,5,w);}catch(const Refusal&){refused=true;}verify(refused);
-   model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);
+   model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);model(true,true,false,.25,7);
    std::puts("exclusive-region certificate and native row checks passed");return 0;
 }

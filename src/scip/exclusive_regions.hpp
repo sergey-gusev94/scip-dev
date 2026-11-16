@@ -154,6 +154,7 @@ inline Jet evaluate(const std::vector<Node>& nodes,int index,int selector,const 
 struct Ball { std::vector<Q> center; Q radius; };
 inline Q pairfloor(const Ball&a,const Ball&b,const std::vector<Q>&weights,Work&w) {
    size_t d=weights.size();if(a.center.size()!=d || b.center.size()!=d)throw Refusal("dimension");
+   if(d==0 || a.radius<0 || b.radius<0)throw Refusal("ball domain");
    Q R=a.radius+b.radius,norm2=0;std::vector<Q> z(d),s(d);
    for(size_t k=0;k<d;++k) {w.poll();if(weights[k]<=0)throw Refusal("weight");z[k]=a.center[k]-b.center[k];norm2+=z[k]*z[k];}
    if(norm2<=R*R)return Q(0);
