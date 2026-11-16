@@ -28,7 +28,7 @@ struct Fixture
    std::vector<SCIP_VAR *> vars;
    Data data;
    Fixture (bool clipping = false, bool shared = false, double scale = 1., bool search = false,
-            bool cancelled = false, bool nulloption = false)
+            bool cancelled = false, bool nulloption = false, bool indicator = false)
    {
       checked (SCIPcreate (&scip));
       checked (SCIPincludeDefaultPlugins (scip));
@@ -74,6 +74,8 @@ struct Fixture
             for (int sign : { 1, -1 })
                row (scip, { x, z, k == 0 ? a : b }, { -sign * c * (k + 1), sign * c, M }, -inf, M);
       }
+      if (indicator)
+         row (scip, { x, a }, { 1., -4. }, -inf, 3.);
       if (search)
       {
          SCIP_VAR *u = nullptr;
@@ -155,6 +157,149 @@ struct Fixture
       return v;
    }
 };
+
+// Check the serialization contract at exact envelope vertices, with no
+// interior margin. The lifted hull also permits independent selector errors;
+// its literal evaluation interval must fit inside the stored side.
+static void
+checkExactEnvelopeRounding (bool nulloption)
+{
+   Fixture f (false, false, 1., false, false, nulloption, true);
+   Component comp = f.data.comps.at (0);
+   comp.normals = { { Q (1) / 3, Q (1) / 7 }, { Q (-17) / 13, Q (1) / 11 },
+                    { Q (5) / 19, Q (-7) / 3 }, { Q (-1) / 7, Q (-1) / 3 } };
+   // This is a serialization test, independent of the admission-depth test.
+   comp.comparison = { { 1000000, 1000000 }, { -1000000, -1000000 },
+                       { -1000000, 1000000 }, { 1000000, -1000000 } };
+   Work oracle;
+   oracle.left = 100000000;
+   auto snapshot = nativeRows (f.scip, oracle);
+   std::vector<Form> flow, selectors;
+   for (int i : comp.B)
+      flow.push_back (expand (f.scip, f.data.vars[i], oracle));
+   for (int i : comp.G)
+      selectors.push_back (expand (f.scip, f.data.vars[i], oracle));
+   auto e = envelope (f.scip, snapshot, flow, selectors, oracle);
+   const int K = selectors.size () + nulloption;
+   std::vector<Mat> corners;
+   // Enumerate the rational vertices independently of the proposal LP.
+   for (int k = 0; k < K; ++k)
+   {
+      Mat A;
+      Vec b = e.b;
+      for (auto &r : e.A)
+      {
+         Vec a (e.vars.size ());
+         for (auto &v : r)
+            a[v.first] = v.second;
+         A.push_back (a);
+      }
+      for (size_t j = 0; j < e.vars.size (); ++j)
+      {
+         Vec a (e.vars.size ());
+         a[j] = 1;
+         A.push_back (a); b.push_back (e.hi[j]);
+         A.push_back (neg (a)); b.push_back (-e.lo[j]);
+      }
+      for (size_t j = 0; j < selectors.size (); ++j)
+      {
+         Vec a (e.vars.size ());
+         for (auto &v : selectors[j].a)
+            a[e.index.at (v.first)] = v.second;
+         Q center = Q (int (j) == k) - selectors[j].c;
+         A.push_back (a); b.push_back (center + e.eps);
+         A.push_back (neg (a)); b.push_back (-center + e.eps);
+      }
+      corners.push_back (vertices (A, b, e.vars.size (), oracle));
+      require (!corners.back ().empty (), "exact option envelope is nonempty");
+   }
+   auto cuts = certify (f.scip, f.data, comp, snapshot);
+   require (cuts.size () == comp.normals.size (), "rounding fixture must publish every direction");
+   bool supportRound = false, differenceRound = false, sideRound = false;
+   for (size_t d = 0; d < comp.normals.size (); ++d)
+   {
+      Vec n (e.vars.size ());
+      Q size = 0;
+      for (size_t j = 0; j < comp.coordinates.free.size (); ++j)
+      {
+         auto &form = flow[comp.coordinates.free[j]];
+         require (form.c == 0 && form.a.size () == 1, "literal continuous coordinates");
+         n[e.index.at (form.a.begin ()->first)] = exact (comp.normals[d][j].convert_to<double> ());
+      }
+      for (auto &v : n) size = maxq (size, absq (v));
+      int exponent;
+      std::frexp (size.convert_to<double> (), &exponent);
+      for (auto &v : n) v *= exact (std::ldexp (1., -exponent));
+      Vec h;
+      for (int k = 0; k < K; ++k)
+      {
+         ProposalLP lp (f.scip, e, oracle, f.data, selectors, k);
+         Q exactSupport = lp.support (n);
+         double stored = exactSupport.convert_to<double> ();
+         if (exact (stored) < exactSupport) stored = std::nextafter (stored, INFINITY);
+         supportRound |= exact (stored) != exactSupport;
+         h.push_back (exact (stored));
+         for (auto &point : corners[k])
+            require (dot (n, point, oracle) <= h.back (), "outward support contains exact envelope vertices");
+      }
+      Q base = nulloption ? h.back () : Q (0), payment = 0;
+      Form literal;
+      for (size_t j = 0; j < n.size (); ++j)
+         if (n[j] != 0) literal.a[e.vars[j]] = n[j];
+      for (size_t j = 0; j < selectors.size (); ++j)
+      {
+         Q coefficient = nulloption ? h[j] - h.back () : h[j];
+         Q stored = exact (coefficient.convert_to<double> ());
+         differenceRound |= coefficient != stored;
+         payment += e.eps * absq (stored) + (1 + e.eps) * absq (stored - coefficient);
+         add (literal, selectors[j], -stored, oracle);
+      }
+      base += payment - literal.c;
+      // Pay coefficient conversion over the whole independent box.
+      std::map<SCIP_VAR *, Q> a;
+      for (auto &v : literal.a)
+      {
+         Q stored = exact (v.second.convert_to<double> ());
+         int j = e.index.at (v.first);
+         base += absq (stored - v.second) * maxq (absq (e.lo[j]), absq (e.hi[j]));
+         if (stored != 0) a[v.first] = stored;
+      }
+      // Infer only the exact power-of-two serialization scale from the row.
+      auto first = a.begin ();
+      Q scale = exact (cuts[d].a.at (first->first)) / first->second;
+      Q magnitude = 0;
+      for (auto &v : a)
+      {
+         require (exact (cuts[d].a.at (v.first)) == v.second * scale,
+                  "stored coefficients equal outward support coefficients");
+         int j = e.index.at (v.first);
+         magnitude += absq (v.second * scale) * maxq (absq (e.lo[j]), absq (e.hi[j]));
+      }
+      base *= scale;
+      int operations = 4 * a.size () + 8;
+      Q u = Q (1) / Q (Z (1) << 53), gamma = operations * u / (1 - operations * u);
+      Q required = base + (gamma * (magnitude + absq (base))
+                            + Q (operations) / Q (Z (1) << 1074)) / (1 - gamma);
+      require (exact (cuts[d].rhs) >= required, "stored side contains exact literal evaluation interval");
+      sideRound |= exact (cuts[d].rhs) != required;
+      // Also check every attaining option vertex with independent slab errors.
+      for (int k = 0; k < K; ++k)
+         for (auto point : corners[k])
+         {
+            for (size_t j = 0; j < selectors.size (); ++j)
+            {
+               auto *v = selectors[j].a.begin ()->first;
+               Q coefficient = exact (cuts[d].a.count (v) ? cuts[d].a.at (v) : 0.);
+               point[e.index.at (v)] = Q (int (j) == k) + (coefficient >= 0 ? e.eps : -e.eps);
+            }
+            Q activity = 0;
+            for (auto &v : cuts[d].a) activity += exact (v.second) * point[e.index.at (v.first)];
+            require (activity <= exact (cuts[d].rhs), "exact projected envelope vertex and selector extremes");
+         }
+   }
+   require (supportRound && sideRound, "exercise inexact supports and final sides");
+   if (nulloption) require (differenceRound, "exercise inexact null-option differences");
+}
 
 static bool
 acceptedCurrent (Fixture &f, const std::vector<double> &point)
@@ -605,7 +750,7 @@ checkSetcoverPublication ()
 static void
 checkBoundaryContainment (bool nulloption)
 {
-   Fixture f (false, false, 1., false, false, nulloption);
+   Fixture f (false, false, 1., false, false, nulloption, true);
    require (!f.data.comps.empty () && f.data.comps[0].nulloption == nulloption,
             "exercise the requested explicit or null option path");
    auto cuts = f.cuts ();
@@ -800,6 +945,8 @@ main ()
       checkSetcoverPublication ();
       checkBoundaryContainment (false);
       checkBoundaryContainment (true);
+      checkExactEnvelopeRounding (false);
+      checkExactEnvelopeRounding (true);
       checkCorruptedDuals ();
       checkUnrelatedRowsDoNotRepeatPerComponent ();
       Fixture ordinary;

@@ -36,7 +36,8 @@ minq (Q a, Q b)
 }
 struct Work
 {
-   long left = 4000000;
+   // Four-period calibration cost 4565662, with the original 4000000/3020000 headroom.
+   long left = 6047235;
    bool (*stop) (void *) = nullptr;
    void *stopdata = nullptr;
    bool stopped = false;
