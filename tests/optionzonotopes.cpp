@@ -156,6 +156,134 @@ struct Fixture
    }
 };
 
+static bool
+acceptedCurrent (Fixture &f, const std::vector<double> &point)
+{
+   SCIP_SOL *sol = nullptr;
+   SCIP_Bool feasible = FALSE;
+   checked (SCIPcreateSol (f.scip, &sol, nullptr));
+   for (size_t i = 0; i < f.vars.size (); ++i)
+      {
+         SCIP_VAR *v = nullptr;
+         checked (SCIPgetTransformedVar (f.scip, f.vars[i], &v));
+         checked (SCIPsetSolVal (f.scip, sol, v, point[i]));
+      }
+   checked (SCIPcheckSol (f.scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+   checked (SCIPfreeSol (f.scip, &sol));
+   return feasible;
+}
+
+static void
+currentRowRegressions ()
+{
+   // Preserve the original 2*x+4*z row, but store its gcd-divided current row.
+   // This exercises the native acceptance distinction without letting other
+   // presolvers eliminate this deliberately redundant test model.
+   Fixture f (false, false, 1., true);
+   row (f.scip, { f.vars[0], f.vars[1] }, { 2., 4. }, 0., 0.);
+   SCIP_CONS *original = SCIPgetOrigConss (f.scip)[SCIPgetNOrigConss (f.scip) - 1];
+   checked (SCIPtransformProb (f.scip));
+   SCIP_CONS *current = nullptr;
+   checked (SCIPgetTransformedCons (f.scip, original, &current));
+   SCIP_VAR *x = nullptr, *z = nullptr;
+   checked (SCIPgetTransformedVar (f.scip, f.vars[0], &x));
+   checked (SCIPgetTransformedVar (f.scip, f.vars[1], &z));
+   checked (SCIPdelCons (f.scip, current));
+   row (f.scip, { x, z }, { 1., 2. }, 0., 0.);
+   std::vector<double> point = { 7.5e-7, 0., 1., 0., 0., 0. };
+   require (!f.accepted (point) && acceptedCurrent (f, point), "current gcd-scaled acceptance");
+   Work work;
+   auto rows = nativeRows (f.scip, work);
+   auto e
+       = envelope (f.scip, rows, { expand (f.scip, x, work), expand (f.scip, z, work) }, {}, work);
+   bool found = false;
+   for (size_t i = 0; i < e.A.size (); ++i)
+      if (e.A[i][e.index.at (x)] == 1 && e.A[i][e.index.at (z)] == 2)
+         {
+            found = true;
+            require (e.b[i] >= exact (7.5e-7), "current row authorizes the envelope");
+         }
+   require (found, "capture the current scaled coefficients");
+
+   Fixture absolute;
+   SCIP_VAR *tx = nullptr;
+   checked (SCIPgetTransformedVar (absolute.scip, absolute.vars[0], &tx));
+   row (absolute.scip, { tx }, { 1. }, -SCIPinfinity (absolute.scip), 0.);
+   double residual = SCIPfeastol (absolute.scip) + .5 * SCIPepsilon (absolute.scip);
+   std::vector<double> near = { residual, residual, 1., 0. };
+   require (!SCIPisGT (absolute.scip, residual, SCIPfeastol (absolute.scip)),
+            "native absolute-check predicate includes half epsilon");
+   Work absoluteWork;
+   auto absoluteRows = nativeRows (absolute.scip, absoluteWork);
+   auto absEnvelope = envelope (absolute.scip, absoluteRows,
+                                { expand (absolute.scip, tx, absoluteWork) }, {}, absoluteWork);
+   bool absoluteFound = false;
+   for (size_t i = 0; i < absEnvelope.A.size (); ++i)
+   {
+      auto &a = absEnvelope.A[i];
+      if (a[absEnvelope.index.at (tx)] == 1 && absEnvelope.b[i] < exact (1e-5)
+          && std::count_if (a.begin (), a.end (), [](const Q &v) { return v != 0; }) == 1)
+      {
+         absoluteFound = true;
+         require (absEnvelope.b[i] >= exact (residual), "absolute allowance retains epsilon");
+      }
+   }
+   require (absoluteFound, "absolute boundary row captured");
+   auto cuts = absolute.cuts ();
+   require (!cuts.empty (), "absolute-profile native certificate");
+   for (auto &cut : cuts)
+      require (absolute.activity (cut, near) <= exact (cut.rhs),
+               "absolute-check accepted point containment");
+}
+
+SCIP_DECL_PRESOLEXEC (aggregationRegression)
+{
+   auto *f = reinterpret_cast<Fixture *> (SCIPpresolGetData (presol));
+   SCIP_VAR *x = nullptr, *z = nullptr, *v = nullptr;
+   SCIP_CALL (SCIPgetTransformedVar (scip, f->vars[0], &x));
+   SCIP_CALL (SCIPgetTransformedVar (scip, f->vars[1], &z));
+   SCIP_CALL (SCIPgetTransformedVar (scip, f->vars.back (), &v));
+   SCIP_VAR *terms[] = { z, v };
+   double coefficients[] = { 1., 1. };
+   SCIP_Bool infeasible = FALSE, aggregated = FALSE;
+   SCIP_CALL (SCIPmultiaggregateVar (scip, x, 2, terms, coefficients, 0., &infeasible, &aggregated));
+   require (aggregated && !infeasible, "native multiaggregation fixture");
+   Work work;
+   Form mapped;
+   add (mapped, expand (scip, x, work), 1, work);
+   add (mapped, expand (scip, z, work), 1, work);
+   require (mapped.a.size () == 2 && mapped.a.at (z) == 2 && mapped.a.at (v) == 1 && mapped.c == 0,
+            "source x+z maps to current 2*z+v");
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL (SCIPcreateSol (scip, &sol, nullptr));
+   SCIP_CALL (SCIPsetSolVal (scip, sol, z, .25));
+   SCIP_CALL (SCIPsetSolVal (scip, sol, v, .5));
+   require (exact (SCIPgetSolVal (scip, sol, x) + SCIPgetSolVal (scip, sol, z)) == 1,
+            "native aggregation agrees with the exact map");
+   SCIP_CALL (SCIPfreeSol (scip, &sol));
+   ++*naggrvars;
+   *result = SCIP_SUCCESS;
+   SCIP_CALL (SCIPinterruptSolve (scip));
+   return SCIP_OKAY;
+}
+
+static void
+checkAggregation ()
+{
+   Fixture f (false, false, 1., true);
+   SCIP_VAR *v = nullptr;
+   checked (SCIPcreateVarBasic (f.scip, &v, "aggregation-term", 0., 10., 0., SCIP_VARTYPE_CONTINUOUS));
+   checked (SCIPaddVar (f.scip, v));
+   f.vars.push_back (v);
+   row (f.scip, { f.vars[0], f.vars[1], v }, { 1., -1., -1. }, 0., 0.);
+   checked (SCIPsetPresolving (f.scip, SCIP_PARAMSETTING_OFF, TRUE));
+   checked (SCIPsetIntParam (f.scip, "presolving/maxrounds", 1));
+   checked (SCIPincludePresolBasic (f.scip, nullptr, "aggregation-test", "test active coefficient maps",
+                                  100000000, 1, SCIP_PRESOLTIMING_FAST, aggregationRegression,
+                                  reinterpret_cast<SCIP_PRESOLDATA *> (&f)));
+   checked (SCIPpresolve (f.scip));
+}
+
 struct Lifetime
 {
    int oldRun = -1;
@@ -217,6 +345,8 @@ main ()
          unbounded = true;
       }
       require (unbounded, "a vertex list is not a compactness certificate");
+      currentRowRegressions ();
+      checkAggregation ();
       Fixture ordinary;
       for (SCIP_Bool enabled : { FALSE, TRUE })
       {
