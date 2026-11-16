@@ -433,7 +433,6 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                if (!stored)
                   plan.reason = "exact witness not stored";
             }
-         plan.pending = exactcert;
          plan.unpaid = unpaid;
          plan.witnessvalue = witnessvalue;
          if (exactcert)
@@ -441,6 +440,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                plan.witnessvars = originals;
                plan.witnesspoint = std::move (witnesspoint);
             }
+         plan.pending = exactcert;
       }
    catch (const Refuse &e)
       {
@@ -470,7 +470,7 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
       {
          SCIP_SOL *best = SCIPgetBestSol (scip);
          need (best != nullptr);
-         need (p.witnessvars.size () == p.witnesspoint.size ());
+         need (!p.witnesspoint.empty () && p.witnessvars.size () == p.witnesspoint.size ());
          for (size_t j = 0; j < p.witnessvars.size (); ++j)
             need (SCIPgetSolVal (scip, best, p.witnessvars[j]) == p.witnesspoint[j],
                   "stored witness changed");
