@@ -519,10 +519,10 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
    SCIPinfoMessage(scip, nullptr,
                    "[feature] name=shared-service-models applicable=%d acted=%d seconds=%.9f\n",
                    d->source != nullptr, acted, elapsed);
-   SCIPinfoMessage(
-       scip, nullptr,
-       "[shared-service-models] nodes=%lld guard_refusals=%d deadline=%.6f elapsed=%.9f\n", nodes,
-       guard, deadline, elapsed);
+   SCIPinfoMessage(scip, nullptr,
+                   "[shared-service-models] nodes=%lld guard_refusals=%d exact_finishes=%d "
+                   "deadline=%.6f elapsed=%.9f\n",
+                   nodes, guard, finished, deadline, elapsed);
    return SCIP_OKAY;
 }
 SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
