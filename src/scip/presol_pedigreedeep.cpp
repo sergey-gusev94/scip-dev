@@ -567,7 +567,6 @@ static SCIP_DECL_SEPAEXECLP(separateDeep) {
   auto start = std::chrono::steady_clock::now();
   try {
     data->budget.resume(15 - data->seconds);
-    ++data->rounds;
     std::vector<std::tuple<double, int, int>> proposals;
     for (int k = 0; k < data->source.n; ++k)
       if (data->form.y[k] >= 0) {
@@ -591,6 +590,8 @@ static SCIP_DECL_SEPAEXECLP(separateDeep) {
       }
     std::sort(proposals.rbegin(), proposals.rend());
     *result = SCIP_DIDNOTFIND;
+    if (!proposals.empty())
+      ++data->rounds;
     for (auto proposal : proposals) {
       data->budget.charge();
       if (!pd::chord(data->form, data->factor, std::get<1>(proposal),
