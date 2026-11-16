@@ -3,9 +3,65 @@
 #include <boost/multiprecision/cpp_dec_float.hpp>
 #include <cassert>
 #include <limits>
+#include <type_traits>
 using namespace onoffhull;
+static std::pair<std::string, size_t> wide_log_sum(int atoms)
+{
+   Work work;
+   work.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+   Algebra alg(0, Q(1, 2), Q(1, 2), &work);
+   Form accumulated(&work);
+   std::string reason = "complete";
+   try
+   {
+      for (int i = 0; i < atoms; ++i)
+      {
+         work.charge(alg.t.size());
+         Poly argument = alg.t;
+         add(argument, variable(i + 1), 1, &work);
+         Form term(&work);
+         addlog(term, {std::move(argument), 1}, {constant(1), 0}, alg);
+         sum(accumulated, term, alg);
+         assert(accumulated.logs.size() <= MAX_TERMS);
+      }
+   }
+   catch (const Refusal &e)
+   {
+      reason = e.what();
+   }
+   assert(reason != "wall-backstop");
+   assert(work.visits <= CALLBACK_WORK);
+   if (atoms > static_cast<int>(MAX_TERMS))
+   {
+      assert(reason == "log-size");
+      assert(accumulated.logs.size() == MAX_TERMS);
+   }
+   else
+   {
+      assert(reason == "complete");
+      assert(accumulated.logs.size() == static_cast<size_t>(atoms));
+   }
+   return {reason, work.visits};
+}
 int main()
 {
+   // An accumulated Form cannot silently copy its growing log map again.
+   static_assert(!std::is_copy_constructible<Form>::value, "Form must be move-only");
+   static_assert(!std::is_copy_assignable<Form>::value, "Form must be move-only");
+   assert(wide_log_sum(512).first == "complete");
+   assert(wide_log_sum(6000) == wide_log_sum(6000));
+   assert(wide_log_sum(1024) == wide_log_sum(6000));
+   {
+      Work work;
+      Algebra alg(0, Q(1, 2), Q(1, 2), &work);
+      Form form(&work);
+      addlog(form, {variable(1), 1}, {constant(1), 0}, alg);
+      size_t visits = work.visits;
+      work.limit = visits;
+      try { form.logs.find({variable(2), 1}); assert(false); }
+      catch (const Refusal &e) { assert(std::string(e.what()) == "work-limit"); }
+      assert(work.visits == visits && work.exhausted && form.logs.size() == 1);
+   }
    {
       Work work;
       work.limit = 3;

@@ -29,18 +29,6 @@ namespace
 {
 constexpr const char *NAME = "onoffhull";
 using Clock = std::chrono::steady_clock;
-struct LessRF
-{
-   bool operator()(const RF &a, const RF &b) const
-   {
-      return a.power != b.power ? a.power < b.power : a.num < b.num;
-   }
-};
-struct Form
-{
-   RF r;
-   std::map<RF, RF, LessRF> logs;
-};
 struct FCand
 {
    SCIP_CONS *cons;
@@ -199,48 +187,29 @@ static bool findscale(SCIP *scip, Data *d, SCIP_EXPR *e, int &y, Q &a, Q &b, int
          return true;
    return false;
 }
-static Form sum(Form a, const Form &b, const Algebra &alg)
-{
-   a.r = alg.sum(a.r, b.r);
-   for (const auto &p : b.logs)
-      a.logs[p.first] = alg.sum(a.logs[p.first], p.second);
-   return a;
-}
-static Form product(const Form &a, const Form &b, const Algebra &alg)
-{
-   if (!a.logs.empty() && !b.logs.empty())
-      throw Refusal("log-product");
-   Form r;
-   r.r = alg.product(a.r, b.r);
-   for (const auto &p : a.logs)
-      r.logs[p.first] = alg.product(p.second, b.r);
-   for (const auto &p : b.logs)
-      r.logs[p.first] = alg.product(p.second, a.r);
-   return r;
-}
 static Form collect(SCIP *scip, Data *d, SCIP_EXPR *e, const Algebra &alg, int depth = 0)
 {
    d->charge();
    if (depth > 64)
       throw Refusal("expression-depth");
    if (SCIPisExprValue(scip, e))
-      return {{constant(exact(SCIPgetValueExprValue(e))), 0}, {}};
+      return Form({constant(exact(SCIPgetValueExprValue(e))), 0}, d);
    if (SCIPisExprVar(scip, e))
-      return {{variable(vid(d, SCIPgetVarExprVar(e))), 0}, {}};
+      return Form({variable(vid(d, SCIPgetVarExprVar(e))), 0}, d);
    if (SCIPisExprSum(scip, e))
    {
-      Form r{{constant(exact(SCIPgetConstantExprSum(e))), 0}, {}};
+      Form r({constant(exact(SCIPgetConstantExprSum(e))), 0}, d);
       for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
       {
          Form c = collect(scip, d, SCIPexprGetChildren(e)[j], alg, depth + 1);
-         Form w{{constant(exact(SCIPgetCoefsExprSum(e)[j])), 0}, {}};
-         r = sum(r, product(c, w, alg), alg);
+         Form w({constant(exact(SCIPgetCoefsExprSum(e)[j])), 0}, d);
+         sum(r, product(c, w, alg), alg);
       }
       return r;
    }
    if (SCIPisExprProduct(scip, e))
    {
-      Form r{{constant(exact(SCIPgetCoefExprProduct(e))), 0}, {}};
+      Form r({constant(exact(SCIPgetCoefExprProduct(e))), 0}, d);
       for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
          r = product(r, collect(scip, d, SCIPexprGetChildren(e)[j], alg, depth + 1), alg);
       return r;
@@ -252,11 +221,11 @@ static Form collect(SCIP *scip, Data *d, SCIP_EXPR *e, const Algebra &alg, int d
       {
          if (affine(scip, d, SCIPexprGetChildren(e)[0]) != alg.t)
             throw Refusal("different-scale");
-         return {{constant(1), static_cast<int>(-p)}, {}};
+         return Form({constant(1), static_cast<int>(-p)}, d);
       }
       if (p >= 0.0 && p <= 4.0 && p == std::floor(p))
       {
-         Form a = collect(scip, d, SCIPexprGetChildren(e)[0], alg, depth + 1), r{{constant(1), 0}, {}};
+         Form a = collect(scip, d, SCIPexprGetChildren(e)[0], alg, depth + 1), r({constant(1), 0}, d);
          for (int k = 0; k < p; ++k)
             r = product(r, a, alg);
          return r;
@@ -268,8 +237,8 @@ static Form collect(SCIP *scip, Data *d, SCIP_EXPR *e, const Algebra &alg, int d
       Form a = collect(scip, d, SCIPexprGetChildren(e)[0], alg, depth + 1);
       if (!a.logs.empty())
          throw Refusal("nested-log");
-      Form r;
-      r.logs[alg.reduce(a.r)] = {constant(1), 0};
+      Form r(d);
+      addlog(r, alg.reduce(std::move(a.r)), {constant(1), 0}, alg);
       return r;
    }
    throw Refusal("operator");
@@ -436,6 +405,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       throw Refusal("anchor-scale");
    Poly out;
    Q h = 0;
+   d->charge(f.r.num.size());
    RF rest = f.r;
    bool nonlinear = false;
    // A box-paid non-perspective residual is mathematically valid, but its
@@ -447,8 +417,8 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    if (rest.power == 1)
    {
       auto qr = divide(rest.num, y, a, b, d);
-      p = qr.first;
-      rest.num = qr.second;
+      p = std::move(qr.first);
+      rest.num = std::move(qr.second);
       for (auto it = rest.num.begin(); it != rest.num.end();)
       {
          if (it->first.size() == 2 && it->first[0] == it->first[1] && it->first[0] != y && it->second > 0)
@@ -466,8 +436,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    }
    else
    {
-      p = rest.num;
-      rest.num.clear();
+      p = std::move(rest.num);
    }
    for (auto it = p.begin(); it != p.end();)
    {
@@ -484,12 +453,14 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    for (auto &atom : f.logs)
    {
       const RF &arg = atom.first;
+      d->charge(1 + atom.second.num.size());
       RF wcoef = alg.reduce(atom.second);
       if (arg.power != 1 || wcoef.power != 0)
          throw Refusal("log-form");
       Q aa = coeff(arg.num, {y}) / b;
       if (aa <= 0 || coeff(arg.num, {}) != aa * a)
          throw Refusal("log-affine");
+      d->charge(arg.num.size());
       Poly n = arg.num;
       add(n, alg.t, -aa, d);
       if (n.size() != 1 || n.begin()->first.size() != 1)
@@ -501,6 +472,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       Q cc = -coeff(wcoef.num, {y}) / b;
       if (cc <= 0)
          throw Refusal("log-sign");
+      d->charge(wcoef.num.size());
       Poly residue = wcoef.num;
       add(residue, alg.t, cc, d);
       if (!residue.empty())

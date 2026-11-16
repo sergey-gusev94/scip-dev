@@ -10,6 +10,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 namespace onoffhull
 {
@@ -113,9 +114,10 @@ inline Q coeff(const Poly &p, const Mon &m)
    auto it = p.find(m);
    return it == p.end() ? Q(0) : it->second;
 }
-inline Poly scale(Poly p, const Q &a, Work *work = nullptr)
+inline Poly scale(const Poly &source, const Q &a, Work *work = nullptr)
 {
-   charge(work, p.size());
+   charge(work, 2 * source.size());
+   Poly p = source;
    for (auto &z : p)
    {
       z.second *= a;
@@ -126,8 +128,10 @@ inline Poly scale(Poly p, const Q &a, Work *work = nullptr)
    return p;
 }
 // Divide a polynomial by alpha+beta*y, regarding the other variables as coefficients.
-inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta, Work *work = nullptr)
+inline std::pair<Poly, Poly> divide(const Poly &source, int y, const Q &alpha, const Q &beta, Work *work = nullptr)
 {
+   charge(work, source.size());
+   Poly p = source;
    Poly quot;
    while (true)
    {
@@ -151,7 +155,7 @@ inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta
       add(quot, {{m, c}}, 1, work);
       add(p, mul({{m, c}}, {{{}, alpha}, {{y}, beta}}, work), -1, work);
    }
-   return {quot, p};
+   return {std::move(quot), std::move(p)};
 }
 struct RF
 {
@@ -177,7 +181,7 @@ struct Algebra
          auto qr = divide(r.num, y, alpha, beta, work);
          if (!qr.second.empty())
             break;
-         r.num = qr.first;
+         r.num = std::move(qr.first);
          --r.power;
       }
       return r;
@@ -195,7 +199,7 @@ struct Algebra
          ++b.power;
       }
       add(a.num, b.num, 1, work);
-      return reduce(a);
+      return reduce(std::move(a));
    }
    RF product(const RF &a, const RF &b) const
    {
@@ -204,6 +208,68 @@ struct Algebra
       return reduce({mul(a.num, b.num, work), a.power + b.power});
    }
 };
+// Rational-plus-log forms share the callback token with their polynomial
+// algebra. Comparisons are charged before std::map walks sparse RF keys.
+struct LessRF
+{
+   Work *work;
+   bool operator()(const RF &a, const RF &b) const
+   {
+      charge(work, 1 + a.num.size() + b.num.size());
+      return a.power != b.power ? a.power < b.power : a.num < b.num;
+   }
+};
+struct Form
+{
+   RF r;
+   std::map<RF, RF, LessRF> logs;
+   explicit Form(Work *work) : logs(LessRF{work}) {}
+   Form(RF &&value, Work *work) : r(std::move(value)), logs(LessRF{work}) {}
+   Form(const Form &) = delete;
+   Form &operator=(const Form &) = delete;
+   Form(Form &&) = default;
+   Form &operator=(Form &&) = default;
+};
+inline void addlog(Form &a, const RF &argument, const RF &coefficient, const Algebra &alg)
+{
+   charge(alg.work);
+   auto it = a.logs.find(argument);
+   if (it == a.logs.end())
+   {
+      if (a.logs.size() >= MAX_TERMS)
+         throw Refusal("log-size");
+      // Prepay the node and both sparse RF copies, including their eventual
+      // destruction. A comparator can still refuse before insertion commits.
+      charge(alg.work, 2 * (1 + argument.num.size() + coefficient.num.size()));
+      a.logs.emplace(argument, coefficient);
+   }
+   else
+   {
+      // Algebra::sum takes RF values: reserve those copies before calling it.
+      charge(alg.work, it->second.num.size() + coefficient.num.size());
+      it->second = alg.sum(it->second, coefficient);
+   }
+}
+inline void sum(Form &a, const Form &b, const Algebra &alg)
+{
+   charge(alg.work, a.r.num.size() + b.r.num.size() + b.logs.size());
+   a.r = alg.sum(a.r, b.r);
+   for (const auto &p : b.logs)
+      addlog(a, p.first, p.second, alg);
+}
+inline Form product(const Form &a, const Form &b, const Algebra &alg)
+{
+   if (!a.logs.empty() && !b.logs.empty())
+      throw Refusal("log-product");
+   Form r(alg.work);
+   r.r = alg.product(a.r, b.r);
+   charge(alg.work, a.logs.size() + b.logs.size());
+   for (const auto &p : a.logs)
+      addlog(r, p.first, alg.product(p.second, b.r), alg);
+   for (const auto &p : b.logs)
+      addlog(r, p.first, alg.product(p.second, a.r), alg);
+   return r;
+}
 struct Interval
 {
    Q lo, hi;
