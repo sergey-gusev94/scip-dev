@@ -3,9 +3,10 @@
 #define SCIP_PRESOL_RECTANGLELAYOUTS_H
 #include "scip/scip.h"
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludePresolRectanglelayouts(SCIP* scip);
+   SCIP_EXPORT SCIP_RETCODE SCIPincludePresolRectanglelayouts(SCIP *scip);
 #ifdef __cplusplus
 }
 #endif
