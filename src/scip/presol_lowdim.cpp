@@ -61,6 +61,22 @@ struct Capture {
       }
       return a[0];
    }
+   int variable(SCIP_VAR *v) {
+      check();
+      if (v == carrier || SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS)
+         throw Decline();
+      double l = SCIPvarGetLbOriginal(v), h = SCIPvarGetUbOriginal(v);
+      if (l == h)
+         return con(l);
+      int j = 0;
+      for (; j < int(free.size()) && free[j] != v; ++j) {
+      }
+      if (j == int(free.size()))
+         free.push_back(v);
+      if (free.size() > 3 || SCIPisInfinity(scip, std::abs(l)) || SCIPisInfinity(scip, std::abs(h)))
+         throw Decline();
+      return put(LD_VAR, -1, -1, j);
+   }
    int read(SCIP_EXPR *e, int depth = 0) {
       check();
       if (depth > 128)
@@ -76,22 +92,7 @@ struct Capture {
       if (!strcmp(name, "val"))
          at = con(SCIPgetValueExprValue(e));
       else if (!strcmp(name, "var")) {
-         auto v = SCIPgetVarExprVar(e);
-         if (v == carrier || SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS)
-            throw Decline();
-         double l = SCIPvarGetLbOriginal(v), h = SCIPvarGetUbOriginal(v);
-         if (l == h)
-            at = con(l);
-         else {
-            int j = 0;
-            for (; j < int(free.size()) && free[j] != v; ++j) {
-            }
-            if (j == int(free.size()))
-               free.push_back(v);
-            if (free.size() > 3 || SCIPisInfinity(scip, std::abs(l)) || SCIPisInfinity(scip, std::abs(h)))
-               throw Decline();
-            at = put(LD_VAR, -1, -1, j);
-         }
+         at = variable(SCIPgetVarExprVar(e));
       } else if (!strcmp(name, "sum")) {
          std::vector<int> a{con(SCIPgetConstantExprSum(e))};
          auto co = SCIPgetCoefsExprSum(e);
@@ -267,7 +268,6 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       SCIP_EXPR *expr = SCIPgetExprNonlinear(cons);
       stage = "carrier";
       double sense = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1. : -1.;
-      Q other = Q(SCIPgetOrigObjoffset(scip));
       auto vars = SCIPgetOrigVars(scip);
       int nv = SCIPgetNOrigVars(scip);
       for (int i = 0; i < nv; ++i) {
@@ -281,12 +281,13 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
          if (obj == 0)
             continue;
          if (SCIPvarGetLbOriginal(vars[i]) == SCIPvarGetUbOriginal(vars[i]))
-            other += Q(obj) * Q(SCIPvarGetLbOriginal(vars[i]));
-         else {
-            if (c.carrier)
-               throw Decline();
-            c.carrier = vars[i];
-         }
+            continue;
+         bool unboundedlow = SCIPisInfinity(scip, -lb), unboundedhigh = SCIPisInfinity(scip, ub);
+         if (!unboundedlow && !unboundedhigh)
+            continue;
+         if (!unboundedlow || !unboundedhigh || c.carrier)
+            throw Decline();
+         c.carrier = vars[i];
       }
       if (!c.carrier || !SCIPisInfinity(scip, -SCIPvarGetLbOriginal(c.carrier)) ||
           !SCIPisInfinity(scip, SCIPvarGetUbOriginal(c.carrier)))
@@ -334,13 +335,11 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       int carrierexpr = c.put(LD_DIV, numerator, normalized.coefficient);
       int root = c.put(LD_ADD, c.put(LD_MUL, c.con(sense * objcoef), carrierexpr),
                        c.put(LD_MUL, c.con(sense), c.con(0)));
-      /* Keep the fixed objective contribution exact on the tape, without first
-       * rounding a rational sum to a double. */
+      // Capture the COMPLETE objective, including physical linear terms.
       for (int i = 0; i < nv; ++i)
          if (vars[i] != c.carrier && SCIPvarGetObj(vars[i]) != 0)
-            root = c.put(
-                LD_ADD, root,
-                c.put(LD_MUL, c.con(sense * SCIPvarGetObj(vars[i])), c.con(SCIPvarGetLbOriginal(vars[i]))));
+            root = c.put(LD_ADD, root,
+                         c.put(LD_MUL, c.con(sense * SCIPvarGetObj(vars[i])), c.variable(vars[i])));
       root = c.put(LD_ADD, root, c.con(sense * SCIPgetOrigObjoffset(scip)));
       std::vector<double> lo, hi, point(c.free.size());
       for (auto v : c.free) {
@@ -385,6 +384,21 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       /* The carrier is chosen outward, hence the DYADIC point itself satisfies
        * the exact stored epigraph/hypograph row. Other coordinates are dyadic. */
       stage = "witness";
+      std::vector<double> witness_values(nv);
+      Q other = Q(SCIPgetOrigObjoffset(scip));
+      for (int i = 0; i < nv; ++i)
+         if (vars[i] != c.carrier) {
+            double valuei = SCIPvarGetLbOriginal(vars[i]);
+            for (size_t j = 0; j < c.free.size(); ++j)
+               if (vars[i] == c.free[j]) {
+                  valuei = point[j];
+                  break;
+               }
+            if (!std::isfinite(valuei))
+               valuei = 0;
+            witness_values[i] = valuei;
+            other += Q(SCIPvarGetObj(vars[i])) * Q(valuei);
+         }
       Q z = (Q(sense) * Q(out.upper) - other) / Q(objcoef);
       auto zi = lowdim::rational(z);
       double witnessz = sense * objcoef > 0 ? zi.h : zi.l;
@@ -400,24 +414,12 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (incumbent && Q(sense * SCIPgetSolOrigObj(scip, incumbent)) < m - Q(epsilon) * Q(scale))
          throw Decline();
       stage = "native";
-      std::vector<double> witness_values(nv);
       SCIP_SOL *sol = nullptr;
       SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (int i = 0; i < nv; ++i) {
-         double valuei = SCIPvarGetLbOriginal(vars[i]);
          if (vars[i] == c.carrier)
-            valuei = witnessz;
-         else {
-            for (size_t j = 0; j < c.free.size(); ++j)
-               if (vars[i] == c.free[j]) {
-                  valuei = point[j];
-                  break;
-               }
-            if (!std::isfinite(valuei))
-               valuei = 0;
-         }
-         witness_values[i] = valuei;
-         SCIP_CALL(SCIPsetSolVal(scip, sol, vars[i], valuei));
+            witness_values[i] = witnessz;
+         SCIP_CALL(SCIPsetSolVal(scip, sol, vars[i], witness_values[i]));
       }
       SCIP_Bool feasible = FALSE, stored = FALSE;
       SCIP_CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
@@ -443,16 +445,8 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       stage = "closure";
       if (!SCIPisGE(scip, transported, SCIPgetCutoffbound(scip)))
          throw Decline();
-      Q boundz = (Q(sense) * m - other) / Q(objcoef);
-      auto bi = lowdim::rational(boundz);
-      SCIP_VAR *transformed = nullptr;
-      SCIP_CALL(SCIPgetTransformedVar(scip, c.carrier, &transformed));
-      if (sense * objcoef > 0) {
-         SCIP_CALL(SCIPchgVarLbGlobal(scip, transformed, bi.l));
-      } else {
-         SCIP_CALL(SCIPchgVarUbGlobal(scip, transformed, bi.h));
-      }
-      ++*nchgbds;
+      // The verified scalar objective certificate closes the cutoff. No
+      // variable bound is needed, including when the objective has affine terms.
       *result = SCIP_CUTOFF;
       acted = true;
       SCIPinfoMessage(scip, nullptr,
