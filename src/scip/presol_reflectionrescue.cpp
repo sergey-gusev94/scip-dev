@@ -7,6 +7,7 @@
 
 #include "scip/presol_reflectionrescue.h"
 #include "scip/reflectionrescue_internal.hpp"
+#include "scip/booleanlowreach_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
@@ -328,7 +329,7 @@ Source capture(SCIP* scip, const std::function<bool()>& stop)
 }
 
 /** Own a pending point across SCIP error returns and C++ allocation refusals.
- * Non-owning submission lets SCIP store a copy without transferring this owner. */
+ * Successful submission transfers this owner to SCIP and clears the pointer. */
 struct SolutionGuard
 {
    SCIP* scip;
@@ -382,11 +383,13 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
-      if( !feasible || stop() ) return SCIP_OKAY;
+      if( !feasible || stop() || !SCIPbooleanIncumbentsCompatible(scip, optimum.value) ) return SCIP_OKAY;
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
       SCIP_Bool stored = FALSE;
-      SCIP_CALL( SCIPtrySol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      SCIP_SOL* witness = solution;
+      SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point submission");
+      if( stop() || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) ) return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if( source.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );
