@@ -285,6 +285,29 @@ inline uint64_t canonical(uint64_t bits, unsigned n, bool flip)
    uint64_t mask = power(n - 1) - 1;
    return (bits & mask) ^ ((bits >> (n - 1)) ? mask : 0);
 }
+struct Progress
+{
+   std::chrono::steady_clock::time_point began;
+   double seconds;
+   uint64_t total, checkpoint, completed = 0;
+   bool decided = false;
+   const std::function<bool()> &stop;
+   bool check()
+   {
+      double elapsed =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+      if (stop() || elapsed >= seconds)
+         return false;
+      if (!decided && completed && (completed >= checkpoint || elapsed >= 0.02 * seconds))
+      {
+         decided = true;
+         if (elapsed * double(total) / double(completed) > seconds)
+            return false;
+      }
+      return true;
+   }
+};
+
 struct Trace
 {
    std::vector<int> kept, left;
@@ -294,8 +317,7 @@ struct Trace
 template <class Cost>
 inline std::pair<int64_t, std::vector<unsigned char>>
 pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip, int scale,
-     bool gauge, bool recover, const std::function<bool()> &stopped, uint64_t tracebound,
-     unsigned width)
+     bool gauge, bool recover, Progress &progress, uint64_t tracebound, unsigned width)
 {
    const int n = int(g.size());
    std::vector<int> position(n), last(n), active;
@@ -331,8 +353,8 @@ pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip,
    uint64_t offset = 0;
    for (int step = 0; step < n; ++step)
    {
-      if (stopped())
-         throw Refusal("deadline");
+      if (!progress.check())
+         throw Refusal("deadline or throughput projection");
       int v = order[step];
       unsigned previous = unsigned(active.size());
       std::vector<int> ext = active;
@@ -379,6 +401,7 @@ pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip,
       const uint64_t visits = power(unsigned(ext.size()) - unsigned(flip)),
                      oldmask = power(previous) - 1;
       uint64_t gray = 0, keep = 0, leave = 0;
+      uint64_t accounted = 0;
       for (uint64_t j = 0; j < visits; ++j)
       {
          if (j)
@@ -388,8 +411,13 @@ pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip,
             keep ^= keepbit[changed];
             leave ^= leftbit[changed];
          }
-         if ((j & 4095) == 0 && stopped())
-            throw Refusal("deadline");
+         if ((j & 4095) == 0)
+         {
+            progress.completed += j - accounted;
+            accounted = j;
+            if (!progress.check())
+               throw Refusal("deadline or throughput projection");
+         }
          int64_t sign = (gray >> previous) & 1 ? 1 : -1;
          int64_t local = field * sign;
          for (auto &term : terms)
@@ -410,6 +438,7 @@ pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip,
                writebits(bits, offset + index * count, count, choice);
          }
       }
+      progress.completed += visits - accounted;
       if (recover)
          offset += size * count;
       old.swap(next);
@@ -496,10 +525,15 @@ inline Result minimize(const Problem &p, const std::function<bool()> &stop,
       *admitted = true;
    if (stopped())
       throw Refusal("deadline");
-   auto value = bytes == 2 ? pass<int16_t>(p, g, order, flip, 1, false, true, stopped, l1, width)
-                           : pass<int32_t>(p, g, order, flip, 1, false, true, stopped, l1, width);
-   auto verify = bytes == 2 ? pass<int16_t>(p, g, reverse, flip, 3, true, false, stopped, 0, width)
-                            : pass<int32_t>(p, g, reverse, flip, 3, true, false, stopped, 0, width);
+   uint64_t firstVisits = flip ? first.visits / 2 : first.visits;
+   uint64_t allVisits = flip ? (first.visits + second.visits) / 2 : first.visits + second.visits;
+   Progress progress{began, limits.seconds, allVisits, std::max(uint64_t(1), firstVisits / 50),
+                     0,     false,          stop};
+   auto value = bytes == 2 ? pass<int16_t>(p, g, order, flip, 1, false, true, progress, l1, width)
+                           : pass<int32_t>(p, g, order, flip, 1, false, true, progress, l1, width);
+   auto verify = bytes == 2
+                     ? pass<int16_t>(p, g, reverse, flip, 3, true, false, progress, 0, width)
+                     : pass<int32_t>(p, g, reverse, flip, 3, true, false, progress, 0, width);
    if (verify.first != 3 * value.first)
       throw Refusal("second pass mismatch");
    int64_t actual = 0;
