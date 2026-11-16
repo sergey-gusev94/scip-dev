@@ -80,6 +80,14 @@ static SCIP_DECL_EVENTEXEC(observeLP)
       cr_assert(!SCIPconsIsInitial(source));
       cr_assert(!SCIPconsIsSeparated(source));
       ++ctx->published;
+      {
+         SCIP_Real tolerance = SCIPfeastol(scip);
+         cr_assert_eq(SCIPchgFeastol(scip, 10 * tolerance), SCIP_PARAMETERWRONGVAL);
+         cr_assert_eq(SCIPfeastol(scip), tolerance);
+         SCIP_CALL(SCIPsetRealParam(scip, "numerics/feastol", 10 * tolerance));
+         cr_assert_eq(SCIPfeastol(scip), tolerance);
+         cr_assert(SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs"));
+      }
       SCIP_CALL(SCIPcreateOrigSol(scip, &accepted, NULL));
       for (i = 0; i < SCIPgetNOrigVars(scip); ++i)
       {

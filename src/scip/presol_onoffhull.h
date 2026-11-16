@@ -9,6 +9,8 @@ extern "C"
 {
 #endif
    SCIP_EXPORT SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP *scip);
+   /** Reject widening a live certificate's acceptance tolerance; restart first. */
+   SCIP_EXPORT SCIP_Bool SCIPonoffHullAllowsFeastol(SCIP *scip, SCIP_Real feastol);
 #ifdef __cplusplus
 }
 #endif

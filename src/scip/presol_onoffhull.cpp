@@ -87,6 +87,8 @@ struct Data
    long visits = 0, serial = 0, node = -1;
    int passes = 0, rootrun = -1, capturerun = -1;
    bool applicable = false, acted = false, capturedfirst = false;
+   bool live = false, relativefixed = false;
+   double certtol = 0;
    double seconds = 0, fseconds = 0;
    Clock::time_point deadline;
    void charge()
@@ -103,6 +105,20 @@ struct Scope
    ~Scope() { d->seconds += std::chrono::duration<double>(Clock::now() - start).count(); }
 };
 static Data *data(SCIP_PRESOL *p) { return reinterpret_cast<Data *>(SCIPpresolGetData(p)); }
+static void recordcontext(SCIP *scip, Data *d)
+{
+   d->certtol = d->live ? std::min(d->certtol, SCIPfeastol(scip)) : SCIPfeastol(scip);
+   d->live = true;
+}
+static SCIP_RETCODE clearcontext(SCIP *scip, Data *d)
+{
+   if (d->relativefixed)
+      SCIP_CALL(SCIPunfixParam(scip, "constraints/linear/checkrelmaxabs"));
+   d->relativefixed = false;
+   d->live = false;
+   d->certtol = 0;
+   return SCIP_OKAY;
+}
 static bool activevar(SCIP_VAR *v)
 {
    auto s = SCIPvarGetStatus(v);
@@ -904,6 +920,10 @@ static Ready prepareconstraint(SCIP *scip, Data *d, Poly p, Q rhs)
          r.vals.push_back(a);
       }
    }
+   Q activity = 0;
+   for (size_t j = 0; j < r.vars.size(); ++j)
+      activity += abs(exact(r.vals[j])) * magnitude(d->box.at(SCIPvarGetIndex(r.vars[j])));
+   rhs += Q(r.vars.size() + 4) / (Z(1) << 50) * (activity + abs(rhs) + 1);
    r.rhs = up(rhs);
    return r;
 }
@@ -916,6 +936,7 @@ static SCIP_RETCODE addconstraint(SCIP *scip, Data *d, const Ready &r)
                                   const_cast<double *>(r.vals.data()), -SCIPinfinity(scip), r.rhs, TRUE, TRUE,
                                   FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE));
    SCIP_CALL(SCIPaddCons(scip, c));
+   recordcontext(scip, d);
    d->added.push_back(c);
    d->acted = true;
    return SCIP_OKAY;
@@ -1103,6 +1124,11 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi)
       for (auto &p : pending)
          ready.push_back(prepareconstraint(scip, d, p.first, p.second));
       d->applicable = true;
+      if (!SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs"))
+      {
+         SCIP_CALL(SCIPfixParam(scip, "constraints/linear/checkrelmaxabs"));
+         d->relativefixed = true;
+      }
       for (auto &r : ready)
          SCIP_CALL(addconstraint(scip, d, r));
       for (int r : block.terms)
@@ -1148,13 +1174,14 @@ static SCIP_RETCODE cleanup(SCIP *scip, Data *d)
       SCIP_CALL(SCIPreleaseCons(scip, &c));
    d->added.clear();
    d->disabledf.clear();
+   SCIP_CALL(clearcontext(scip, d));
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC(exec)
 {
    Data *d = data(presol);
    *result = SCIP_DIDNOTRUN;
-   if (!d->enabled)
+   if (!d->enabled && d->capturerun < 0)
       return SCIP_OKAY;
    Scope clock(d);
    d->deadline = Clock::now() + std::chrono::milliseconds(100);
@@ -1275,12 +1302,17 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          add(actual, p, -1);
          rhs += magnitude(range(actual, d->box));
          rhs -= exact(SCIProwGetConstant(row));
+         Q activity = abs(exact(SCIProwGetConstant(row)));
+         for (int j = 0; j < SCIProwGetNNonz(row); ++j)
+            activity += abs(exact(vals[j])) * magnitude(d->box.at(SCIPvarGetIndex(SCIPcolGetVar(cols[j]))));
+         rhs += Q(SCIProwGetNNonz(row) + 4) / (Z(1) << 50) * (activity + abs(rhs) + 1);
          SCIP_CALL(SCIPchgRowRhs(scip, row, up(rhs)));
          d->applicable = true;
          if (SCIPisCutEfficacious(scip, nullptr, row))
          {
             SCIP_Bool infeasible = FALSE;
             SCIP_CALL(SCIPaddRow(scip, row, FALSE, &infeasible));
+            recordcontext(scip, d);
             d->acted = true;
             ++submitted;
             *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
@@ -1319,6 +1351,7 @@ static SCIP_DECL_PRESOLINIT(init)
 static SCIP_DECL_PRESOLEXIT(exit)
 {
    Data *d = data(presol);
+   SCIP_CALL(clearcontext(scip, d));
    if (d->enabled)
       SCIPinfoMessage(scip, nullptr, "[feature] name=onoffhull applicable=%d acted=%d seconds=%.9f\n",
                       d->applicable, d->acted, d->seconds);
@@ -1349,6 +1382,14 @@ static SCIP_DECL_PRESOLFREE(freeplugin)
    return SCIP_OKAY;
 }
 } // namespace
+extern "C" SCIP_Bool SCIPonoffHullAllowsFeastol(SCIP *scip, SCIP_Real feastol)
+{
+   SCIP_PRESOL *p = SCIPfindPresol(scip, NAME);
+   if (p == nullptr)
+      return TRUE;
+   Data *d = data(p);
+   return !d->live || feastol <= d->certtol;
+}
 extern "C" SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP *scip)
 {
    auto *d = new Data;
