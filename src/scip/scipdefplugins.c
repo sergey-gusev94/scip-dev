@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/scipdefplugins.h"
+#include "scip/presol_booleanlowreach.h"
 #include "scip/debug.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -113,6 +114,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );

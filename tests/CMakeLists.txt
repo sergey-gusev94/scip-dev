@@ -195,3 +195,7 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+add_executable(booleanlevels_core EXCLUDE_FROM_ALL booleanlevels/core.cpp)
+target_include_directories(booleanlevels_core PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME booleanlevels-core COMMAND booleanlevels_core)
