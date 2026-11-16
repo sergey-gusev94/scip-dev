@@ -17,6 +17,12 @@ using Int = boost::multiprecision::cpp_int;
 using Rat = boost::multiprecision::cpp_rational;
 using Scope = std::vector<int>;
 using Poly = std::map<Scope, Rat>;
+Rat canonical(const Rat &q)
+{
+   // Some Boost builds preserve a common factor after rational arithmetic.
+   // Map identity and denominator tests require the reducing constructor.
+   return Rat(numerator(q), denominator(q));
+}
 void bounded(const Rat &q)
 {
    Int a = numerator(q);
@@ -44,11 +50,11 @@ Rat exact(double x)
    if (x < 0)
       r = -r;
    bounded(r);
-   return r;
+   return canonical(r);
 }
 void add(Poly &p, const Scope &m, const Rat &value)
 {
-   Rat v = p[m] + value;
+   Rat v = canonical(p[m] + value);
    bounded(v);
    if (v == 0)
       p.erase(m);
@@ -366,19 +372,21 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       Int denominator = 1;
       for (auto &h : fields)
       {
+         h = canonical(h);
          Int d = boost::multiprecision::denominator(h);
          denominator = boost::multiprecision::lcm(denominator, d);
          bounded(Rat(denominator));
       }
       for (auto &e : edges)
       {
+         std::get<2>(e) = canonical(std::get<2>(e));
          Int d = boost::multiprecision::denominator(std::get<2>(e));
          denominator = boost::multiprecision::lcm(denominator, d);
          bounded(Rat(denominator));
       }
       auto integer = [&](const Rat &q)
       {
-         Rat scaled = q * denominator;
+         Rat scaled = canonical(q * denominator);
          if (boost::multiprecision::denominator(scaled) != 1 || scaled > INT32_MAX / 3 ||
              scaled < -(INT32_MAX / 3))
             throw Refusal("integer range");
@@ -393,13 +401,13 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       add(restored, {}, constant);
       for (int i = 0; i < n; ++i)
       {
-         Rat h = Rat(problem.fields[i]) / denominator;
+         Rat h(Int(problem.fields[i]), denominator);
          add(restored, {}, -h);
          add(restored, {i}, 2 * h);
       }
       for (const auto &edge : problem.edges)
       {
-         Rat j = Rat(edge.cost) / denominator;
+         Rat j(Int(edge.cost), denominator);
          add(restored, {}, j);
          add(restored, {edge.u}, -2 * j);
          add(restored, {edge.v}, -2 * j);
@@ -452,7 +460,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          throw;
       }
       *applicable = admitted;
-      Rat minimum = constant + Rat(solution.value) / denominator;
+      Rat minimum = canonical(constant + Rat(Int(solution.value), denominator));
       bounded(minimum);
       double value = minimum.convert_to<double>();
       if (!std::isfinite(value) || exact(value) != minimum || SCIPisInfinity(scip, std::abs(value)))
@@ -489,7 +497,12 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       SCIP_CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
       if (feasible)
          SCIP_CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
-      if (!feasible || actionStopped())
+      // Offsets are zero and transport scale is one; the carrier is the sole
+      // objective column, with coefficient gamma in {-1,1}. value is exactly
+      // binary64-representable and z=gamma*value, so its transported native
+      // objective is exactly minimum. Storage retains those same coordinates.
+      if (!feasible || actionStopped() ||
+          !SCIPbooleanWitnessCompatible(scip, value, SCIPgetSolTransObj(scip, sol)))
       {
          SCIP_CALL(SCIPfreeSol(scip, &sol));
          return SCIP_OKAY;

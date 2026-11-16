@@ -240,7 +240,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       return SCIP_OKAY;
    /* No source construction, allocation, parameter changes, or random draws while disabled. */
    /* Bound optional optimization to the main instance. Parameter copying must not re-enable it in a copy. */
-   if( data->copied || SCIPgetSubscipDepth(scip) > 0 )
+   if( data->copied || SCIPgetSubscipDepth(scip) > 0 || SCIPisReoptEnabled(scip)
+      || !SCIPallowWeakDualReds(scip) )
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
    if( SCIPgetNConss(scip) != 1 || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > 121
@@ -335,7 +336,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible && !SCIPisStopped(scip) )
          SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
-      if( !feasible || SCIPisStopped(scip) )
+      if( !feasible || SCIPisStopped(scip)
+         || !SCIPbooleanWitnessCompatible(scip, optimum.value, SCIPgetSolTransObj(scip, sol)) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;

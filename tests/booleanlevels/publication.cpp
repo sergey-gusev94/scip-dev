@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include "fixture.hpp"
 static SCIP_VAR *carrier;
 static double observed;
 #define CALL(x)                                                                                    \
@@ -26,7 +27,7 @@ static SCIP_DECL_PRESOLEXEC(observe)
    CALL(SCIPinterruptSolve(scip));
    return SCIP_OKAY;
 }
-static void check(bool negative)
+static void check(double r)
 {
    SCIP *scip = nullptr;
    CALL(SCIPcreate(&scip));
@@ -52,7 +53,6 @@ static void check(bool negative)
    CALL(SCIPreleaseCons(scip, &row));
    SCIP_SOL *sol = nullptr;
    CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
-   double r = negative ? std::ldexp(1.0, -20) : 0;
    CALL(SCIPsetSolVal(scip, sol, x, r));
    CALL(SCIPsetSolVal(scip, sol, y, 0));
    CALL(SCIPsetSolVal(scip, sol, carrier, r + 1000 * r * r - 1000 * r));
@@ -70,7 +70,7 @@ static void check(bool negative)
    CALL(SCIPpresolve(scip));
    assert(SCIPisInfinity(scip, -observed));
    assert(!SCIPbooleanPublicationAllowed(scip, 0, FALSE));
-   if (negative)
+   if (r != 0)
       assert(!SCIPbooleanIncumbentsCompatible(scip, 0));
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPreleaseVar(scip, &y));
@@ -79,7 +79,60 @@ static void check(bool negative)
 }
 int main()
 {
-   check(true);
-   check(false);
+   check(std::ldexp(1.0, -20));
+   check(std::ldexp(1.0, -32)); // below epsilon but inside feastol
+   check(0); // duplicate witness must be stored, conservatively refuses
+   for (bool max : {false, true})
+   {
+      for (int sides : {0, 1, 2})
+      {
+         LevelFixture f(max, "", sides);
+         f.run();
+         assert(f.tightened());
+         assert(max ? f.upper == 127 : f.lower == -127);
+      }
+      for (double delta : {0.0, 5e-7, 1e-3})
+      {
+         LevelFixture f(max, max ? " - 1000*<x0> + 1000*<x0>^2"
+                                  : " + 1000*<x0> - 1000*<x0>^2");
+         const double r = delta == 1e-3 ? std::ldexp(1.0, -20) : 0;
+         const double improvement = r ? 999*r - 1000*r*r : delta;
+         f.incumbent(max ? 127+improvement : -127-improvement, false, r);
+         if (delta == 0) f.incumbent(max ? 127 : -127, true);
+         f.run();
+         assert(!f.tightened());
+         assert(SCIPisInfinity(f.scip, -f.lower) && SCIPisInfinity(f.scip, f.upper));
+      }
+      LevelFixture offset(max, "", 0, 1);
+      offset.run();
+      assert(!offset.tightened());
+      LevelFixture infinite(max, "", 3);
+      infinite.run();
+      assert(!infinite.tightened());
+   }
+   {
+      LevelFixture f(false, " + 0.25*<x0>");
+      f.run();
+      assert(f.tightened() && f.lower == -127.25);
+   }
+   {
+      LevelFixture f(false, " + 36028797018963968*<x0> - 4*<x0> + 2*<x0>"
+                            " - 36028797018963968*<x0> + 3*<x0>");
+      f.incumbent(-129, true); // exact optimum -128; native checker accepts -129
+      f.run();
+      assert(!f.tightened());
+      assert(!SCIPbooleanIncumbentsCompatible(f.scip, -128));
+   }
+   {
+      LevelFixture f;
+      const double eps = std::ldexp(1.0, -30);
+      CALL(SCIPsetRealParam(f.scip, "numerics/epsilon", eps));
+      f.incumbent(-127-eps);
+      f.run();
+      assert(SCIPbooleanIncumbentsCompatible(f.scip, -127));
+      assert(!SCIPbooleanIncumbentsCompatible(f.scip, std::nextafter(-127.0, INFINITY)));
+      assert(SCIPbooleanWitnessCompatible(f.scip, 0, eps));
+      assert(!SCIPbooleanWitnessCompatible(f.scip, 0, std::nextafter(eps, INFINITY)));
+   }
    std::puts("legacy low incumbent and declined-witness publication guards passed");
 }
