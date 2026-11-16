@@ -989,3 +989,92 @@ Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
    cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
    cr_assert_eq(fixings(), 0);
 }
+
+static void completeWithOriginalOffset(SCIP_Bool maximize)
+{
+   const SCIP_Real expected = 7.5 + (maximize ? -1e8 : 1e8);
+   SCIP_CALL( SCIPsetObjsense(scip, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE) );
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 7.5) );
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), maximize ? -1 : 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <cost>: 100000000+0.0000005*<x>^2-<t> <= 0;");
+   SCIP_CALL( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_eq(fixings(), 1);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), expected);
+   cr_assert_eq(SCIPgetDualbound(scip), expected);
+}
+
+Test(finitefibers, minimization_completes_with_original_offset)
+{
+   completeWithOriginalOffset(FALSE);
+}
+
+Test(finitefibers, maximization_completes_with_original_offset)
+{
+   completeWithOriginalOffset(TRUE);
+}
+
+Test(finitefibers, native_accepted_but_exactly_infeasible)
+{
+   SCIP_EXPR* x[5];
+   SCIP_EXPR* terms[7];
+   SCIP_EXPR* ma;
+   SCIP_EXPR* root;
+   SCIP_CONS* cons;
+   SCIP_SOL* sol;
+   SCIP_Bool feasible;
+   SCIP_Real large = 2503188426256800.;
+   SCIP_Real coefficients[7] = {1, 1, -1, 2, 2, 1, -1};
+   SCIP_Real values[5] = {.9999996760208679, 0, .9999998259428278, 0, .75};
+   const char* names[5] = {"a", "b", "c", "d", "z"};
+   values[1] = 1 - values[0];
+   values[3] = 1 - values[2];
+   for( int i = 0; i < 5; ++i )
+   {
+      variable(names[i], i == 4 ? .75 : 0, i == 4 ? .75 : 1,
+         i == 0 ? 1 : 0, i == 4 ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_BINARY);
+      SCIP_CALL( SCIPcreateExprVar(scip, &x[i], SCIPfindVar(scip, names[i]), NULL, NULL) );
+   }
+   constraint("[linear] <ab>: <a>+<b> == 1;");
+   constraint("[linear] <cd>: <c>+<d> == 1;");
+   constraint("[linear] <ac>: <a>+<c> <= 2;");
+   constraint("[linear] <bd>: <b>+<d> <= 2;");
+   SCIP_CALL( SCIPcreateExprSum(scip, &ma, 1, &x[0], &large, 0, NULL, NULL) );
+   terms[0] = cancellationProduct(ma, x[2]);
+   terms[1] = cancellationProduct(x[0], x[2]);
+   SCIP_CALL( SCIPcreateExprSum(scip, &terms[2], 1, &terms[1], &large, 0, NULL, NULL) );
+   terms[3] = cancellationProduct(x[0], x[3]);
+   terms[4] = cancellationProduct(x[1], x[2]);
+   terms[5] = cancellationProduct(x[1], x[3]);
+   terms[6] = x[4];
+   SCIP_CALL( SCIPcreateExprSum(scip, &root, 7, terms, coefficients, 0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "cost", root, -SCIPinfinity(scip), 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &root) );
+   for( int i = 0; i < 6; ++i )
+      SCIP_CALL( SCIPreleaseExpr(scip, &terms[i]) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &ma) );
+   for( int i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseExpr(scip, &x[i]) );
+
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   for( int i = 0; i < 5; ++i )
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, names[i]), values[i]) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_assert(feasible);
+   isolateNumericalWitness();
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsolve(scip) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_NODELIMIT);
+}

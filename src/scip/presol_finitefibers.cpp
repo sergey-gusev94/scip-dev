@@ -1192,6 +1192,7 @@ SCIP_RETCODE checkNumericalWitness(
          }
          if( code == SCIP_OKAY && *feasible )
          {
+            /* A post-store refusal intentionally keeps the genuinely feasible witness in the pool. */
             /* Storing a solution can trigger events that change the live model
              * or add another incumbent. Recheck immediately before fixing. */
             checkLive(scip, model, answer, budget);
@@ -1245,11 +1246,8 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
          for( const auto& candidate : answer.scored )
             if( candidate.first != answer.value && candidate.second + reach > candidate.first - answer.value ) throw Refusal();
       }
-      if( !answer.feasible )
-      {
-         SCIPinfoMessage(scip, NULL, "finitefibers: complete exact infeasibility certificate\n");
-         *result = SCIP_CUTOFF; return SCIP_OKAY;
-      }
+      /* Exact polynomial exclusions do not certify infeasibility under native evaluation. */
+      if( !answer.feasible ) throw Refusal();
       /* Fix only the exact integer core. Nonrepresentable rational fibers are
        * deliberately left to the owning constraint handlers. Every retained
        * core has an exact feasible lift attaining the proved global optimum.
