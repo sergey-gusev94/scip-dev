@@ -22,8 +22,6 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
       return SCIP_OKAY;
    SCIP_SOL* sol = nullptr;
    SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
-   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x0"), 0) );
-   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x1"), 1) );
    for( int i = 0; i < 25; ++i )
    {
       char name[16]; std::snprintf(name, sizeof(name), "x%d", i);
@@ -31,6 +29,7 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
    }
    SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), -25-incumbentDelta) );
    SCIP_Bool stored = FALSE;
+   SCIP_SOL* firstWitness = sol;
    SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
    CHECK(stored);
    CHECK(SCIPgetNSols(scip) > 0);
@@ -44,8 +43,6 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
    if( addWorseWitness )
    {
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
-      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x0"), 1) );
-      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x1"), 0) );
       for( int i = 0; i < 25; ++i )
       {
          char name[16]; std::snprintf(name, sizeof(name), "x%d", i);
@@ -55,9 +52,11 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
       SCIP_SOL* witness = sol;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       CHECK(stored);
-      CHECK(SCIPgetBestSol(scip) != witness);
-      CHECK(!SCIPbooleanPublicationAllowed(scip, -25, witness, stored));
+      CHECK(SCIPgetBestSol(scip) == witness);
+      CHECK(SCIPgetBestSol(scip) != firstWitness);
+      CHECK(!SCIPbooleanPublicationAllowed(scip, -25, firstWitness, TRUE));
       publicationChecked = TRUE;
+      SCIP_CALL( SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", FALSE) );
    }
    return SCIP_OKAY;
 }
@@ -117,15 +116,16 @@ static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, b
    CHECK(BMSgetMemoryUsed() == 0);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+   const int selected = argc > 1 ? std::atoi(argv[1]) : -1;
    for( int sense : {1, -1} )
    {
-      run(0, 0, false, false, true, sense);
-      run(0, 5e-7, true, false, false, sense); // between epsilon and feastol
-      run(0, 5e-10, true, true, false, sense); // compatible but witness is not best
-      run(1099511627776.0, 0, false, false, true, sense);
-      run(1152921504606846976.0, 0, false, false, false, sense); // loses -1 in transport
+      if( selected < 0 || selected == 0 ) run(0, 0, false, false, true, sense);
+      if( selected < 0 || selected == 1 ) run(0, 5e-7, true, false, false, sense); // between epsilon and feastol
+      if( selected < 0 || selected == 2 ) run(0, 5e-10, true, true, false, sense); // compatible witness replaced by a tied best solution
+      if( selected < 0 || selected == 3 ) run(1099511627776.0, 0, false, false, true, sense);
+      if( selected < 0 || selected == 4 ) run(1152921504606846976.0, 0, false, false, false, sense); // loses -1 in transport
    }
    std::puts("Reflection publication regressions passed");
 }
