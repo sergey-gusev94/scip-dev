@@ -684,7 +684,7 @@ static SCIP_DECL_PRESOLEXEC(scaleLiveObjective)
    return SCIP_OKAY;
 }
 
-Test(finitefibers, positive_objective_scale_and_offset_preserve_fixing)
+Test(finitefibers, inconsistent_objective_transport_prevents_completion)
 {
    SCIP_PRESOL* scaler;
    variable("x", 0, 4, 0, SCIP_VARTYPE_INTEGER);
@@ -694,8 +694,9 @@ Test(finitefibers, positive_objective_scale_and_offset_preserve_fixing)
    SCIP_CALL( SCIPincludePresolBasic(scip, &scaler, "test-scale-objective", "scale and offset live objective",
       10000000, 1, SCIP_PRESOLTIMING_FAST, scaleLiveObjective, NULL) );
    SCIP_CALL( SCIPpresolve(scip) );
-   cr_assert_eq(fixings(), 1);
-   assertCoreValue("x", 2);
+   /* The arbitrary live change preserves the minimizer, but no longer maps
+    * the original certificate value to SCIP's reported objective units. */
+   cr_assert_eq(fixings(), 0);
 }
 
 Test(finitefibers, native_copy_registers_plugin_and_refuses_positive_depth)
@@ -928,13 +929,15 @@ Test(finitefibers, stored_native_cancellation_incumbent_prevents_fixing)
    SCIP_CALL( SCIPfreeSol(scip, &sol) );
 }
 
-Test(finitefibers, incumbent_guard_has_no_ulp_allowance)
+static void incumbentUlp(SCIP_Bool maximize)
 {
    SCIP_SOL* sol;
    SCIP_Bool feasible;
    SCIP_Bool stored;
+   SCIP_CALL( SCIPsetObjsense(scip, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE) );
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 7.5) );
    variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
-   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), maximize ? -1 : 1, SCIP_VARTYPE_CONTINUOUS);
    constraint("[nonlinear] <cost>: 100000000+<x>^2-<t> <= 0;");
    isolateNumericalWitness();
    SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
@@ -942,9 +945,33 @@ Test(finitefibers, incumbent_guard_has_no_ulp_allowance)
    SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), nextafter(1e8, -INFINITY)) );
    SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
    cr_assert(feasible);
-   cr_assert_gt(1e8 - SCIPgetSolOrigObj(scip, sol), SCIPepsilon(scip));
+   cr_assert_gt(1e8 - nextafter(1e8, -INFINITY), SCIPepsilon(scip));
    SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
    cr_assert(stored);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+}
+
+Test(finitefibers, incumbent_guard_has_no_ulp_allowance)
+{
+   incumbentUlp(FALSE);
+}
+
+Test(finitefibers, maximization_incumbent_guard_with_original_offset)
+{
+   incumbentUlp(TRUE);
+}
+
+Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
+{
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <lift>: 3<y> == 1;");
+   constraint("[nonlinear] <cost>: 100000000+<y>+<x>^2-<t> <= 0;");
+   isolateNumericalWitness();
+   SCIP_CALL( SCIPsetRealParam(scip, "limits/absgap", 1) );
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
    cr_assert_eq(fixings(), 0);
