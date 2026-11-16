@@ -1,0 +1,113 @@
+/* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Apache-2.0. */
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_presol.h"
+#include "scip/booleanlowreach_publication.h"
+#include <cstdio>
+#include <cstdlib>
+
+#define CHECK(x) do { if( !(x) ) { std::fprintf(stderr, "failed line %d: %s\n", __LINE__, #x); std::abort(); } } while(0)
+#define CALL(x) CHECK((x) == SCIP_OKAY)
+
+static SCIP_Real incumbentDelta;
+static SCIP_Bool installIncumbent;
+static SCIP_Bool publicationChecked;
+static SCIP_Bool addWorseWitness;
+
+static SCIP_DECL_PRESOLEXEC(seedIncumbent)
+{
+   *result = SCIP_DIDNOTFIND;
+   if( !installIncumbent )
+      return SCIP_OKAY;
+   SCIP_SOL* sol = nullptr;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 1) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "y"), 0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), -1-incumbentDelta) );
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   CHECK(stored);
+   CHECK(SCIPgetNSols(scip) > 0);
+   if( incumbentDelta > SCIPepsilon(scip) )
+   {
+      CHECK(incumbentDelta < SCIPfeastol(scip));
+      CHECK(!SCIPbooleanIncumbentsCompatible(scip, -1));
+   }
+   else
+      CHECK(SCIPbooleanIncumbentsCompatible(scip, -1));
+   if( addWorseWitness )
+   {
+      SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 0) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "y"), 1) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), -1) );
+      SCIP_SOL* witness = sol;
+      SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      CHECK(stored);
+      CHECK(SCIPgetBestSol(scip) != witness);
+      CHECK(!SCIPbooleanPublicationAllowed(scip, -1, witness, stored));
+      publicationChecked = TRUE;
+   }
+   return SCIP_OKAY;
+}
+
+static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, bool publish, int sense)
+{
+   SCIP* scip = nullptr;
+   CALL(SCIPcreate(&scip));
+   CALL(SCIPincludeDefaultPlugins(scip));
+   CALL(SCIPcreateProbBasic(scip, "publication"));
+   CALL(SCIPsetObjsense(scip, SCIP_OBJSENSE(sense)));
+   CALL(SCIPaddOrigObjoffset(scip, sense*offset));
+   CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
+   CALL(SCIPsetIntParam(scip, "lp/threads", 1));
+   CALL(SCIPsetIntParam(scip, "parallel/maxnthreads", 1));
+   CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   CALL(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   CALL(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+   CALL(SCIPsetIntParam(scip, "presolving/booleanlowreach/maxrounds", 1));
+   CALL(SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", TRUE));
+   CALL(SCIPsetLongintParam(scip, "limits/nodes", 0));
+   SCIP_VAR* vars[3];
+   CALL(SCIPcreateVarBasic(scip, &vars[0], "x", 0, 1, 0, SCIP_VARTYPE_BINARY));
+   CALL(SCIPcreateVarBasic(scip, &vars[1], "y", 0, 1, 0, SCIP_VARTYPE_BINARY));
+   CALL(SCIPcreateVarBasic(scip, &vars[2], "z", -10, 10, sense, SCIP_VARTYPE_CONTINUOUS));
+   for( auto var : vars )
+      CALL(SCIPaddVar(scip, var));
+   SCIP_EXPR* expr = nullptr;
+   SCIP_CONS* row = nullptr;
+   CALL(SCIPparseExpr(scip, &expr, "-<x>-<y>+2*<x>*<y>-<z>", nullptr, nullptr, nullptr));
+   CALL(SCIPcreateConsBasicNonlinear(scip, &row, "objective", expr, -SCIPinfinity(scip), 0));
+   CALL(SCIPaddCons(scip, row));
+   CALL(SCIPreleaseCons(scip, &row));
+   CALL(SCIPreleaseExpr(scip, &expr));
+   for( auto& var : vars )
+      CALL(SCIPreleaseVar(scip, &var));
+   SCIP_PRESOL* seed = nullptr;
+   CALL(SCIPincludePresolBasic(scip, &seed, "seed", "native accepted incumbent", 200000000,
+      1, SCIP_PRESOLTIMING_FAST, seedIncumbent, nullptr));
+   incumbentDelta = delta;
+   installIncumbent = incumbent;
+   addWorseWitness = worse;
+   publicationChecked = FALSE;
+   CALL(SCIPsolve(scip));
+   CHECK((SCIPpresolGetNChgBds(SCIPfindPresol(scip, "booleanlowreach")) > 0) == publish);
+   if( worse )
+      CHECK(publicationChecked);
+   CALL(SCIPfree(&scip));
+   CHECK(BMSgetMemoryUsed() == 0);
+}
+
+int main()
+{
+   for( int sense : {1, -1} )
+   {
+      run(0, 0, false, false, true, sense);
+      run(0, 5e-7, true, false, false, sense); // between epsilon and feastol
+      run(0, 5e-10, true, true, false, sense); // compatible but witness is not best
+      run(1099511627776.0, 0, false, false, true, sense);
+      run(1152921504606846976.0, 0, false, false, false, sense); // loses -1 in transport
+   }
+   std::puts("Boolean publication regressions passed");
+}
