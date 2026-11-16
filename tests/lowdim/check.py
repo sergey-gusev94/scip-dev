@@ -32,8 +32,7 @@ OBJECTIVE
 VARIABLES
   [continuous] <x>: obj={-1 if affine else 0}, original bounds=[-1,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
-{extra_vars}
-{("  [continuous] <fixed>: obj=13, original bounds=[1,1]" + chr(10)) if fixed else ""}CONSTRAINTS
+{(extra_vars + chr(10)) if extra_vars else ""}{("  [continuous] <fixed>: obj=13, original bounds=[1,1]" + chr(10)) if fixed else ""}CONSTRAINTS
   [nonlinear] <carrier>: {row.replace("x", "<x>").replace("z", "<z>")};
 {extra + chr(10) if extra else ""}END
 """)
@@ -143,7 +142,6 @@ VARIABLES
   [continuous] <x>: obj=0, original bounds=[-1,1]
   [continuous] <u>: obj=-1152921504606846976, original bounds=[0,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
-{extra_vars}
 CONSTRAINTS
   [nonlinear] <carrier>: -1152921504606846976*<y> + 1152921504606846976*<u> - (1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
 END
