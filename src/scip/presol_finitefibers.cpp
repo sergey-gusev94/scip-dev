@@ -1190,6 +1190,14 @@ SCIP_RETCODE checkNumericalWitness(
                if( same ) *feasible = TRUE;
             }
          }
+         if( code == SCIP_OKAY && *feasible )
+         {
+            /* Storing a solution can trigger events that change the live model
+             * or add another incumbent. Recheck immediately before fixing. */
+            checkLive(scip, model, answer, budget);
+            checkObjectivePublication(scip, model, answer, values, solution);
+            if( SCIPisStopped(scip) || !SCIPallowStrongDualReds(scip) ) throw Refusal();
+         }
       }
       catch( const Refusal& ) { *feasible = FALSE; }
    }
