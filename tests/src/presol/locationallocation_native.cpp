@@ -195,13 +195,21 @@ gcdScaledRowRefuses ()
    ok (SCIPtransformProb (scip));
    SCIP_CONS *working = nullptr;
    ok (SCIPgetTransformedCons (scip, SCIPgetOrigConss (scip)[r], &working));
+   std::vector<SCIP_VAR *> columns;
+   std::vector<double> coefficients;
    for (auto term : d.rows[r].p)
       {
          SCIP_VAR *v = nullptr;
          ok (SCIPgetTransformedVar (scip, vars[term.first[0]], &v));
-         ok (SCIPchgCoefLinear (scip, working, v, down (term.second / 2)));
+         columns.push_back (v);
+         coefficients.push_back (down (term.second / 2));
       }
-   ok (SCIPchgLhsLinear (scip, working, down (d.rows[r].rhs / 2)));
+   SCIP_CONS *scaled = nullptr;
+   ok (SCIPcreateConsBasicLinear (scip, &scaled, "gcd-scaled", columns.size (), columns.data (),
+                                  coefficients.data (), down (d.rows[r].rhs / 2), SCIPinfinity (scip)));
+   ok (SCIPaddCons (scip, scaled));
+   ok (SCIPdelCons (scip, working));
+   ok (SCIPreleaseCons (scip, &scaled));
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
    ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
    ok (SCIPpresolve (scip));
@@ -258,6 +266,7 @@ exactCompletion ()
    std::vector<SCIP_VAR *> vars;
    SCIP *scip = nativeModel (toy (), vars);
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
    ok (SCIPsolve (scip));
    assert (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL && SCIPgetNNodes (scip) == 0);
    assert (SCIPgetBestSol (scip) && std::fabs (SCIPgetPrimalbound (scip) - .03) < 1e-12);
