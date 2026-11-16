@@ -501,6 +501,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          work.check();
          SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          acted = stored;
+         require(stored, "witness-rejected");
          require(SCIPgetBestSol(scip) != nullptr, "witness-rejected");
          v = SCIPgetSolTransObj(scip, SCIPgetBestSol(scip));
          if (!incumbentPermits(Q(v), bound, SCIPepsilon(scip))) {

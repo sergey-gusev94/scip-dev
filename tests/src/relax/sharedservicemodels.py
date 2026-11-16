@@ -37,15 +37,16 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
         commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
                     'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
-        if near:
+        if near or existing_exact:
             sol = Path(tmp)/'near.sol'
-            sol.write_text(f's 0.3333333333333333\nt0 0.25\ny0 {1-2**-21:.17g}\nz 1\n')
+            y = 1-2**-21 if near else 1.
+            sol.write_text(f's 0.3333333333333333\nt0 0.25\ny0 {y:.17g}\nz 1\n')
             commands.append(f'read {sol}')
         if gate:
             commands += ['set separating sharedservice enabled TRUE',
@@ -87,6 +88,12 @@ class Publication(unittest.TestCase):
                 self.assertIn('refusal=incumbent-guard', output)
                 self.assertIn('guard_refusals=1', output)
                 self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_rejected_witness_leaves_no_unpaid_bound(self):
+        output = run(existing_exact=True)
+        self.assertIn('refusal=witness-rejected', output)
+        self.assertIn('exact_finishes=0', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
 
     def test_integer_recourse_is_not_an_exact_witness(self):
         # Native integrality accepts these near-integer recourse values. They
