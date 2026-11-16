@@ -124,7 +124,7 @@ inline Mat normals(const std::vector<Mat>&points,int d,Work&w) {
 }
 struct Row {std::map<int,Q> a;Q b;};
 struct Bound {Q lo,hi;bool lower=false,upper=false,integer=false;};
-struct Component {std::vector<int>B,G;bool nulloption;Mat normals;Coordinates coordinates;std::vector<Mat> points;Q depth;};
+struct Component {std::vector<int>B,G;bool nulloption;Mat normals;Coordinates coordinates;std::vector<Mat> points;Q depth;Mat comparison;};
 inline std::vector<Component> detect(const std::vector<Row>&rows,const std::vector<Bound>&bounds,Work&w) {
    std::map<int,std::vector<int>> incidence;std::map<std::vector<int>,bool> groups;
    for(size_t j=0;j<rows.size();++j) {auto&row=rows[j];w.charge(row.a.size()+1);for(auto&kv:row.a) incidence[kv.first].push_back(j);
@@ -139,7 +139,7 @@ inline std::vector<Component> detect(const std::vector<Row>&rows,const std::vect
          if(in&&all&&row.a.size()==G.size()&&first<0&&row.b==first) eq=true;
          bool integeroutside=false,continuous=false;for(auto&kv:row.a) {integeroutside|=bounds[kv.first].integer&&!gs.count(kv.first);continuous|=!bounds[kv.first].integer;}
          if(!integeroutside&&continuous) {opts.insert(j);for(auto&kv:row.a) if(!bounds[kv.first].integer) block.insert(kv.first);}}
-      if(block.empty()) continue;
+      if(block.empty() || (!eq && G.size()==32)) continue;
       for(int v:block) for(int j:incidence[v]) {bool in=true;for(auto&kv:rows[j].a) in&=block.count(kv.first)>0;if(in) pure.insert(j);}
       std::map<int,int> parent;for(int v:block) parent[v]=v;
       auto root=[&](int v){while(parent[v]!=v) v=parent[v];return v;};
@@ -163,7 +163,7 @@ inline std::vector<Component> detect(const std::vector<Row>&rows,const std::vect
             for(int i=0;i<n;++i) {Q lo=0,hi=0;for(auto&pts:fp) {Q l=pts[0][i],u=l;for(auto&p:pts) {l=minq(l,p[i]);u=maxq(u,p[i]);}lo+=l/K;hi+=u/K;}ra.push_back(co.N[i]);rb.push_back(hi-co.x0[i]);ra.push_back(neg(co.N[i]));rb.push_back(co.x0[i]-lo);}
             Mat rp=vertices(ra,rb,d,w);Q depth=0;
             for(auto&dir:dirs) {Q rhs=0,lo=0,hi=0;bool first=true;for(auto&pts:pp) {Q h=dot(dir,pts[0],w);for(auto&p:pts) {Q x=dot(dir,p,w);h=maxq(h,x);if(first) {lo=hi=x;first=false;}lo=minq(lo,x);hi=maxq(hi,x);}rhs+=h/K;}Q sup=dot(dir,rp[0],w);for(auto&p:rp) sup=maxq(sup,dot(dir,p,w));Q gap=sup-rhs;if(gap>maxq(Q(1)/1000000,(hi-lo)/20)) depth=maxq(depth,gap);}
-            if(depth>0) result.push_back({B,G,!eq,dirs,co,fp,depth});
+            if(depth>0) result.push_back({B,G,!eq,dirs,co,fp,depth,rp});
          } catch(const Refusal&) {if(w.left<0) throw;}
       }
    }return result;

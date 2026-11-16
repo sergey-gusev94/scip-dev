@@ -28,6 +28,14 @@
 
 include(CTest)
 
+# This exact/native certificate test does not require Criterion.
+if(BUILD_TESTING)
+    add_executable(unittest-optionzonotopes optionzonotopes.cpp)
+    target_include_directories(unittest-optionzonotopes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    target_link_libraries(unittest-optionzonotopes libscip)
+    add_test(NAME optionzonotopes COMMAND unittest-optionzonotopes)
+endif()
+
 #
 # this directory contains unit tests for certain units of SCIP
 #

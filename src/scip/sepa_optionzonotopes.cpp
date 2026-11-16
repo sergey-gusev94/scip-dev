@@ -188,7 +188,10 @@ struct ProposalLP {
       try {
          checked(SCIPlpiLoadColLP(lpi,SCIP_OBJSEN_MAXIMIZE,e.vars.size(),obj.data(),lb.data(),ub.data(),nullptr,A.size(),lhs.data(),rhs.data(),nullptr,ind.size(),beg.data(),ind.data(),val.data()));
          checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_LPITLIM,500));
-         checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_THREADS,1));
+         // SoPlex is serial and has no THREADS parameter. Other interfaces
+         // must accept an explicit one-thread limit before proposing duals.
+         if(std::strncmp(SCIPlpiGetSolverName(),"SoPlex",6)!=0)
+            checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_THREADS,1));
          checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_LPINFO,0));
       } catch(...) {SCIPlpiFree(&lpi);throw;}
    }
@@ -238,12 +241,17 @@ std::vector<Cut> certify(SCIP*scip,Data&data,const Component&comp,const std::vec
    int K=comp.G.size()+comp.nulloption;
    std::vector<std::unique_ptr<ProposalLP>> lp;
    for(int k=0;k<K;++k) lp.emplace_back(new ProposalLP(scip,e,w,data,selector,k));
-   std::vector<Cut> cuts;
+   std::vector<Cut> cuts;bool deep=false;
    for(auto&dir:comp.normals) {
       Form normal;for(size_t j=0;j<comp.coordinates.free.size();++j) add(normal,flow[comp.coordinates.free[j]],dir[j],w);
       // Select the native dyadic normal before computing ANY support.
       Vec n(e.vars.size());for(auto&kv:normal.a) n[e.index.at(kv.first)]=exact(kv.second.convert_to<double>());
       Q size=0;for(auto&v:n) size=maxq(size,absq(v));if(size==0) continue;int ex=0;std::frexp(size.convert_to<double>(),&ex);Q sc=Q(std::ldexp(1.,-ex));for(auto&v:n) v=exact((v*sc).convert_to<double>());
+      Q normalScale=sc,mappingError=0;
+      for(size_t j=0;j<e.vars.size();++j) {
+         Q residual=normalScale*normal.a[e.vars[j]]-n[j];
+         mappingError+=maxq(residual*e.lo[j],residual*e.hi[j]);
+      }
       Vec h;for(int k=0;k<K;++k) h.push_back(exact(up(lp[k]->support(n))));
       Form out;for(size_t j=0;j<e.vars.size();++j) if(n[j]!=0) {out.a[e.vars[j]]=n[j];out.mag[e.vars[j]]=absq(n[j]);}
       Q delta=0;for(auto&v:h) delta+=e.eps*absq(v);
@@ -272,8 +280,23 @@ std::vector<Cut> certify(SCIP*scip,Data&data,const Component&comp,const std::vec
       // An already accepted incumbent may use the LP-row bypass route.
       // Refuse a row that does not contain it in the actual stored variables.
       auto*best=SCIPgetBestSol(scip);if(best) {Q activity=0;for(auto&kv:cut.a) activity+=exact(kv.second)*exact(SCIPgetSolVal(scip,best,kv.first));if(activity>exact(side)) continue;}
+      // The actual stored row must retain the nominal joint-hull gap. Bound
+      // every outward change, including aggregation and binary64 normal/side
+      // rounding, back in the source free coordinates at the barycentre.
+      Q mean=0;for(auto&v:h) mean+=v/K;
+      Q certified=(mean+delta+extra+(exact(side)/sc-base)+mappingError)/normalScale+normal.c;
+      Q sup=dot(dir,comp.comparison[0],w),lo=0,hi=0;bool first=true;
+      for(auto&p:comp.comparison) sup=maxq(sup,dot(dir,p,w));
+      for(auto&pts:comp.points) for(auto&p:pts) {
+         Vec reduced;for(int j:comp.coordinates.free) reduced.push_back(p[j]);
+         Q value=dot(dir,reduced,w);if(first) {lo=hi=value;first=false;}
+         lo=minq(lo,value);hi=maxq(hi,value);
+      }
+      deep|=sup-certified>maxq(Q(1)/1000000,(hi-lo)/20);
       cuts.push_back(cut);
-   }return cuts;
+   }
+   if(!deep) throw Refusal("numerical depth");
+   return cuts;
 }
 SCIP_DECL_CONSINIT(captureInit) {
    auto*d=reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));
@@ -298,6 +321,10 @@ SCIP_DECL_CONSEXIT(captureExit) {
    return SCIP_OKAY;
 }
 SCIP_DECL_CONSFREE(captureFree) {delete reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));SCIPconshdlrSetData(conshdlr,nullptr);return SCIP_OKAY;}
+SCIP_DECL_CONSENFOLP(captureEnfolp) {*result=SCIP_FEASIBLE;return SCIP_OKAY;}
+SCIP_DECL_CONSENFOPS(captureEnfops) {*result=SCIP_FEASIBLE;return SCIP_OKAY;}
+SCIP_DECL_CONSCHECK(captureCheck) {*result=SCIP_FEASIBLE;return SCIP_OKAY;}
+SCIP_DECL_CONSLOCK(captureLock) {return SCIP_OKAY;}
 SCIP_DECL_SEPAEXECLP(separateRoot) {
    *result=SCIP_DIDNOTRUN;auto*d=reinterpret_cast<Data*>(SCIPsepaGetData(sepa));
    if(!d->enabled||d->comps.empty()||SCIPgetDepth(scip)!=0||SCIPgetSubscipDepth(scip)>0||d->lastRun==SCIPgetNRuns(scip)) return SCIP_OKAY;
@@ -335,7 +362,7 @@ SCIP_DECL_SEPAEXECLP(separateRoot) {
 
 extern "C" SCIP_RETCODE SCIPincludeSepaOptionzonotopes(SCIP*scip) {
    auto*d=new Data;SCIP_CONSHDLR*handler=nullptr;SCIP_SEPA*sepa=nullptr;
-   SCIP_CALL(SCIPincludeConshdlrBasic(scip,&handler,"optionzonotopes","native affine option hull capture",-100000001,-100000001,-1,FALSE,nullptr,nullptr,nullptr,nullptr,reinterpret_cast<SCIP_CONSHDLRDATA*>(d)));
+   SCIP_CALL(SCIPincludeConshdlrBasic(scip,&handler,"optionzonotopes","native affine option hull capture",-100000001,-100000001,-1,FALSE,captureEnfolp,captureEnfops,captureCheck,captureLock,reinterpret_cast<SCIP_CONSHDLRDATA*>(d)));
    SCIP_CALL(SCIPsetConshdlrInit(scip,handler,captureInit));SCIP_CALL(SCIPsetConshdlrInitpre(scip,handler,captureInitpre));SCIP_CALL(SCIPsetConshdlrExit(scip,handler,captureExit));SCIP_CALL(SCIPsetConshdlrFree(scip,handler,captureFree));
    SCIP_CALL(SCIPincludeSepaBasic(scip,&sepa,"optionzonotopes","certified projected multiple-choice hull rows",1000001,0,1.,FALSE,FALSE,separateRoot,nullptr,reinterpret_cast<SCIP_SEPADATA*>(d)));
    SCIP_CALL(SCIPaddBoolParam(scip,"constraints/optionzonotopes/enabled","certify native multiple-choice hull rows",&d->enabled,FALSE,FALSE,nullptr,nullptr));
