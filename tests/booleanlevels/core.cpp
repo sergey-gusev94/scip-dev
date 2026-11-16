@@ -36,6 +36,11 @@ int main()
          assert(r.value == expected);
          assert(r.flip == bool(trial % 2 == 0));
       }
+   const std::function<bool()> keepGoing = [] { return false; };
+   Progress clockOnly{std::chrono::steady_clock::now() - std::chrono::seconds(30), 300, keepGoing};
+   assert(clockOnly.check()); // Slow progress is not a throughput admission test.
+   clockOnly.seconds = 1;
+   assert(!clockOnly.check());
    Problem p{{0, 0}, {{0, 1, 1}}};
    Limits tiny;
    tiny.bytes = 64;
@@ -52,7 +57,9 @@ int main()
    refused = false;
    try
    {
-      minimize(p, [] { return true; });
+      bool admitted = false;
+      try { minimize(p, [] { return true; }, Limits{}, &admitted); }
+      catch (const Refusal &) { assert(admitted); throw; }
    }
    catch (const Refusal &)
    {

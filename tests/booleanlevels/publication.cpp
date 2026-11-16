@@ -69,7 +69,7 @@ static void check(double r)
    observed = 0;
    CALL(SCIPpresolve(scip));
    assert(SCIPisInfinity(scip, -observed));
-   assert(!SCIPbooleanPublicationAllowed(scip, 0, FALSE));
+   assert(!SCIPbooleanPublicationAllowed(scip, 0, nullptr, FALSE));
    if (r != 0)
       assert(!SCIPbooleanIncumbentsCompatible(scip, 0));
    CALL(SCIPreleaseVar(scip, &x));

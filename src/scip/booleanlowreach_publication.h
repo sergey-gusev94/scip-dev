@@ -1,57 +1,79 @@
 /* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Apache-2.0. */
 #ifndef SCIP_BOOLEANLOWREACH_PUBLICATION_H
 #define SCIP_BOOLEANLOWREACH_PUBLICATION_H
+
 #include "scip/scip.h"
 #include <boost/multiprecision/cpp_int.hpp>
-#include <algorithm>
 #include <cmath>
-namespace scip_boolean_publication
+
+/* The DP minimum excludes offsets and uses transformed minimization units.
+ * Check both those units (SCIP's closing comparison) and original minimized
+ * units, including exact scale/offset transport and its binary64 rounding.
+ * cpp_rational is exact even in the benchmark's GMP/MPFR-off build. */
+namespace scip_booleanlowreach
 {
-using Int = boost::multiprecision::cpp_int;
-using Rat = boost::multiprecision::cpp_rational;
-inline Rat binary64(double value)
+using ObjectiveRational = boost::multiprecision::cpp_rational;
+
+inline ObjectiveRational publicationEpsilon(SCIP* scip)
 {
-   if (value == 0)
-      return Rat(0);
-   int exponent;
-   double mantissa = std::frexp(value, &exponent);
-   Int numerator = int64_t(std::ldexp(mantissa, 53));
-   exponent -= 53;
-   return exponent >= 0 ? Rat(numerator << exponent)
-                        : Rat(numerator, Int(1) << (-exponent));
+   return std::min(ObjectiveRational(SCIPepsilon(scip)), ObjectiveRational(1) / 1000000000);
 }
-inline Rat epsilon(SCIP *scip)
+
+inline ObjectiveRational originalMinimum(SCIP* scip, SCIP_Real minimum)
 {
-   return std::min(binary64(SCIPepsilon(scip)), Rat(Int(1), Int(1000000000)));
+   return ObjectiveRational(SCIPgetTransObjscale(scip))
+      * (ObjectiveRational(minimum) + ObjectiveRational(SCIPgetTransObjoffset(scip)))
+      + int(SCIPgetObjsense(scip)) * ObjectiveRational(SCIPgetOrigObjoffset(scip));
 }
-} // namespace scip_boolean_publication
-/* Objective values are in SCIP's transformed minimization units. */
-static inline SCIP_Bool SCIPbooleanIncumbentsCompatible(SCIP *scip, SCIP_Real minimum)
+}
+
+static inline SCIP_Bool SCIPbooleanIncumbentsCompatible(SCIP* scip, SCIP_Real minimum)
 {
-   using namespace scip_boolean_publication;
-   if (!std::isfinite(minimum))
-      return FALSE;
-   const Rat lower = binary64(minimum) - epsilon(scip);
-   SCIP_SOL **sols = SCIPgetSols(scip);
-   int i;
-   for (i = 0; i < SCIPgetNSols(scip); ++i)
-      if (!std::isfinite(SCIPgetSolTransObj(scip, sols[i])) ||
-          binary64(SCIPgetSolTransObj(scip, sols[i])) < lower)
+   using namespace scip_booleanlowreach;
+   const auto epsilon = publicationEpsilon(scip);
+   const auto original = originalMinimum(scip, minimum);
+   SCIP_SOL** sols = SCIPgetSols(scip);
+   for( int i = 0; i < SCIPgetNSols(scip); ++i )
+   {
+      const SCIP_Real transvalue = SCIPgetSolTransObj(scip, sols[i]);
+      const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sols[i]);
+      if( !std::isfinite(transvalue) || !std::isfinite(origvalue)
+         || ObjectiveRational(transvalue) < ObjectiveRational(minimum) - epsilon
+         || ObjectiveRational(origvalue) < original - epsilon )
          return FALSE;
+   }
    return TRUE;
 }
-static inline SCIP_Bool SCIPbooleanWitnessCompatible(SCIP *scip, SCIP_Real minimum,
-                                                      SCIP_Real objective)
+
+/* Pre-submission check in transformed units; the shared post-store guard below
+ * additionally checks witness identity and exact original-unit transport. */
+static inline SCIP_Bool SCIPbooleanWitnessCompatible(SCIP* scip, SCIP_Real minimum,
+   SCIP_Real objective)
 {
-   using namespace scip_boolean_publication;
-   if (!std::isfinite(minimum) || !std::isfinite(objective))
+   using namespace scip_booleanlowreach;
+   if( !std::isfinite(minimum) || !std::isfinite(objective) )
       return FALSE;
-   const Rat difference = binary64(objective) - binary64(minimum);
-   return difference >= -epsilon(scip) && difference <= epsilon(scip);
+   return abs(ObjectiveRational(objective) - ObjectiveRational(minimum)) <= publicationEpsilon(scip);
 }
-static inline SCIP_Bool SCIPbooleanPublicationAllowed(SCIP *scip, SCIP_Real minimum,
-                                                      SCIP_Bool stored)
+
+static inline SCIP_Bool SCIPbooleanPublicationAllowed(SCIP* scip, SCIP_Real minimum,
+   SCIP_SOL* witness, SCIP_Bool stored)
 {
-   return stored && SCIPbooleanIncumbentsCompatible(scip, minimum);
+   using namespace scip_booleanlowreach;
+   /* trySolFree retains this object only if stored. Compare identity before
+    * reading it: acceptance events may have installed a better solution. */
+   if( !stored || SCIPgetBestSol(scip) != witness || !SCIPbooleanIncumbentsCompatible(scip, minimum) )
+      return FALSE;
+   const SCIP_Real transvalue = SCIPgetSolTransObj(scip, witness);
+   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
+   const SCIP_Real transported = int(SCIPgetObjsense(scip)) * SCIPretransformObj(scip, minimum);
+   if( !std::isfinite(transvalue) || !std::isfinite(origvalue) || !std::isfinite(transported) )
+      return FALSE;
+   const auto epsilon = publicationEpsilon(scip);
+   const auto original = originalMinimum(scip, minimum);
+   return abs(ObjectiveRational(transvalue) - ObjectiveRational(minimum)) <= epsilon
+      && abs(ObjectiveRational(origvalue) - original) <= epsilon
+      && abs(ObjectiveRational(transported) - original) <= epsilon
+      && abs(ObjectiveRational(origvalue) - ObjectiveRational(transported)) <= epsilon;
 }
 #endif

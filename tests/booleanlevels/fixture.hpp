@@ -18,15 +18,15 @@ struct LevelFixture
    std::vector<SCIP_VAR *> x;
    double lower = 0, upper = 0;
    bool maximize;
-   LevelFixture(bool max = false, const std::string &extra = "", int sides = 0, double offset = 0)
-       : x(128), maximize(max)
+   LevelFixture(bool max = false, const std::string &extra = "", int sides = 0, double offset = 0, int columns = 128)
+       : x(columns), maximize(max)
    {
       CALL(SCIPcreate(&scip));
       CALL(SCIPincludeDefaultPlugins(scip));
       CALL(SCIPcreateProbBasic(scip, "level_publication"));
       CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
       if (max) CALL(SCIPsetObjsense(scip, SCIP_OBJSENSE_MAXIMIZE));
-      for (int i = 0; i < 128; ++i)
+      for (int i = 0; i < int(x.size()); ++i)
       {
          std::string name = "x" + std::to_string(i);
          CALL(SCIPcreateVarBasic(scip, &x[i], name.c_str(), -SCIPinfinity(scip), SCIPinfinity(scip),
@@ -40,10 +40,10 @@ struct LevelFixture
       CALL(SCIPaddVar(scip, z));
       if (offset) CALL(SCIPaddOrigObjoffset(scip, offset));
       std::string text = "[nonlinear] <source>: <z>";
-      for (int i = 0; i < 127; ++i)
+      for (int i = 0; i + 1 < int(x.size()); ++i)
       {
-         std::string u = "<x" + std::to_string((37*i)%128) + ">";
-         std::string v = "<x" + std::to_string((37*(i+1))%128) + ">";
+         std::string u = "<x" + std::to_string((37*i)%int(x.size())) + ">";
+         std::string v = "<x" + std::to_string((37*(i+1))%int(x.size())) + ">";
          text += (max ? " - " : " + ") + u + (max ? " - " : " + ") + v
                  + (max ? " + 2*" : " - 2*") + u + "*" + v;
       }
@@ -80,8 +80,8 @@ struct LevelFixture
    {
       SCIP_SOL *sol = nullptr;
       CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
-      for (int i = 0; i < 128; ++i)
-         CALL(SCIPsetSolVal(scip, sol, x[(37*i)%128], inverted ? 1-i%2 : i%2));
+      for (int i = 0; i < int(x.size()); ++i)
+         CALL(SCIPsetSolVal(scip, sol, x[(37*i)%int(x.size())], inverted ? 1-i%2 : i%2));
       if (r) CALL(SCIPsetSolVal(scip, sol, x[0], r));
       CALL(SCIPsetSolVal(scip, sol, z, value));
       SCIP_Bool stored = FALSE;

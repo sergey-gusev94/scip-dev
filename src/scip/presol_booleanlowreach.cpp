@@ -348,9 +348,10 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
          return SCIP_OKAY;
       }
       SCIP_Bool stored = FALSE;
+      SCIP_SOL* witness = sol;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       data->acted = stored;
-      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, stored) )
+      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;

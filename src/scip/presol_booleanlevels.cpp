@@ -67,17 +67,19 @@ struct Capture
 {
    SCIP *scip;
    const std::unordered_map<SCIP_VAR *, int> &columns;
+   const std::function<bool()> &stopped;
    uint64_t work = 200000, visits = 100000, stored = 0;
    std::unordered_map<SCIP_EXPR *, Poly> cache;
-   Capture(SCIP *solver, const std::unordered_map<SCIP_VAR *, int> &indices)
-       : scip(solver), columns(indices)
+   Capture(SCIP *solver, const std::unordered_map<SCIP_VAR *, int> &indices,
+           const std::function<bool()> &stop)
+       : scip(solver), columns(indices), stopped(stop)
    {
    }
    Poly expression(SCIP_EXPR *e, unsigned depth = 0)
    {
       charge(visits);
       charge(work);
-      if (depth > 128 || SCIPisStopped(scip))
+      if (depth > 128 || stopped())
          throw Refusal("capture stopped");
       auto old = cache.find(e);
       if (old != cache.end())
@@ -241,6 +243,19 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
    SCIP_CALL(SCIPgetTransformedCons(scip, orig, &mapped));
    if (mapped != cons)
       return SCIP_OKAY;
+   auto attemptBegan = std::chrono::steady_clock::now();
+   double remaining;
+   SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &remaining));
+   remaining -= SCIPgetSolvingTime(scip);
+   // Reserve a tenth of the half-time allowance for returning to SCIP. A zero
+   // action cap measures static admission; it still budgets source capture.
+   const double backstopSeconds = 0.9 * std::min(300.0, std::max(0.0, remaining / 2));
+   const std::function<bool()> actionStopped = [&]()
+   {
+      return SCIPisStopped(scip) ||
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - attemptBegan).count()
+            >= backstopSeconds;
+   };
    try
    {
       if (SCIPgetOrigObjoffset(scip) != 0 || SCIPgetTransObjoffset(scip) != 0 ||
@@ -292,7 +307,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       columns[origcarrier] = n;
       Poly source;
       {
-         Capture reader{scip, columns};
+         Capture reader{scip, columns, actionStopped};
          source = reader.expression(SCIPgetExprNonlinear(cons));
       }
       auto it = source.find({n});
@@ -318,7 +333,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       // Compare the complete original/current Boolean objective, not only a point.
       Poly originalSource;
       {
-         Capture reader{scip, columns};
+         Capture reader{scip, columns, actionStopped};
          originalSource = reader.expression(SCIPgetExprNonlinear(orig));
       }
       auto originalAux = originalSource.find({n});
@@ -436,19 +451,10 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          throw Refusal("native source metadata budget");
       if (proposedWidth >= span - shift - 1)
          throw Refusal("window comparison");
-      double remaining;
-      SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &remaining));
-      remaining -= SCIPgetSolvingTime(scip);
       Limits limits;
-      limits.seconds = std::min(maxseconds, remaining / 2);
+      limits.seconds = std::min(maxseconds, std::max(0.0, backstopSeconds -
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - attemptBegan).count()));
       bool admitted = false;
-      auto actionBegan = std::chrono::steady_clock::now();
-      auto actionStopped = [&]()
-      {
-         return SCIPisStopped(scip) ||
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - actionBegan)
-                        .count() >= limits.seconds;
-      };
       Result solution;
       try
       {
@@ -508,9 +514,10 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          return SCIP_OKAY;
       }
       SCIP_Bool stored = FALSE;
+      SCIP_SOL* witness = sol;
       SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
       *acted = stored;
-      if (!SCIPbooleanPublicationAllowed(scip, value, stored) || SCIPisStopped(scip))
+      if (!SCIPbooleanPublicationAllowed(scip, value, witness, stored) || actionStopped())
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if (gamma > 0)
