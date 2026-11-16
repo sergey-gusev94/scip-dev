@@ -243,6 +243,7 @@ static void capture(SCIP* scip,Data* d) {
   }
  }
  for(size_t r=0;r<d->rows.size();++r) {
+  d->charge();
   const Linear& row=d->rows[r];if(row.a.size()!=2)continue;
   for(auto& v:row.a) {
    int x=v.first[0],y=-1;Q c;
@@ -264,8 +265,10 @@ static void capture(SCIP* scip,Data* d) {
   if(l.y<0||!l.upper||!l.lower||l.lo>0||l.hi<0)it=d->links.erase(it);else ++it;
  }
  for(int pr:parts) {
+  d->charge();
   Block block;block.partition=pr;std::set<int> ys;for(auto& z:d->rows[pr].a){ys.insert(z.first[0]);block.ys.push_back(z.first[0]);}
   for(size_t r=0;r<d->rows.size();++r) {
+   d->charge();
    const Linear& row=d->rows[r];if(!finiteeq(scip,row,0)||row.a.size()<3)continue;
    for(auto& orig:row.a) {
     if(orig.second!=1&&orig.second!=-1)continue;int x=orig.first[0];bool ok=true;std::set<int> owners;
@@ -278,9 +281,13 @@ static void capture(SCIP* scip,Data* d) {
    }
   }
   if(block.agg.empty())continue;
+  std::set<int> coordinates;
+  for(const auto& z:block.copyx)coordinates.insert(z.second);
+  if(coordinates.size()!=block.agg.size())continue;
   bool ok=true;std::set<int> special(block.agg.begin(),block.agg.end());special.insert(pr);
   for(auto& c:block.copyx){const Link& l=d->links.at(c.first);if(l.low>=0)special.insert(l.low);if(l.high>=0)special.insert(l.high);if(SCIPvarGetObj(d->vars[c.first])!=0||SCIPvarGetType(d->vars[c.first])!=SCIP_VARTYPE_CONTINUOUS)ok=false;}
   for(size_t r=0;r<d->rows.size()&&ok;++r)if(!special.count(r)) {
+   d->charge();
    const Linear& row=d->rows[r];std::set<int> own;bool touches=false;
    for(auto& z:row.a)if(block.copyx.count(z.first[0])){touches=true;own.insert(block.copyy.at(z.first[0]));}
    if(!touches)continue;
@@ -291,6 +298,7 @@ static void capture(SCIP* scip,Data* d) {
   }
   // Nonlinear incidence must not cross private copies. Scan only candidate blocks.
   for(int c=0;c<nc&&ok;++c)if(!linearcons(cs[c])) {
+   d->charge();
    SCIP_Bool success=FALSE;int n=0;SCIPgetConsNVars(scip,cs[c],&n,&success);if(!success){ok=false;break;}
    if(n>250000){ok=false;break;}std::vector<SCIP_VAR*> vv(n);SCIPgetConsVars(scip,cs[c],vv.data(),n,&success);if(!success){ok=false;break;}
    for(auto* v:vv)if(block.copyx.count(SCIPvarGetIndex(v)))ok=false;
@@ -335,11 +343,14 @@ static SCIP_RETCODE addconstraint(SCIP* scip,Data* d,const Ready& r) {
 }
 static SCIP_RETCODE publishH(SCIP* scip,Data* d,const Block& block,int bi) {
  std::string refusal;
- int upgraded=0,aggregated=0,changed=0;
+ int upgraded=0,aggregated=0,changed=0,multicopy=0,multix=0,rewritteny=0;
  std::set<int> sources(block.agg.begin(),block.agg.end());sources.insert(block.terms.begin(),block.terms.end());sources.insert(block.partition);
  for(const auto& z:block.copyx){const auto& l=d->links.at(z.first);if(l.low>=0)sources.insert(l.low);if(l.high>=0)sources.insert(l.high);}
  for(int r:sources)if(!SCIPconsIsActive(d->rows[r].cons)||!linearcons(d->rows[r].cons))++upgraded;
  for(const auto& z:block.copyx)if(!activevar(d->vars[z.first])||!activevar(d->vars[z.second]))++aggregated;
+ std::set<int> coordinates;for(const auto& z:block.copyx){coordinates.insert(z.second);if(SCIPvarGetStatus(d->vars[z.first])==SCIP_VARSTATUS_MULTAGGR)++multicopy;}
+ for(int x:coordinates)if(SCIPvarGetStatus(d->vars[x])==SCIP_VARSTATUS_MULTAGGR)++multix;
+ for(int y:block.ys)if(!activevar(d->vars[y]))++rewritteny;
  for(int r:block.terms)if(SCIPconsIsActive(d->rows[r].cons)&&linearcons(d->rows[r].cons))try{Linear now=readlinear(scip,d,d->rows[r].cons);if(now.a!=d->rows[r].a)++changed;}catch(const Refusal&){++changed;}
  try {
   if(block.ys.size()*SCIPfeastol(scip)>=0.1)throw Refusal("partition-tolerance");
@@ -405,7 +416,7 @@ static SCIP_RETCODE publishH(SCIP* scip,Data* d,const Block& block,int bi) {
   for(auto& r:ready)SCIP_CALL(addconstraint(scip,d,r));
   for(int r:block.terms){SCIP_CALL(SCIPsetConsInitial(scip,d->rows[r].cons,FALSE));SCIP_CALL(SCIPsetConsSeparated(scip,d->rows[r].cons,FALSE));}
  }catch(const Refusal& e){refusal=e.what();}
- SCIPinfoMessage(scip,nullptr,"[onoffhull-block] block=%d admitted=%d upgraded=%d aggregated=%d changed-terms=%d reason=%s\n",bi,refusal.empty(),upgraded,aggregated,changed,refusal.empty()?"linear":refusal.c_str());
+ SCIPinfoMessage(scip,nullptr,"[onoffhull-block] block=%d admitted=%d inactive-sources=%d aggregated=%d multi-copies=%d multi-aggregates=%d rewritten-selectors=%d changed-terms=%d reason=%s\n",bi,refusal.empty(),upgraded,aggregated,multicopy,multix,rewritteny,changed,refusal.empty()?"linear":refusal.c_str());
  return SCIP_OKAY;
 }
 static SCIP_RETCODE cleanup(SCIP* scip,Data* d) {

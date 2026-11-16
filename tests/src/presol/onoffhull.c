@@ -31,9 +31,7 @@ static SCIP_DECL_PRESOLEXEC(observePresolve)
    }
    if( ctx->refuse && !ctx->changed )
    {
-      SCIP_VAR* y;
-      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "y0"), &y) );
-      SCIP_CALL( SCIPchgCoefLinear(scip, source, y, -0.75) );
+      SCIP_CALL( SCIPchgLhsLinear(scip, source, -0.125) );
       ctx->changed = 1;
       *result = SCIP_SUCCESS;
    }
@@ -73,10 +71,43 @@ static SCIP_DECL_EVENTEXEC(observeLP)
    }
    else
    {
+      SCIP_SOL* accepted;
+      SCIP_Bool feasible;
+      SCIP_Real vx = 0.5 - 1.4e-6;
+      SCIP_Real vw = -1.0e-6;
       cr_assert_gt(n, 0);
       cr_assert(!SCIPconsIsInitial(source));
       cr_assert(!SCIPconsIsSeparated(source));
       ++ctx->published;
+      SCIP_CALL( SCIPcreateOrigSol(scip, &accepted, NULL) );
+      for( i = 0; i < SCIPgetNOrigVars(scip); ++i )
+      {
+         SCIP_VAR* v = SCIPgetOrigVars(scip)[i];
+         const char* name = SCIPvarGetName(v);
+         SCIP_Real value = 0.0;
+         if( strcmp(name, "x") == 0 ) value = vx;
+         if( strcmp(name, "w") == 0 ) value = vw;
+         if( strcmp(name, "v0") == 0 ) value = 0.5 - 4e-7;
+         if( strcmp(name, "v1") == 0 || strcmp(name, "u1") == 0 ) value = -5e-7;
+         if( strcmp(name, "y0") == 0 ) value = 1.0;
+         if( strcmp(name, "z") == 0 ) value = (vx+vw)*(vx+vw);
+         SCIP_CALL( SCIPsetSolVal(scip, accepted, v, value) );
+      }
+      SCIP_CALL( SCIPcheckSol(scip, accepted, TRUE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      cr_assert(feasible);
+      /* The compact active row is violated in exact arithmetic without its
+       * allowance. Check the generated side itself, without another feastol. */
+      for( i = 0; i < SCIPgetNConss(scip); ++i )
+      {
+         SCIP_CONS* cons = SCIPgetConss(scip)[i];
+         SCIP_Real activity = 0.0;
+         int j;
+         if( strncmp(SCIPconsGetName(cons), "onoffhull_0_H_", 14) != 0 ) continue;
+         for( j = 0; j < SCIPgetNVarsLinear(scip,cons); ++j )
+            activity += SCIPgetValsLinear(scip,cons)[j] * SCIPgetSolVal(scip,accepted,SCIPgetVarsLinear(scip,cons)[j]);
+         cr_assert_leq(activity, SCIPgetRhsLinear(scip,cons));
+      }
+      SCIP_CALL( SCIPfreeSol(scip, &accepted) );
    }
    if( ctx->restart && SCIPgetNRuns(scip) == 1 )
    {
@@ -126,16 +157,20 @@ static void run(int refuse, int restart)
    SCIP_EVENTHDLR* event;
    SCIP_PRESOL* observer;
    Context ctx = {NULL, 0, 0, 0, 0, 0};
-   const char* names[] = {"x", "v0", "v1", "y0", "y1", "z"};
+   const char* names[] = {"x", "v0", "v1", "w", "u0", "u1", "y0", "y1", "z"};
    int i;
    ctx.refuse = refuse;
    ctx.restart = restart;
    SCIP_CALL_ABORT( SCIPcreate(&scip) );
    SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/onoffhull/maxrounds", -1) );
    SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE) );
    SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/maxrestarts", 2) );
    SCIP_CALL_ABORT( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
    SCIP_CALL_ABORT( SCIPsetRealParam(scip, "limits/time", 20.0) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "timing/clocktype", 1) );
    SCIP_CALL_ABORT( SCIPincludePresolBasic(scip, &observer, "hull-observer", "test restart cleanup",
          9999999, -1, SCIP_PRESOLTIMING_FAST, observePresolve, (SCIP_PRESOLDATA*)&ctx) );
    SCIP_CALL_ABORT( SCIPincludeEventhdlrBasic(scip, &event, "hull-observer", "test publication",
@@ -143,29 +178,34 @@ static void run(int refuse, int restart)
    SCIP_CALL_ABORT( SCIPsetEventhdlrInit(scip, event, initEvent) );
    SCIP_CALL_ABORT( SCIPsetEventhdlrExit(scip, event, exitEvent) );
    SCIP_CALL_ABORT( SCIPcreateProbBasic(scip, "two-term-hull") );
-   for( i = 0; i < 6; ++i )
+   for( i = 0; i < 9; ++i )
    {
       SCIP_VAR* v;
-      SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &v, names[i], i >= 3 ? 0.0 : -2.0,
-            i == 3 || i == 4 ? 1.0 : 4.0, i == 5 ? 1.0 : 0.0,
-            i == 3 || i == 4 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &v, names[i], i >= 6 ? 0.0 : -2.0,
+            i == 6 || i == 7 ? 1.0 : 4.0, i == 8 ? 1.0 : 0.0,
+            i == 6 || i == 7 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) );
       SCIP_CALL_ABORT( SCIPaddVar(scip, v) );
       SCIP_CALL_ABORT( SCIPreleaseVar(scip, &v) );
    }
    addrow(scip, "[linear] <partition>: <y0> + <y1> == 1;", &ctx);
    addrow(scip, "[linear] <aggregate>: <x> - <v0> - <v1> == 0;", &ctx);
-   addrow(scip, "[linear] <lo0>: <v0> + 2 <y0> >= 0;", &ctx);
-   addrow(scip, "[linear] <hi0>: <v0> - 2 <y0> <= 0;", &ctx);
-   addrow(scip, "[linear] <lo1>: <v1> + 2 <y1> >= 0;", &ctx);
-   addrow(scip, "[linear] <hi1>: <v1> - 2 <y1> <= 0;", &ctx);
-   addrow(scip, "[linear] <term0>: <v0> - 0.5 <y0> >= 0;", &ctx);
-   addrow(scip, "[linear] <term1>: <v1> + 0.5 <y1> <= 0;", &ctx);
-   addrow(scip, "[nonlinear] <cost>: <x>^2 - <z> <= 0;", &ctx);
+   addrow(scip, "[linear] <lo0>: <v0> +2<y0> >= 0;", &ctx);
+   addrow(scip, "[linear] <hi0>: <v0> -2<y0> <= 0;", &ctx);
+   addrow(scip, "[linear] <lo1>: <v1> +2<y1> >= 0;", &ctx);
+   addrow(scip, "[linear] <hi1>: <v1> -2<y1> <= 0;", &ctx);
+   addrow(scip, "[linear] <aggregate_w>: <w> - <u0> - <u1> == 0;", &ctx);
+   addrow(scip, "[linear] <ul0>: <u0> +2<y0> >= 0;", &ctx);
+   addrow(scip, "[linear] <uh0>: <u0> -2<y0> <= 0;", &ctx);
+   addrow(scip, "[linear] <ul1>: <u1> +2<y1> >= 0;", &ctx);
+   addrow(scip, "[linear] <uh1>: <u1> -2<y1> <= 0;", &ctx);
+   addrow(scip, "[linear] <term0>: <v0> + <u0> -0.5<y0> >= 0;", &ctx);
+   addrow(scip, "[linear] <term1>: <v1> + <u1> +0.5<y1> <= 0;", &ctx);
+   addrow(scip, "[nonlinear] <cost>: (<x>+<w>)^2 - <z> <= 0;", &ctx);
    SCIP_CALL_ABORT( SCIPsolve(scip) );
    cr_assert(ctx.published > 0 || refuse);
    if( restart ) cr_assert_gt(ctx.restarted, 0);
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse ? 0.25 : 0.25, 1e-5);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse ? 0.140625 : 0.25, 1e-5);
    SCIP_CALL_ABORT( SCIPreleaseCons(scip, &ctx.source) );
    SCIP_CALL_ABORT( SCIPfree(&scip) );
    cr_assert_eq(BMSgetMemoryUsed(), 0);

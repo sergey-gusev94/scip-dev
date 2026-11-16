@@ -32,6 +32,7 @@ inline void add(Poly& a,const Poly& b,Q factor=1) {
 inline Poly constant(Q x) { return x==0 ? Poly{} : Poly{{{},x}}; }
 inline Poly variable(int x) { return {{{x},Q(1)}}; }
 inline Poly mul(const Poly& a,const Poly& b) {
+ if(a.size()*b.size()>4096)throw Refusal("polynomial-work");
  Poly c;
  for(const auto& x:a) for(const auto& y:b) {
   Mon m=x.first; m.insert(m.end(),y.first.begin(),y.first.end());
