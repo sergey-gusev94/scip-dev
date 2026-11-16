@@ -189,6 +189,7 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_onoffhull.cpp
     scip/presol_milp.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
