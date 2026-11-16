@@ -364,6 +364,7 @@ struct Structure
          }
       need (objective == keys (d.objective));
       std::vector<std::set<int>> ysets (K);
+      std::vector<std::vector<std::set<int>>> axes (n, std::vector<std::set<int>> (K));
       std::vector<std::map<int, Q>> coordinates (n);
       gamma.assign (n, -1);
       weight.assign (n, -2);
@@ -438,13 +439,18 @@ struct Structure
                         need (ars[0].sign != ars[1].sign);
                      absolute[{ c, k, t }] = ars;
                      ysets[k].insert (first.y);
-                     coordinates[c][first.y] = first.point;
+                     axes[c][k].insert (first.y);
+                     need (coordinates[c].emplace (first.y, first.point).second,
+                           "duplicate coordinate role");
                      for (auto &ar : ars)
                         take (ar.row);
                   }
          }
       m = ysets[0].size ();
       need (m > 0);
+      for (int c = 0; c < n; ++c)
+         for (int k = 0; k < K; ++k)
+            need (axes[c][k] == ysets[k], "coordinate incidence");
       y.resize (K);
       for (int k = 0; k < K; ++k)
          {

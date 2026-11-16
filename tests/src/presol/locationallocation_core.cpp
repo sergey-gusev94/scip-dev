@@ -34,6 +34,21 @@ main ()
    auto point = witness (s, result);
    assert (Q (result.lower) <= point.second && point.second - Q (result.lower) < Q (1, 1000000000000LL));
    assert (precision (Q (result.lower), point.second, Q (1, 1000000000)));
+   for (bool duplicate : { false, true })
+      {
+         auto bad = malformedCoordinateIncidence (duplicate);
+         Work work (30);
+         bool refused = false;
+         try
+            {
+               Structure x (bad, work);
+            }
+         catch (const Refuse &)
+            {
+               refused = true;
+            }
+         assert (refused);
+      }
    Q incumbent = Q (result.lower) - Q (1, 10000);
    assert (!precision (Q (result.lower), point.second, Q (1, 1000000000), &incumbent));
    {

@@ -182,6 +182,24 @@ exactCompletion ()
    assert (SCIPgetBestSol (scip) && std::fabs (SCIPgetPrimalbound (scip) - .03) < 1e-12);
    ok (SCIPfree (&scip));
 }
+static void
+malformedCoordinatesFallBack ()
+{
+   for (bool duplicate : { false, true })
+      {
+         std::vector<SCIP_VAR *> vars;
+         SCIP *scip = nativeModel (malformedCoordinateIncidence (duplicate), vars);
+         ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+         ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+         ok (SCIPsetRealParam (scip, "limits/time", 5));
+         ok (SCIPpresolve (scip));
+         assert (!SCIPfindCons (scip, "location_allocation_floor"));
+         ok (SCIPsolve (scip));
+         assert (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
+         assert (std::fabs (SCIPgetPrimalbound (scip) - (duplicate ? .06 : .03)) < 1e-6);
+         ok (SCIPfree (&scip));
+      }
+}
 static bool requestedRestart = false;
 static SCIP_DECL_EVENTEXEC (restartAtRoot)
 {
@@ -233,6 +251,7 @@ main ()
    nearToleranceAndGuard (40, true);
    nonidentityMapRefuses ();
    exactCompletion ();
+   malformedCoordinatesFallBack ();
    restartKeepsFloor ();
    std::cout << "location-allocation native contracts passed\n";
 }

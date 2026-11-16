@@ -77,3 +77,22 @@ toy (bool binary = true, bool summed = false)
       }
    return d;
 }
+
+static Data
+malformedCoordinateIncidence (bool duplicate)
+{
+   Data d = toy ();
+   Work work (30);
+   Structure original (d, work);
+   for (int k = 0; k < original.K; ++k)
+      {
+         int y = duplicate ? original.y[k][0] : variable (d, 0, 1);
+         int t = variable (d, 0, 1);
+         row (d, { { { t }, 1 }, { { y }, -1 } }, 0);
+         row (d, { { { t }, 1 }, { { y }, 1 } }, 0);
+         auto distance = original.distance.at ({ 0, k });
+         d.rows[distance.second].p[Mon{ t }] = -1;
+         d.hi[distance.first] = 2;
+      }
+   return d;
+}
