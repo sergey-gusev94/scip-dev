@@ -65,6 +65,7 @@ static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
 }
 struct DeepData {
   SCIP_Bool enabled = FALSE;
+  bool copied = false;
   bool done = false, captured = false, applied = false, restartsChanged = false;
   int previousRestarts = 0, previousFrequency = -1, rounds = 0, cuts = 0;
   bool frequencyChanged = false;
@@ -80,21 +81,37 @@ struct DeepData {
   double seconds = 0;
   pd::Budget budget;
 };
+static void checkPayment(const pd::Factor &factor, const pd::Q &gamma,
+                         pd::Budget &budget) {
+  if (factor.diagonal.empty())
+    throw pd::Refuse("missing deep innovation weights");
+  pd::Q smallest = factor.diagonal.front();
+  for (const auto &weight : factor.diagonal) {
+    budget.charge();
+    smallest = std::min(smallest, weight);
+  }
+  // Scale-invariant usefulness policy: keep the total allowance below the
+  // smallest positive innovation weight.
+  if (pd::checked(factor.epsilon + gamma + factor.delta) >= smallest)
+    throw pd::Refuse("deep allowance reaches smallest innovation");
+}
 struct CapturedTerm {
   SCIP_VAR *a;
   SCIP_VAR *b;
   double coefficient;
 };
+static pd::Q nativeRadius(double factor, double feastol) {
+  if (!std::isfinite(factor) || factor < 0)
+    throw pd::Refuse("unsupported LP feasibility policy");
+  return pd::rational(feastol) * std::max(pd::Q(1), pd::rational(factor)) +
+         pd::Q(128, pd::Int(1) << 52);
+}
 static pd::Q nativeRadius(SCIP *scip) {
   // SCIPgetLPFeastol is a solving-stage API. During presolve use the
   // configured reset policy; relaxfeastol can only tighten this value.
   double factor;
   SCIP_CALL_ABORT(SCIPgetRealParam(scip, "numerics/lpfeastolfactor", &factor));
-  if (!std::isfinite(factor) || factor < 0)
-    throw pd::Refuse("unsupported LP feasibility policy");
-  return pd::rational(SCIPfeastol(scip)) *
-             std::max(pd::Q(1), pd::rational(factor)) +
-         pd::Q(128, pd::Int(1) << 52);
+  return nativeRadius(factor, SCIPfeastol(scip));
 }
 static double multiply(double a, double b) {
   if (a == 1)
@@ -518,7 +535,7 @@ static SCIP_DECL_PRESOLEXIT(exitDeep) {
 }
 static SCIP_DECL_PRESOLINITPRE(captureDeep) {
   auto data = reinterpret_cast<DeepData *>(SCIPpresolGetData(presol));
-  if (!data->enabled || data->done || SCIPgetSubscipDepth(scip) > 0 ||
+  if (!data->enabled || data->copied || data->done || SCIPgetSubscipDepth(scip) > 0 ||
       SCIPgetNRuns(scip) > 1)
     return SCIP_OKAY;
   data->done = true;
@@ -586,7 +603,7 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
 }
 static SCIP_DECL_PRESOLEXITPRE(addDeep) {
   auto data = reinterpret_cast<DeepData *>(SCIPpresolGetData(presol));
-  if (!data->enabled || !data->done || SCIPgetSubscipDepth(scip) > 0 ||
+  if (!data->enabled || data->copied || !data->done || SCIPgetSubscipDepth(scip) > 0 ||
       SCIPgetNRuns(scip) > 1)
     return SCIP_OKAY;
   auto start = std::chrono::steady_clock::now();
@@ -597,7 +614,7 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     double limit;
     SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
     data->budget.resume(
-        std::min(15 - data->seconds, limit - SCIPgetSolvingTime(scip)));
+        std::min(pd::clockBackstop - data->seconds, limit - SCIPgetSolvingTime(scip)));
     checkLifecycle(scip, data->budget);
     pd::Q e = nativeRadius(scip);
     if (e <= 0 || e >= pd::Q(1, 100))
@@ -606,6 +623,7 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     data->radius = e;
     auto certificate = pd::nativeCertificate(
         scip, data->source, data->variables, data->sourceName, e, data->budget);
+    checkPayment(data->factor, certificate.gamma, data->budget);
     auto form = pd::initialForm(data->source, data->factor, e,
                                 certificate.gamma, data->budget);
     if (separate(scip, *data, form, certificate.affine) != SCIP_OKAY)
@@ -656,12 +674,15 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
 static SCIP_DECL_SEPAEXECLP(separateDeep) {
   *result = SCIP_DIDNOTRUN;
   auto data = reinterpret_cast<DeepData *>(SCIPsepaGetData(sepa));
-  if (!data->applied || SCIPgetSubscipDepth(scip) > 0 || data->rounds >= 32 ||
-      data->form.rows.size() >= pd::maxrows || data->seconds >= 15)
+  if (!data->applied || data->copied || SCIPgetSubscipDepth(scip) > 0 || data->rounds >= 32 ||
+      data->form.rows.size() >= pd::maxrows || data->seconds >= pd::clockBackstop)
     return SCIP_OKAY;
   auto start = std::chrono::steady_clock::now();
   try {
-    data->budget.resume(15 - data->seconds);
+    double limit;
+    SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
+    data->budget.resume(std::min(pd::clockBackstop - data->seconds,
+                                  limit - SCIPgetSolvingTime(scip)));
     std::vector<std::tuple<double, int, int>> proposals;
     for (int k = 0; k < data->source.n; ++k)
       if (data->form.y[k] >= 0) {
@@ -734,6 +755,8 @@ static SCIP_DECL_PRESOLEXEC(execDeep) {
 }
 static SCIP_DECL_PRESOLCOPY(copyDeep) {
   SCIP_CALL(SCIPincludePresolPedigreedeep(scip));
+  auto target = SCIPfindPresol(scip, "pedigreedeep");
+  reinterpret_cast<DeepData *>(SCIPpresolGetData(target))->copied = true;
   return SCIP_OKAY;
 }
 SCIP_RETCODE SCIPincludePresolPedigreedeep(SCIP *scip) {

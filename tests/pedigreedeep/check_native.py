@@ -1,5 +1,8 @@
 """Build the native envelope test: python check_native.py SCIP_BUILD OUTPUT.
 
+SCIP_BUILD must be the requested baseline build, without either pedigree plugin.
+This harness deliberately includes the new presolver translation unit and links
+the legacy source itself; a feature-head build would duplicate their symbols.
 SCIP_BUILD supplies benchmark-configured objects. The source and headers under
 this checkout provide the certificate under test. Run OUTPUT via solver.sh.
 """

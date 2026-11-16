@@ -24,7 +24,86 @@ static Source family(Q scale) {
       s.a[i * 7 + j] = upper(scale * a[i][j]);
   return s;
 }
+template <class F> static void refuses(const char *reason, F action) {
+  bool caught = false;
+  std::string actual = "no refusal";
+  try { action(); }
+  catch (const Refuse &e) { actual = e.what(); caught = actual == reason; }
+  if (!caught) std::cerr << "expected: " << reason << "; actual: " << actual << '\n';
+  assert(caught);
+}
+static void negativeGuards() {
+  refuses("deep coefficient denominator", [] { scaled(std::ldexp(1., -200)); });
+  refuses("unsupported native arithmetic or tolerance", [] {
+    rowAllowance(1, 1, Q(1, 100), 1);
+  });
+  auto attempt = [](Source s, const char *reason) {
+    refuses(reason, [&] { Budget b; recognize(s, rational(1e-6), b); });
+  };
+  auto s = family(1);
+  refuses("deep staged-storage ceiling", [&] {
+    Budget b; b.terms = maxbytes / 24; recognize(s, rational(1e-6), b);
+  });
+  auto bad = s; bad.a[0] = 0;
+  attempt(bad, "deep explicit positive diagonal");
+  bad = s; bad.a[1] = -.25;
+  attempt(bad, "deep nonnegative quadratic");
+  bad = s; bad.a[1] = .25;
+  attempt(bad, "deep nonnegative quadratic");
+  bad = s; bad.a[1] = bad.a[7] = 1e12;
+  attempt(bad, "deep grid arithmetic");
+  bad = s;
+  for (int i = 0; i < 7; ++i)
+    for (int j = 0; j < 7; ++j) bad.a[i * 7 + j] = i == j;
+  attempt(bad, "deep diagonal-only row");
+  bad = s; bad.a[1] = bad.a[7] = 1e9 / grid;
+  attempt(bad, "deep fingerprint arithmetic");
+  refuses("deep parent-pair ceiling", [&] {
+    Budget b; b.pairs = 2000000; recognize(s, rational(1e-6), b);
+  });
+  bad = s; bad.a[1] = bad.a[7] = .125;
+  attempt(bad, "deep incomplete parent proposal");
+  // Verification is independent of a proposal. A correct source with a
+  // wrong all-founder proposal must reach the complete entrywise check.
+  Factor f; f.n = 7; f.parents.assign(7, {{-1, -1}});
+  std::vector<std::int32_t> k(49);
+  for (int i = 0; i < 49; ++i) k[i] = static_cast<int>(s.a[i] * grid);
+  refuses("deep exact factor residual", [&] { Budget b; verifyFactor(k, 1, f, b); });
+  f.n = 3; f.parents = {{{-1, -1}}, {{-1, -1}}, {{0, 1}}};
+  k = {4096, 0, 2048, 0, 4096, 2048, 2048, 2048, 2048};
+  refuses("deep nonpositive innovation", [&] { Budget b; verifyFactor(k, 1, f, b); });
+  f.n = 14; f.parents.assign(14, {{-1, -1}}); f.order.clear();
+  for (int i = 0; i < 14; ++i) {
+    f.order.push_back(i);
+    if (i > 1) f.parents[i] = {{0, i - 1}};
+  }
+  refuses("deep aggregate denominator ceiling", [&] { Budget b; aggregateWeights(f, b); });
+  f.n = 1; f.parents = {{{0, 0}}}; f.order = {0, 0};
+  refuses("deep aggregate range", [&] { Budget b; aggregateWeights(f, b); });
+  attempt(family(rational(std::nextafter(std::ldexp(1., -97), INFINITY))),
+          "deep normalized coefficient denominator");
+  Form full; full.nonzeros = maxnonzeros;
+  Row row; row.coefficients = {{0, Q(1)}};
+  refuses("deep emitted-row/nonzero ceiling", [&] { append(full, row); });
+  Source many; many.n = 2001; many.selected.assign(many.n, true);
+  f.n = many.n; f.height.assign(f.n, 2); f.unit.assign(f.n, -1);
+  refuses("deep mandatory rows exceed ceiling", [&] {
+    Budget b; initialForm(many, f, rational(1e-6), 0, b);
+  });
+  Form seed; seed.n = 1; seed.y = {0}; seed.w = {1}; seed.cells = {2};
+  seed.retained.resize(1); seed.rows.resize(maxrows);
+  f.n = 1; f.diagonal = {1}; f.denominators = {1};
+  refuses("deep mandatory chord ceiling", [&] { seedChords(seed, f); });
+  Budget budget;
+  auto remaining = std::chrono::duration<double>(budget.deadline - std::chrono::steady_clock::now()).count();
+  assert(remaining > 100 && remaining <= clockBackstop);
+  budget.work = 128000000;
+  bool limited = false;
+  try { budget.charge(); } catch (const Limit &) { limited = true; }
+  assert(limited);
+}
 int main() {
+  negativeGuards();
   {
     auto original = family(1);
     Source permuted = original;

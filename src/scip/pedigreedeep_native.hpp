@@ -124,6 +124,14 @@ inline void nativeCount(int count, int limit) {
   if (count < 0 || count > std::min(maxnonzeros, limit))
     throw Refuse("native row staging ceiling");
 }
+inline void checkColumns(const std::vector<SCIP_VAR *> &columns) {
+  std::vector<SCIP_VAR *> sorted = columns;
+  if (std::find(sorted.begin(), sorted.end(), nullptr) != sorted.end())
+    throw Refuse("missing native row column");
+  std::sort(sorted.begin(), sorted.end());
+  if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
+    throw Refuse("repeated native row column");
+}
 inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons, int limit = maxnonzeros,
                          Budget *budget = nullptr) {
   if (!cons || !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) ||
@@ -195,12 +203,7 @@ inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons, int limit = maxnonzeros,
     row.rhs = static_cast<double>(c);
   } else
     throw Refuse("unsupported native row handler");
-  std::vector<SCIP_VAR *> sorted = row.vars;
-  if (std::find(sorted.begin(), sorted.end(), nullptr) != sorted.end())
-    throw Refuse("missing native row column");
-  std::sort(sorted.begin(), sorted.end());
-  if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
-    throw Refuse("repeated native row column");
+  checkColumns(row.vars);
   return row;
 }
 inline Q nativeSlack(SCIP *scip, const NativeRow &row, bool lower, Q e,

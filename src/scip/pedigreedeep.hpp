@@ -32,14 +32,15 @@ constexpr int maxrows = 6000;
 constexpr int maxbackendrows = 8192;
 constexpr int maxnonzeros = 1000000;
 constexpr std::size_t maxbytes = 128ULL * 1024 * 1024;
+constexpr double clockBackstop = 120;
 struct Budget {
   std::uint64_t work = 0, visits = 0, terms = 0, pairs = 0;
   std::chrono::steady_clock::time_point deadline;
-  explicit Budget(double seconds = 15) { resume(seconds); }
+  explicit Budget(double seconds = clockBackstop) { resume(seconds); }
   void resume(double seconds) {
     deadline = std::chrono::steady_clock::now() +
                std::chrono::milliseconds(static_cast<long long>(
-                   1000 * std::max(0., std::min(15., seconds))));
+                   1000 * std::max(0., std::min(clockBackstop, seconds))));
   }
   void charge(std::uint64_t n = 1) {
     work += n;
@@ -99,6 +100,56 @@ struct Factor {
     return weights[static_cast<std::size_t>(i) * n + k];
   }
 };
+// Independently authorize the proposed factor; proposal success is not a proof.
+inline void verifyFactor(const std::vector<std::int32_t> &k, double scale,
+                          Factor &out, Budget &budget) {
+  const int n = out.n;
+  auto at = [&](int i, int j) -> std::int64_t {
+    return k[static_cast<std::size_t>(i) * n + j];
+  };
+  Q lambda = rational(scale);
+  std::vector<int> suffix(n + 1, 0);
+  for (int i = n - 1; i >= 0; --i)
+    suffix[i] = suffix[i + 1] + (out.parents[i][0] >= 0 ? 3 : 1);
+  // The checked symmetric source and identical grid rounding prove symmetry.
+  out.diagonal.resize(n);
+  std::vector<std::int64_t> row(n);
+  for (int i = 0; i < n; ++i) {
+    auto p = out.parents[i];
+    budget.charge((p[0] >= 0 ? 3 : 1) * n + suffix[i]);
+    for (int j = 0; j < n; ++j)
+      row[j] = 2 * at(i, j) - (p[0] >= 0 ? at(p[0], j) + at(p[1], j) : 0);
+    for (int j = i; j < n; ++j) {
+      auto q = out.parents[j];
+      auto entry = 2 * row[j] - (q[0] >= 0 ? row[q[0]] + row[q[1]] : 0);
+      if (j == i) {
+        if (entry <= 0)
+          throw Refuse("deep nonpositive innovation");
+        out.diagonal[i] = checked(lambda * entry / (4 * grid));
+      } else if (entry != 0)
+        throw Refuse("deep exact factor residual");
+    }
+  }
+}
+inline void aggregateWeights(Factor &out, Budget &budget) {
+  const int n = out.n;
+  budget.charge(static_cast<std::uint64_t>(n) * n);
+  out.weights.assign(static_cast<std::size_t>(n) * n, 0);
+  for (int i : out.order) {
+    budget.charge(n);
+    auto p = out.parents[i];
+    for (int j = 0; j < n; ++j) {
+      int sum = p[0] >= 0 ? out.weight(p[0], j) + out.weight(p[1], j) : 0;
+      if (sum % 2)
+        throw Refuse("deep aggregate denominator ceiling");
+      int value = (i == j ? denominator : 0) + sum / 2;
+      if (value > denominator)
+        throw Refuse("deep aggregate range");
+      out.weights[static_cast<std::size_t>(i) * n + j] =
+          static_cast<std::uint16_t>(value);
+    }
+  }
+}
 inline Factor recognize(const Source &s, Q e, Budget &budget) {
   const int n = s.n;
   if (n <= 0 || s.a.size() != static_cast<std::size_t>(n) * n ||
@@ -222,45 +273,8 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
   if (static_cast<int>(out.order.size()) != n)
     throw Refuse("deep incomplete parent proposal");
   std::reverse(out.order.begin(), out.order.end());
-  Q lambda = rational(scale);
-  std::vector<int> suffix(n + 1, 0);
-  for (int i = n - 1; i >= 0; --i)
-    suffix[i] = suffix[i + 1] + (out.parents[i][0] >= 0 ? 3 : 1);
-  // The checked symmetric source and identical grid rounding prove symmetry.
-  out.diagonal.resize(n);
-  std::vector<std::int64_t> row(n);
-  for (int i = 0; i < n; ++i) {
-    auto p = out.parents[i];
-    budget.charge((p[0] >= 0 ? 3 : 1) * n + suffix[i]);
-    for (int j = 0; j < n; ++j)
-      row[j] = 2 * at(i, j) - (p[0] >= 0 ? at(p[0], j) + at(p[1], j) : 0);
-    for (int j = i; j < n; ++j) {
-      auto q = out.parents[j];
-      auto entry = 2 * row[j] - (q[0] >= 0 ? row[q[0]] + row[q[1]] : 0);
-      if (j == i) {
-        if (entry <= 0)
-          throw Refuse("deep nonpositive innovation");
-        out.diagonal[i] = checked(lambda * entry / (4 * grid));
-      } else if (entry != 0)
-        throw Refuse("deep exact factor residual");
-    }
-  }
-  budget.charge(static_cast<std::uint64_t>(n) * n);
-  out.weights.assign(static_cast<std::size_t>(n) * n, 0);
-  for (int i : out.order) {
-    budget.charge(n);
-    auto p = out.parents[i];
-    for (int j = 0; j < n; ++j) {
-      int sum = p[0] >= 0 ? out.weight(p[0], j) + out.weight(p[1], j) : 0;
-      if (sum % 2)
-        throw Refuse("deep aggregate denominator ceiling");
-      int value = (i == j ? denominator : 0) + sum / 2;
-      if (value > denominator)
-        throw Refuse("deep aggregate range");
-      out.weights[static_cast<std::size_t>(i) * n + j] =
-          static_cast<std::uint16_t>(value);
-    }
-  }
+  verifyFactor(k, scale, out, budget);
+  aggregateWeights(out, budget);
   out.height.resize(n);
   out.denominators.resize(n);
   out.unit.assign(n, -1);
@@ -351,6 +365,13 @@ inline bool chord(Form &form, const Factor &f, int k, int j) {
   form.retained[k].insert(j);
   return true;
 }
+inline void seedChords(Form &form, const Factor &f) {
+  for (int k = 0; k < form.n; ++k)
+    if (form.y[k] >= 0) {
+      if (!chord(form, f, k, 0) || !chord(form, f, k, form.cells[k] - 1))
+        throw Refuse("deep mandatory chord ceiling");
+    }
+}
 inline Form initialForm(const Source &s, const Factor &f, Q e, Q gamma,
                         Budget &budget) {
   Form form;
@@ -413,11 +434,7 @@ inline Form initialForm(const Source &s, const Factor &f, Q e, Q gamma,
       br.coefficients.push_back({f.unit[k], f.diagonal[k]});
   }
   append(form, std::move(br));
-  for (int k = 0; k < n; ++k)
-    if (form.y[k] >= 0) {
-      if (!chord(form, f, k, 0) || !chord(form, f, k, form.cells[k] - 1))
-        throw Refuse("deep mandatory chord ceiling");
-    }
+  seedChords(form, f);
   return form;
 }
 } // namespace pedigreedeep
