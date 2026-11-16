@@ -36,8 +36,8 @@ minq (Q a, Q b)
 }
 struct Work
 {
-   // Four-period calibration cost 4565662, with the original 4000000/3020000 headroom.
-   long left = 6047235;
+   // Preserve 4M panel-head purchasing power: 4297968/2411125; round up to 100000.
+   long left = 7200000;
    bool (*stop) (void *) = nullptr;
    void *stopdata = nullptr;
    bool stopped = false;
