@@ -3,6 +3,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_sum.h"
+#include "scip/expr_product.h"
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include <math.h>
@@ -847,5 +848,104 @@ Test(finitefibers, decoded_bound_just_below_an_integer_refuses)
    SCIP_CALL( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.16, 1e-6);
+   cr_assert_eq(fixings(), 0);
+}
+
+/* Retain the raw operation graph: flattening the cancelling terms hides the bug. */
+static SCIP_EXPR* cancellationProduct(SCIP_EXPR* a, SCIP_EXPR* b)
+{
+   SCIP_EXPR* children[2] = {a, b};
+   SCIP_EXPR* expr;
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 2, children, 1, NULL, NULL) );
+   return expr;
+}
+
+Test(finitefibers, stored_native_cancellation_incumbent_prevents_fixing)
+{
+   SCIP_EXPR* x[5];
+   SCIP_EXPR* terms[7];
+   SCIP_EXPR* ma;
+   SCIP_EXPR* root;
+   SCIP_CONS* cons;
+   SCIP_SOL* sol;
+   SCIP_Bool feasible;
+   SCIP_Bool stored;
+   SCIP_Real large = 2503188426256800.;
+   SCIP_Real coefficients[7] = {1, 1, -1, 2, 2, 1, -1};
+   SCIP_Real values[5] = {.9999996760208679, 0, .9999998259428278, 0, .50001};
+   const char* names[5] = {"a", "b", "c", "d", "z"};
+   values[1] = 1 - values[0];
+   values[3] = 1 - values[2];
+   for( int i = 0; i < 5; ++i )
+   {
+      variable(names[i], i == 4 ? -SCIPinfinity(scip) : 0, i == 4 ? SCIPinfinity(scip) : 1,
+         i == 4 ? 1 : 0, i == 4 ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_BINARY);
+      SCIP_CALL( SCIPcreateExprVar(scip, &x[i], SCIPfindVar(scip, names[i]), NULL, NULL) );
+   }
+   constraint("[linear] <ab>: <a>+<b> == 1;");
+   constraint("[linear] <cd>: <c>+<d> == 1;");
+   constraint("[linear] <ac>: <a>+<c> <= 2;");
+   constraint("[linear] <bd>: <b>+<d> <= 2;");
+   SCIP_CALL( SCIPcreateExprSum(scip, &ma, 1, &x[0], &large, 0, NULL, NULL) );
+   terms[0] = cancellationProduct(ma, x[2]);
+   terms[1] = cancellationProduct(x[0], x[2]);
+   SCIP_CALL( SCIPcreateExprSum(scip, &terms[2], 1, &terms[1], &large, 0, NULL, NULL) );
+   terms[3] = cancellationProduct(x[0], x[3]);
+   terms[4] = cancellationProduct(x[1], x[2]);
+   terms[5] = cancellationProduct(x[1], x[3]);
+   terms[6] = x[4];
+   SCIP_CALL( SCIPcreateExprSum(scip, &root, 7, terms, coefficients, 0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "cost", root, -SCIPinfinity(scip), 0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &root) );
+   for( int i = 0; i < 6; ++i )
+      SCIP_CALL( SCIPreleaseExpr(scip, &terms[i]) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &ma) );
+   for( int i = 0; i < 5; ++i ) SCIP_CALL( SCIPreleaseExpr(scip, &x[i]) );
+
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   for( int i = 0; i < 5; ++i )
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, names[i]), values[i]) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+   cr_assert(stored);
+   /* A strictly better native-accepted point is checked, but never stored. */
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   for( int i = 0; i < 5; ++i )
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, names[i]), i == 4 ? .500001 : values[i]) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_NODELIMIT);
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+}
+
+Test(finitefibers, incumbent_guard_has_no_ulp_allowance)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool feasible;
+   SCIP_Bool stored;
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <cost>: 100000000+<x>^2-<t> <= 0;");
+   isolateNumericalWitness();
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), nextafter(1e8, -INFINITY)) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_assert(feasible);
+   cr_assert_gt(1e8 - SCIPgetSolOrigObj(scip, sol), SCIPepsilon(scip));
+   SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+   cr_assert(stored);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
    cr_assert_eq(fixings(), 0);
 }
