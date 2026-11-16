@@ -176,6 +176,48 @@ exactCompletion ()
    assert (SCIPgetBestSol (scip) && std::fabs (SCIPgetPrimalbound (scip) - .03) < 1e-12);
    ok (SCIPfree (&scip));
 }
+static bool requestedRestart = false;
+static SCIP_DECL_EVENTEXEC (restartAtRoot)
+{
+   if (!requestedRestart)
+      {
+         requestedRestart = true;
+         SCIP_CALL (SCIPrestartSolve (scip));
+      }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL (catchRoot)
+{
+   SCIP_CALL (SCIPcatchEvent (scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL (dropRoot)
+{
+   SCIP_CALL (SCIPdropEvent (scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
+   return SCIP_OKAY;
+}
+static void
+restartKeepsFloor ()
+{
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (toy (false, true), vars);
+   SCIP_EVENTHDLR *handler = nullptr;
+   requestedRestart = false;
+   ok (SCIPincludeEventhdlrBasic (scip, &handler, "location-restart-test", "restart", restartAtRoot,
+                                  nullptr));
+   ok (SCIPsetEventhdlrInitsol (scip, handler, catchRoot));
+   ok (SCIPsetEventhdlrExitsol (scip, handler, dropRoot));
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetSeparating (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetLongintParam (scip, "limits/nodes", 3));
+   ok (SCIPsetRealParam (scip, "limits/time", 5));
+   ok (SCIPsolve (scip));
+   assert (requestedRestart && SCIPgetNRuns (scip) >= 2);
+   assert (SCIPfindCons (scip, "location_allocation_floor") || SCIPgetDualbound (scip) >= .029);
+   ok (SCIPfree (&scip));
+}
 int
 main ()
 {
@@ -183,5 +225,6 @@ main ()
    nearToleranceAndGuard ();
    nonidentityMapRefuses ();
    exactCompletion ();
+   restartKeepsFloor ();
    std::cout << "location-allocation native contracts passed\n";
 }

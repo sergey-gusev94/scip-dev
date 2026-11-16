@@ -3,6 +3,21 @@ int
 main ()
 {
    {
+      int original = std::fegetround ();
+      assert (std::fesetround (FE_DOWNWARD) == 0);
+      bool refused = false;
+      try
+         {
+            Work work (1);
+         }
+      catch (const Refuse &)
+         {
+            refused = true;
+         }
+      assert (refused && std::fegetround () == FE_DOWNWARD);
+      assert (std::fesetround (original) == 0);
+   }
+   {
       Q a (0.1), b (0.3);
       assert (Q (0.1 * 0.3) != a * b);
       assert (Q (1) / 3 * 3 == 1);
