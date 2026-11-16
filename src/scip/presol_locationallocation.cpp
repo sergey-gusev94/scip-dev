@@ -231,6 +231,8 @@ struct Plan
    bool attempted = false, applicable = false, acted = false, closed = false, pending = false;
    double seconds = 0, paid = 0, unpaid = 0;
    Q witnessvalue = 0;
+   std::vector<SCIP_VAR *> witnessvars;
+   std::vector<double> witnesspoint;
    std::string reason = "screen";
 };
 }
@@ -349,6 +351,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          bool exactcert = false;
          double unpaid = 0;
          Q witnessvalue = 0;
+         std::vector<double> witnesspoint;
          SolOwner candidate (scip);
          if (structure.single)
             {
@@ -388,6 +391,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                      sol.value = nullptr;
                      exactcert = true;
                      witnessvalue = upper;
+                     witnesspoint = std::move (point.first);
                   }
                catch (const Refuse &e)
                   {
@@ -432,6 +436,11 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          plan.pending = exactcert;
          plan.unpaid = unpaid;
          plan.witnessvalue = witnessvalue;
+         if (exactcert)
+            {
+               plan.witnessvars = originals;
+               plan.witnesspoint = std::move (witnesspoint);
+            }
       }
    catch (const Refuse &e)
       {
@@ -461,6 +470,10 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
       {
          SCIP_SOL *best = SCIPgetBestSol (scip);
          need (best != nullptr);
+         need (p.witnessvars.size () == p.witnesspoint.size ());
+         for (size_t j = 0; j < p.witnessvars.size (); ++j)
+            need (SCIPgetSolVal (scip, best, p.witnessvars[j]) == p.witnesspoint[j],
+                  "stored witness changed");
          Q incumbent (SCIPgetSolOrigObj (scip, best));
          Q scale (SCIPgetTransObjscale (scip));
          need (scale > 0 && SCIPgetOrigObjscale (scip) == 1);
