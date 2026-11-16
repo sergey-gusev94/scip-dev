@@ -79,6 +79,28 @@ toy (bool binary = true, bool summed = false)
 }
 
 static Data
+differentCustomerAxes ()
+{
+   Data d;
+   Mon b = { variable (d, 0, 1, true), variable (d, 0, 1, true) };
+   for (int c = 0; c < 2; ++c)
+      {
+         int y = variable (d, 0, 5), t = variable (d, 0, 10);
+         int delta = variable (d, 0, 10), o = variable (d, 0, 10), v = variable (d, 0, 10);
+         d.objective[v] = 1;
+         Q point = c ? 3 : 1;
+         row (d, { { { b[c] }, 1 } }, 1, true);
+         row (d, { { { t }, 1 }, { { y }, -1 } }, -point);
+         row (d, { { { t }, 1 }, { { y }, 1 } }, point);
+         row (d, { { { delta }, 1 }, { { t }, -1 } }, 0, true);
+         row (d, { { { o }, 1 }, { { b[c], delta }, -2 } }, 0);
+         row (d, { { { v }, 1 }, { { o }, -1 } }, 0);
+      }
+   row (d, { { { b[0] }, -1 }, { { b[1] }, -1 } }, -2);
+   return d;
+}
+
+static Data
 malformedCoordinateIncidence (bool duplicate)
 {
    Data d = toy ();

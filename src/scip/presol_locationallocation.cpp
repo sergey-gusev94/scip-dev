@@ -150,6 +150,7 @@ struct Capture
       double lhs, rhs;
       if (!std::strcmp (handler, "linear"))
          {
+            need (!SCIPisCheckabsoluteLinear (scip, cons), "checkabsolute");
             int n = SCIPgetNVarsLinear (scip, cons);
             need (n <= 4096);
             auto vars = SCIPgetVarsLinear (scip, cons);
@@ -450,6 +451,11 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
       {
          plan.reason = "memory";
       }
+   catch (const std::exception &)
+      {
+         plan.pending = false;
+         plan.reason = "internal-error";
+      }
    plan.seconds = std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ();
    SCIPinfoMessage (scip, nullptr, "[feature] name=location-allocation applicable=%d acted=%d seconds=%.9f\n",
                     (int)plan.applicable, (int)plan.acted, plan.seconds);
@@ -488,6 +494,9 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
          double native = SCIPgetSolTransObj (scip, best);
          need (SCIPisEQ (scip, native, internal), "native comparison");
          double external = down (transported);
+         // External is rounded below the exact affine transport. Require the
+         // host's return conversion to stay below the checked internal bound.
+         need (SCIPtransformObj (scip, external) <= internal, "bound round trip");
          SCIP_CALL (SCIPupdateLocalDualbound (scip, external));
          p.closed = true;
          SCIPinfoMessage (scip, nullptr,
@@ -497,6 +506,10 @@ static SCIP_DECL_PRESOLEXEC (execLocation)
    catch (const Refuse &e)
       {
          p.reason = e.what ();
+      }
+   catch (const std::exception &)
+      {
+         p.reason = "internal-error";
       }
    return SCIP_OKAY;
 }

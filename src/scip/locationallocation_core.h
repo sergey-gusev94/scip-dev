@@ -1037,10 +1037,12 @@ partitions (Structure &s, const Floor &base, const Q &capacity)
 {
    std::vector<Mon> parts;
    Mon path;
+   // Outer-vector capacity, each inner capacity, and allocator bookkeeping.
+   size_t partbytes = 2 * sizeof (Mon) + 2 * s.K * sizeof (int) + 32;
    std::function<void (int)> visit = [&] (int rem)
       {
          s.work.charge ();
-         need (parts.size () * s.K * 4 < 16 * 1024 * 1024, "partition storage");
+         need (parts.size () + 1 < 16 * 1024 * 1024 / partbytes, "partition storage");
          if (!rem)
             {
                Mon p = path;

@@ -34,17 +34,18 @@ main ()
    auto point = witness (s, result);
    assert (Q (result.lower) <= point.second && point.second - Q (result.lower) < Q (1, 1000000000000LL));
    assert (precision (Q (result.lower), point.second, Q (1, 1000000000)));
-   for (bool duplicate : { false, true })
+   for (int kind = 0; kind < 3; ++kind)
       {
-         auto bad = malformedCoordinateIncidence (duplicate);
+         auto bad = kind == 2 ? differentCustomerAxes () : malformedCoordinateIncidence (kind == 1);
          Work work (30);
          bool refused = false;
          try
             {
                Structure x (bad, work);
             }
-         catch (const Refuse &)
+         catch (const Refuse &e)
             {
+               assert (std::string (e.what ()) == (kind == 1 ? "duplicate coordinate role" : "coordinate incidence"));
                refused = true;
             }
          assert (refused);

@@ -3,6 +3,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
+#include "scip/pub_message.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <cstring>
@@ -11,6 +12,12 @@ static void
 ok (SCIP_RETCODE code)
 {
    assert (code == SCIP_OKAY);
+}
+static std::string capturedInfo;
+static SCIP_DECL_MESSAGEINFO (captureInfo)
+{
+   if (msg)
+      capturedInfo += msg;
 }
 static SCIP *
 nativeModel (const Data &d, std::vector<SCIP_VAR *> &vars)
@@ -185,18 +192,28 @@ exactCompletion ()
 static void
 malformedCoordinatesFallBack ()
 {
-   for (bool duplicate : { false, true })
+   for (int kind = 0; kind < 3; ++kind)
       {
          std::vector<SCIP_VAR *> vars;
-         SCIP *scip = nativeModel (malformedCoordinateIncidence (duplicate), vars);
+         auto d = kind == 2 ? differentCustomerAxes () : malformedCoordinateIncidence (kind == 1);
+         SCIP *scip = nativeModel (d, vars);
+         SCIP_MESSAGEHDLR *handler = nullptr;
+         capturedInfo.clear ();
+         ok (SCIPmessagehdlrCreate (&handler, FALSE, nullptr, FALSE, nullptr, nullptr,
+                                    captureInfo, nullptr, nullptr));
+         ok (SCIPsetMessagehdlr (scip, handler));
+         ok (SCIPmessagehdlrRelease (&handler));
          ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
          ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
          ok (SCIPsetRealParam (scip, "limits/time", 5));
          ok (SCIPpresolve (scip));
          assert (!SCIPfindCons (scip, "location_allocation_floor"));
+         assert (capturedInfo.find (kind == 1 ? "stop=duplicate coordinate role" : "stop=coordinate incidence")
+                 != std::string::npos);
+         assert (capturedInfo.find ("internal-error") == std::string::npos);
          ok (SCIPsolve (scip));
          assert (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
-         assert (std::fabs (SCIPgetPrimalbound (scip) - (duplicate ? .06 : .03)) < 1e-6);
+         assert (std::fabs (SCIPgetPrimalbound (scip) - (kind == 2 ? 0. : kind == 1 ? .06 : .03)) < 1e-6);
          ok (SCIPfree (&scip));
       }
 }
