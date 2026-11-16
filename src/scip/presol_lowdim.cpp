@@ -414,6 +414,20 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       if (incumbent && Q(sense * SCIPgetSolOrigObj(scip, incumbent)) < m - Q(epsilon) * Q(scale))
          throw Decline();
       stage = "native";
+      auto objective_safe = [&](double reported) {
+         if (!std::isfinite(reported) || SCIPisInfinity(scip, std::abs(reported)) ||
+             SCIPisInfinity(scip, std::abs(transported)))
+            return false;
+         Q r = Q(sense) * Q(reported);
+         if (r < m || r - m > source_epsilon)
+            return false;
+         Q ri = (r - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) - Q(SCIPgetTransObjoffset(scip));
+         if (ri < Q(transported) || ri - Q(transported) > Q(epsilon))
+            return false;
+         double native_internal = SCIPtransformObj(scip, reported);
+         return std::isfinite(native_internal) && !SCIPisInfinity(scip, std::abs(native_internal)) &&
+                Q(native_internal) >= Q(transported) && Q(native_internal) - Q(transported) <= Q(epsilon);
+      };
       SCIP_SOL *sol = nullptr;
       SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (int i = 0; i < nv; ++i) {
@@ -422,6 +436,11 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          SCIP_CALL(SCIPsetSolVal(scip, sol, vars[i], witness_values[i]));
       }
       SCIP_Bool feasible = FALSE, stored = FALSE;
+      if (!objective_safe(SCIPgetSolOrigObj(scip, sol))) {
+         SCIP_CALL(SCIPfreeSol(scip, &sol));
+         stage = "reported-objective";
+         throw Decline();
+      }
       SCIP_CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
       if (feasible) {
          SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
@@ -443,6 +462,9 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       /* Native closure, including native objective summation and cutoff epsilon,
        * is checked AFTER storage. No partial unpaid lower bound is submitted. */
       stage = "closure";
+      auto best = SCIPgetBestSol(scip);
+      if (!best || !objective_safe(SCIPgetSolOrigObj(scip, best)))
+         throw Decline();
       if (!SCIPisGE(scip, transported, SCIPgetCutoffbound(scip)))
          throw Decline();
       // The verified scalar objective certificate closes the cutoff. No
