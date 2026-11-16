@@ -30,6 +30,7 @@
 
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#include "scip/sepa_neighborhoodtours.h"
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
 
@@ -249,6 +250,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaClique(scip) );
    SCIP_CALL( SCIPincludeSepaZerohalf(scip) );
    SCIP_CALL( SCIPincludeSepaLagromory(scip) );
+   SCIP_CALL( SCIPincludeSepaNeighborhoodtours(scip) );
    SCIP_CALL( SCIPincludeSepaMcf(scip) );
    SCIP_CALL( SCIPincludeSepaEccuts(scip) );
    SCIP_CALL( SCIPincludeSepaOddcycle(scip) );

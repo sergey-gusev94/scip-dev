@@ -1,0 +1,82 @@
+/* Native acceptance tests; include the adapter to test its private gate. */
+#include "scip/sepa_neighborhoodtours.cpp"
+#include "scip/scipdefplugins.h"
+#include <iostream>
+#include <sstream>
+
+static int checks=0;
+#define CHECK(c) do{++checks;if(!(c))throw std::runtime_error("failed: " #c);}while(false)
+static void call(SCIP_RETCODE rc) { if(rc!=SCIP_OKAY)throw std::runtime_error("SCIP call failed"); }
+static void row(SCIP* s,const std::string& text) {
+   SCIP_CONS* c=nullptr;SCIP_Bool ok=FALSE;
+   call(SCIPparseCons(s,&c,text.c_str(),TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,&ok));
+   CHECK(ok);call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+}
+static SCIP* model(int a=-1,int b=-1,bool gcd=false,bool permute=false) {
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+   SCIPsetMessagehdlrQuiet(s,TRUE);call(SCIPcreateProbBasic(s,"geometric test"));
+   std::vector<std::array<int,2>> edges;
+   for(int i=0;i<4;++i)for(int j=i+1;j<4;++j)edges.push_back({i,j});
+   if(a>=0)edges.push_back({a,b});
+   int dimension=permute?2:1;
+   for(int i=0;i<4;++i)for(int k=0;k<dimension;++k) {
+      int coord=permute&&i%2?dimension-1-k:k;
+      std::string name="p"+std::to_string(i)+"_"+std::to_string(coord);
+      SCIP_VAR* v=nullptr;call(SCIPcreateVarBasic(s,&v,name.c_str(),-2,40,0,SCIP_VARTYPE_CONTINUOUS));
+      call(SCIPaddVar(s,v));call(SCIPreleaseVar(s,&v));
+   }
+   for(std::size_t k=0;k<edges.size();++k) {
+      SCIP_VAR* v=nullptr;std::string name="y"+std::to_string(k);
+      call(SCIPcreateVarBasic(s,&v,name.c_str(),0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,v));call(SCIPreleaseVar(s,&v));
+   }
+   SCIP_VAR* v=nullptr;call(SCIPcreateVarBasic(s,&v,"t",0,1000,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,v));call(SCIPreleaseVar(s,&v));
+   for(int i=0;i<4;++i) {
+      std::ostringstream region,degree;
+      region<<"[nonlinear] <r"<<i<<">: ";degree<<"[linear] <d"<<i<<">: ";
+      for(int k=0;k<dimension;++k) {if(k)region<<"+";region<<"(<p"<<i<<"_"<<k<<">-"<<(k?i:10*i)<<")^2";}
+      region<<" <= 1;";row(s,region.str());bool first=true;
+      for(std::size_t e=0;e<edges.size();++e)if(edges[e][0]==i||edges[e][1]==i) {
+         if(!first)degree<<"+";first=false;degree<<(gcd?2:1)<<"<y"<<e<<">";
+      }
+      degree<<" == "<<(gcd?4:2)<<";";row(s,degree.str());
+   }
+   std::ostringstream objective;objective<<"[nonlinear] <objective>: ";
+   for(std::size_t e=0;e<edges.size();++e) {
+      if(e)objective<<"+";objective<<"<y"<<e<<">*(";
+      for(int k=0;k<dimension;++k) {if(k)objective<<"+";objective<<"(<p"<<edges[e][0]<<"_"<<k<<">-<p"<<edges[e][1]<<"_"<<k<<">)^2";}
+      objective<<")^0.5";
+   }
+   objective<<"-<t> <= 0;";row(s,objective.str());
+   return s;
+}
+static bool refused(SCIP* s) {try{Capture c(s);}catch(const Refusal&){return true;}return false;}
+int main(int argc,char** argv) {
+   // Optional read-only census mode: parsing/presolve is outside the gate timer.
+   if(argc>1) {
+      SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
+      call(SCIPreadProb(s,argv[1],nullptr));call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPpresolve(s));
+      auto start=std::chrono::steady_clock::now();bool accepted=true;std::string reason="none";
+      try{Capture c(s);}catch(const Refusal& e){accepted=false;reason=e.what();}
+      std::cout<<accepted<<" "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" "<<reason<<"\n";
+      call(SCIPfree(&s));return 0;
+   }
+   for(auto edge:{std::array<int,2>{0,1},{1,0},{0,0}}) {
+      SCIP* s=model(edge[0],edge[1]);call(SCIPtransformProb(s));CHECK(refused(s));call(SCIPfree(&s));
+   }
+   SCIP* s=model();call(SCIPtransformProb(s));Capture c(s);auto cert=neighborhoodtours::Search(c.model,5).run();
+   double lower=cert.lower-c.objective_allowance;
+   CHECK(cert.complete&&lower<=56&&lower>55.9);
+   SCIP_SOL* sol=nullptr;call(SCIPcreateSol(s,&sol,nullptr));
+   const double p[]={1+2e-8,9,19,29};
+   for(int i=0;i<4;++i)call(SCIPsetSolVal(s,sol,SCIPfindVar(s,("p"+std::to_string(i)+"_0").c_str()),p[i]));
+   for(int e=0;e<6;++e)call(SCIPsetSolVal(s,sol,SCIPfindVar(s,("y"+std::to_string(e)).c_str()),(e==0||e==2||e==3||e==5)?1-2e-7:0));
+   double objective=2*(p[3]-p[0])*(1-2e-7);
+   call(SCIPsetSolVal(s,sol,SCIPfindVar(s,"t"),objective));SCIP_Bool feasible=FALSE;
+   call(SCIPcheckSol(s,sol,TRUE,TRUE,TRUE,TRUE,TRUE,&feasible));CHECK(feasible);CHECK(lower<=objective);
+   call(SCIPfreeSol(s,&sol));call(SCIPfree(&s));
+   s=model(-1,-1,false,true);call(SCIPtransformProb(s));Capture permuted(s);CHECK(permuted.model.regions[0].center.size()==2);call(SCIPfree(&s));
+   s=model(-1,-1,true);call(SCIPsetIntParam(s,"presolving/maxrounds",1));call(SCIPpresolve(s));
+   // Gcd-scaled degree rows are re-read in their final units, or refused.
+   CHECK(refused(s));call(SCIPfree(&s));
+   std::cout<<"neighborhood tours native: "<<checks<<" assertions passed\n";
+}

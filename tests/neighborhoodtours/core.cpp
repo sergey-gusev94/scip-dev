@@ -1,0 +1,37 @@
+/* Standalone certificate tests: c++ -std=c++17 -O2 -Isrc this-file -o test. */
+#include "scip/neighborhoodtours_core.hpp"
+#include "scip/neighborhoodtours_rational.hpp"
+#include <cassert>
+#include <iostream>
+using namespace neighborhoodtours;
+static int checks=0;
+#define CHECK(c) do{++checks;if(!(c))throw std::runtime_error("failed: " #c);}while(false)
+static Model line(int n) {
+   Model m;
+   for(int i=0;i<n;++i) m.regions.push_back({{Interval(10.0*i)},{Interval(1.0)}});
+   for(int i=0;i<n;++i) for(int j=i+1;j<n;++j) m.edges.push_back({i,j});
+   return m;
+}
+static bool refuses(Model m) { try { Search(m,5).run(); } catch(const Refusal&) { return true; } return false; }
+int main() {
+   CHECK(arithmetic_contract());
+   CHECK(exact(0.1)==Rat(Int(3602879701896397LL))/Rat(Int(1)<<55));
+   auto q3=enclosure(Rat(1)/3);CHECK(exact(q3.lo)<=Rat(1)/3&&exact(q3.hi)>=Rat(1)/3);
+   for(double x:{0.0,std::numeric_limits<double>::denorm_min(),1e-300,0.1,1.0,2.0,1e300}) {
+      double r=rootup(x); CHECK(x==0 || (Interval(r)*Interval(r)).lo>=x);
+   }
+   auto a=line(3); auto r=Search(a,5).run();
+   CHECK(r.complete && r.leaves>0 && r.lower<=36.0 && r.lower>35.9);
+   auto b=line(5); r=Search(b,5).run(); CHECK(r.complete && r.lower<=76.0 && r.lower>75.0);
+   auto c=line(6);
+   for(int i=0;i<6;++i) c.regions[i].center={Interval(i<3?0.0:100.0)};
+   r=Search(c,5).run(); CHECK(r.complete && r.lower<=0.0 && r.lower>-1e-9);
+   auto partial=Search(b,5,0).run(); CHECK(!partial.complete && partial.lower>=0 && partial.lower<=76);
+   b.edges.push_back({0,1}); CHECK(refuses(b));
+   b=line(4); b.edges.push_back({1,0}); CHECK(refuses(b));
+   b=line(4); b.edges.push_back({0,0}); CHECK(refuses(b));
+   b=line(4); b.rows.push_back({std::vector<std::int64_t>(b.edges.size(),INF),-INF,INF}); CHECK(refuses(b));
+   auto q=quantize({0.7071067811865476,0.7071067811865476});
+   CHECK(__int128(q[0])*q[0]+__int128(q[1])*q[1]<=__int128(DIR_SCALE)*DIR_SCALE);
+   std::cout<<"neighborhood tours: "<<checks<<" certificate, graph, cycle-cover and interruption assertions passed\n";
+}
