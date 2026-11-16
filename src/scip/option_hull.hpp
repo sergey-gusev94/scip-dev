@@ -532,10 +532,12 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
 {
    std::map<int, std::vector<int>> incidence;
    std::map<std::vector<int>, bool> groups;
+   std::set<std::pair<std::map<int, Q>, Q>> rowKeys;
    for (size_t j = 0; j < rows.size (); ++j)
    {
       auto &row = rows[j];
-      w.charge (row.a.size () + 1);
+      w.charge (2 * row.a.size () + 1);
+      rowKeys.insert ({ row.a, row.b });
       for (auto &kv : row.a)
          incidence[kv.first].push_back (j);
       if (row.a.size () < 2 || row.a.size () > 32)
@@ -559,12 +561,16 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
       std::set<int> gs (G.begin (), G.end ()), incident, block, opts, pure;
       Q scale = 0;
       for (int i : G)
+      {
+         w.charge (incidence[i].size ());
          for (int j : incidence[i])
             incident.insert (j);
+      }
       bool eq = false;
       for (int j : incident)
       {
          auto &row = rows[j];
+         w.charge (3 * row.a.size () + 1);
          bool in = true, all = true;
          Q first = row.a.begin ()->second;
          for (auto &kv : row.a)
@@ -593,6 +599,7 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
       for (int v : block)
          for (int j : incidence[v])
          {
+            w.charge (rows[j].a.size () + 1);
             bool in = true;
             for (auto &kv : rows[j].a)
                in &= block.count (kv.first) > 0;
@@ -605,13 +612,18 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
       auto root = [&] (int v)
       {
          while (parent[v] != v)
+         {
+            w.charge ();
+            parent[v] = parent[parent[v]];
             v = parent[v];
+         }
          return v;
       };
       std::set<int> all = opts;
       all.insert (pure.begin (), pure.end ());
       for (int j : all)
       {
+         w.charge (rows[j].a.size () + 1);
          int first = -1;
          for (auto &kv : rows[j].a)
             if (block.count (kv.first))
@@ -634,14 +646,18 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
          std::set<int> bs (B.begin (), B.end ());
          Mat A, C, eqA;
          Vec b, eqb;
-         for (int j : all)
+         std::set<int> relevant;
+         for (int v : B)
+         {
+            w.charge (incidence[v].size ());
+            for (int j : incidence[v])
+               if (all.count (j))
+                  relevant.insert (j);
+         }
+         for (int j : relevant)
          {
             auto &row = rows[j];
-            bool intersects = false;
-            for (auto &kv : row.a)
-               intersects |= bs.count (kv.first) > 0;
-            if (!intersects)
-               continue;
+            w.charge (row.a.size () + B.size () + G.size () + 1);
             Vec aa, cc;
             for (int v : B)
                aa.push_back (row.a.count (v) ? row.a.at (v) : Q (0));
@@ -651,20 +667,17 @@ detect (const std::vector<Row> &rows, const std::vector<Bound> &bounds, Work &w)
             C.push_back (cc);
             b.push_back (row.b);
             if (!nonzero (cc))
-               for (int k : all)
+            {
+               w.charge (row.a.size () + 1);
+               std::map<int, Q> opposite;
+               for (auto &kv : row.a)
+                  opposite[kv.first] = -kv.second;
+               if (rowKeys.count ({ opposite, -row.b }))
                {
-                  if (rows[k].b != -row.b || rows[k].a.size () != row.a.size ())
-                     continue;
-                  bool opposite = true;
-                  for (auto &kv : row.a)
-                     opposite &= rows[k].a.count (kv.first) && rows[k].a.at (kv.first) == -kv.second;
-                  if (opposite)
-                  {
-                     eqA.push_back (aa);
-                     eqb.push_back (row.b);
-                     break;
-                  }
+                  eqA.push_back (aa);
+                  eqb.push_back (row.b);
                }
+            }
          }
          for (int i = 0; i < n; ++i)
             for (int sign : { 1, -1 })
