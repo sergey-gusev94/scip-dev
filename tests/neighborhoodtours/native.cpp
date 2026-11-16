@@ -54,10 +54,12 @@ int main(int argc,char** argv) {
    // Optional read-only census mode: parsing/presolve is outside the gate timer.
    if(argc>1) {
       SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
-      call(SCIPreadProb(s,argv[1],nullptr));call(SCIPsetRealParam(s,"limits/time",1.0));call(SCIPpresolve(s));
+      auto readcode=SCIPreadProb(s,argv[1],nullptr);
+      if(readcode!=SCIP_OKAY){std::cout<<"0 0 native reader refusal "<<int(readcode)<<std::endl;call(SCIPfree(&s));return 0;}
+      call(SCIPsetRealParam(s,"limits/time",1.0));call(SCIPpresolve(s));
       auto start=std::chrono::steady_clock::now();bool accepted=true;std::string reason="none";
       try{Capture c(s);}catch(const Refusal& e){accepted=false;reason=e.what();}
-      std::cout<<accepted<<" "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" "<<reason<<"\n";
+      std::cout<<accepted<<" "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" "<<reason<<std::endl;
       call(SCIPfree(&s));return 0;
    }
    for(auto edge:{std::array<int,2>{0,1},{1,0},{0,0}}) {
