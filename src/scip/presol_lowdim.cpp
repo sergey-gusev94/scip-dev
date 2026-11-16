@@ -335,7 +335,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (!(scale > 0) || !std::isfinite(scale))
          throw Decline();
       double epsilon = std::min(1e-9, SCIPepsilon(scip));
-      double target = lowdim::rational(Q(epsilon) * Q(scale) / 2).l;
+      double target = lowdim::rational(std::min(Q(1e-9), Q(epsilon) * Q(scale)) / 2).l;
       if (target <= 0 || c.elapsed() >= .045)
          throw Decline();
       if (probeonly)
@@ -373,7 +373,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       Q internalv =
           (value - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) - Q(SCIPgetTransObjoffset(scip));
       double transported = lowdim::rational(internalm).l;
-      if (internalv - Q(transported) > Q(epsilon) || internalv < Q(transported))
+      if (value - m > Q(1e-9) || internalv - Q(transported) > Q(epsilon) || internalv < Q(transported))
          throw Decline();
       auto incumbent = SCIPgetBestSol(scip);
       if (incumbent && Q(sense * SCIPgetSolOrigObj(scip, incumbent)) < m - Q(epsilon) * Q(scale))

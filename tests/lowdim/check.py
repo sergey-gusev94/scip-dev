@@ -12,7 +12,7 @@ args = parser.parse_args()
 args.scratch.mkdir(parents=True, exist_ok=True)
 
 
-def solve(name, sense="minimize", row="x^2 - z <= 0", extra="", seed=None):
+def solve(name, sense="minimize", row="x^2 - z <= 0", extra="", seed=None, fixed=False):
     model = args.scratch / (name + ".cip")
     model.write_text(f"""STATISTICS
   Problem name : {name}
@@ -21,7 +21,7 @@ OBJECTIVE
 VARIABLES
   [continuous] <x>: obj=0, original bounds=[-1,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
-CONSTRAINTS
+{("  [continuous] <fixed>: obj=13, original bounds=[1,1]" + chr(10)) if fixed else ""}CONSTRAINTS
   [nonlinear] <carrier>: {row.replace("x", "<x>").replace("z", "<z>")};
 {extra + chr(10) if extra else ""}END
 """)
@@ -34,6 +34,8 @@ CONSTRAINTS
         "-c",
         f"read {model}",
     ]
+    if fixed:
+        cmd += ["-c", "set heuristics trivial freq -1"]
     if seed is not None:
         point = args.scratch / (name + ".sol")
         point.write_text(
@@ -84,3 +86,8 @@ assert "stage=witness" in text, text
 print(
     "native lowdim: closure, both objective senses, carrier scaling, incumbent guard and premise refusal passed"
 )
+
+text, activity, _ = solve("fixed_objective_units", fixed=True)
+assert activity == (1, 1), text
+assert "optimal solution found" in text
+assert re.search(r"Primal Bound\s*:\s*\+1\.3000", text), text
