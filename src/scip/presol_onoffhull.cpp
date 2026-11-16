@@ -1058,6 +1058,12 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
             {
                ++changed;
             }
+      for (int y : block.ys)
+      {
+         d->charge();
+         if (!selector(d->vars[y]))
+            throw Refusal("selector-type");
+      }
       if (block.ys.size() * SCIPfeastol(scip) >= 0.1)
          throw Refusal("partition-tolerance");
       std::set<int> xs;

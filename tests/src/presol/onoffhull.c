@@ -35,6 +35,20 @@ static SCIP_DECL_PRESOLEXEC(observePresolve)
       cr_assert(SCIPconsIsSeparated(source));
       ctx->restarted++;
    }
+   if (ctx->refuse == 4 && !ctx->changed)
+   {
+      int i;
+      for (i = 0; i < 2; ++i)
+      {
+         SCIP_VAR *y;
+         SCIP_Bool infeasible;
+         SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, i == 0 ? "y0" : "y1"), &y));
+         SCIP_CALL(SCIPchgVarType(scip, y, SCIP_VARTYPE_CONTINUOUS, &infeasible));
+         cr_assert(!infeasible);
+      }
+      ctx->changed = 1;
+      *result = SCIP_SUCCESS;
+   }
    if (ctx->refuse == 1 && !ctx->changed)
    {
       SCIP_CALL(SCIPchgLhsLinear(scip, source, -0.125));
@@ -250,7 +264,7 @@ static void run(int refuse, int restart)
       cr_assert_gt(ctx.injected, 0);
    }
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse == 3 ? 0.0 : refuse == 1 ? 0.140625 : 0.25, 1e-5);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse >= 3 ? 0.0 : refuse == 1 ? 0.140625 : 0.25, 1e-5);
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &ctx.source));
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
@@ -260,6 +274,7 @@ Test(onoffhull, refusal) { run(1, 0); }
 Test(onoffhull, aggregated_or_upgraded_refusal) { run(2, 0); }
 Test(onoffhull, restart) { run(0, 1); }
 Test(onoffhull, implied_continuous_selectors_refuse) { run(3, 0); }
+Test(onoffhull, weakened_selector_type_refuses) { run(4, 0); }
 static void runPerspective(SCIP_Bool implied)
 {
    SCIP *scip;
