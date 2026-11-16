@@ -508,10 +508,11 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          SCIP_CALL(SCIPcheckSol(scip, mapped, FALSE, TRUE, TRUE, TRUE, TRUE, &current));
          require(current, "native-current-witness");
          double currentvalue = SCIPgetSolTransObj(scip, mapped);
-         require(std::isfinite(currentvalue) &&
-                     incumbentPermits(Q(currentvalue), bound, SCIPepsilon(scip)),
-                 "witness-objective-map");
+         require(std::isfinite(currentvalue), "witness-objective-map");
          double v = SCIPgetSolTransObj(scip, sol);
+         require(precision(std::max(Q(currentvalue), Q(v)), std::min(Q(currentvalue), Q(v)),
+                           SCIPepsilon(scip)),
+                 "witness-objective-map");
          Q upper = std::max(std::max(bound, Q(currentvalue)),
                             std::max(internal(scip, exactRounded), Q(v)));
          require(publicationReady(upper, Q(m), SCIPepsilon(scip), SCIPisGE(scip, m, v)),
