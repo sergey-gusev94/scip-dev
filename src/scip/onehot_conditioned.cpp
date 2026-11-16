@@ -29,7 +29,7 @@ static SCIP_DECL_EVENTEXEC(auditIncumbent)
 {
    auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* solution = SCIPgetBestSol(scip);
-   if( audit->bound && solution && *audit->bound > std::nextafter(SCIPgetSolOrigObj(scip,solution),INFINITY) )
+   if( audit->bound && solution && *audit->bound > SCIPgetSolOrigObj(scip,solution) )
    {
       ++audit->below;
       SCIP_Bool original = FALSE;
@@ -376,7 +376,10 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       if( SCIPgetBestSol(scip) )
       {
          double upper = SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
-         if( lower > std::nextafter(upper,INFINITY) )
+         /* Both are original objective values. The unit carrier makes the
+          * exact integer witness representable; do not grant a scale-dependent
+          * ulp allowance to a genuinely smaller incumbent. */
+         if( lower > upper )
          {
             if( attainer ) SCIP_CALL( SCIPfreeSol(scip,&attainer) );
             throw ca::Refusal("incumbent below certificate");
@@ -386,7 +389,12 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       {
          SCIP_Bool stored = FALSE;
          SCIP_CALL( SCIPtrySolFree(scip,&attainer,FALSE,TRUE,TRUE,TRUE,TRUE,&stored) );
-         completed = stored || (SCIPgetBestSol(scip) && SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)) == lower);
+         SCIP_SOL* best = SCIPgetBestSol(scip);
+         if( best && SCIPgetSolOrigObj(scip,best) < lower )
+            throw ca::Refusal("incumbent below stored witness");
+         /* A non-improving witness may enter the pool. Only the actual best
+          * incumbent at the certified value authorizes the exact cutoff. */
+         completed = best && SCIPgetSolOrigObj(scip,best) == lower;
          if( !completed ) lower = paidlower;
          SCIPinfoMessage(scip,nullptr,"[onehotfloor] attainer_stored=%d\n",int(completed));
       }

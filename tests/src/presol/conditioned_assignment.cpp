@@ -98,6 +98,7 @@ int main() { certificates(); }
 #else
 #include "include/scip_test.h"
 Test(onehotfloor, conditioned_certificates) { certificates(); }
+#include "scip/onehot_conditioned.cpp"
 #include "scip/scipdefplugins.h"
 #include "scip/expr_var.h"
 #include "scip/expr_value.h"
@@ -133,6 +134,36 @@ Test(onehotfloor, native_unit_carrier)
    assert(SCIPreleaseExpr(scip,&variable)==SCIP_OKAY);
    assert(SCIPreleaseVar(scip,&z)==SCIP_OKAY);
    assert(SCIPfree(&scip)==SCIP_OKAY);
+}
+
+Test(onehotfloor, large_objective_late_incumbent_audit)
+{
+   SCIP* scip=nullptr; SCIP_VAR* z=nullptr;
+   assert(SCIPcreate(&scip)==SCIP_OKAY);
+   assert(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   assert(SCIPcreateProbBasic(scip,"late_incumbent")==SCIP_OKAY);
+   assert(SCIPcreateVarBasic(scip,&z,"z",0,SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   assert(SCIPaddVar(scip,z)==SCIP_OKAY);
+   const double bound=1073741827.0;
+   const double upper=std::nextafter(bound,-INFINITY);
+   assert(bound-upper>SCIPepsilon(scip));
+   SCIP_SOL* sol=nullptr; SCIP_Bool stored=FALSE;
+   assert(SCIPcreateOrigSol(scip,&sol,nullptr)==SCIP_OKAY);
+   assert(SCIPsetSolVal(scip,sol,z,upper)==SCIP_OKAY);
+   assert(SCIPaddSolFree(scip,&sol,&stored)==SCIP_OKAY && stored);
+   SCIP_EVENTHDLR* handler=SCIPfindEventhdlr(scip,"onehotfloorcheck");
+   assert(handler);
+   auto* audit=reinterpret_cast<Audit*>(SCIPeventhdlrGetData(handler));
+   audit->bound=bound;
+   assert(auditIncumbent(scip,handler,nullptr,nullptr)==SCIP_OKAY);
+   assert(audit->below==1);
+   // Equal external values must not be marked by internal bound conversions.
+   audit->bound=upper;
+   assert(auditIncumbent(scip,handler,nullptr,nullptr)==SCIP_OKAY);
+   assert(audit->below==1);
+   assert(SCIPreleaseVar(scip,&z)==SCIP_OKAY);
+   assert(SCIPfree(&scip)==SCIP_OKAY);
+   assert(BMSgetMemoryUsed()==0);
 }
 
 #endif

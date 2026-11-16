@@ -1,4 +1,5 @@
 """Native source-acceptance contracts; set SCIP_TEST_BINARY to the candidate CLI."""
+import math
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,9 @@ import subprocess
 import pytest
 
 BINARY = os.environ.get("SCIP_TEST_BINARY")
+# Override the wrapper for another checkout or machine. Its first argument is
+# the wall-clock cap; the campaign wrapper also imposes a 5 GiB address-space cap.
+WRAPPER = os.environ.get("SCIP_TEST_WRAPPER", str(Path.home()/"agent-tools"/"solver.sh"))
 pytestmark = pytest.mark.skipif(not BINARY, reason="SCIP_TEST_BINARY required")
 
 
@@ -20,7 +24,7 @@ def run(tmp_path, body, solution=None, extra=()):
         point.write_text(solution)
         commands.append(f"read {point}")
     commands += ["optimize", "display statistics", "quit"]
-    command = [BINARY]
+    command = [WRAPPER, "45", BINARY]
     for text in commands:
         command += ["-c", text]
     p = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -126,6 +130,17 @@ def test_lower_incumbent_refuses_before_attainer_storage(tmp_path):
     output = run(tmp_path, DAG, "a 0\nb 1\nc 0\nd 1\nz 2.9999995\n")
     assert "reason=refused completed=0" in output
     assert "conditional_bound=" not in output and "attainer_stored=" not in output
+    assert "applicable=1 acted=0" in output
+
+
+def test_shifted_path_one_ulp_lower_incumbent_refuses(tmp_path):
+    optimum = 2**30+3
+    incumbent = math.nextafter(optimum, -math.inf)
+    assert optimum-incumbent > 1e-9
+    body = DAG.replace("- z <= 0", f"- z <= {-2**30}")
+    output = run(tmp_path, body, f"a 0\nb 1\nc 0\nd 1\nz {incumbent:.17g}\n")
+    assert "reason=refused completed=0" in output, output
+    assert "attainer_stored=" not in output and "conditional_bound=" not in output
     assert "applicable=1 acted=0" in output
 
 
