@@ -87,3 +87,12 @@ def test_original_fixed_domain_refuses(tmp_path):
 def test_maximization_refuses(tmp_path):
     output = run(tmp_path, ASSIGNMENT.replace("Minimize", "Maximize"))
     assert "name=onehotfloor applicable=0 acted=0" in output, output
+
+
+@pytest.mark.parametrize("premise", ["item1: 2 a + 2 b = 2",
+                                      "item1: a + b + c - d = 0"])
+def test_scaled_or_unsupported_aggregated_premise_refuses(tmp_path, premise):
+    # No mapped presolved-row envelope is assumed. A scaled or aggregated
+    # premise outside the exact unit-row grid/DAG grammar must stay inert.
+    output = run(tmp_path, ASSIGNMENT.replace("item1: a + b = 1", premise))
+    assert "name=onehotfloor applicable=0 acted=0" in output, output
