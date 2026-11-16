@@ -47,6 +47,15 @@ int main() {
                                  coefficients, -SCIPinfinity(scip),
                                  theta * .125));
   CALL(SCIPaddCons(scip, quota));
+  SCIP_CONS *cover = nullptr;
+  CALL(SCIPcreateConsBasicSetcover(scip, &cover, "cover", 3, x.data()));
+  CALL(SCIPaddCons(scip, cover));
+  bool missing = false;
+  try { leaf(nullptr); } catch (const Refuse &) { missing = true; }
+  assert(missing);
+  missing = false;
+  try { leaf(x[0]); } catch (const Refuse &) { missing = true; }
+  assert(missing); // Original variable has no transformed incidence yet.
   // Existing source names cannot be reused by the new continuous columns.
   int serial = 0;
   std::string name = uniqueName(scip, true, serial);
@@ -88,6 +97,18 @@ int main() {
   CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", lpFactor));
   Budget budget(10);
   auto certificate = nativeCertificate(scip, source, tx, "quota", e, budget);
+  auto missingSource = source;
+  missingSource.selected.pop_back();
+  missing = false;
+  try { nativeCertificate(scip, missingSource, tx, "quota", e, budget); }
+  catch (const Refuse &) { missing = true; }
+  assert(missing);
+  SCIP_VAR *tw = nullptr;
+  CALL(SCIPgetTransformedVar(scip, w[0], &tw));
+  assert(SCIPvarIsBinary(tw) && SCIPvarGetType(tw) == SCIP_VARTYPE_CONTINUOUS);
+  bool weakSelector = false;
+  try { leaf(tw); } catch (const Refuse &) { weakSelector = true; }
+  assert(weakSelector);
   assert(certificate.ands == 2);
   assert(certificate.gamma >= rational(5e-6));
   assert(Q(1) > source.side + e);
@@ -98,6 +119,15 @@ int main() {
   auto row = readRow(scip, tquota);
   Q slack = nativeSlack(scip, row, false, e, budget);
   assert(slack >= e && slack < Q(2, 1000000));
+  SCIP_CONS *tcover = nullptr;
+  CALL(SCIPgetTransformedCons(scip, cover, &tcover));
+  CALL(SCIPsetSolVal(scip, sol, tx[0], 1));
+  CALL(SCIPsetSolVal(scip, sol, tx[1], -.75e-6));
+  CALL(SCIPsetSolVal(scip, sol, tx[2], -.75e-6));
+  CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+  assert(feasible); // Full sum is below 1-feastol; checker stops at x0.
+  auto covering = readRow(scip, tcover);
+  assert(nativeSlack(scip, covering, true, e, budget) >= 4 * e);
   // An exact Boolean polynomial certificate needs non-greedy mass allocation:
   // r0+r1-r0*r1-r0*r2 is paid by assigning (0,1) to 1 and (0,2) to 0.
   Difference difference(3);
@@ -123,6 +153,7 @@ int main() {
          SCIPgetNConss(scip) == constraints);
   CALL(SCIPfreeSol(scip, &sol));
   CALL(SCIPreleaseCons(scip, &quota));
+  CALL(SCIPreleaseCons(scip, &cover));
   for (auto &v : x)
     CALL(SCIPreleaseVar(scip, &v));
   for (auto &v : w)

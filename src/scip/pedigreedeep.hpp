@@ -43,7 +43,7 @@ struct Budget {
   }
   void charge(std::uint64_t n = 1) {
     work += n;
-    if (work > 64000000 || std::chrono::steady_clock::now() > deadline)
+    if (work > 128000000 || std::chrono::steady_clock::now() > deadline)
       throw Limit("deep work or construction deadline");
   }
   void visit() {
@@ -112,10 +112,11 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
       throw Refuse("deep explicit positive diagonal");
     scale = std::min(scale, s.at(i, i));
   }
+  budget.charge(static_cast<std::uint64_t>(n) * n);
   std::vector<std::int32_t> k(static_cast<std::size_t>(n) * n);
   std::int64_t largest = 0;
   for (int i = 0; i < n; ++i) {
-    budget.charge(3 * n);
+    budget.charge(n);
     for (int j = 0; j < n; ++j) {
       double value = s.at(i, j);
       if (!std::isfinite(value) || value < 0 || (j < i && value != s.at(j, i)))
@@ -144,12 +145,14 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
   weight[0] = 1;
   for (int j = 1; j < n; ++j)
     weight[j] = weight[j - 1] * 37 % prime;
-  for (int i = 0; i < n; ++i)
+  for (int i = 0; i < n; ++i) {
+    budget.charge(n);
     for (int j = 0; j < n; ++j) {
       hash[i] = (hash[i] + at(i, j) * weight[j]) % prime;
       if (i != j && 2 * at(i, j) >= at(j, j))
         candidates[i].push_back(j);
     }
+  }
   Factor out;
   out.n = n;
   out.parents.assign(n, {{-1, -1}});
@@ -223,10 +226,7 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
   std::vector<int> suffix(n + 1, 0);
   for (int i = n - 1; i >= 0; --i)
     suffix[i] = suffix[i + 1] + (out.parents[i][0] >= 0 ? 3 : 1);
-  for (int i = 0; i < n; ++i)
-    for (int j = 0; j < i; ++j)
-      if (at(i, j) != at(j, i))
-        throw Refuse("deep symmetric matrix required");
+  // The checked symmetric source and identical grid rounding prove symmetry.
   out.diagonal.resize(n);
   std::vector<std::int64_t> row(n);
   for (int i = 0; i < n; ++i) {
@@ -245,6 +245,7 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
         throw Refuse("deep exact factor residual");
     }
   }
+  budget.charge(static_cast<std::uint64_t>(n) * n);
   out.weights.assign(static_cast<std::size_t>(n) * n, 0);
   for (int i : out.order) {
     budget.charge(n);
@@ -264,6 +265,7 @@ inline Factor recognize(const Source &s, Q e, Budget &budget) {
   out.denominators.resize(n);
   out.unit.assign(n, -1);
   for (int j = 0; j < n; ++j) {
+    budget.charge(n);
     int sum = 0, g = denominator, nonzero = 0, last = -1;
     for (int i = 0; i < n; ++i)
       if (s.selected[i]) {
@@ -354,6 +356,7 @@ inline Form initialForm(const Source &s, const Factor &f, Q e, Q gamma,
   Form form;
   form.n = s.n;
   int n = s.n;
+  budget.charge(10ULL * n);
   form.y.assign(n, -1);
   form.w.assign(n, -1);
   form.cells.assign(n, 0);
@@ -366,6 +369,7 @@ inline Form initialForm(const Source &s, const Factor &f, Q e, Q gamma,
     throw Refuse("deep mandatory rows exceed ceiling");
   for (int k : f.order)
     if (f.height[k] > 0 && f.unit[k] < 0) {
+      budget.charge();
       Q eta = f.height[k] * e;
       int end = (f.height[k] * f.denominators[k]).numerator().convert_to<int>();
       form.y[k] = n + static_cast<int>(form.lb.size());

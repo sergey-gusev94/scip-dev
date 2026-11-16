@@ -65,6 +65,7 @@ static void capture(SCIP *scip, SCIP_CONS *cons, DeepData &data) {
   int nt = SCIPexprGetNChildren(root);
   if (nt > 1000000)
     throw pd::Refuse("deep captured-term ceiling");
+  data.budget.charge(nt);
   terms.reserve(nt);
   for (int k = 0; k < nt; ++k) {
     data.budget.visit();
@@ -108,10 +109,15 @@ static void capture(SCIP *scip, SCIP_CONS *cons, DeepData &data) {
       throw pd::Refuse("source coefficient/domain range");
     if (++data.budget.terms > 1000000)
       throw pd::Refuse("deep captured-term ceiling");
-    for (auto v : factors)
+    for (auto v : factors) {
+      if (!v)
+        throw pd::Refuse("missing source column");
       ids.emplace(v, 0);
+    }
     terms.push_back({factors[0], factors[1], c});
   }
+  data.budget.charge(ids.size() *
+      (2 + static_cast<int>(std::ceil(std::log2(ids.size() + 1.)))));
   std::vector<SCIP_VAR *> vars;
   for (auto x : ids)
     vars.push_back(x.first);
@@ -132,8 +138,10 @@ static void capture(SCIP *scip, SCIP_CONS *cons, DeepData &data) {
       throw pd::Refuse("binary or fixed-zero source required");
     source.selected.push_back(binary);
   }
+  data.budget.charge(static_cast<std::uint64_t>(source.n) * source.n);
   source.a.assign(static_cast<std::size_t>(source.n) * source.n, 0);
   for (auto t : terms) {
+    data.budget.visit();
     int i = ids.at(t.a), j = ids.at(t.b);
     auto index = static_cast<std::size_t>(i) * source.n + j;
     if (source.a[index] != 0)
@@ -219,6 +227,7 @@ static SCIP_RETCODE separate(SCIP *scip, DeepData &data, pd::Form &form,
   SCIP_CALL(SCIPlpiCreate(&lpi.ptr, SCIPgetMessagehdlr(scip), "pedigreedeep",
                           SCIP_OBJSEN_MINIMIZE));
   int n = data.source.n, columns = n + static_cast<int>(form.lb.size());
+  data.budget.charge(4ULL * columns);
   std::vector<double> costs(columns, 0), lo(columns), hi(columns);
   for (int i = 0; i < n; ++i) {
     costs[i] = data.objective[i];
@@ -232,6 +241,7 @@ static SCIP_RETCODE separate(SCIP *scip, DeepData &data, pd::Form &form,
   SCIP_CALL(SCIPlpiAddCols(lpi.ptr, columns, costs.data(), lo.data(), hi.data(),
                            nullptr, 0, nullptr, nullptr, nullptr));
   auto add = [&](const pd::Row &r) -> SCIP_RETCODE {
+    data.budget.charge(4ULL * r.coefficients.size() + 1);
     auto x = exportRow(scip, r);
     int beg = 0;
     SCIP_CALL(SCIPlpiAddRows(lpi.ptr, 1, &x.lhs, &x.rhs, nullptr,
@@ -262,11 +272,13 @@ static SCIP_RETCODE separate(SCIP *scip, DeepData &data, pd::Form &form,
     int used = 0;
     SCIP_CALL(SCIPlpiGetIterations(lpi.ptr, &used));
     iterations += used;
+    data.budget.charge(used + columns);
     SCIP_CALL(SCIPlpiGetSol(lpi.ptr, nullptr, solution.data(), nullptr, nullptr,
                             nullptr));
     std::vector<std::tuple<double, int, int>> proposals;
     for (int k = 0; k < n; ++k)
       if (form.y[k] >= 0) {
+        data.budget.charge();
         int d = data.factor.denominators[k];
         double y = solution[form.y[k]];
         if (!std::isfinite(y))
@@ -299,8 +311,11 @@ static SCIP_RETCODE separate(SCIP *scip, DeepData &data, pd::Form &form,
   }
   return SCIP_OKAY;
 }
-static std::string uniqueName(SCIP *scip, bool variable, int &serial) {
+static std::string uniqueName(SCIP *scip, bool variable, int &serial,
+                               pd::Budget *budget = nullptr) {
   for (int attempts = 0; attempts < 1000000; ++attempts) {
+    if (budget)
+      budget->charge();
     std::string name = "__pedigreedeep_" + std::string(variable ? "v_" : "r_") +
                        std::to_string(serial++);
     if (variable ? SCIPfindVar(scip, name.c_str()) == nullptr
@@ -336,14 +351,16 @@ static SCIP_RETCODE addRows(SCIP *scip, DeepData &data, const pd::Form &form,
                             const pd::NativeCertificate &certificate) {
   // Every refusal guard and export precedes the first model/parameter change.
   std::vector<ExportRow> rows;
-  for (const auto &r : form.rows)
+  for (const auto &r : form.rows) {
+    data.budget.charge(8ULL * r.coefficients.size() + 1);
     rows.push_back(exportRow(scip, nativeRow(r, certificate, data.source.n)));
+  }
   std::vector<std::string> names, rownames;
   int serial = 0;
   for (std::size_t i = 0; i < form.lb.size(); ++i)
-    names.push_back(uniqueName(scip, true, serial));
+    names.push_back(uniqueName(scip, true, serial, &data.budget));
   for (std::size_t i = 0; i < rows.size(); ++i)
-    rownames.push_back(uniqueName(scip, false, serial));
+    rownames.push_back(uniqueName(scip, false, serial, &data.budget));
   SCIP_CALL(
       SCIPgetIntParam(scip, "presolving/maxrestarts", &data.previousRestarts));
   if (data.previousRestarts != 0 &&
@@ -356,6 +373,8 @@ static SCIP_RETCODE addRows(SCIP *scip, DeepData &data, const pd::Form &form,
   if (data.previousFrequency != 1 &&
       SCIPisParamFixed(scip, "separating/pedigreedeep/freq"))
     throw pd::Refuse("fixed deep separation frequency");
+  // Prepay the bounded add-only model construction before its first mutation.
+  data.budget.charge(4ULL * form.nonzeros + form.lb.size() + rows.size());
   // Final-boundary insertion admits no later presolve. Freeze automatic
   // restarts only for an admitted model, restoring the setting at exit.
   if (data.previousRestarts != 0) {
@@ -480,9 +499,14 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
              lo == 0 && hi == 1)))
         throw pd::Refuse("deep whole-model domain screen");
     }
+    int count = SCIPgetNConss(scip);
+    if (count < 0 || count > pd::maxbackendrows)
+      throw pd::Refuse("deep source-row ceiling");
+    data->budget.charge(count);
     std::vector<SCIP_CONS *> cons(SCIPgetConss(scip),
                                   SCIPgetConss(scip) + SCIPgetNConss(scip));
     for (auto c : cons) {
+      data->budget.charge();
       if (std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)), "nonlinear") ||
           !SCIPconsIsChecked(c) || !SCIPconsIsEnforced(c) ||
           SCIPconsIsLocal(c) || SCIPconsIsModifiable(c) ||
@@ -541,13 +565,15 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     SCIPinfoMessage(
         scip, nullptr,
         "[pedigreedeep] Gamma_q=%.17g epsilon_minus=%.17g Delta=%.17g "
-        "residual=%.17g rows=%d nonzeros=%d ands=%d glovers=%d\n",
+        "residual=%.17g rows=%d nonzeros=%d ands=%d glovers=%d work=%llu\n",
         pd::upper(certificate.gamma), pd::upper(data->factor.epsilon),
         pd::upper(data->factor.delta), pd::upper(certificate.residual),
         static_cast<int>(retained.rows.size()), retained.nonzeros,
-        certificate.ands, certificate.glovers);
+        certificate.ands, certificate.glovers,
+        static_cast<unsigned long long>(data->budget.work));
   } catch (const pd::Limit &reason) {
-    SCIPinfoMessage(scip, nullptr, "[pedigreedeep] limit: %s\n", reason.what());
+    SCIPinfoMessage(scip, nullptr, "[pedigreedeep] limit: %s work=%llu\n", reason.what(),
+                    static_cast<unsigned long long>(data->budget.work));
   } catch (const pd::Refuse &reason) {
     if (data->captured)
       SCIPinfoMessage(scip, nullptr, "[pedigreedeep] refused: %s\n",
