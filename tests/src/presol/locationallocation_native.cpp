@@ -1,0 +1,173 @@
+/* Native acceptance and publication tests. Link against SCIP with this main. */
+#define main core_contract_main
+#include "locationallocation_core.cpp"
+#undef main
+#include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_cons.h"
+#include "scip/scip.h"
+#include "scip/scipdefplugins.h"
+#include <cstring>
+
+static void
+ok (SCIP_RETCODE code)
+{
+   assert (code == SCIP_OKAY);
+}
+static SCIP *
+nativeModel (const Data &d, std::vector<SCIP_VAR *> &vars)
+{
+   SCIP *scip = nullptr;
+   ok (SCIPcreate (&scip));
+   ok (SCIPincludeDefaultPlugins (scip));
+   ok (SCIPsetIntParam (scip, "display/verblevel", 0));
+   ok (SCIPcreateProbBasic (scip, "location-contract"));
+   for (size_t j = 0; j < d.lo.size (); ++j)
+      {
+         SCIP_VAR *v = nullptr;
+         ok (SCIPcreateVarBasic (scip, &v, ("x" + std::to_string (j)).c_str (), down (d.lo[j]), up (d.hi[j]),
+                                 d.objective.count (j) ? 1. : 0.,
+                                 d.binary.count (j) ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
+         ok (SCIPaddVar (scip, v));
+         vars.push_back (v);
+         ok (SCIPreleaseVar (scip, &v));
+      }
+   for (size_t j = 0; j < d.rows.size (); ++j)
+      {
+         const auto &r = d.rows[j];
+         std::vector<SCIP_VAR *> linear, q1, q2;
+         std::vector<double> lc, qc;
+         for (auto term : r.p)
+            {
+               if (term.first.size () == 1)
+                  {
+                     linear.push_back (vars[term.first[0]]);
+                     lc.push_back (down (term.second));
+                  }
+               else
+                  {
+                     assert (term.first.size () == 2);
+                     q1.push_back (vars[term.first[0]]);
+                     q2.push_back (vars[term.first[1]]);
+                     qc.push_back (down (term.second));
+                  }
+            }
+         SCIP_CONS *cons = nullptr;
+         double lhs = down (r.rhs), rhs = r.eq ? lhs : SCIPinfinity (scip);
+         std::string name = "r" + std::to_string (j);
+         if (qc.empty ())
+            ok (SCIPcreateConsBasicLinear (scip, &cons, name.c_str (), linear.size (), linear.data (),
+                                           lc.data (), lhs, rhs));
+         else
+            ok (SCIPcreateConsBasicQuadraticNonlinear (scip, &cons, name.c_str (), linear.size (),
+                                                       linear.data (), lc.data (), qc.size (), q1.data (),
+                                                       q2.data (), qc.data (), lhs, rhs));
+         ok (SCIPaddCons (scip, cons));
+         ok (SCIPreleaseCons (scip, &cons));
+      }
+   return scip;
+}
+static void
+nearToleranceAndGuard ()
+{
+   auto d = toy ();
+   Work work (30);
+   Structure s (d, work);
+   work.stage (50000000);
+   auto a = allowances (s, 1e-6);
+   auto f = floor (s, a.capacity);
+   work.stage (500000000);
+   auto p = partitions (s, f, a.capacity);
+   auto point = witness (s, p);
+   double r = std::ldexp (1., -23);
+   for (auto entry : s.costs)
+      {
+         int b = entry.first;
+         auto cost = entry.second;
+         int c = s.cols[b].first, k = s.cols[b].second;
+         if (point.first[b] == 1. && point.first[cost.delta] > .01)
+            {
+               for (auto ar : s.absolute)
+                  if (std::get<0> (ar.first) == c && std::get<1> (ar.first) == k)
+                     point.first[std::get<2> (ar.first)] -= r;
+               point.first[cost.delta] -= r;
+               point.first[cost.o] -= r * s.gamma[c].convert_to<double> ();
+               point.first[s.links[cost.o].first] -= r * s.gamma[c].convert_to<double> ();
+            }
+      }
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   SCIP_SOL *sol = nullptr;
+   ok (SCIPcreateOrigSol (scip, &sol, nullptr));
+   ok (SCIPsetSolVals (scip, sol, vars.size (), vars.data (), point.first.data ()));
+   SCIP_Bool feasible = FALSE;
+   ok (SCIPcheckSolOrig (scip, sol, &feasible, FALSE, TRUE));
+   assert (feasible);
+   double incumbent = SCIPgetSolOrigObj (scip, sol);
+   assert (incumbent < p.lower && Q (incumbent) >= Q (p.lower) - a.error);
+   SCIP_Bool stored = FALSE;
+   ok (SCIPaddSol (scip, sol, &stored));
+   assert (stored);
+   ok (SCIPfreeSol (scip, &sol));
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPpresolve (scip));
+   SCIP_CONS *floorcons = SCIPfindCons (scip, "location_allocation_floor");
+   assert (floorcons);
+   assert (!SCIPconsIsChecked (floorcons) && !SCIPconsIsEnforced (floorcons)
+           && !SCIPconsIsPropagated (floorcons));
+   assert (!SCIPconsIsRemovable (floorcons) && !SCIPconsIsModifiable (floorcons)
+           && SCIPconsIsInitial (floorcons));
+   assert (SCIPgetLhsLinear (scip, floorcons) <= incumbent);
+   // The native incumbent is below the unpaid certificate: only the paid row survives.
+   assert (SCIPgetDualbound (scip) < p.lower - 1e-9);
+   ok (SCIPfree (&scip));
+}
+static void
+optionalNoiseModeRefuses ()
+{
+   Data d;
+   int x = variable (d, 0, 1);
+   row (d, { { { x }, 1 } }, 1);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPsetRealParam (scip, "numerics/feastol", 1e-17));
+   SCIP_SOL *sol = nullptr;
+   ok (SCIPcreateOrigSol (scip, &sol, nullptr));
+   ok (SCIPsetSolVal (scip, sol, vars[x], 1. - std::ldexp (1., -50)));
+   SCIP_Bool feasible = TRUE;
+   ok (SCIPcheckSolOrig (scip, sol, &feasible, FALSE, TRUE));
+   assert (!feasible);
+   ok (SCIPsetBoolParam (scip, "constraints/linear/checkrelmaxabs", TRUE));
+   ok (SCIPcheckSolOrig (scip, sol, &feasible, FALSE, TRUE));
+   assert (feasible);
+   ok (SCIPfreeSol (scip, &sol));
+   ok (SCIPfree (&scip));
+   vars.clear ();
+   scip = nativeModel (toy (), vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetBoolParam (scip, "constraints/linear/checkrelmaxabs", TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPpresolve (scip));
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+}
+static void
+exactCompletion ()
+{
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (toy (), vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsolve (scip));
+   assert (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL && SCIPgetNNodes (scip) == 0);
+   assert (SCIPgetBestSol (scip) && std::fabs (SCIPgetPrimalbound (scip) - .03) < 1e-12);
+   ok (SCIPfree (&scip));
+}
+int
+main ()
+{
+   optionalNoiseModeRefuses ();
+   nearToleranceAndGuard ();
+   exactCompletion ();
+   std::cout << "location-allocation native contracts passed\n";
+}

@@ -441,6 +441,8 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
    SCIPinfoMessage (scip, nullptr, "[feature] name=location-allocation applicable=%d acted=%d seconds=%.9f\n",
                     (int)plan.applicable, (int)plan.acted, plan.seconds);
    SCIPinfoMessage (scip, nullptr, "[location-allocation] stop=%s\n", plan.reason.c_str ());
+   if (plan.acted)
+      SCIPinfoMessage (scip, nullptr, "[location-allocation] paid=%.17g\n", plan.paid);
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC (execLocation)

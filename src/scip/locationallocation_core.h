@@ -615,7 +615,7 @@ struct Structure
          }
       for (auto &e : distance)
          {
-            int c = e.first.first, k = e.first.second, v = e.second.first;
+            int c = e.first.first, v = e.second.first;
             need (d.lo[v] == 0 && d.hi[v] == d.hi[distance[{ c, 0 }].first]);
          }
       for (int o : carriers)
@@ -626,7 +626,6 @@ struct Structure
          for (auto &cs : b)
             for (int v : cs)
                {
-                  int k = cols[v].second;
                   int o = costs[v].o, other = -1;
                   for (int b0 : cs)
                      if (cols[b0].second == 0)
@@ -852,6 +851,14 @@ allowances (Structure &s, double feastol)
             }
          loss += maximum;
       }
+   Q objectiveMagnitude = 0;
+   for (auto term : d.objective)
+      objectiveMagnitude += absq (term.second)
+                            * std::max (absq (d.lo[term.first] - bt (d.lo[term.first])),
+                                        absq (d.hi[term.first] + bt (d.hi[term.first])));
+   Q objectiveDepth = Q (d.objective.size () + 2) * Q (std::numeric_limits<double>::epsilon ());
+   need (objectiveDepth < Q (1, 4), "objective range");
+   loss += objectiveDepth / (1 - objectiveDepth) * objectiveMagnitude;
    return { s.single ? qb : qs, loss };
 }
 inline double
