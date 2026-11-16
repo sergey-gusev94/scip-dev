@@ -493,6 +493,9 @@ SCIPgetLocationallocationRootCertificate (SCIP *scip, SCIP_Real *external,
          for (size_t j = 0; j < p.witnessvars.size (); ++j)
             need (SCIPgetSolVal (scip, best, p.witnessvars[j]) == p.witnesspoint[j],
                   "stored witness changed");
+         SCIP_Bool feasible = FALSE;
+         SCIP_CALL (SCIPcheckSolOrig (scip, best, &feasible, FALSE, TRUE));
+         need (feasible, "native stored witness");
          Q incumbent (SCIPgetSolOrigObj (scip, best));
          Q scale (SCIPgetTransObjscale (scip));
          need (scale > 0 && SCIPgetOrigObjscale (scip) == 1);
