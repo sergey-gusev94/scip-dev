@@ -389,6 +389,8 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       for (int i = 0; i < nv; ++i)
          if (vars[i] != c.carrier) {
             double valuei = SCIPvarGetLbOriginal(vars[i]);
+            if (SCIPisInfinity(scip, -valuei))
+               valuei = std::min(0., SCIPvarGetUbOriginal(vars[i]));
             for (size_t j = 0; j < c.free.size(); ++j)
                if (vars[i] == c.free[j]) {
                   valuei = point[j];
@@ -402,6 +404,8 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       Q z = (Q(sense) * Q(out.upper) - other) / Q(objcoef);
       auto zi = lowdim::rational(z);
       double witnessz = sense * objcoef > 0 ? zi.h : zi.l;
+      if (SCIPisInfinity(scip, std::abs(witnessz)))
+         throw Decline();
       Q value = Q(sense) * (other + Q(objcoef) * Q(witnessz));
       Q m = Q(out.lower), internalm = (m - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) -
                                       Q(SCIPgetTransObjoffset(scip));
