@@ -213,7 +213,16 @@ static void run(int refuse, int restart)
    for (i = 0; i < 9; ++i)
    {
       SCIP_VAR *v;
-      SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, names[i], i >= 6 ? 0.0 : -2.0,
+      if (refuse == 3 && (i == 6 || i == 7))
+      {
+         SCIP_CALL_ABORT(SCIPcreateVarImpl(scip, &v, names[i], 0.0, 1.0, 0.0,
+                                            SCIP_VARTYPE_CONTINUOUS, SCIP_IMPLINTTYPE_WEAK,
+                                            TRUE, FALSE, NULL, NULL, NULL, NULL, NULL));
+         cr_assert(SCIPvarIsBinary(v));
+         cr_assert_eq(SCIPvarGetType(v), SCIP_VARTYPE_CONTINUOUS);
+      }
+      else
+         SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, names[i], i >= 6 ? 0.0 : -2.0,
                                          i == 6 || i == 7 ? 1.0 : 4.0, i == 8 ? 1.0 : 0.0,
                                          i == 6 || i == 7 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
       SCIP_CALL_ABORT(SCIPaddVar(scip, v));
@@ -241,7 +250,7 @@ static void run(int refuse, int restart)
       cr_assert_gt(ctx.injected, 0);
    }
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse == 1 ? 0.140625 : 0.25, 1e-5);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse == 3 ? 0.0 : refuse == 1 ? 0.140625 : 0.25, 1e-5);
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &ctx.source));
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
@@ -250,7 +259,8 @@ Test(onoffhull, publication) { run(0, 0); }
 Test(onoffhull, refusal) { run(1, 0); }
 Test(onoffhull, aggregated_or_upgraded_refusal) { run(2, 0); }
 Test(onoffhull, restart) { run(0, 1); }
-Test(onoffhull, canonical_perspective)
+Test(onoffhull, implied_continuous_selectors_refuse) { run(3, 0); }
+static void runPerspective(SCIP_Bool implied)
 {
    SCIP *scip;
    SCIP_VAR *v;
@@ -270,21 +280,39 @@ Test(onoffhull, canonical_perspective)
    SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "w", 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS));
    SCIP_CALL_ABORT(SCIPaddVar(scip, v));
    SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
-   SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY));
+   if (implied)
+   {
+      SCIP_CALL_ABORT(SCIPcreateVarImpl(scip, &v, "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS,
+                                         SCIP_IMPLINTTYPE_WEAK, TRUE, FALSE, NULL, NULL, NULL, NULL, NULL));
+      cr_assert(SCIPvarIsBinary(v));
+   }
+   else
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY));
    SCIP_CALL_ABORT(SCIPaddVar(scip, v));
    SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
    SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "z", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS));
    SCIP_CALL_ABORT(SCIPaddVar(scip, v));
    SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   if (implied)
+   {
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "dummy", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY));
+      SCIP_CALL_ABORT(SCIPaddVar(scip, v));
+      SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   }
    addrow(scip, "[linear] <simplex>: <x> + <w> >= 1;", &ctx);
    addrow(scip, "[nonlinear] <perspective>: (<x>^2+<w>^2)/(0.5+0.5*<y>) - <z> <= 0;", &ctx);
    SCIP_CALL_ABORT(SCIPsolve(scip));
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.5, 1e-5);
-   cr_assert_gt(SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")), 0);
+   if (implied)
+      cr_assert_eq(SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")), 0);
+   else
+      cr_assert_gt(SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")), 0);
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+Test(onoffhull, canonical_perspective) { runPerspective(FALSE); }
+Test(onoffhull, implied_perspective_selector_refuses) { runPerspective(TRUE); }
 Test(onoffhull, hull_plus_compact_wrong_answer)
 {
    SCIP *scip;

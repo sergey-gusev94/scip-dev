@@ -92,9 +92,15 @@ struct Data
    double certtol = 0;
    double seconds = 0, fseconds = 0;
    Clock::time_point deadline;
-   void charge()
+   void charge(size_t n = 1)
    {
-      if (++visits > 250000 || (visits % 64 == 0 && Clock::now() > deadline))
+      if (n > static_cast<size_t>(std::max(0L, 250000L - visits)))
+      {
+         visits = 250001;
+         throw Refusal("work-limit");
+      }
+      visits += n;
+      if (Clock::now() > deadline)
          throw Refusal("work-limit");
    }
 };
@@ -125,6 +131,12 @@ static bool activevar(SCIP_VAR *v)
    auto s = SCIPvarGetStatus(v);
    return s == SCIP_VARSTATUS_COLUMN || s == SCIP_VARSTATUS_LOOSE;
 }
+static bool selector(SCIP_VAR *v)
+{
+   /* Implied integrality on CONTINUOUS variables is not checked by SCIP. */
+   SCIP_VARTYPE type = SCIPvarGetType(v);
+   return (type == SCIP_VARTYPE_BINARY || type == SCIP_VARTYPE_INTEGER) && SCIPvarIsBinary(v);
+}
 static bool linearcons(SCIP_CONS *c)
 {
    return std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)), "linear") == 0;
@@ -135,7 +147,12 @@ static int vid(Data *d, SCIP_VAR *v)
    if (i < 0 || i > 250000)
       throw Refusal("variable-index");
    if (static_cast<int>(d->vars.size()) <= i)
+   {
+      d->charge(i + 1 - d->vars.size());
       d->vars.resize(i + 1, nullptr);
+   }
+   if (d->vars[i] && d->vars[i] != v)
+      throw Refusal("column-identity");
    d->vars[i] = v;
    return i;
 }
@@ -185,7 +202,7 @@ static bool scaleof(SCIP *scip, Data *d, SCIP_EXPR *e, int &y, Q &alpha, Q &beta
             y = z.first[0];
             beta = z.second;
          }
-      return y >= 0 && SCIPvarIsBinary(d->vars[y]) && beta != 0 && alpha > 0 && alpha + beta > 0;
+      return y >= 0 && selector(d->vars[y]) && beta != 0 && alpha > 0 && alpha + beta > 0;
    }
    catch (const Refusal &)
    {
@@ -395,8 +412,11 @@ static void buildbox(SCIP *scip, Data *d)
    if (tau <= 0 || tau >= Q(1, 100))
       throw Refusal("tolerance");
    Q theta = tau / (1 - tau);
+   d->charge(d->vars.size());
    d->box.assign(d->vars.size(), {1, 0});
    for (size_t i = 0; i < d->vars.size(); ++i)
+   {
+      d->charge();
       if (d->vars[i])
       {
          SCIP_VAR *v = d->vars[i];
@@ -408,6 +428,7 @@ static void buildbox(SCIP *scip, Data *d)
          Q l = exact(lb), u = exact(ub);
          d->box[i] = {l - theta * std::max(Q(1), Q(abs(l))), u + theta * std::max(Q(1), Q(abs(u)))};
       }
+   }
 }
 static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
 {
@@ -557,7 +578,10 @@ static void capture(SCIP *scip, Data *d)
 {
    bool hasbinary = false;
    for (int i = 0; i < SCIPgetNVars(scip); ++i)
-      hasbinary = hasbinary || SCIPvarIsBinary(SCIPgetVars(scip)[i]);
+   {
+      d->charge();
+      hasbinary = hasbinary || selector(SCIPgetVars(scip)[i]);
+   }
    if (!hasbinary)
    {
       d->capturedfirst = true;
@@ -575,8 +599,11 @@ static void capture(SCIP *scip, Data *d)
       d->prefix = "onoffhull_" + std::to_string(k) + "_";
       bool used = false;
       for (int c = 0; c < nc; ++c)
+      {
+         d->charge();
          if (!strncmp(SCIPconsGetName(cs[c]), d->prefix.c_str(), d->prefix.size()))
             used = true;
+      }
       if (!used)
          break;
    }
@@ -596,7 +623,10 @@ static void capture(SCIP *scip, Data *d)
             {
                bool ok = true;
                for (auto &z : r.a)
-                  ok &= z.second == 1 && SCIPvarIsBinary(d->vars[z.first[0]]);
+               {
+                  d->charge();
+                  ok &= z.second == 1 && selector(d->vars[z.first[0]]);
+               }
                if (ok)
                   parts.push_back(ri);
             }
@@ -641,7 +671,7 @@ static void capture(SCIP *scip, Data *d)
                y = o.first[0];
                c = o.second;
             }
-         if (SCIPvarIsBinary(d->vars[x]) || !SCIPvarIsBinary(d->vars[y]))
+         if (selector(d->vars[x]) || !selector(d->vars[y]))
             continue;
          for (int side = 0; side < 2; ++side)
          {
@@ -681,6 +711,7 @@ static void capture(SCIP *scip, Data *d)
    }
    for (auto it = d->links.begin(); it != d->links.end();)
    {
+      d->charge();
       auto &l = it->second;
       SCIP_VAR *v = d->vars[it->first];
       if (!l.lower && SCIPvarGetLbGlobal(v) == 0)
@@ -706,6 +737,7 @@ static void capture(SCIP *scip, Data *d)
       std::set<int> ys;
       for (auto &z : d->rows[pr].a)
       {
+         d->charge();
          ys.insert(z.first[0]);
          block.ys.push_back(z.first[0]);
       }
@@ -717,6 +749,7 @@ static void capture(SCIP *scip, Data *d)
             continue;
          for (auto &orig : row.a)
          {
+            d->charge(row.a.size());
             if (orig.second != 1 && orig.second != -1)
                continue;
             int x = orig.first[0];
@@ -760,11 +793,20 @@ static void capture(SCIP *scip, Data *d)
          coordinates.insert(z.second);
       if (coordinates.size() != block.agg.size())
          continue;
+      bool disjoint = true;
+      for (const auto &z : block.copyx)
+      {
+         d->charge();
+         disjoint &= !coordinates.count(z.first);
+      }
+      if (!disjoint)
+         continue;
       bool ok = true;
       std::set<int> special(block.agg.begin(), block.agg.end());
       special.insert(pr);
       for (auto &c : block.copyx)
       {
+         d->charge();
          const Link &l = d->links.at(c.first);
          if (l.low >= 0)
             special.insert(l.low);
@@ -777,7 +819,7 @@ static void capture(SCIP *scip, Data *d)
       for (size_t r = 0; r < d->rows.size() && ok; ++r)
          if (!special.count(r))
          {
-            d->charge();
+            d->charge(1 + d->rows[r].a.size());
             const Linear &row = d->rows[r];
             std::set<int> own;
             bool touches = false;
@@ -812,27 +854,31 @@ static void capture(SCIP *scip, Data *d)
             d->charge();
             SCIP_Bool success = FALSE;
             int n = 0;
-            SCIPgetConsNVars(scip, cs[c], &n, &success);
-            if (!success)
+            SCIP_RETCODE ret = SCIPgetConsNVars(scip, cs[c], &n, &success);
+            if (ret != SCIP_OKAY || !success)
             {
                ok = false;
                break;
             }
-            if (n > 250000)
+            if (n < 0 || n > 250000)
             {
                ok = false;
                break;
             }
+            d->charge(n);
             std::vector<SCIP_VAR *> vv(n);
-            SCIPgetConsVars(scip, cs[c], vv.data(), n, &success);
-            if (!success)
+            ret = SCIPgetConsVars(scip, cs[c], vv.data(), n, &success);
+            if (ret != SCIP_OKAY || !success)
             {
                ok = false;
                break;
             }
             for (auto *v : vv)
-               if (block.copyx.count(SCIPvarGetIndex(v)))
+            {
+               d->charge();
+               if (!v || block.copyx.count(SCIPvarGetIndex(v)))
                   ok = false;
+            }
          }
       if (ok && !block.terms.empty())
       {
@@ -955,62 +1001,63 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
    std::string refusal;
    int upgraded = 0, aggregated = 0, changed = 0, multicopy = 0, multix = 0, rewritteny = 0;
    int varbound = 0, setppc = 0, otherreplacement = 0, missing = 0;
-   std::set<int> sources(block.agg.begin(), block.agg.end());
-   sources.insert(block.terms.begin(), block.terms.end());
-   sources.insert(block.partition);
-   for (const auto &z : block.copyx)
-   {
-      const auto &l = d->links.at(z.first);
-      if (l.low >= 0)
-         sources.insert(l.low);
-      if (l.high >= 0)
-         sources.insert(l.high);
-   }
-   for (int r : sources)
-      if (!SCIPconsIsActive(d->rows[r].cons) || !linearcons(d->rows[r].cons))
-      {
-         ++upgraded;
-         auto range = finalhandlers.equal_range(SCIPconsGetName(d->rows[r].cons));
-         if (range.first == range.second)
-            ++missing;
-         for (auto it = range.first; it != range.second; ++it)
-            if (it->second == "varbound")
-               ++varbound;
-            else if (it->second == "setppc")
-               ++setppc;
-            else
-               ++otherreplacement;
-      }
-   for (const auto &z : block.copyx)
-      if (!activevar(d->vars[z.first]) || !activevar(d->vars[z.second]))
-         ++aggregated;
-   std::set<int> coordinates;
-   for (const auto &z : block.copyx)
-   {
-      coordinates.insert(z.second);
-      if (SCIPvarGetStatus(d->vars[z.first]) == SCIP_VARSTATUS_MULTAGGR)
-         ++multicopy;
-   }
-   for (int x : coordinates)
-      if (SCIPvarGetStatus(d->vars[x]) == SCIP_VARSTATUS_MULTAGGR)
-         ++multix;
-   for (int y : block.ys)
-      if (!activevar(d->vars[y]))
-         ++rewritteny;
-   for (int r : block.terms)
-      if (SCIPconsIsActive(d->rows[r].cons) && linearcons(d->rows[r].cons))
-         try
-         {
-            Linear now = readlinear(scip, d, d->rows[r].cons);
-            if (now.a != d->rows[r].a)
-               ++changed;
-         }
-         catch (const Refusal &)
-         {
-            ++changed;
-         }
    try
    {
+      d->charge(block.agg.size() + block.terms.size() + block.copyx.size() + block.ys.size());
+      std::set<int> sources(block.agg.begin(), block.agg.end());
+      sources.insert(block.terms.begin(), block.terms.end());
+      sources.insert(block.partition);
+      for (const auto &z : block.copyx)
+      {
+         const auto &l = d->links.at(z.first);
+         if (l.low >= 0)
+            sources.insert(l.low);
+         if (l.high >= 0)
+            sources.insert(l.high);
+      }
+      for (int r : sources)
+         if (!SCIPconsIsActive(d->rows[r].cons) || !linearcons(d->rows[r].cons))
+         {
+            ++upgraded;
+            auto range = finalhandlers.equal_range(SCIPconsGetName(d->rows[r].cons));
+            if (range.first == range.second)
+               ++missing;
+            for (auto it = range.first; it != range.second; ++it)
+               if (it->second == "varbound")
+                  ++varbound;
+               else if (it->second == "setppc")
+                  ++setppc;
+               else
+                  ++otherreplacement;
+         }
+      for (const auto &z : block.copyx)
+         if (!activevar(d->vars[z.first]) || !activevar(d->vars[z.second]))
+            ++aggregated;
+      std::set<int> coordinates;
+      for (const auto &z : block.copyx)
+      {
+         coordinates.insert(z.second);
+         if (SCIPvarGetStatus(d->vars[z.first]) == SCIP_VARSTATUS_MULTAGGR)
+            ++multicopy;
+      }
+      for (int x : coordinates)
+         if (SCIPvarGetStatus(d->vars[x]) == SCIP_VARSTATUS_MULTAGGR)
+            ++multix;
+      for (int y : block.ys)
+         if (!activevar(d->vars[y]))
+            ++rewritteny;
+      for (int r : block.terms)
+         if (SCIPconsIsActive(d->rows[r].cons) && linearcons(d->rows[r].cons))
+            try
+            {
+               Linear now = readlinear(scip, d, d->rows[r].cons);
+               if (now.a != d->rows[r].a)
+                  ++changed;
+            }
+            catch (const Refusal &)
+            {
+               ++changed;
+            }
       if (block.ys.size() * SCIPfeastol(scip) >= 0.1)
          throw Refusal("partition-tolerance");
       std::set<int> xs;
@@ -1033,6 +1080,7 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
       std::map<int, Q> delta, btol;
       for (auto &z : block.copyx)
       {
+         d->charge();
          const Link &l = d->links.at(z.first);
          Q e = 0;
          if (l.low >= 0)
@@ -1048,6 +1096,7 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
       for (int y : block.ys)
          for (int x : xs)
          {
+            d->charge(block.copyx.size() + 1);
             Interval b{0, 0};
             for (auto &v : block.copyx)
                if (v.second == x && block.copyy.at(v.first) == y)
@@ -1066,6 +1115,7 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
       std::vector<std::pair<Poly, Q>> pending;
       for (int r : block.terms)
       {
+         d->charge(1 + d->rows[r].a.size());
          const Linear &row = d->rows[r];
          Q sign = row.rhs == 0 ? 1 : -1;
          int owner = -1;
@@ -1088,6 +1138,7 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
          for (int y : block.ys)
             if (y != owner)
             {
+               d->charge(1 + f.size());
                Q M = coeff(f, {});
                for (auto &z : f)
                   if (!z.first.empty())
@@ -1101,11 +1152,13 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
          Q G = 0;
          for (int y : block.ys)
          {
+            d->charge();
             Q g = eta * maxMsum;
             if (y == owner)
                g += allowances[r] + eta * abs(coeff(row.a, {owner}));
             for (int ai : block.agg)
             {
+               d->charge(1 + d->rows[ai].a.size() + block.copyx.size());
                const Linear &ar = d->rows[ai];
                int x = -1;
                for (auto &z : ar.a)
@@ -1145,6 +1198,10 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
       std::vector<Ready> ready;
       for (auto &p : pending)
          ready.push_back(prepareconstraint(scip, d, p.first, p.second));
+      // Prepay the atomic publication: no budget refusal after flags change.
+      d->charge(block.terms.size() + ready.size());
+      for (const auto &r : ready)
+         d->charge(r.vars.size());
       d->applicable = true;
       if (!SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs"))
       {
@@ -1243,15 +1300,23 @@ static SCIP_DECL_EVENTEXEC(eventexec)
    if (rel)
       return SCIP_OKAY;
    // NODEFOCUSED precedes INITLP, after final EXITPRE/INITSOL rewrites.
-   std::multimap<std::string, std::string> finalhandlers;
-   if (!d->blocks.empty())
-      for (int i = 0; i < SCIPgetNConss(scip); ++i)
-      {
-         SCIP_CONS *cons = SCIPgetConss(scip)[i];
-         finalhandlers.emplace(SCIPconsGetName(cons), SCIPconshdlrGetName(SCIPconsGetHdlr(cons)));
-      }
-   for (size_t b = 0; b < d->blocks.size(); ++b)
-      SCIP_CALL(publishH(scip, d, d->blocks[b], b, finalhandlers));
+   try
+   {
+      std::multimap<std::string, std::string> finalhandlers;
+      if (!d->blocks.empty())
+         for (int i = 0; i < SCIPgetNConss(scip); ++i)
+         {
+            d->charge();
+            SCIP_CONS *cons = SCIPgetConss(scip)[i];
+            finalhandlers.emplace(SCIPconsGetName(cons), SCIPconshdlrGetName(SCIPconsGetHdlr(cons)));
+         }
+      for (size_t b = 0; b < d->blocks.size(); ++b)
+         SCIP_CALL(publishH(scip, d, d->blocks[b], b, finalhandlers));
+   }
+   catch (const Refusal &e)
+   {
+      ++d->refusals[e.what()];
+   }
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(eventinit)
@@ -1305,6 +1370,7 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          Poly p = plane(scip, d, c, nullptr, slack);
          Q rhs = exact(SCIPgetRhsNonlinear(c.cons)) + slack - coeff(p, {});
          p.erase(Mon{});
+         d->charge(3 * p.size() + 1);
          Q largest = 1;
          for (auto &z : p)
             largest = std::max(largest, Q(abs(z.second)));
@@ -1327,6 +1393,7 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          SCIP_CALL(SCIPcacheRowExtensions(scip, row));
          for (auto &z : p)
          {
+            d->charge();
             if (z.first.size() != 1)
                throw Refusal("support-degree");
             if (abs(z.second) >= threshold)
@@ -1338,13 +1405,19 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          SCIP_COL **cols = SCIProwGetCols(row);
          double *vals = SCIProwGetVals(row);
          for (int j = 0; j < SCIProwGetNNonz(row); ++j)
+         {
+            d->charge();
             add(actual, variable(vid(d, SCIPcolGetVar(cols[j]))), exact(vals[j]));
+         }
          add(actual, p, -1);
          rhs += magnitude(range(actual, d->box));
          rhs -= exact(SCIProwGetConstant(row));
          Q activity = abs(exact(SCIProwGetConstant(row)));
          for (int j = 0; j < SCIProwGetNNonz(row); ++j)
+         {
+            d->charge();
             activity += abs(exact(vals[j])) * magnitude(d->box.at(SCIPvarGetIndex(SCIPcolGetVar(cols[j]))));
+         }
          rhs += Q(SCIProwGetNNonz(row) + 4) / (Z(1) << 50) * (activity + abs(rhs) + 1);
          SCIP_CALL(SCIPchgRowRhs(scip, row, up(rhs)));
          d->applicable = true;
