@@ -24,7 +24,7 @@ struct Capture {
    SCIP_VAR *carrier = nullptr;
    std::set<SCIP_VAR *> original;
    const char *last = "none";
-   std::uint64_t work = 0;
+   std::uint64_t work = 0, nextcheck = 0;
    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
    double elapsed() const {
       return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -33,8 +33,13 @@ struct Capture {
       if (charge > 500000 - work)
          throw Decline();
       work += charge;
-      if (nodes.size() >= 50000 || elapsed() >= .045)
+      if (nodes.size() >= 50000)
          throw Decline();
+      if (work >= nextcheck) {
+         nextcheck = work + 64;
+         if (elapsed() >= .045)
+            throw Decline();
+      }
    }
    int put(int op, int a = -1, int b = -1, double v = 0) {
       check();
