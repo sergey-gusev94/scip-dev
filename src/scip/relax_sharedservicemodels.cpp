@@ -125,8 +125,8 @@ std::unique_ptr<Source> capture(SCIP *scip) {
          if (a.first.size() == 1 && a.second > 0) {
             auto t = a.first[0];
             for (auto &b : r.p)
-               if (b.first.size() == 1 && b.second < 0 && isbin(b.first[0]) && !binary(t) &&
-                   SCIPvarGetLbGlobal(t) == 0) {
+               if (b.first.size() == 1 && b.second < 0 && isbin(b.first[0]) &&
+                   SCIPvarGetType(t) == SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbGlobal(t) == 0) {
                   require(!links.count(t), "duplicate-link");
                   links[t] = {b.first[0], -b.second / a.second, i};
                }
