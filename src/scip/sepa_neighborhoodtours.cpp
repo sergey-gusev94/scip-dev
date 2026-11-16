@@ -416,8 +416,12 @@ class Capture
       for( int k = 0; k < SCIPgetNConss( scip ); ++k )
       {
          auto cons = conss[k];
-         if( !SCIPconsIsChecked( cons ) || SCIPconsIsLocal( cons ) || SCIPconsIsModifiable( cons ) ||
-             SCIPconsIsDynamic( cons ) || SCIPconsIsRemovable( cons ) )
+         // Root heuristics may add unchecked conflict/relaxation constraints.
+         // They are not feasibility premises and may safely be omitted.
+         if( !SCIPconsIsChecked( cons ) )
+            continue;
+         if( SCIPconsIsLocal( cons ) || SCIPconsIsModifiable( cons ) || SCIPconsIsDynamic( cons ) ||
+             SCIPconsIsRemovable( cons ) )
             throw Refusal( "unverified checked row" );
          if( std::strcmp( SCIPconshdlrGetName( SCIPconsGetHdlr( cons ) ), "nonlinear" ) )
          {

@@ -256,6 +256,21 @@ int main( int argc, char **argv )
    call( SCIPtransformProb( s ) );
    CHECK( refused( s ) );
    call( SCIPfree( &s ) );
+   // Unchecked relaxation/conflict rows are never feasibility premises.
+   s = model();
+   SCIP_VAR *relaxvars[] = { SCIPfindVar( s, "y0" ), SCIPfindVar( s, "y1" ) };
+   SCIP_Real relaxcoefs[] = { 1, 1 };
+   SCIP_CONS *relaxcons = nullptr;
+   call( SCIPcreateConsLinear( s, &relaxcons, "relaxation", 2, relaxvars, relaxcoefs, -SCIPinfinity( s ), 1, TRUE, TRUE,
+                               FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, FALSE ) );
+   call( SCIPaddCons( s, relaxcons ) );
+   call( SCIPreleaseCons( s, &relaxcons ) );
+   call( SCIPtransformProb( s ) );
+   Capture relaxed( s );
+   CHECK( relaxed.model.rows.empty() );
+   auto relaxedproof = neighborhoodtours::Search( relaxed.model, 5 ).run();
+   CHECK( relaxedproof.complete && relaxedproof.lower > 55.9 && relaxedproof.lower <= 56 );
+   call( SCIPfree( &s ) );
    for( int kind = 0; kind < 5; ++kind )
    {
       s = model();
