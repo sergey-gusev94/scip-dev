@@ -39,14 +39,17 @@ def cip(form=4, *, mismatch=False, packing=True, links=True, duplicate=False,
     return 'STATISTICS\n Problem name: service\nOBJECTIVE\n Sense: minimize\nVARIABLES\n'+ '\n'.join(variables)+'\nCONSTRAINTS\n'+'\n'.join(rows)+'\nEND\n'
 
 
-def solve(text,enabled=True,presolve=False,source=None):
+def solve(text,enabled=True,presolve=False,source=None,conditionalonly=False,repeat=False):
     with tempfile.TemporaryDirectory(prefix='sharedservice-native-') as directory:
         path=Path(source) if source else Path(directory)/'model.cip'
         if source is None:path.write_text(text)
         commands=[f'set separating sharedservice enabled {"TRUE" if enabled else "FALSE"}',
                   'set limits nodes 1','set limits time 15']
+        if conditionalonly:commands.append('set separating sharedservice conditionalonly TRUE')
         if not presolve:commands.append('set presolving maxrounds 0')
-        commands += [f'read {path}','optimize','quit']
+        commands += [f'read {path}','optimize']
+        if repeat:commands += [f'read {path}','optimize']
+        commands += ['quit']
         cmd=shlex.split(os.environ.get('SCIP_TEST_WRAPPER',''))+[BINARY]
         for command in commands:cmd+=['-c',command]
         out=subprocess.run(cmd,capture_output=True,text=True,timeout=30,
