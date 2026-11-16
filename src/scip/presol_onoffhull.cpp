@@ -42,6 +42,7 @@ struct Data {
  std::string prefix;
  std::vector<FCand> f;
  std::map<int,Link> links;
+ std::map<std::string,int> refusals;
  std::vector<Interval> box;
  long visits=0,serial=0,node=-1;int passes=0,rootrun=-1,capturerun=-1;
  bool applicable=false,acted=false,capturedfirst=false;
@@ -63,6 +64,14 @@ static Poly affine(SCIP* scip,Data* d,SCIP_EXPR* e,int depth=0) {
  if(SCIPisExprSum(scip,e)) {
   Poly p=constant(exact(SCIPgetConstantExprSum(e)));
   for(int j=0;j<SCIPexprGetNChildren(e);++j)add(p,affine(scip,d,SCIPexprGetChildren(e)[j],depth+1),exact(SCIPgetCoefsExprSum(e)[j]));return p;
+ }
+ if(SCIPisExprProduct(scip,e)) {
+  Poly p=constant(exact(SCIPgetCoefExprProduct(e)));
+  for(int j=0;j<SCIPexprGetNChildren(e);++j) {
+   p=mul(p,affine(scip,d,SCIPexprGetChildren(e)[j],depth+1));
+   for(const auto& z:p)if(z.first.size()>1)throw Refusal("not-affine");
+  }
+  return p;
  }
  throw Refusal("not-affine");
 }
@@ -287,6 +296,7 @@ static void capture(SCIP* scip,Data* d) {
   }
  }
  d->capturedfirst=true;
+ SCIPinfoMessage(scip,nullptr,"[onoffhull-capture] linear-blocks=%zu perspective-rows=%zu\n",d->blocks.size(),d->f.size());
 }
 static Q linearallowance(SCIP* scip,Data* d,int index) {
  const Linear& old=d->rows.at(index);if(!SCIPconsIsActive(old.cons)||!linearcons(old.cons))throw Refusal("upgraded-or-deleted-source");
@@ -437,17 +447,22 @@ static SCIP_DECL_SEPAEXECLP(sepaexec) {
     SCIP_Bool infeasible=FALSE;SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible));d->acted=true;++submitted;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
    }
    SCIP_CALL(SCIPreleaseRow(scip,&row));if(submitted>=512||*result==SCIP_CUTOFF)break;
-  }catch(const Refusal&){}
+  }catch(const Refusal& e){++d->refusals[e.what()];}
   if(d->visits>250000||Clock::now()>d->deadline)break;
  }
  if(submitted)++d->passes;return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXIT(exit) {
  Data* d=data(presol);if(d->enabled)SCIPinfoMessage(scip,nullptr,"[feature] name=onoffhull applicable=%d acted=%d seconds=%.9f\n",d->applicable,d->acted,d->seconds);
+ if(d->enabled)for(const auto& r:d->refusals)SCIPinfoMessage(scip,nullptr,"[onoffhull-refusal] reason=%s count=%d\n",r.first.c_str(),r.second);
+ for(auto* c:d->captured)SCIP_CALL(SCIPreleaseCons(scip,&c));d->captured.clear();
+ for(auto* c:d->added)SCIP_CALL(SCIPreleaseCons(scip,&c));d->added.clear();
+ d->vars.clear();d->rows.clear();d->blocks.clear();d->f.clear();d->links.clear();d->box.clear();
+ d->capturedfirst=false;d->capturerun=-1;d->rootrun=-1;
  return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLFREE(freeplugin) {
- Data* d=data(presol);for(auto* c:d->captured)SCIP_CALL(SCIPreleaseCons(scip,&c));for(auto* c:d->added)SCIP_CALL(SCIPreleaseCons(scip,&c));delete d;return SCIP_OKAY;
+ delete data(presol);return SCIP_OKAY;
 }
 }
 extern "C" SCIP_RETCODE SCIPincludePresolOnOffHull(SCIP* scip) {
