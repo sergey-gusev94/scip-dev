@@ -615,7 +615,7 @@ static SCIP_DECL_SEPAINIT(initSharedservice) {
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=%s applicable=%d acted=%d seconds=%.6f\n",d->conditionalonly?"shared-service-conditional":"shared-service-perspective",!d->groups.empty(),d->rows>0,d->seconds);
+   if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=%s applicable=%d acted=%d seconds=%.6f\n",d->conditionalonly?"shared-service-conditional":"shared-service-perspective",(!d->groups.empty() || d->rows>0),d->rows>0,d->seconds);
    SCIP_CALL( releaseGroups(scip,d) );
    if(activeMain==scip) activeMain=nullptr;
    return SCIP_OKAY;
