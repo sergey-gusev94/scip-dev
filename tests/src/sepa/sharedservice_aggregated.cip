@@ -1,0 +1,23 @@
+STATISTICS
+ Problem name: service
+OBJECTIVE
+ Sense: minimize
+VARIABLES
+[continuous] <s>: obj=1, original bounds=[0,+inf]
+[binary] <y0>: obj=0, original bounds=[0,1]
+[binary] <y1>: obj=0, original bounds=[0,1]
+[binary] <other>: obj=0, original bounds=[0,1]
+[continuous] <t0>: obj=0, original bounds=[0,1]
+[continuous] <t1>: obj=0, original bounds=[0,1]
+[continuous] <x>: obj=0, original bounds=[0,1]
+[continuous] <u>: obj=0, original bounds=[0,2305843009213693952]
+[continuous] <v>: obj=0, original bounds=[0,2305843009213693952]
+CONSTRAINTS
+[linear] <off0>: <t0> - <y0> <= 0;
+[nonlinear] <cap0>: 1*(<s>*<t0> + 1*<t0>*<y0> - 1*<s>*<y0>) <= 0;
+[linear] <off1>: <t1> - <y1> <= 0;
+[nonlinear] <cap1>: 1*(<s>*<t1> + 1*<t1>*<y1> - 1*<s>*<y1>) <= 0;
+[linear] <packing>: <y0>[B] +<y1>[B] +<x>[C] <= 1;
+[linear] <load>: <t0> + <t1> >= 0.53;
+[linear] <aggregate>: <x>[C] -1<u>[C] +1<v>[C] == 0;
+END
