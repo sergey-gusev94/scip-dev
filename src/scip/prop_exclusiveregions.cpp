@@ -188,10 +188,41 @@ struct Gate {
    }
    void geometry() {
       auto&c=capture;std::map<int,Member> found;
+      // Different objects often use the same region expression and boxes.
+      // Reuse only an exact, variable-renamed expression identity. This saves
+      // interval work without assuming object interchangeability or equal data.
+      struct Cached { Ball ball;std::vector<int> roles; };
+      std::map<std::string,Cached> cache;
       for(const auto&entry:c.nonlinear) {
          std::set<int> variables=c.vars(entry.first);std::vector<int> selectors;
          for(int v:variables)if(c.binaries.count(v))selectors.push_back(v);
-         if(selectors.size()!=1)continue;int z=selectors[0];Poly p=expand(c.nodes,entry.first,z,c.work);
+         if(selectors.size()!=1)continue;
+         int z=selectors[0];std::vector<int> continuous;std::map<int,int> roles;
+         std::string key=entry.second.str()+":";
+         for(int v:variables)if(v!=z) {
+            roles[v]=static_cast<int>(continuous.size());continuous.push_back(v);
+            key+=c.box[v].lo.str()+","+c.box[v].hi.str()+";";
+         }
+         std::map<int,std::string> signatures;
+         std::function<std::string(int)> signature=[&](int id) {
+            c.work.poll();auto old=signatures.find(id);if(old!=signatures.end())return old->second;
+            const Node&node=c.nodes[id];std::string s(1,node.kind);
+            if(node.kind=='v')s+=node.variable==z?"z":std::to_string(roles.at(node.variable));
+            else {
+               s+=node.value.str()+","+std::to_string(node.exponent)+":";
+               for(const Q&q:node.coefficients)s+=q.str()+",";
+               for(int child:node.children)s+="("+signature(child)+")";
+            }
+            require(s.size()<=1000000,"expression identity storage");
+            signatures[id]=s;return s;
+         };
+         key+=signature(entry.first);auto prior=cache.find(key);
+         if(prior!=cache.end()) {
+            std::vector<int> coords;for(int role:prior->second.roles)coords.push_back(continuous.at(role));
+            require(!found.count(z),"ambiguous membership");
+            found[z]={z,entry.first,coords,prior->second.ball};continue;
+         }
+         Poly p=expand(c.nodes,entry.first,z,c.work);
          p[{}]-=entry.second;if(p[{}]==0)p.erase(Monomial{});
          std::map<int,Q> diagonal;std::vector<int> coords;
          for(const auto&t:p)if(t.first.size()==2) {require(t.first[0]==t.first[1],"isotropic slice");diagonal[t.first[0]]=t.second;}
@@ -202,6 +233,8 @@ struct Gate {
          std::vector<I> box=c.box;box[z]=I(1-c.eta,1+c.eta);Jet eval=evaluate(c.nodes,entry.first,z,box,c.work);
          Q extra=c.epsilon+eval.error+c.eta*eval.derivative.magnitude();Q radius=sqrtup(r2+extra/scale);
          require(found.find(z)==found.end(),"ambiguous membership");found[z]={z,entry.first,coords,{center,radius}};
+         std::vector<int> coordinateRoles;for(int v:coords)coordinateRoles.push_back(roles.at(v));
+         cache[key]={{center,radius},coordinateRoles};
       }
       require(found.size()==c.binaries.size(),"complete selected ball grid");
       for(const auto&line:grid) {
