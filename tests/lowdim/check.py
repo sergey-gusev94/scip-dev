@@ -21,6 +21,7 @@ def solve(
     fixed=False,
     affine=False,
     offset=0,
+    extra_vars="",
 ):
     model = args.scratch / (name + ".cip")
     model.write_text(f"""STATISTICS
@@ -31,6 +32,7 @@ OBJECTIVE
 VARIABLES
   [continuous] <x>: obj={-1 if affine else 0}, original bounds=[-1,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+{extra_vars}
 {("  [continuous] <fixed>: obj=13, original bounds=[1,1]" + chr(10)) if fixed else ""}CONSTRAINTS
   [nonlinear] <carrier>: {row.replace("x", "<x>").replace("z", "<z>")};
 {extra + chr(10) if extra else ""}END
@@ -114,6 +116,15 @@ assert activity == (1, 1), text
 assert "optimal solution found" in text
 assert re.search(r"Primal Bound\s*:\s*\+1\.3000", text), text
 
+text, activity, _ = solve(
+    "distinct_columns",
+    row="2*(x^2 + (<y> - 1)^2) - 2*z <= 0",
+    extra_vars="  [continuous] <y>: obj=0, original bounds=[-1,1]",
+)
+assert activity == (1, 1), text
+objective = re.search(r"Primal Bound\s*:\s*(\S+)", text)
+assert objective and abs(float(objective[1])) <= 1e-9, text
+
 text, activity, _ = solve("affine_objective", affine=True)
 assert activity == (1, 1), text
 assert re.search(r"Primal Bound\s*:\s*-2\.5000", text), text
@@ -132,6 +143,7 @@ VARIABLES
   [continuous] <x>: obj=0, original bounds=[-1,1]
   [continuous] <u>: obj=-1152921504606846976, original bounds=[0,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+{extra_vars}
 CONSTRAINTS
   [nonlinear] <carrier>: -1152921504606846976*<y> + 1152921504606846976*<u> - (1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
 END

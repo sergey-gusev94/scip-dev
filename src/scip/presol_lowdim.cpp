@@ -7,6 +7,7 @@
 #include "scip/scipdefplugins.h"
 #include <cstring>
 #include <map>
+#include <set>
 #include <vector>
 using lowdim::Q;
 struct SCIP_PresolData {
@@ -21,12 +22,17 @@ struct Capture {
    std::map<SCIP_EXPR *, int> memo;
    std::map<std::tuple<int, int, int, std::uint64_t>, int> intern;
    SCIP_VAR *carrier = nullptr;
+   std::set<SCIP_VAR *> original;
    const char *last = "none";
+   std::uint64_t work = 0;
    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
    double elapsed() const {
       return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
    }
-   void check() {
+   void check(std::uint64_t charge = 1) {
+      if (charge > 500000 - work)
+         throw Decline();
+      work += charge;
       if (nodes.size() >= 50000 || elapsed() >= .045)
          throw Decline();
    }
@@ -41,6 +47,7 @@ struct Capture {
       if (old != intern.end())
          return old->second;
       int at = int(nodes.size());
+      check((nodes.size() == nodes.capacity() ? nodes.size() : 0) + 2);
       nodes.push_back({op, a, b, v});
       intern[key] = at;
       return at;
@@ -54,6 +61,7 @@ struct Capture {
       if (a.empty())
          return con(0);
       while (a.size() > 1) {
+         check(a.size() + 1);
          std::vector<int> b;
          for (size_t i = 0; i < a.size(); i += 2)
             b.push_back(i + 1 == a.size() ? a[i] : put(LD_ADD, a[i], a[i + 1]));
@@ -63,7 +71,8 @@ struct Capture {
    }
    int variable(SCIP_VAR *v) {
       check();
-      if (v == carrier || SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS)
+      if (v == carrier || SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS ||
+          SCIPvarGetStatus(v) != SCIP_VARSTATUS_ORIGINAL || !original.count(v))
          throw Decline();
       double l = SCIPvarGetLbOriginal(v), h = SCIPvarGetUbOriginal(v);
       if (l == h)
@@ -71,15 +80,17 @@ struct Capture {
       int j = 0;
       for (; j < int(free.size()) && free[j] != v; ++j) {
       }
-      if (j == int(free.size()))
+      if (j == int(free.size())) {
+         check(free.size() + 1);
          free.push_back(v);
+      }
       if (free.size() > 3 || SCIPisInfinity(scip, std::abs(l)) || SCIPisInfinity(scip, std::abs(h)))
          throw Decline();
       return put(LD_VAR, -1, -1, j);
    }
    int read(SCIP_EXPR *e, int depth = 0) {
       check();
-      if (depth > 128)
+      if (!e || depth > 128)
          throw Decline();
       auto old = memo.find(e);
       if (old != memo.end())
@@ -119,13 +130,14 @@ struct Capture {
          at = put(op, read(children[0], depth + 1));
       } else
          throw Decline();
+      check();
       memo[e] = at;
       return at;
    }
    std::map<SCIP_EXPR *, bool> carrier_cache;
    bool hascarrier(SCIP_EXPR *e, int depth = 0) {
       check();
-      if (depth > 128)
+      if (!e || depth > 128)
          throw Decline();
       auto old = carrier_cache.find(e);
       if (old != carrier_cache.end())
@@ -148,7 +160,7 @@ struct Capture {
    }
    Q exactconstant(SCIP_EXPR *e, int depth = 0) {
       check();
-      if (depth > 128)
+      if (!e || depth > 128)
          throw Decline();
       const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
       auto children = SCIPexprGetChildren(e);
@@ -200,7 +212,7 @@ struct Capture {
    };
    Split split(SCIP_EXPR *e, int depth = 0) {
       check();
-      if (depth > 128)
+      if (!e || depth > 128)
          throw Decline();
       if (!hascarrier(e))
          return {0, con(0), read(e)};
@@ -271,7 +283,9 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       auto vars = SCIPgetOrigVars(scip);
       int nv = SCIPgetNOrigVars(scip);
       for (int i = 0; i < nv; ++i) {
-         c.check();
+         c.check(2);
+         if (!c.original.insert(vars[i]).second)
+            throw Decline();
          if (SCIPvarGetType(vars[i]) != SCIP_VARTYPE_CONTINUOUS)
             throw Decline();
          double lb = SCIPvarGetLbOriginal(vars[i]), ub = SCIPvarGetUbOriginal(vars[i]);
@@ -301,13 +315,15 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          auto children = SCIPexprGetChildren(expr);
          auto coefficients = SCIPgetCoefsExprSum(expr);
          int n = SCIPexprGetNChildren(expr), pivot = -1;
-         for (int j = 0; j < n; ++j)
+         for (int j = 0; j < n; ++j) {
+            c.check();
             if (!strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(children[j])), "var") &&
                 SCIPgetVarExprVar(children[j]) == c.carrier) {
                if (pivot >= 0)
                   throw Decline();
                pivot = j;
             }
+         }
          if (pivot >= 0) {
             std::vector<int> rest{c.con(SCIPgetConstantExprSum(expr))};
             for (int j = 0; j < n; ++j)
@@ -336,10 +352,12 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       int root = c.put(LD_ADD, c.put(LD_MUL, c.con(sense * objcoef), carrierexpr),
                        c.put(LD_MUL, c.con(sense), c.con(0)));
       // Capture the COMPLETE objective, including physical linear terms.
-      for (int i = 0; i < nv; ++i)
+      for (int i = 0; i < nv; ++i) {
+         c.check();
          if (vars[i] != c.carrier && SCIPvarGetObj(vars[i]) != 0)
             root = c.put(LD_ADD, root,
                          c.put(LD_MUL, c.con(sense * SCIPvarGetObj(vars[i])), c.variable(vars[i])));
+      }
       // Keep the original constant offset exact outside the interval search.
       Q signedoffset = Q(sense) * Q(SCIPgetOrigObjoffset(scip));
       std::vector<double> lo, hi, point(c.free.size());
@@ -504,16 +522,17 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
    } catch (const lowdim::Refused &) {
    } catch (const std::exception &) {
    }
-   auto nodes = c.nodes.size(), free = c.free.size();
+   auto nodes = c.nodes.size(), free = c.free.size(), work = c.work;
    std::vector<LDNode>().swap(c.nodes);
    std::vector<SCIP_VAR *>().swap(c.free);
    c.memo.clear();
    c.intern.clear();
    c.carrier_cache.clear();
+   c.original.clear();
    SCIPinfoMessage(scip, nullptr, "[feature] name=low-dimension-engine applicable=%d acted=%d seconds=%.9f\n",
                    int(applicable), int(acted), c.elapsed());
-   SCIPinfoMessage(scip, nullptr, "lowdim: stage=%s last=%s nodes=%zu free=%zu\n", stage, c.last, nodes,
-                   free);
+   SCIPinfoMessage(scip, nullptr, "lowdim: stage=%s last=%s nodes=%zu free=%zu work=%llu\n", stage, c.last, nodes,
+                   free, static_cast<unsigned long long>(work));
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLEXEC(execLowdim) {
