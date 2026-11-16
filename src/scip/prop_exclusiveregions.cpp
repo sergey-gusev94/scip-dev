@@ -9,6 +9,7 @@
 #include "scip/pub_expr.h"
 #include <cfenv>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <unordered_map>
 #if defined(__GLIBC__) && defined(__x86_64__)
