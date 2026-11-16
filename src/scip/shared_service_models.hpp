@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <set>
@@ -346,6 +347,45 @@ inline Q exactPrice(const Model &model, int j, const std::vector<Q> &pi, Work &w
    return best;
 }
 
+// Propagate coordinates common to every remaining station configuration.
+// This restricts only the private, complete threshold lists, never native
+// variables. Each removal preserves every exact cover of those lists.
+inline bool restrictCommon(std::vector<Pattern> &pool, int stations, int items, Work &work) {
+   for (;;) {
+      std::vector<std::vector<int>> byStation(stations);
+      for (int k = 0; k < (int)pool.size(); ++k)
+         byStation[pool[k].station].push_back(k);
+      std::vector<int> owner(items, -1);
+      for (int j = 0; j < stations; ++j) {
+         if (byStation[j].empty())
+            return false;
+         auto common = pool[byStation[j][0]].items;
+         for (int k : byStation[j]) {
+            work.tick();
+            std::vector<int> next;
+            std::set_intersection(common.begin(), common.end(), pool[k].items.begin(),
+                                  pool[k].items.end(), std::back_inserter(next));
+            common = std::move(next);
+         }
+         for (int i : common) {
+            if (owner[i] != -1 && owner[i] != j)
+               return false;
+            owner[i] = j;
+         }
+      }
+      auto last = std::remove_if(pool.begin(), pool.end(), [&](const Pattern &p) {
+         work.tick();
+         for (int i : p.items)
+            if (owner[i] != -1 && owner[i] != p.station)
+               return true;
+         return false;
+      });
+      if (last == pool.end())
+         return true;
+      pool.erase(last, pool.end());
+   }
+}
+
 struct Certificate {
    Q optimum;
    std::vector<Pattern> winner;
@@ -412,6 +452,8 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
    // Include the incumbent on ties; threshold lists cover every strict improvement.
    retention(pool.size() + winner.size() + unique.size(), model.items);
    pool.insert(pool.end(), winner.begin(), winner.end());
+   if (!restrictCommon(pool, model.stations.size(), model.items, work))
+      return {upper, winner, work.nodes};
    std::vector<std::vector<int>> containing(model.items), empty(model.stations.size());
    std::vector<Q> extra;
    for (int k = 0; k < (int)pool.size(); ++k) {

@@ -84,6 +84,24 @@ int main() {
    auto certificate = solve(
        model, [](const std::vector<Pattern> &) { return std::vector<double>{4, 5, 6}; }, work);
    check(certificate.optimum == expected);
+   // Several station patterns remain, but their common coordinates force the
+   // same unique cover as exhaustive enumeration, without native fixing.
+   std::vector<Pattern> common{
+       {0, 0, {0, 1}, 0}, {0, 1, {0, 2}, 0}, {1, 0, {0, 1}, 0}, {1, 1, {2}, 0}};
+   int before = 0;
+   for (int a = 0; a < 2; ++a)
+      for (int b = 2; b < 4; ++b) {
+         std::vector<int> count(3, 0);
+         for (int i : common[a].items)
+            ++count[i];
+         for (int i : common[b].items)
+            ++count[i];
+         before += std::all_of(count.begin(), count.end(), [](int x) { return x == 1; });
+      }
+   check(before == 1);
+   check(restrictCommon(common, 2, 3, work));
+   check(common.size() == 2 && common[0].items == std::vector<int>({0, 1}) &&
+         common[1].items == std::vector<int>({2}));
    auto expired = budget();
    expired.end = std::chrono::steady_clock::now();
    bool refused = false;
