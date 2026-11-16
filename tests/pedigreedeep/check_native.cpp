@@ -83,8 +83,8 @@ int main() {
   assert(nativeRadius(scip) == e);
   double lpFactor;
   CALL(SCIPgetRealParam(scip, "numerics/lpfeastolfactor", &lpFactor));
-  CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", 4.));
-  assert(nativeRadius(scip) >= 4 * rational(SCIPfeastol(scip)));
+  CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", .25));
+  assert(nativeRadius(scip) == e);
   CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", lpFactor));
   Budget budget(10);
   auto certificate = nativeCertificate(scip, source, tx, "quota", e, budget);
@@ -108,6 +108,19 @@ int main() {
   assert(difference.residual(budget) == 0);
   difference.term(-1, -1, -.25);
   assert(difference.residual(budget) == Q(1, 4));
+  DeepData refused;
+  refused.source = source;
+  refused.variables = tx;
+  refused.captured = true;
+  refused.seconds = 1.25;
+  for (auto v : refused.variables)
+    CALL(SCIPcaptureVar(scip, v));
+  int variables = SCIPgetNVars(scip), constraints = SCIPgetNConss(scip);
+  CALL(clear(scip, refused));
+  assert(refused.variables.empty() && refused.source.a.empty() &&
+         !refused.captured);
+  assert(refused.seconds == 1.25 && SCIPgetNVars(scip) == variables &&
+         SCIPgetNConss(scip) == constraints);
   CALL(SCIPfreeSol(scip, &sol));
   CALL(SCIPreleaseCons(scip, &quota));
   for (auto &v : x)

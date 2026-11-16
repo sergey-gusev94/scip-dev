@@ -424,6 +424,7 @@ static SCIP_RETCODE clear(SCIP *scip, DeepData &data) {
   data.objective.clear();
   data.source = pd::Source();
   data.factor = pd::Factor();
+  data.captured = data.applied = false;
   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLFREE(freeDeep) {
@@ -558,6 +559,10 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     SCIPinfoMessage(scip, nullptr,
                     "[pedigreedeep] refused: missing source/native identity\n");
   }
+  // Captured matrices and variable references must not survive a refusal into
+  // ordinary search. Retain only successful augmentation state for pricing.
+  if (!data->applied)
+    SCIP_CALL(clear(scip, *data));
   data->seconds +=
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();
