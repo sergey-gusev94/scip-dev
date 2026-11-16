@@ -111,7 +111,9 @@ struct Capture {
    void readrows() {
       for(int i=0;i<SCIPgetNConss(scip);++i) {
          work.poll();SCIP_CONS*c=SCIPgetConss(scip)[i];
-         if(!SCIPconsIsActive(c) || !SCIPconsIsEnabled(c) || !SCIPconsIsChecked(c) || SCIPconsIsLocal(c) || SCIPconsIsModifiable(c))continue;
+         if(!SCIPconsIsActive(c) || !SCIPconsIsEnabled(c) || !SCIPconsIsChecked(c)
+            || SCIPconsIsLocal(c) || SCIPconsIsModifiable(c) || SCIPconsIsDynamic(c)
+            || SCIPconsIsRemovable(c) || SCIPconsIsDeleted(c))continue;
          const char*kind=SCIPconshdlrGetName(SCIPconsGetHdlr(c));Row r;
          if(std::strcmp(kind,"linear")==0) {
             int n=SCIPgetNVarsLinear(scip,c);require(n<=20000,"row size");
