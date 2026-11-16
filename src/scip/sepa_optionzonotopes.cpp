@@ -14,6 +14,7 @@ namespace
 {
 using namespace optionhull;
 using Clock = std::chrono::steady_clock;
+using SparseRow = std::map<int, Q>;
 enum class RowKind
 {
    Linear,
@@ -344,7 +345,7 @@ struct Envelope
 {
    std::vector<SCIP_VAR *> vars;
    std::map<SCIP_VAR *, int> index;
-   Mat A;
+   std::vector<SparseRow> A;
    Vec b, lo, hi;
    Q eps, epsn, S;
 };
@@ -443,8 +444,8 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
       if (magnitude (r.form, e) + err >= e.S)
          throw Refusal ("clipped premise");
       Q tau = maxq (e.eps * maxq (1, absq (r.side)) / (1 - e.eps), e.eps + e.epsn);
-      w.charge (e.vars.size ());
-      Vec a (e.vars.size ());
+      w.charge (r.form.a.size ());
+      SparseRow a;
       for (auto &kv : r.form.a)
          a[e.index.at (kv.first)] = kv.second;
       e.A.push_back (a);
@@ -457,20 +458,30 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
 struct LPReservation
 {
    Data &data;
-   long slots;
+   long slots, nonzeros = 0;
    LPReservation (Data &d, const Envelope &e, const std::vector<Form> &sel, int option, Work &w)
        : data (d), slots (0)
    {
-      // Check dimensions and reserve every dense copy/scan before allocating
-      // the rational matrix or constructing the native LPI. Use worst-case
-      // dense storage, including its numeric sparse/native representations.
+      // Count and reserve sparse entries before copying rows or constructing
+      // the native LPI. No repeated scans of unrepresented zero coefficients.
       w.checkpoint ();
       long cols = e.vars.size (), rows = e.A.size () + (option >= 0 ? 2 * sel.size () : 0);
       if (cols < 1 || cols > 64 || rows > 2112 || e.b.size () != e.A.size ())
          throw Refusal ("LP dimensions");
-      long cells = rows * cols;
-      w.charge (4 * cells + 8 * rows + 8 * cols + 1);
-      long needed = 4 * cells + 8 * rows + 8 * cols + 1;
+      w.charge (e.A.size () + sel.size () + 1);
+      for (auto &row : e.A)
+      {
+         w.charge (row.size ());
+         nonzeros += row.size ();
+      }
+      if (option >= 0)
+         for (auto &f : sel)
+         {
+            w.charge (f.a.size ());
+            nonzeros += 2 * f.a.size ();
+         }
+      w.charge (5 * nonzeros + 8 * rows + 8 * cols + 1);
+      long needed = 4 * nonzeros + 8 * rows + 8 * cols + 1;
       if (needed > data.lpstorageLimit - data.lpstorage)
          throw Refusal ("LP storage limit");
       slots = needed;
@@ -489,7 +500,7 @@ struct ProposalLP
    Envelope &e;
    Work &w;
    Data &data;
-   Mat A;
+   std::vector<SparseRow> A;
    Vec b, scales;
    ProposalLP (SCIP *scip, Envelope &env, Work &work, Data &d, const std::vector<Form> &sel, int option)
        : reservation (d, env, sel, option, work), owner (scip), e (env), w (work), data (d)
@@ -505,13 +516,15 @@ struct ProposalLP
          for (size_t k = 0; k < sel.size (); ++k)
          {
             w.checkpoint ();
-            Vec a (e.vars.size ());
+            SparseRow a;
             for (auto &kv : sel[k].a)
                a[e.index.at (kv.first)] = kv.second;
             Q v = Q ((int)k == option) - sel[k].c;
             A.push_back (a);
             b.push_back (v + e.eps);
-            A.push_back (neg (a));
+            for (auto &kv : a)
+               kv.second = -kv.second;
+            A.push_back (a);
             b.push_back (-v + e.eps);
          }
       try
@@ -525,35 +538,34 @@ struct ProposalLP
          {
             w.checkpoint ();
             Q max = absq (b[j]);
-            for (auto &x : A[j])
-               max = maxq (max, absq (x));
+            for (auto &kv : A[j])
+               max = maxq (max, absq (kv.second));
             int ex = 0;
             std::frexp (max.convert_to<double> (), &ex);
             Q sc = exact (std::ldexp (1., -ex));
             scales.push_back (sc);
             rhs.push_back (up (b[j] * sc));
+            beg.push_back (ind.size ());
+            for (auto &kv : A[j])
+            {
+               ind.push_back (kv.first);
+               val.push_back ((kv.second * sc).convert_to<double> ());
+            }
          }
          for (size_t j = 0; j < e.vars.size (); ++j)
          {
             w.checkpoint ();
             lb.push_back (-up (-e.lo[j]));
             ub.push_back (up (e.hi[j]));
-            beg.push_back (ind.size ());
-            for (size_t i = 0; i < A.size (); ++i)
-            {
-               if (i % 128 == 0)
-                  w.checkpoint ();
-               if (A[i][j] != 0)
-               {
-                  ind.push_back (i);
-                  val.push_back ((A[i][j] * scales[i]).convert_to<double> ());
-               }
-            }
          }
          w.checkpoint ();
+         std::vector<int> emptybeg (e.vars.size (), 0);
          checked (SCIPlpiLoadColLP (lpi, SCIP_OBJSEN_MAXIMIZE, e.vars.size (), obj.data (), lb.data (),
-                                    ub.data (), nullptr, A.size (), lhs.data (), rhs.data (), nullptr,
-                                    ind.size (), beg.data (), ind.data (), val.data ()));
+                                    ub.data (), nullptr, 0, nullptr, nullptr, nullptr,
+                                    0, emptybeg.data (), nullptr, nullptr));
+         w.checkpoint ();
+         checked (SCIPlpiAddRows (lpi, A.size (), lhs.data (), rhs.data (), nullptr,
+                                  ind.size (), beg.data (), ind.data (), val.data ()));
          checked (SCIPlpiSetIntpar (lpi, SCIP_LPPAR_LPITLIM, 500));
          // SoPlex is serial and has no THREADS parameter. Other interfaces
          // must accept an explicit one-thread limit before proposing duals.
@@ -614,8 +626,8 @@ struct ProposalLP
    Q
    repair (const Vec &normal, const std::vector<double> &dual)
    {
-      // Two exact residual scans, even when every numeric dual is zero.
-      w.charge (2 * A.size () * normal.size () + 2 * A.size () + 4 * normal.size ());
+      // Two exact sparse residual scans, even when every numeric dual is zero.
+      w.charge (2 * reservation.nonzeros + 2 * A.size () + 4 * normal.size ());
       if (normal.size () != e.vars.size () || dual.size () != A.size ())
          throw Refusal ("dual dimensions");
       // Numeric multipliers are proposals. Clamp to nonnegative, interpret
@@ -634,9 +646,8 @@ struct ProposalLP
             {
                Q lam = exact (sign * dual[i]) * scales[i];
                h = w.number (h + lam * b[i]);
-               for (size_t j = 0; j < normal.size (); ++j)
-                  if (A[i][j] != 0)
-                     residual[j] = w.number (residual[j] - lam * A[i][j]);
+               for (auto &kv : A[i])
+                  residual[kv.first] = w.number (residual[kv.first] - lam * kv.second);
             }
          }
          for (size_t j = 0; j < normal.size (); ++j)

@@ -222,7 +222,7 @@ currentRowRegressions ()
    {
       auto &a = absEnvelope.A[i];
       if (a[absEnvelope.index.at (tx)] == 1 && absEnvelope.b[i] < exact (1e-5)
-          && std::count_if (a.begin (), a.end (), [](const Q &v) { return v != 0; }) == 1)
+          && std::count_if (a.begin (), a.end (), [](const std::pair<const int, Q> &v) { return v.second != 0; }) == 1)
       {
          absoluteFound = true;
          require (absEnvelope.b[i] >= exact (residual), "absolute allowance retains epsilon");
@@ -425,12 +425,13 @@ checkStopAndLPBudgets ()
    // storage cap; sequential LPs release storage but still share counted work.
    Envelope large;
    large.vars.resize (64);
-   large.A.assign (2048, Vec (64));
+   large.A.resize (2048);
    large.b.assign (2048, Q (1));
    large.lo.assign (64, Q (0));
    large.hi.assign (64, Q (1));
    for (int i = 0; i < 2048; ++i)
-      large.A[i][i % 64] = 1;
+      for (int j = 0; j < 64; ++j)
+         large.A[i][j] = 1;
    Work storageWork;
    Data storage;
    {
@@ -691,7 +692,7 @@ checkCorruptedDuals ()
    Fixture f;
    Envelope e;
    e.vars = { f.vars[0] };
-   e.A = { { 1 }, { 1 } };
+   e.A = { { { 0, 1 } }, { { 0, 1 } } };
    e.b = { 5, 100 };
    e.lo = { 0 };
    e.hi = { 10 };
