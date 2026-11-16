@@ -175,6 +175,9 @@ capture (SCIP *scip, Data &d)
    int n = SCIPgetNVars (scip);
    if (n > 262144)
       throw Refusal ("capture variables");
+   if (SCIPgetNConss (scip) > 32768)
+      throw Refusal ("capture rows");
+   d.work.charge (n);
    std::vector<SCIP_VAR *> vars (SCIPgetVars (scip), SCIPgetVars (scip) + n);
    std::map<SCIP_VAR *, int> index;
    std::vector<Bound> bounds;
@@ -252,6 +255,8 @@ std::vector<Native>
 nativeRows (SCIP *scip, Work &w)
 {
    std::vector<Native> rows;
+   if (SCIPgetNConss (scip) > 32768)
+      throw Refusal ("current rows");
    long refs = 0;
    for (int i = 0; i < SCIPgetNConss (scip); ++i)
    {
