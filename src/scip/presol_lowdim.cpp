@@ -274,6 +274,9 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
          c.check();
          if (SCIPvarGetType(vars[i]) != SCIP_VARTYPE_CONTINUOUS)
             throw Decline();
+         double lb = SCIPvarGetLbOriginal(vars[i]), ub = SCIPvarGetUbOriginal(vars[i]);
+         if (SCIPisInfinity(scip, lb) || SCIPisInfinity(scip, -ub) || lb > ub)
+            throw Decline();
          double obj = SCIPvarGetObj(vars[i]);
          if (obj == 0)
             continue;
@@ -397,6 +400,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (incumbent && Q(sense * SCIPgetSolOrigObj(scip, incumbent)) < m - Q(epsilon) * Q(scale))
          throw Decline();
       stage = "native";
+      std::vector<double> witness_values(nv);
       SCIP_SOL *sol = nullptr;
       SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (int i = 0; i < nv; ++i) {
@@ -412,6 +416,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
             if (!std::isfinite(valuei))
                valuei = 0;
          }
+         witness_values[i] = valuei;
          SCIP_CALL(SCIPsetSolVal(scip, sol, vars[i], valuei));
       }
       SCIP_Bool feasible = FALSE, stored = FALSE;
@@ -450,6 +455,13 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       ++*nchgbds;
       *result = SCIP_CUTOFF;
       acted = true;
+      SCIPinfoMessage(scip, nullptr,
+                      "lowdim certificate: lower=%.17g witness-upper=%.17g source-gap=%.17g "
+                      "internal-gap=%.17g epsilon=%.17g\n",
+                      out.lower, lowdim::rational(value).h, lowdim::rational(value - m).h,
+                      lowdim::rational(internalv - Q(transported)).h, epsilon);
+      for (int i = 0; i < nv; ++i)
+         SCIPinfoMessage(scip, nullptr, "lowdim witness: index=%d value=%a\n", i, witness_values[i]);
    } catch (const Decline &) {
    } catch (const lowdim::Refused &) {
    } catch (const std::exception &) {
