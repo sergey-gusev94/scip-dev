@@ -218,7 +218,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved)
       Capture capture{scip,{},work};
       for( int i = 0; i < int(binaries.size()); ++i ) capture.index[binaries[i]] = i;
       int n = int(binaries.size()); capture.index[carrier] = n; capture.carrierindex = n;
-      model.linear.assign(n,0); model.pair.assign(n,std::vector<ca::Cost>(n,0));
+      model.linear.assign(n,0);
       SCIP_CONS* objective = nullptr;
       ca::Rational delta(SCIPfeastol(scip)), epsilon(SCIPfeastol(scip));
       if( delta <= 0 || delta >= ca::Rational(1)/4 ) throw ca::Refusal("feasibility tolerance");
@@ -267,6 +267,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved)
       auto path = ca::dag(model,work); auto grouping = path ? std::optional<ca::Grid>{} : ca::grid(model,work);
       if( !path && !grouping ) throw ca::Refusal("no grid or DAG");
       applicable = true;
+      model.pair.assign(n,std::vector<ca::Cost>(n,0));
       auto p = capture.expression(SCIPgetExprNonlinear(objective));
       auto z = p.terms.find({n});
       if( z == p.terms.end() || z->second != -1 || capture.carrieroccurrences != 1 ) throw ca::Refusal("epigraph carrier coefficient");
@@ -333,7 +334,8 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved)
       }
       if( !SCIPisStopped(scip) )
       {
-         SCIP_CALL( SCIPupdateLocalDualbound(scip,lower) ); acted = true;
+         double previous = SCIPgetDualbound(scip);
+         SCIP_CALL( SCIPupdateLocalDualbound(scip,lower) ); acted = completed || lower > previous;
          auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip,"onehotfloorcheck")));
          audit->bound = lower;
          *solved = completed ? TRUE : FALSE;
