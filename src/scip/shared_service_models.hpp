@@ -111,10 +111,22 @@ inline bool value(const Station &s, int mode, const std::vector<int> &items, Q &
    cost += m.b + s.F * service;
    return true;
 }
+// A fixed envelope covers simultaneous pattern copies, reduced costs, set
+// nodes and item incidence. Reserve the other half for source data/supports.
+inline void retention(size_t count, int items) {
+   size_t per = 4 * (4096 + sizeof(int) * (size_t)items);
+   require(count <= 100000 && count <= (128 * 1024 * 1024) / per, "retention-budget");
+}
 inline Pattern pattern(const Model &m, int j, int k, std::vector<int> items) {
    std::sort(items.begin(), items.end());
    Pattern p{j, k, items, 0};
    require(value(m.stations[j], k, items, p.cost), "infeasible-pattern");
+   Z num = numerator(p.cost);
+   if (num < 0)
+      num = -num;
+   require((num == 0 || boost::multiprecision::msb(num) < 8192) &&
+               boost::multiprecision::msb(denominator(p.cost)) < 8192,
+           "pattern-bits");
    return p;
 }
 inline Q reduced(const Pattern &p, const std::vector<Q> &prices) {
@@ -309,7 +321,7 @@ inline Q exactPrice(const Model &model, int j, const std::vector<Q> &pi, Work &w
             for (int i : chosen)
                c -= pi[i];
             if (list && c < *threshold) {
-               require(list->size() < 100000, "pattern-budget");
+               retention(list->size() + 1, model.items);
                list->push_back(pattern(model, j, mode, chosen));
             }
             if (c < best)
@@ -351,8 +363,10 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       for (int i = 0; i < model.items; ++i)
          for (int k = 0; k < (int)model.stations[j].modes.size(); ++k) {
             Q c;
-            if (value(model.stations[j], k, {i}, c))
+            if (value(model.stations[j], k, {i}, c)) {
+               retention(unique.size() + 1, model.items);
                unique.insert(pattern(model, j, k, {i}));
+            }
          }
    }
    std::vector<double> proposed;
@@ -366,7 +380,7 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       size_t old = unique.size();
       for (int j = 0; j < (int)model.stations.size(); ++j)
          unique.insert(propose(model, j, proposed, work));
-      require(unique.size() < 100000, "pattern-budget");
+      retention(unique.size(), model.items);
       if (unique.size() == old)
          break;
    }
@@ -390,6 +404,7 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       exactPrice(model, j, prices, work, &threshold, &pool);
    }
    // Include the incumbent on ties; threshold lists cover every strict improvement.
+   retention(pool.size() + winner.size() + unique.size(), model.items);
    pool.insert(pool.end(), winner.begin(), winner.end());
    std::vector<std::vector<int>> containing(model.items), empty(model.stations.size());
    std::vector<Q> extra;
