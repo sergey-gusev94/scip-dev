@@ -23,7 +23,9 @@ static SCIP_DECL_EVENTEXEC(unusedEvent)
 static SCIP_DECL_EVENTINITSOL(changeSource)
 {
    auto *row = reinterpret_cast<SCIP_CONS *>(SCIPeventhdlrGetData(eventhdlr));
-   return SCIPchgRhsLinear(scip, row, 9);
+   /* Weaken the source row: the old witness stays feasible, so the source
+    * replay (not a native point rejection) must prevent stale publication. */
+   return SCIPchgRhsLinear(scip, row, 10.5);
 }
 /* Base, zero linear costs, offset transport, incumbent guard, source replay,
  * extra row, objective on a binary, and a ranged premise. */
