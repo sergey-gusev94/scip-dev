@@ -103,3 +103,50 @@ assert re.search(r"Primal Bound\s*:\s*\+1\.3000", text), text
 text, activity, _ = solve("affine_objective", affine=True)
 assert activity == (1, 1), text
 assert re.search(r"Primal Bound\s*:\s*-2\.5000", text), text
+
+# The complete objective is exactly 2-k(x), but a binary64 objective cache can
+# lose the constant between large opposing physical objective terms. A claimed
+# closure must agree with the native reported value as well as the exact proof.
+model = args.scratch / "objective_cancellation.cip"
+model.write_text("""STATISTICS
+  Problem name : objective_cancellation
+OBJECTIVE
+  Sense : minimize
+  Offset : 2
+VARIABLES
+  [continuous] <y>: obj=1152921504606846976, original bounds=[0,1]
+  [continuous] <x>: obj=0, original bounds=[-1,1]
+  [continuous] <u>: obj=-1152921504606846976, original bounds=[0,1]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <carrier>: -1152921504606846976*<y> + 1152921504606846976*<u> - (1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
+END
+""")
+command = [
+    args.binary,
+    "-c",
+    "set presolving lowdim enabled TRUE",
+    "-c",
+    "set limits time 1",
+    "-c",
+    "set heuristics trivial freq -1",
+    "-c",
+    f"read {model}",
+    "-c",
+    "presolve",
+    "-c",
+    "quit",
+]
+text = subprocess.run(
+    [str(Path.home() / "agent-tools/solver.sh"), "10", *command],
+    text=True,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    check=True,
+).stdout
+(args.scratch / "objective_cancellation.log").write_text(text)
+assert "ERROR" not in text, text
+if "acted=1" in text:
+    assert re.search(r"Primal Bound\s*:\s*\+1\.0000", text), text
+else:
+    assert "stage=reported-objective" in text or "stage=gap" in text, text
