@@ -32,6 +32,8 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/debug.h"
+#include "scip/presol_pedigreelift.h"
+#include "scip/presol_pedigreedeep.h"
 
 /** includes default plugins into SCIP with respect to priorities */
 SCIP_RETCODE SCIPincludeDefaultPlugins(
@@ -130,6 +132,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolSparsify(scip) );
    SCIP_CALL( SCIPincludePresolDualsparsify(scip) );
    SCIP_CALL( SCIPincludePresolRedvub(scip) );
+   SCIP_CALL( SCIPincludePresolPedigreelift(scip) );
+   SCIP_CALL( SCIPincludePresolPedigreedeep(scip) );
    SCIP_CALL( SCIPincludeNodeselEstimate(scip) );
    SCIP_CALL( SCIPincludeNodeselBfs(scip) );
    SCIP_CALL( SCIPincludeNodeselHybridestim(scip) );

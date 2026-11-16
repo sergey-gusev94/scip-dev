@@ -1,0 +1,90 @@
+/* Link against the same SCIP objects and options as the benchmark binary. */
+#include "scip/pedigreedeep_native.hpp"
+#include "scip/scipdefplugins.h"
+#undef NDEBUG
+#include <cassert>
+#include <iostream>
+using namespace pedigreedeep;
+#define CALL(x) assert((x) == SCIP_OKAY)
+int main() {
+  SCIP *scip = nullptr;
+  CALL(SCIPcreate(&scip));
+  CALL(SCIPincludeDefaultPlugins(scip));
+  CALL(SCIPcreateProbBasic(scip, "envelope"));
+  std::vector<SCIP_VAR *> x(3);
+  SCIP_VAR *w[2];
+  for (int i = 0; i < 3; ++i) {
+    CALL(SCIPcreateVarBasic(scip, &x[i], ("x" + std::to_string(i)).c_str(), 0,
+                            1, 0, SCIP_VARTYPE_BINARY));
+    CALL(SCIPaddVar(scip, x[i]));
+  }
+  for (int i = 0; i < 2; ++i) {
+    CALL(SCIPcreateVarBasic(scip, &w[i], ("w" + std::to_string(i)).c_str(), 0,
+                            1, 0, SCIP_VARTYPE_CONTINUOUS));
+    CALL(SCIPaddVar(scip, w[i]));
+    SCIP_Bool infeasible = FALSE;
+    CALL(SCIPchgVarImplType(scip, w[i], SCIP_IMPLINTTYPE_WEAK, &infeasible));
+    assert(!infeasible);
+    SCIP_CONS *c = nullptr;
+    SCIP_VAR *operands[] = {x[i], x[2]};
+    CALL(SCIPcreateConsBasicAnd(scip, &c, ("and" + std::to_string(i)).c_str(),
+                                w[i], 2, operands));
+    CALL(SCIPaddCons(scip, c));
+    CALL(SCIPreleaseCons(scip, &c));
+  }
+  double theta = 1 - 5e-6;
+  SCIP_CONS *quota = nullptr;
+  SCIP_VAR *columns[] = {x[0], x[1], x[2], w[0], w[1]};
+  double coefficients[] = {.125, .125, .125, .125, .125};
+  CALL(SCIPcreateConsBasicLinear(scip, &quota, "quota", 5, columns,
+                                 coefficients, -SCIPinfinity(scip),
+                                 theta * .125));
+  CALL(SCIPaddCons(scip, quota));
+  CALL(SCIPtransformProb(scip));
+  std::vector<SCIP_VAR *> tx(3);
+  for (int i = 0; i < 3; ++i)
+    CALL(SCIPgetTransformedVar(scip, x[i], &tx[i]));
+  SCIP_SOL *sol = nullptr;
+  CALL(SCIPcreateSol(scip, &sol, nullptr));
+  CALL(SCIPsetSolVal(scip, sol, tx[0], 1 - .5e-6));
+  SCIP_Bool feasible = FALSE;
+  CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+  assert(feasible);
+  Source source;
+  source.n = 3;
+  source.a = {1, 0, .5, 0, 1, .5, .5, .5, 1};
+  source.selected = {true, true, true};
+  source.side = rational(theta);
+  Q e = rational(SCIPfeastol(scip)) + Q(128, Int(1) << 52);
+  Budget budget(10);
+  auto certificate = nativeCertificate(scip, source, tx, "quota", e, budget);
+  assert(certificate.ands == 2);
+  assert(certificate.gamma >= rational(5e-6));
+  assert(Q(1) > source.side + e);
+  assert(Q(1) <= source.side + certificate.gamma);
+  // All stored coefficients need no LP cleanup; zero must remain exact zero.
+  SCIP_CONS *tquota = nullptr;
+  CALL(SCIPgetTransformedCons(scip, quota, &tquota));
+  auto row = readRow(scip, tquota);
+  Q slack = nativeSlack(scip, row, false, e, budget);
+  assert(slack >= e && slack < Q(2, 1000000));
+  // An exact Boolean polynomial certificate needs non-greedy mass allocation:
+  // r0+r1-r0*r1-r0*r2 is paid by assigning (0,1) to 1 and (0,2) to 0.
+  Difference difference(3);
+  difference.term(0, -1, 1);
+  difference.term(1, -1, 1);
+  difference.term(0, 1, -1);
+  difference.term(0, 2, -1);
+  assert(difference.residual(budget) == 0);
+  difference.term(-1, -1, -.25);
+  assert(difference.residual(budget) == Q(1, 4));
+  CALL(SCIPfreeSol(scip, &sol));
+  CALL(SCIPreleaseCons(scip, &quota));
+  for (auto &v : x)
+    CALL(SCIPreleaseVar(scip, &v));
+  for (auto &v : w)
+    CALL(SCIPreleaseVar(scip, &v));
+  CALL(SCIPfree(&scip));
+  std::cout << "PASS actual gcd-scaled native acceptance, weak ANDs, exact "
+               "allocation\n";
+}
