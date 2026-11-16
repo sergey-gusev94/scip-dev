@@ -1,0 +1,343 @@
+/* Certified projected hulls of native affine multiple-choice relations. */
+#include "scip/sepa_optionzonotopes.h"
+#include "scip/option_hull.hpp"
+#include "scip/scipdefplugins.h"
+#include "scip/cons_linear.h"
+#include "scip/cons_setppc.h"
+#include "scip/cons_varbound.h"
+#include "scip/lp.h" /* Restore run-local lifetime after sepastore's root promotion. */
+#include "lpi/lpi.h"
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
+
+namespace {
+using namespace optionhull;
+using Clock=std::chrono::steady_clock;
+struct Form {
+   std::map<SCIP_VAR*,Q> a,mag;
+   Q c=0,cmag=0;
+   int ops=0;
+};
+struct Native {
+   Form form;
+   Q side;
+   bool linear=false;
+};
+struct Data {
+   SCIP_Bool enabled=FALSE;
+   bool captured=false,applicable=false,acted=false;
+   Work work;
+   std::vector<SCIP_VAR*> vars;
+   std::vector<Component> comps;
+   int lastRun=-1,proposals=0,offered=0,applied=0,snapshots=0;
+   double seconds=0;
+   std::map<std::string,int> refusals;
+};
+inline void checked(SCIP_RETCODE r) {if(r!=SCIP_OKAY) throw Refusal("native API");}
+inline double elapsed(Clock::time_point t) {return std::chrono::duration<double>(Clock::now()-t).count();}
+void add(Form& out,const Form& f,const Q& s,Work&w) {
+   w.charge(f.a.size()+f.mag.size()+1);
+   for(auto&kv:f.a) {out.a[kv.first]=w.number(out.a[kv.first]+s*kv.second);if(out.a[kv.first]==0) out.a.erase(kv.first);}
+   for(auto&kv:f.mag) out.mag[kv.first]=w.number(out.mag[kv.first]+absq(s)*kv.second);
+   out.c=w.number(out.c+s*f.c);out.cmag=w.number(out.cmag+absq(s)*f.cmag);
+   out.ops+=f.ops+2;
+}
+Form expand(SCIP*scip,SCIP_VAR*v,Work&w,int depth=0) {
+   w.charge();if(depth>64) throw Refusal("aggregation depth");Form f;
+   switch(SCIPvarGetStatus(v)) {
+   case SCIP_VARSTATUS_LOOSE:case SCIP_VARSTATUS_COLUMN:f.a[v]=1;f.mag[v]=1;return f;
+   case SCIP_VARSTATUS_ORIGINAL: {
+      SCIP_VAR*t=nullptr;checked(SCIPgetTransformedVar(scip,v,&t));if(!t) throw Refusal("missing transformed variable");return expand(scip,t,w,depth+1);}
+   case SCIP_VARSTATUS_FIXED:f.c=exact(SCIPvarGetLbGlobal(v));f.cmag=absq(f.c);return f;
+   case SCIP_VARSTATUS_AGGREGATED: {
+      f.c=exact(SCIPvarGetAggrConstant(v));f.cmag=absq(f.c);
+      add(f,expand(scip,SCIPvarGetAggrVar(v),w,depth+1),exact(SCIPvarGetAggrScalar(v)),w);return f;}
+   case SCIP_VARSTATUS_MULTAGGR: {
+      int n=SCIPvarGetMultaggrNVars(v);if(n>64) throw Refusal("aggregation width");
+      f.c=exact(SCIPvarGetMultaggrConstant(v));f.cmag=absq(f.c);
+      for(int i=0;i<n;++i) add(f,expand(scip,SCIPvarGetMultaggrVars(v)[i],w,depth+1),exact(SCIPvarGetMultaggrScalars(v)[i]),w);
+      return f;}
+   case SCIP_VARSTATUS_NEGATED:f.c=exact(SCIPvarGetNegationConstant(v));f.cmag=absq(f.c);
+      add(f,expand(scip,SCIPvarGetNegationVar(v),w,depth+1),Q(-1),w);return f;
+   default:throw Refusal("unsupported variable mapping");
+   }
+}
+struct Raw {std::vector<SCIP_VAR*> vars;std::vector<double> vals;double lhs,rhs;bool linear;};
+bool rawrow(SCIP*scip,SCIP_CONS*cons,Raw&out) {
+   const char*name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));out.linear=false;
+   if(!strcmp(name,"linear")) {
+      int n=SCIPgetNVarsLinear(scip,cons);if(n>1024) return false;
+      auto vv=SCIPgetVarsLinear(scip,cons);auto aa=SCIPgetValsLinear(scip,cons);
+      out.vars.assign(vv,vv+n);out.vals.assign(aa,aa+n);
+      out.lhs=SCIPgetLhsLinear(scip,cons);out.rhs=SCIPgetRhsLinear(scip,cons);out.linear=true;
+   } else if(!strcmp(name,"setppc")) {
+      int n=SCIPgetNVarsSetppc(scip,cons);if(n>1024) return false;auto vv=SCIPgetVarsSetppc(scip,cons);
+      out.vars.assign(vv,vv+n);out.vals.assign(n,1.);
+      auto type=SCIPgetTypeSetppc(scip,cons);
+      out.lhs=type==SCIP_SETPPCTYPE_PACKING?-SCIPinfinity(scip):1.;
+      out.rhs=type==SCIP_SETPPCTYPE_COVERING?SCIPinfinity(scip):1.;
+   } else if(!strcmp(name,"varbound")) {
+      out.vars={SCIPgetVarVarbound(scip,cons),SCIPgetVbdvarVarbound(scip,cons)};
+      out.vals={1.,SCIPgetVbdcoefVarbound(scip,cons)};
+      out.lhs=SCIPgetLhsVarbound(scip,cons);out.rhs=SCIPgetRhsVarbound(scip,cons);
+   } else return false;
+   std::set<SCIP_VAR*> unique(out.vars.begin(),out.vars.end());
+   return unique.size()==out.vars.size();
+}
+void capture(SCIP*scip,Data&d) {
+   d.captured=true;int n=SCIPgetNVars(scip);if(n>262144) throw Refusal("capture variables");
+   std::vector<SCIP_VAR*> vars(SCIPgetVars(scip),SCIPgetVars(scip)+n);std::map<SCIP_VAR*,int> index;
+   std::vector<Bound> bounds;int binaries=0;
+   for(int i=0;i<n;++i) {index[vars[i]]=i;auto*v=vars[i];Bound b;
+      double lo=SCIPvarGetLbGlobal(v),hi=SCIPvarGetUbGlobal(v);
+      b.lower=!SCIPisInfinity(scip,-lo);b.upper=!SCIPisInfinity(scip,hi);
+      if(b.lower) b.lo=exact(lo);if(b.upper) b.hi=exact(hi);b.integer=SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS;
+      binaries+=b.integer&&b.lower&&b.upper&&b.lo==0&&b.hi==1;bounds.push_back(b);}
+   if(binaries<2) return;
+   std::vector<Row> rows;long refs=0;
+   for(int i=0;i<SCIPgetNConss(scip);++i) {
+      SCIP_CONS*con=SCIPgetConss(scip)[i];if(!SCIPconsIsChecked(con)||SCIPconsIsLocal(con)||SCIPconsIsModifiable(con)) continue;
+      Raw raw;if(!rawrow(scip,con,raw)) continue;refs+=raw.vars.size()+1;if(refs>262144) throw Refusal("capture references");
+      Row r;bool ok=true;for(size_t j=0;j<raw.vars.size();++j) {auto it=index.find(raw.vars[j]);if(it==index.end()) {ok=false;break;}Q a=exact(raw.vals[j]);if(a!=0) r.a[it->second]=a;}if(!ok||r.a.empty()) continue;
+      if(!SCIPisInfinity(scip,raw.rhs)) {r.b=exact(raw.rhs);rows.push_back(r);}
+      if(!SCIPisInfinity(scip,-raw.lhs)) {for(auto&kv:r.a) kv.second=-kv.second;r.b=-exact(raw.lhs);rows.push_back(r);}
+   }
+   d.comps=detect(rows,bounds,d.work);d.applicable=!d.comps.empty();
+   if(d.applicable) {d.vars=vars;for(auto*v:d.vars) checked(SCIPcaptureVar(scip,v));}
+}
+std::vector<Native> nativeRows(SCIP*scip,Work&w) {
+   std::vector<Native> rows;long refs=0;
+   for(int i=0;i<SCIPgetNConss(scip);++i) {
+      auto*cons=SCIPgetConss(scip)[i];
+      if(!SCIPconsIsChecked(cons)||SCIPconsIsLocal(cons)||SCIPconsIsModifiable(cons)||!SCIPconsIsActive(cons)) continue;
+      Raw r;if(!rawrow(scip,cons,r)) continue;refs+=r.vars.size()+1;if(refs>262144) throw Refusal("current row references");
+      // Current premises must expose their actual checked scalar values. Do
+      // not borrow obsolete global bounds on inactive aggregated variables.
+      bool nativeactive=true;
+      for(auto*v:r.vars) nativeactive &= SCIPvarIsActive(v)
+         || (SCIPvarGetStatus(v)==SCIP_VARSTATUS_NEGATED && SCIPvarIsActive(SCIPvarGetNegationVar(v)));
+      if(!nativeactive) continue;
+      Form f;for(size_t j=0;j<r.vars.size();++j) add(f,expand(scip,r.vars[j],w),exact(r.vals[j]),w);
+      if(f.a.size()>64) continue;
+      if(!SCIPisInfinity(scip,r.rhs)) rows.push_back({f,exact(r.rhs),r.linear});
+      if(!SCIPisInfinity(scip,-r.lhs)) {Form g;add(g,f,Q(-1),w);rows.push_back({g,-exact(r.lhs),r.linear});}
+   }return rows;
+}
+struct Envelope {
+   std::vector<SCIP_VAR*> vars;std::map<SCIP_VAR*,int> index;
+   Mat A;Vec b,lo,hi;Q eps,epsn,S;
+};
+Q error(const Form&f,const Envelope&e,Work&w) {
+   Q mag=f.cmag;for(auto&kv:f.mag) {int i=e.index.at(kv.first);mag+=kv.second*maxq(absq(e.lo[i]),absq(e.hi[i]));}
+   Q unit=Q(1)/Q(Z(1)<<53);int ops=4*f.ops+16;Q gamma=Q(ops)*unit/(1-Q(ops)*unit);
+   return w.number(gamma*mag+Q(ops)/Q(Z(1)<<1074));
+}
+Q magnitude(const Form&f,const Envelope&e) {
+   Q a=f.cmag;for(auto&kv:f.mag) {int i=e.index.at(kv.first);a+=kv.second*maxq(absq(e.lo[i]),absq(e.hi[i]));}return a;
+}
+Envelope envelope(SCIP*scip,const std::vector<Native>&rows,const std::vector<Form>&flow,const std::vector<Form>&selector,Work&w) {
+   std::set<SCIP_VAR*> selected;
+   for(auto&f:flow) for(auto&kv:f.a) selected.insert(kv.first);
+   for(auto&f:selector) for(auto&kv:f.a) selected.insert(kv.first);
+   // A bounded incident closure; wide plant/budget rows are not expanded.
+   for(int pass=0;pass<3;++pass) for(auto&r:rows) {
+      w.charge(r.form.a.size()+1);if(r.form.a.size()>8) continue;bool touch=false;std::set<SCIP_VAR*> extra;
+      for(auto&kv:r.form.a) {touch|=selected.count(kv.first)>0;if(!selected.count(kv.first)) extra.insert(kv.first);}
+      if(touch && extra.size()<=1 && selected.size()+extra.size()<=64) selected.insert(extra.begin(),extra.end());
+   }
+   if(selected.empty()||selected.size()>64) throw Refusal("certificate columns");
+   Envelope e;e.eps=exact(SCIPfeastol(scip));e.epsn=exact(SCIPepsilon(scip));e.S=exact(SCIPinfinity(scip));
+   for(auto*v:selected) {
+      if(!SCIPvarIsActive(v)) throw Refusal("inactive certificate column");
+      double l=SCIPvarGetLbGlobal(v),u=SCIPvarGetUbGlobal(v);
+      if(SCIPisInfinity(scip,-l)||SCIPisInfinity(scip,u)) throw Refusal("missing independent box");
+      Q lo=exact(l),hi=exact(u);
+      lo-=e.eps*maxq(1,absq(lo))/(1-e.eps);hi+=e.eps*maxq(1,absq(hi))/(1-e.eps);
+      if(lo<=-e.S||hi>=e.S) throw Refusal("sentinel bound");
+      e.index[v]=e.vars.size();e.vars.push_back(v);e.lo.push_back(lo);e.hi.push_back(hi);
+   }
+   for(auto&r:rows) {
+      bool subset=true;for(auto&kv:r.form.a) subset&=selected.count(kv.first)>0;if(!subset) continue;
+      Q err=error(r.form,e,w);if(magnitude(r.form,e)+err>=e.S) throw Refusal("clipped premise");
+      Q tau=maxq(e.eps*maxq(1,absq(r.side))/(1-e.eps),e.eps+e.epsn);
+      Vec a(e.vars.size());for(auto&kv:r.form.a) a[e.index.at(kv.first)]=kv.second;
+      e.A.push_back(a);e.b.push_back(r.side-r.form.c+tau+err);
+      if(e.A.size()>2048) throw Refusal("certificate rows");
+   }
+   return e;
+}
+struct ProposalLP {
+   SCIP_LPI* lpi=nullptr;Envelope&e;Work&w;Data&data;
+   Mat A;Vec b,scales;
+   ProposalLP(SCIP*scip,Envelope&env,Work&work,Data&d,const std::vector<Form>&sel,int option):e(env),w(work),data(d) {
+      A=e.A;b=e.b;
+      if(option>=0) for(size_t k=0;k<sel.size();++k) {
+         Vec a(e.vars.size());for(auto&kv:sel[k].a) a[e.index.at(kv.first)]=kv.second;
+         Q v=Q((int)k==option)-sel[k].c;
+         A.push_back(a);b.push_back(v+e.eps);A.push_back(neg(a));b.push_back(-v+e.eps);
+      }
+      checked(SCIPlpiCreate(&lpi,SCIPgetMessagehdlr(scip),"option-hull-support",SCIP_OBJSEN_MAXIMIZE));
+      std::vector<double> obj(e.vars.size(),0.),lb,ub,lhs(A.size(),-SCIPlpiInfinity(lpi)),rhs;std::vector<int> beg,ind;std::vector<double> val;
+      for(size_t j=0;j<A.size();++j) {Q max=absq(b[j]);for(auto&x:A[j]) max=maxq(max,absq(x));int ex=0;std::frexp(max.convert_to<double>(),&ex);Q sc=Q(std::ldexp(1.,-ex));scales.push_back(sc);rhs.push_back(up(b[j]*sc));}
+      for(size_t j=0;j<e.vars.size();++j) {
+         lb.push_back(-up(-e.lo[j]));ub.push_back(up(e.hi[j]));beg.push_back(ind.size());
+         for(size_t i=0;i<A.size();++i) if(A[i][j]!=0) {ind.push_back(i);val.push_back((A[i][j]*scales[i]).convert_to<double>());}
+      }
+      try {
+         checked(SCIPlpiLoadColLP(lpi,SCIP_OBJSEN_MAXIMIZE,e.vars.size(),obj.data(),lb.data(),ub.data(),nullptr,A.size(),lhs.data(),rhs.data(),nullptr,ind.size(),beg.data(),ind.data(),val.data()));
+         checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_LPITLIM,500));
+         checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_THREADS,1));
+         checked(SCIPlpiSetIntpar(lpi,SCIP_LPPAR_LPINFO,0));
+      } catch(...) {SCIPlpiFree(&lpi);throw;}
+   }
+   ~ProposalLP(){if(lpi) SCIPlpiFree(&lpi);}
+   Q support(const Vec&normal) {
+      if(++data.proposals>4096) throw Refusal("LP proposal budget");w.charge(A.size()+normal.size());
+      std::vector<double> obj;std::vector<int> indices;for(size_t i=0;i<normal.size();++i) {obj.push_back(normal[i].convert_to<double>());indices.push_back(i);}
+      checked(SCIPlpiChgObj(lpi,normal.size(),indices.data(),obj.data()));
+      std::vector<double> dual(A.size(),0.);
+      if(SCIPlpiSolveDual(lpi)==SCIP_OKAY && SCIPlpiIsOptimal(lpi)) {
+         if(SCIPlpiGetSol(lpi,nullptr,nullptr,dual.data(),nullptr,nullptr)!=SCIP_OKAY) std::fill(dual.begin(),dual.end(),0.);
+      }
+      // Numeric multipliers are proposals. Clamp to nonnegative, interpret
+      // dyadically, and repair EVERY residual by exact independent box rows.
+      Q best=0;for(size_t j=0;j<normal.size();++j) best+=maxq(normal[j]*e.lo[j],normal[j]*e.hi[j]);
+      for(int sign:{1,-1}) {
+         Vec residual=normal;Q h=0;
+         for(size_t i=0;i<A.size();++i) if(std::isfinite(dual[i]) && sign*dual[i]>0) {
+            Q lam=exact(sign*dual[i])*scales[i];h=w.number(h+lam*b[i]);
+            for(size_t j=0;j<normal.size();++j) if(A[i][j]!=0) residual[j]=w.number(residual[j]-lam*A[i][j]);
+         }
+         for(size_t j=0;j<normal.size();++j) if(residual[j]!=0) h=w.number(h+maxq(residual[j]*e.lo[j],residual[j]*e.hi[j]));
+         best=minq(best,h);
+      }
+      return best;
+   }
+};
+struct Cut {std::map<SCIP_VAR*,double> a;double rhs;};
+std::vector<Cut> certify(SCIP*scip,Data&data,const Component&comp,const std::vector<Native>&current) {
+   Work&w=data.work;std::vector<Form> flow,selector;
+   for(int i:comp.B) flow.push_back(expand(scip,data.vars[i],w));
+   for(int i:comp.G) {
+      Form f=expand(scip,data.vars[i],w);
+      bool ok=f.a.empty() ? (f.c==0||f.c==1) : f.a.size()==1 && SCIPvarIsBinary(f.a.begin()->first)
+         && ((f.a.begin()->second==1&&f.c==0)||(f.a.begin()->second==-1&&f.c==1));
+      if(!ok) throw Refusal("selector mapping");selector.push_back(f);
+   }
+   Envelope e=envelope(scip,current,flow,selector,w);
+   Form group;for(auto&f:selector) add(group,f,Q(1),w);
+   Vec groupnormal(e.vars.size());for(auto&kv:group.a) groupnormal[e.index.at(kv.first)]=kv.second;
+   ProposalLP global(scip,e,w,data,selector,-1);
+   Q uppergroup=global.support(groupnormal)+group.c;
+   Q lowergroup=-global.support(neg(groupnormal))+group.c;
+   Q tau=maxq(absq(uppergroup-1),absq(lowergroup-1));
+   if(comp.nulloption) tau=maxq(Q(0),uppergroup-1);
+   if(Q(selector.size())*e.eps+tau>=1) throw Refusal("partition acceptance envelope");
+   int K=comp.G.size()+comp.nulloption;
+   std::vector<std::unique_ptr<ProposalLP>> lp;
+   for(int k=0;k<K;++k) lp.emplace_back(new ProposalLP(scip,e,w,data,selector,k));
+   std::vector<Cut> cuts;
+   for(auto&dir:comp.normals) {
+      Form normal;for(size_t j=0;j<comp.coordinates.free.size();++j) add(normal,flow[comp.coordinates.free[j]],dir[j],w);
+      // Select the native dyadic normal before computing ANY support.
+      Vec n(e.vars.size());for(auto&kv:normal.a) n[e.index.at(kv.first)]=exact(kv.second.convert_to<double>());
+      Q size=0;for(auto&v:n) size=maxq(size,absq(v));if(size==0) continue;int ex=0;std::frexp(size.convert_to<double>(),&ex);Q sc=Q(std::ldexp(1.,-ex));for(auto&v:n) v=exact((v*sc).convert_to<double>());
+      Vec h;for(int k=0;k<K;++k) h.push_back(exact(up(lp[k]->support(n))));
+      Form out;for(size_t j=0;j<e.vars.size();++j) if(n[j]!=0) {out.a[e.vars[j]]=n[j];out.mag[e.vars[j]]=absq(n[j]);}
+      Q delta=0;for(auto&v:h) delta+=e.eps*absq(v);
+      if(comp.nulloption) {
+         out.c=-h.back();out.cmag=absq(h.back());Q round=0;Vec differences;
+         for(int k=0;k<K-1;++k) {Q d=exact((h[k]-h.back()).convert_to<double>());round+=absq(d-(h[k]-h.back()));differences.push_back(d);}
+         delta=(1+e.eps)*round;for(auto&v:differences) delta+=e.eps*absq(v);
+         for(int k=0;k<K-1;++k) add(out,selector[k],-differences[k],w);
+      } else for(int k=0;k<K;++k) add(out,selector[k],-h[k],w);
+      // Combine selector substitutions before storing; final rounding changes
+      // are paid over B0, never silently discarded.
+      Q extra=0;std::map<SCIP_VAR*,Q> a;
+      for(auto&kv:out.a) {Q stored=exact(kv.second.convert_to<double>());int j=e.index.at(kv.first);
+         extra+=absq(stored-kv.second)*maxq(absq(e.lo[j]),absq(e.hi[j]));if(stored!=0) a[kv.first]=stored;}
+      if(a.size()<2) continue;Q largest=absq(delta-out.c);for(auto&kv:a) largest=maxq(largest,absq(kv.second));
+      std::frexp(largest.convert_to<double>(),&ex);sc=Q(std::ldexp(1.,-ex));Form final;
+      for(auto&kv:a) {Q z=exact((kv.second*sc).convert_to<double>());if(z/sc!=kv.second) throw Refusal("inexact cut scaling");final.a[kv.first]=z;final.mag[kv.first]=absq(z);}
+      final.ops=4*final.a.size()+8;Q base=(delta+extra-out.c)*sc;
+      Q unit=Q(1)/Q(Z(1)<<53),gamma=Q(final.ops)*unit/(1-Q(final.ops)*unit);
+      Q mag=magnitude(final,e),allow=(gamma*(mag+absq(base))+Q(final.ops)/Q(Z(1)<<1074))/(1-gamma);
+      double side=up(base+allow);
+      final.c=-exact(side);final.cmag=absq(exact(side));
+      if(magnitude(final,e)+error(final,e,w)>=e.S) throw Refusal("clipped cut");
+      Q min=0,max=0;Cut cut;for(auto&kv:final.a) {Q z=absq(kv.second);if(min==0||z<min) min=z;max=maxq(max,z);cut.a[kv.first]=kv.second.convert_to<double>();}
+      if(min==0||max/min>1000000000) continue;cut.rhs=side;
+      // An already accepted incumbent may use the LP-row bypass route.
+      // Refuse a row that does not contain it in the actual stored variables.
+      auto*best=SCIPgetBestSol(scip);if(best) {Q activity=0;for(auto&kv:cut.a) activity+=exact(kv.second)*exact(SCIPgetSolVal(scip,best,kv.first));if(activity>exact(side)) continue;}
+      cuts.push_back(cut);
+   }return cuts;
+}
+SCIP_DECL_CONSINIT(captureInit) {
+   auto*d=reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));
+   if(d->enabled) {d->work=Work();d->captured=false;d->applicable=false;d->acted=false;
+      d->lastRun=-1;d->proposals=d->offered=d->applied=d->snapshots=0;d->seconds=0.;d->refusals.clear();}
+   return SCIP_OKAY;
+}
+SCIP_DECL_CONSINITPRE(captureInitpre) {
+   auto*d=reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));
+   if(!d->enabled||d->captured||SCIPgetSubscipDepth(scip)>0||SCIPisReoptEnabled(scip)) return SCIP_OKAY;
+   auto t=Clock::now();try {capture(scip,*d);}catch(const Refusal&e) {++d->refusals[e.what()];}catch(const std::bad_alloc&) {++d->refusals["allocation"];}
+   d->seconds+=elapsed(t);return SCIP_OKAY;
+}
+SCIP_DECL_CONSEXIT(captureExit) {
+   auto*d=reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));
+   if(d->enabled) {
+      SCIPinfoMessage(scip,nullptr,"[feature] name=option-zonotopes applicable=%d acted=%d seconds=%.9f\n",int(d->applicable),int(d->acted),d->seconds);
+      SCIPinfoMessage(scip,nullptr,"option-zonotopes snapshots=%d proposals=%d offered=%d submitted=%d\n",d->snapshots,d->proposals,d->offered,d->applied);
+      for(auto&kv:d->refusals) SCIPinfoMessage(scip,nullptr,"option-zonotopes refused=%s count=%d\n",kv.first.c_str(),kv.second);
+   }
+   for(auto*&v:d->vars) SCIP_CALL(SCIPreleaseVar(scip,&v));d->vars.clear();d->comps.clear();d->captured=false;
+   return SCIP_OKAY;
+}
+SCIP_DECL_CONSFREE(captureFree) {delete reinterpret_cast<Data*>(SCIPconshdlrGetData(conshdlr));SCIPconshdlrSetData(conshdlr,nullptr);return SCIP_OKAY;}
+SCIP_DECL_SEPAEXECLP(separateRoot) {
+   *result=SCIP_DIDNOTRUN;auto*d=reinterpret_cast<Data*>(SCIPsepaGetData(sepa));
+   if(!d->enabled||d->comps.empty()||SCIPgetDepth(scip)!=0||SCIPgetSubscipDepth(scip)>0||d->lastRun==SCIPgetNRuns(scip)) return SCIP_OKAY;
+   d->lastRun=SCIPgetNRuns(scip);auto t=Clock::now();std::vector<Cut> staged;
+   try {
+      SCIP_Bool relmax=FALSE;SCIP_Real factor=1.;checked(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relmax));
+      checked(SCIPgetRealParam(scip,"numerics/lpfeastolfactor",&factor));
+      if(relmax||factor>1.||SCIPisReoptEnabled(scip)) throw Refusal("unsupported acceptance settings");
+      auto rows=nativeRows(scip,d->work);++d->snapshots;
+      for(auto&comp:d->comps) {
+         try {auto cuts=certify(scip,*d,comp,rows);if(d->offered+(int)staged.size()+(int)cuts.size()>4096) throw Refusal("output budget");staged.insert(staged.end(),cuts.begin(),cuts.end());}
+         catch(const Refusal&e) {++d->refusals[e.what()];if(d->work.left<0) break;}
+      }
+   }catch(const Refusal&e) {++d->refusals[e.what()];}catch(const std::bad_alloc&) {staged.clear();++d->refusals["allocation"];}
+   d->seconds+=elapsed(t);
+   if(SCIPisStopped(scip)) return SCIP_OKAY;*result=SCIP_DIDNOTFIND;
+   for(auto&cut:staged) {
+      ++d->offered;SCIP_ROW*row=nullptr;SCIP_Bool infeasible=FALSE;std::string name="optionzonotope_"+std::to_string(d->offered);
+      SCIP_CALL(SCIPcreateEmptyRowSepa(scip,&row,sepa,name.c_str(),-SCIPinfinity(scip),cut.rhs,TRUE,FALSE,FALSE));
+      SCIP_CALL(SCIPcacheRowExtensions(scip,row));for(auto&kv:cut.a) SCIP_CALL(SCIPaddVarToRow(scip,row,kv.first,kv.second));SCIP_CALL(SCIPflushRowExtensions(scip,row));
+      bool unchanged=SCIProwGetNNonz(row)==(int)cut.a.size()&&SCIProwGetNNonz(row)>=2&&SCIProwGetConstant(row)==0.;
+      for(int j=0;j<SCIProwGetNNonz(row)&&unchanged;++j) {auto*v=SCIPcolGetVar(SCIProwGetCols(row)[j]);auto it=cut.a.find(v);unchanged=it!=cut.a.end()&&it->second==SCIProwGetVals(row)[j];}
+      if(unchanged) {
+         SCIP_CALL(SCIPaddRow(scip,row,TRUE,&infeasible));
+         // SCIP normally globalizes every root cut on entry to sepastore.
+         // Restore locality while the shared row is still staged, before the
+         // LP consumes it. No pool insertion and no single-column conversion.
+         SCIP_CALL(SCIProwChgLocal(row,TRUE));
+         ++d->applied;d->acted=true;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
+      }
+      SCIP_CALL(SCIPreleaseRow(scip,&row));if(infeasible) break;
+   }return SCIP_OKAY;
+}
+} // namespace
+
+extern "C" SCIP_RETCODE SCIPincludeSepaOptionzonotopes(SCIP*scip) {
+   auto*d=new Data;SCIP_CONSHDLR*handler=nullptr;SCIP_SEPA*sepa=nullptr;
+   SCIP_CALL(SCIPincludeConshdlrBasic(scip,&handler,"optionzonotopes","native affine option hull capture",-100000001,-100000001,-1,FALSE,nullptr,nullptr,nullptr,nullptr,reinterpret_cast<SCIP_CONSHDLRDATA*>(d)));
+   SCIP_CALL(SCIPsetConshdlrInit(scip,handler,captureInit));SCIP_CALL(SCIPsetConshdlrInitpre(scip,handler,captureInitpre));SCIP_CALL(SCIPsetConshdlrExit(scip,handler,captureExit));SCIP_CALL(SCIPsetConshdlrFree(scip,handler,captureFree));
+   SCIP_CALL(SCIPincludeSepaBasic(scip,&sepa,"optionzonotopes","certified projected multiple-choice hull rows",1000001,0,1.,FALSE,FALSE,separateRoot,nullptr,reinterpret_cast<SCIP_SEPADATA*>(d)));
+   SCIP_CALL(SCIPaddBoolParam(scip,"constraints/optionzonotopes/enabled","certify native multiple-choice hull rows",&d->enabled,FALSE,FALSE,nullptr,nullptr));
+   return SCIP_OKAY;
+}
