@@ -36,13 +36,19 @@ static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
   for (int i = 0; i < SCIPgetNConshdlrs(scip); ++i) {
     budget.charge();
     auto h = SCIPgetConshdlrs(scip)[i];
-    // These callbacks release state, add restrictions or resolve existing
-    // aliases. Linear's pending upgraded equalities are excluded as premises.
+    // Basic callbacks resolve existing aliases or release state. Nonlinear's
+    // EXITPRESOLVE canonicalization cannot reform binary products and none of
+    // its rows is a certificate premise. Other native cleanup is admitted
+    // only with no constraints to process. Pending linear upgrades are excluded.
     if (h->consexitpre && !known(SCIPconshdlrGetName(h),
           {"linear", "exactlinear", "setppc", "and", "logicor", "knapsack",
            "bounddisjunction", "xor", "cumulative", "orbisack", "orbitope_full",
-           "orbitope_pp", "symresack"}))
+           "orbitope_pp", "symresack", "nonlinear"}))
       throw pd::Refuse("unproved later constraint-handler cleanup");
+    if (h->consexitpre && SCIPconshdlrGetNConss(h) > 0 &&
+        !known(SCIPconshdlrGetName(h),
+               {"linear", "setppc", "and", "logicor", "knapsack", "nonlinear"}))
+      throw pd::Refuse("unsupported active cleanup constraints");
   }
 }
 struct DeepData {
