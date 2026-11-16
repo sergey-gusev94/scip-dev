@@ -63,6 +63,8 @@ inline Leaf leaf(SCIP_VAR *v) {
       if (SCIPvarGetType(out.var) != SCIP_VARTYPE_BINARY &&
           SCIPvarGetType(out.var) != SCIP_VARTYPE_INTEGER)
         throw Refuse("unsupported native binary type");
+      if (SCIPvarGetLbGlobal(out.var) < 0 || SCIPvarGetUbGlobal(out.var) > 1)
+        throw Refuse("unsupported native binary box");
       if (!((out.sign == 1 && out.constant == 0) ||
             (out.sign == -1 && out.constant == 1)))
         throw Refuse("unsupported binary identity");

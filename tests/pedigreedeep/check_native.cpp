@@ -63,6 +63,10 @@ int main() {
                                  coefficients, -SCIPinfinity(scip),
                                  theta * .125));
   CALL(SCIPaddCons(scip, quota));
+  SCIP_VAR *wideInteger = nullptr;
+  CALL(SCIPcreateVarBasic(scip, &wideInteger, "wide_integer", -1, 2, 0,
+                          SCIP_VARTYPE_INTEGER));
+  CALL(SCIPaddVar(scip, wideInteger));
   SCIP_CONS *cover = nullptr;
   CALL(SCIPcreateConsBasicSetcover(scip, &cover, "cover", 3, x.data()));
   CALL(SCIPaddCons(scip, cover));
@@ -83,6 +87,11 @@ int main() {
   assert(uniqueName(scip, true, serial) != name);
   CALL(SCIPreleaseVar(scip, &collision));
   CALL(SCIPtransformProb(scip));
+  SCIP_VAR *twide = nullptr;
+  CALL(SCIPgetTransformedVar(scip, wideInteger, &twide));
+  bool wideRefused = false;
+  try { leaf(twide); } catch (const Refuse &) { wideRefused = true; }
+  assert(wideRefused);
   std::vector<SCIP_VAR *> tx(3);
   for (int i = 0; i < 3; ++i)
     CALL(SCIPgetTransformedVar(scip, x[i], &tx[i]));
@@ -170,6 +179,7 @@ int main() {
   CALL(SCIPfreeSol(scip, &sol));
   CALL(SCIPreleaseCons(scip, &quota));
   CALL(SCIPreleaseCons(scip, &cover));
+  CALL(SCIPreleaseVar(scip, &wideInteger));
   for (auto &v : x)
     CALL(SCIPreleaseVar(scip, &v));
   for (auto &v : w)
