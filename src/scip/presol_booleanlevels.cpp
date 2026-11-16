@@ -265,6 +265,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
                 SCIPvarGetLbOriginal(original) != 0 || SCIPvarGetUbOriginal(original) != 1)
                throw Refusal("Boolean box");
             columns[v] = int(binaries.size());
+            columns[original] = int(binaries.size());
             binaries.push_back(v);
             originals.push_back(original);
          }
@@ -273,6 +274,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          throw Refusal("carrier missing");
       int n = int(binaries.size());
       columns[carrier] = n;
+      columns[origcarrier] = n;
       Poly source;
       {
          Capture reader{scip, columns};
@@ -298,6 +300,34 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          add(folded, m, -gamma * alpha * t.second);
       }
       add(folded, {}, gamma * alpha * exact(side));
+      // Compare the complete original/current Boolean objective, not only a point.
+      Poly originalSource;
+      {
+         Capture reader{scip, columns};
+         originalSource = reader.expression(SCIPgetExprNonlinear(orig));
+      }
+      auto originalAux = originalSource.find({n});
+      if (originalAux == originalSource.end() ||
+          (originalAux->second != 1 && originalAux->second != -1))
+         throw Refusal("original carrier coefficient");
+      Rat originalAlpha = originalAux->second;
+      originalSource.erase(originalAux);
+      double originalSide =
+          gamma * originalAlpha < 0 ? SCIPgetRhsNonlinear(orig) : SCIPgetLhsNonlinear(orig);
+      if (SCIPisInfinity(scip, std::abs(originalSide)))
+         throw Refusal("original side");
+      Poly originalFold;
+      for (auto &term : originalSource)
+      {
+         if (std::find(term.first.begin(), term.first.end(), n) != term.first.end())
+            throw Refusal("original nonlinear carrier");
+         Scope scope = term.first;
+         scope.erase(std::unique(scope.begin(), scope.end()), scope.end());
+         add(originalFold, scope, -gamma * originalAlpha * term.second);
+      }
+      add(originalFold, {}, gamma * originalAlpha * exact(originalSide));
+      if (originalFold != folded)
+         throw Refusal("original/current objective identity");
       std::vector<Rat> fields(n, 0);
       std::vector<std::tuple<int, int, Rat>> edges;
       Rat constant = folded.count({}) ? folded.at({}) : Rat(0);
@@ -350,6 +380,24 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          problem.fields.push_back(integer(h));
       for (auto &e : edges)
          problem.edges.push_back({std::get<0>(e), std::get<1>(e), integer(std::get<2>(e))});
+      Poly restored;
+      add(restored, {}, constant);
+      for (int i = 0; i < n; ++i)
+      {
+         Rat h = Rat(problem.fields[i]) / denominator;
+         add(restored, {}, -h);
+         add(restored, {i}, 2 * h);
+      }
+      for (const auto &edge : problem.edges)
+      {
+         Rat j = Rat(edge.cost) / denominator;
+         add(restored, {}, j);
+         add(restored, {edge.u}, -2 * j);
+         add(restored, {edge.v}, -2 * j);
+         add(restored, {edge.u, edge.v}, 4 * j);
+      }
+      if (restored != folded)
+         throw Refusal("native array identity");
       bool flip = std::all_of(problem.fields.begin(), problem.fields.end(),
                               [](int64_t h) { return h == 0; });
       unsigned shift = flip ? 1 : 0;
@@ -362,7 +410,14 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       }
       auto partition = levels(graph, work);
       auto order = closing(graph, partition, work);
-      if (profile(graph, order, work).width >= span - shift - 1)
+      unsigned proposedWidth = profile(graph, order, work).width;
+      uint64_t metadataBound = 1024 * (source.size() + originalSource.size() + folded.size() +
+                                       originalFold.size() + restored.size()) +
+                               uint64_t(n) * (2048 + 32 * (proposedWidth + 1)) +
+                               problem.edges.size() * 1024;
+      if (metadataBound > (uint64_t(1) << 26))
+         throw Refusal("native source metadata budget");
+      if (proposedWidth >= span - shift - 1)
          throw Refusal("window comparison");
       SCIP_Bool reflection = FALSE;
       if (SCIPfindPresol(scip, "reflectionrescue") &&
