@@ -176,6 +176,8 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
    call(SCIPsetBoolParam(s, "presolving/exclusiveregions/enabled", enabled));
    bool resume = scenario == PublicationCase::Resume || scenario == PublicationCase::ResumeFixed;
    bool epsilonwasfixed = scenario == PublicationCase::ResumeFixed;
+   if (resume)
+      call(SCIPsetLongintParam(s, "limits/nodes", 100));
    if (epsilonwasfixed)
       call(SCIPfixParam(s, "numerics/epsilon"));
    std::string messages;
