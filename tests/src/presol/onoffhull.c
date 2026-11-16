@@ -14,6 +14,7 @@ typedef struct
    int refuse;
    int changed;
    int restart;
+   int injected;
 } Context;
 
 static SCIP_DECL_PRESOLEXEC(observePresolve)
@@ -25,7 +26,11 @@ static SCIP_DECL_PRESOLEXEC(observePresolve)
    if (SCIPgetNRuns(scip) >= 2)
    {
       SCIP_CONS *stale = SCIPfindCons(scip, "onoffhull_0_F_restart_1");
+      SCIP_VAR *x;
       cr_assert(stale == NULL || SCIPconsIsDeleted(stale));
+      SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &x));
+      /* A deleted row is insufficient if it already tightened the bound. */
+      cr_assert_gt(SCIPvarGetUbGlobal(x), -1.0);
       cr_assert(SCIPconsIsInitial(source));
       cr_assert(SCIPconsIsSeparated(source));
       ctx->restarted++;
@@ -127,18 +132,26 @@ static SCIP_DECL_EVENTEXEC(observeLP)
       SCIP_CALL(SCIPfreeSol(scip, &accepted));
    }
    if (ctx->restart && SCIPgetNRuns(scip) == 1)
+      SCIP_CALL(SCIPrestartSolve(scip));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLINITPRE(observeInitpre)
+{
+   Context *ctx = (Context *)SCIPpresolGetData(presol);
+   if (ctx->restart && SCIPgetNRuns(scip) >= 2)
    {
       SCIP_CONS *stale;
       SCIP_VAR *x;
       SCIP_Real a = 1.0;
       SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &x));
-      /* Same name/flags as a converted global F cut. Its certificate is
-       * deliberately absent: cleanup must remove it before presolve propagation. */
-      SCIP_CALL(SCIPcreateConsLinear(scip, &stale, "onoffhull_0_F_restart_1", 1, &x, &a, -SCIPinfinity(scip),
-                                     2.0, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE));
+      /* Inject an invalidated converted cut only in the restarted presolve,
+       * after the old solving context has ended. It must never propagate. */
+      SCIP_CALL(SCIPcreateConsLinear(scip, &stale, "onoffhull_0_F_restart_1", 1, &x, &a,
+                                     -SCIPinfinity(scip), -1.5, TRUE, TRUE, FALSE, FALSE,
+                                     TRUE, FALSE, FALSE, FALSE, TRUE, FALSE));
       SCIP_CALL(SCIPaddCons(scip, stale));
       SCIP_CALL(SCIPreleaseCons(scip, &stale));
-      SCIP_CALL(SCIPrestartSolve(scip));
+      ++ctx->injected;
    }
    return SCIP_OKAY;
 }
@@ -172,7 +185,7 @@ static void run(int refuse, int restart)
    SCIP *scip;
    SCIP_EVENTHDLR *event;
    SCIP_PRESOL *observer;
-   Context ctx = {NULL, 0, 0, 0, 0, 0};
+   Context ctx = {NULL, 0, 0, 0, 0, 0, 0};
    const char *names[] = {"x", "v0", "v1", "w", "u0", "u1", "y0", "y1", "z"};
    int i;
    ctx.refuse = refuse;
@@ -191,6 +204,7 @@ static void run(int refuse, int restart)
    SCIP_CALL_ABORT(SCIPincludePresolBasic(scip, &observer, "hull-observer", "test restart cleanup", 9999999,
                                           -1, SCIP_PRESOLTIMING_FAST, observePresolve,
                                           (SCIP_PRESOLDATA *)&ctx));
+   SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip, observer, observeInitpre));
    SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &event, "hull-observer", "test publication", observeLP,
                                              (SCIP_EVENTHDLRDATA *)&ctx));
    SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, event, initEvent));
@@ -222,7 +236,10 @@ static void run(int refuse, int restart)
    SCIP_CALL_ABORT(SCIPsolve(scip));
    cr_assert(ctx.published > 0 || refuse);
    if (restart)
+   {
       cr_assert_gt(ctx.restarted, 0);
+      cr_assert_gt(ctx.injected, 0);
+   }
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), refuse == 1 ? 0.140625 : 0.25, 1e-5);
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &ctx.source));
@@ -237,7 +254,7 @@ Test(onoffhull, canonical_perspective)
 {
    SCIP *scip;
    SCIP_VAR *v;
-   Context ctx = {NULL, 0, 0, 0, 0, 0};
+   Context ctx = {NULL, 0, 0, 0, 0, 0, 0};
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
