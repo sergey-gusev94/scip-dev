@@ -416,13 +416,18 @@ static SCIP_DECL_RELAXINIT(initServiceModels) {
 }
 static SCIP_DECL_RELAXEXIT(exitServiceModels) {
    auto d = SCIPrelaxGetData(relax);
-   if (d->enabled && !d->tried && SCIPgetSubscipDepth(scip) == 0)
-      SCIPinfoMessage(scip, nullptr,
-                      "[feature] name=shared-service-models applicable=%d acted=0 seconds=%.9f\n",
-                      d->source != nullptr, d->gate);
+   bool applicable = d->source != nullptr;
+   auto start = std::chrono::steady_clock::now();
    d->source.reset();
+   if (d->enabled && !d->tried && SCIPgetSubscipDepth(scip) == 0)
+      SCIPinfoMessage(
+          scip, nullptr,
+          "[feature] name=shared-service-models applicable=%d acted=0 seconds=%.9f\n", applicable,
+          d->gate +
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
    return SCIP_OKAY;
 }
+
 static SCIP_DECL_RELAXFREE(freeServiceModels) {
    delete SCIPrelaxGetData(relax);
    SCIPrelaxSetData(relax, nullptr);
@@ -436,6 +441,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
    d->tried = true;
    auto start = std::chrono::steady_clock::now();
    bool acted = false, finished = false;
+   bool applicable = d->source != nullptr;
    std::string stop = d->source ? "proof" : "structure";
    long long nodes = 0;
    int guard = 0;
@@ -517,11 +523,12 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
       stop = "exception";
    }
    nodes = work.nodes;
+   d->source.reset(); // Charge the completed plan's cleanup before ordinary search.
    double elapsed =
        d->gate + std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
    SCIPinfoMessage(scip, nullptr,
                    "[feature] name=shared-service-models applicable=%d acted=%d seconds=%.9f\n",
-                   d->source != nullptr, acted, elapsed);
+                   applicable, acted, elapsed);
    SCIPinfoMessage(scip, nullptr,
                    "[shared-service-models] nodes=%lld guard_refusals=%d exact_finishes=%d "
                    "deadline=%.6f elapsed=%.9f\n",
