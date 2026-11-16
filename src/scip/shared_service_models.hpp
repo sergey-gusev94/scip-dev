@@ -188,6 +188,7 @@ inline Pattern propose(const Model &model, int j, const std::vector<double> &pi,
    for (int mode = 0; mode < (int)s.modes.size(); ++mode) {
       const auto &m = s.modes[mode];
       int n = model.items;
+      work.charge((size_t)n * 72 + 32);
       double C = asDouble(m.K * m.alpha), F = asDouble(s.F * m.c), b = asDouble(m.b),
              floor = asDouble(s.F * s.lo);
       std::vector<int> order(n);
@@ -290,6 +291,7 @@ inline Q exactPrice(const Model &model, int j, const std::vector<Q> &pi, Work &w
    for (int mode = 0; mode < (int)s.modes.size(); ++mode) {
       const auto &m = s.modes[mode];
       int n = model.items;
+      work.charge((size_t)n * 72 + 32);
       work.check();
       require((size_t)n * 24 * 2 * 544 < 256 * 1024 * 1024, "storage-budget");
       Q C = m.K * m.alpha;
