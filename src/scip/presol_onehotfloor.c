@@ -1108,6 +1108,8 @@ void freeFloor(
    SCIPfreeBlockMemoryArrayNull(scip, &f->group, f->nvars);
 }
 
+extern SCIP_Bool SCIPonehotUnitCarrier(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier);
+
 /** recognizes the structure and computes the bound for z, the exact floor less the tolerance margin
  *  rounded down; *found is FALSE on refusal */
 static
@@ -1156,6 +1158,9 @@ SCIP_RETCODE computeFloor(
       SCIPverbMessage(scip, SCIP_VERBLEVEL_FULL, NULL, "presolver %s: refused (%s)\n", PRESOL_NAME, f.reason);
       goto CLEANUP;
    }
+
+   if( !SCIPonehotUnitCarrier(scip, SCIPgetExprNonlinear(f.objcons), f.vars[f.zidx]) )
+      goto CLEANUP;
 
    /* the margin over-covers 4 eps (S + |floor| + 1); one step down covers the rounding of the difference */
    for( t = 0; t < f.nterms; ++t )

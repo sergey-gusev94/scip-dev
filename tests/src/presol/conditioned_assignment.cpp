@@ -98,4 +98,41 @@ int main() { certificates(); }
 #else
 #include "include/scip_test.h"
 Test(onehotfloor, conditioned_certificates) { certificates(); }
+#include "scip/scipdefplugins.h"
+#include "scip/expr_var.h"
+#include "scip/expr_value.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_product.h"
+extern "C" SCIP_Bool SCIPonehotUnitCarrier(SCIP*, SCIP_EXPR*, SCIP_VAR*);
+Test(onehotfloor, native_unit_carrier)
+{
+   SCIP* scip=nullptr; SCIP_VAR* z=nullptr;
+   assert(SCIPcreate(&scip)==SCIP_OKAY);
+   assert(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   assert(SCIPcreateProbBasic(scip,"carrier_source_audit")==SCIP_OKAY);
+   assert(SCIPcreateVarBasic(scip,&z,"z",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   assert(SCIPaddVar(scip,z)==SCIP_OKAY);
+   SCIP_EXPR* variable=nullptr; SCIP_EXPR* safe=nullptr;
+   assert(SCIPcreateExprVar(scip,&variable,z,nullptr,nullptr)==SCIP_OKAY);
+   double negative=-1;
+   assert(SCIPcreateExprSum(scip,&safe,1,&variable,&negative,0,nullptr,nullptr)==SCIP_OKAY);
+   assert(SCIPonehotUnitCarrier(scip,safe,z));
+   // The exact constant multiplier is -1, but its written magnitude is huge.
+   // It cannot use the error envelope for a literal unit carrier occurrence.
+   SCIP_EXPR* values[4]; double constants[4]={9007199254740992.0,1,-9007199254740992.0,-2};
+   for(int i=0;i<4;++i)assert(SCIPcreateExprValue(scip,&values[i],constants[i],nullptr,nullptr)==SCIP_OKAY);
+   SCIP_EXPR* factor=nullptr; SCIP_EXPR* amplified=nullptr;
+   assert(SCIPcreateExprSum(scip,&factor,4,values,nullptr,0,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_EXPR* factors[2]={variable,factor};
+   assert(SCIPcreateExprProduct(scip,&amplified,2,factors,1,nullptr,nullptr)==SCIP_OKAY);
+   assert(!SCIPonehotUnitCarrier(scip,amplified,z));
+   assert(SCIPreleaseExpr(scip,&amplified)==SCIP_OKAY);
+   assert(SCIPreleaseExpr(scip,&factor)==SCIP_OKAY);
+   for(auto& value:values)assert(SCIPreleaseExpr(scip,&value)==SCIP_OKAY);
+   assert(SCIPreleaseExpr(scip,&safe)==SCIP_OKAY);
+   assert(SCIPreleaseExpr(scip,&variable)==SCIP_OKAY);
+   assert(SCIPreleaseVar(scip,&z)==SCIP_OKAY);
+   assert(SCIPfree(&scip)==SCIP_OKAY);
+}
+
 #endif

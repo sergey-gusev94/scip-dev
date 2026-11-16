@@ -157,12 +157,55 @@ double downward(const ca::Rational& x)
    if( ca::Rational(d) > x ) d = std::nextafter(d,-INFINITY);
    return d;
 }
+bool unitCarrierPath(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier, bool unit,
+   uint64_t& visits, int& occurrences, const Clock::time_point& deadline, int depth = 0)
+{
+   if( ++visits > 8000000 || depth > 256 || ((visits & 1023) == 0 && Clock::now() >= deadline) )
+      return false;
+   if( SCIPisExprVar(scip,expr) )
+   {
+      if( SCIPgetVarExprVar(expr) != carrier ) return true;
+      ++occurrences;
+      return unit;
+   }
+   const int count = SCIPexprGetNChildren(expr);
+   if( uint64_t(count) > 8000000-visits ) return false;
+   auto children = SCIPexprGetChildren(expr);
+   int nonunit = 0;
+   if( SCIPisExprProduct(scip,expr) )
+      for( int i = 0; i < count; ++i )
+         if( !SCIPisExprValue(scip,children[i]) || std::abs(SCIPgetValueExprValue(children[i])) != 1 ) ++nonunit;
+   for( int i = 0; i < count; ++i )
+   {
+      bool childunit = false;
+      if( SCIPisExprSum(scip,expr) )
+         childunit = unit && std::abs(SCIPgetCoefsExprSum(expr)[i]) == 1;
+      else if( SCIPisExprProduct(scip,expr) )
+      {
+         const int childnonunit = !SCIPisExprValue(scip,children[i]) || std::abs(SCIPgetValueExprValue(children[i])) != 1;
+         childunit = unit && std::abs(SCIPgetCoefExprProduct(expr)) == 1 && nonunit-childnonunit == 0;
+      }
+      if( !unitCarrierPath(scip,children[i],carrier,childunit,visits,occurrences,deadline,depth+1) )
+         return false;
+   }
+   return true;
+}
 ca::Rational gamma(uint64_t operations)
 {
    ca::Rational g = ca::Rational(operations)/(ca::Integer(1)<<53);
    if( g >= ca::Rational(1)/4 ) throw ca::Refusal("source error range");
    return g/(1-g);
 }
+}
+
+/* A final collected coefficient -1 does not certify the native carrier path:
+ * constant cancellation may amplify its evaluation error. Both routes require
+ * one occurrence reached only through unit sums and literal unit products. */
+extern "C" SCIP_Bool SCIPonehotUnitCarrier(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier)
+{
+   uint64_t visits = 0; int occurrences = 0;
+   return unitCarrierPath(scip,expr,carrier,true,visits,occurrences,Clock::now()+std::chrono::seconds(1))
+      && occurrences == 1;
 }
 
 extern "C" SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip)
@@ -268,6 +311,8 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       if( !path && !grouping ) throw ca::Refusal("no grid or DAG");
       applicable = true;
       model.pair.assign(n,std::vector<ca::Cost>(n,0));
+      if( !SCIPonehotUnitCarrier(scip,SCIPgetExprNonlinear(objective),carrier) )
+         throw ca::Refusal("native carrier path is not unit");
       auto p = capture.expression(SCIPgetExprNonlinear(objective));
       auto z = p.terms.find({n});
       if( z == p.terms.end() || z->second != -1 || capture.carrieroccurrences != 1 ) throw ca::Refusal("epigraph carrier coefficient");
