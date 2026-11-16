@@ -240,9 +240,14 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (SCIPgetNOrigVars(scip) > 4096 || SCIPgetNOrigConss(scip) != 1 || SCIPgetNOrigBinVars(scip) ||
           SCIPgetNOrigIntVars(scip))
          throw Decline();
+      if (SCIPgetSubscipDepth(scip) > 0 || !SCIPallowStrongDualReds(scip))
+         throw Decline();
       stage = "row";
       auto cons = SCIPgetOrigConss(scip)[0];
       if (strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear"))
+         throw Decline();
+      if (SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || !SCIPconsIsChecked(cons) ||
+          !SCIPconsIsEnforced(cons))
          throw Decline();
       SCIP_EXPR *expr = SCIPgetExprNonlinear(cons);
       stage = "carrier";
