@@ -381,7 +381,7 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
    data->attempted=true;auto started=std::chrono::steady_clock::now();bool applicable=false,acted=false;
    try {
       SCIP_Real limit=0;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
-      double cap=std::min(0.1,0.01*limit);require(cap>0,"positive budget");Work work(cap);
+      double cap=std::min(0.5,0.01*limit);require(cap>0,"positive budget");Work work(cap);
       Capture capture(scip,work);capture.readrows();Gate gate(capture);Q floor=gate.floor();
       require(floor>0,"positive certificate");applicable=true;
       Q external=number(SCIPgetTransObjscale(scip))*(floor+number(SCIPgetTransObjoffset(scip)))+number(SCIPgetOrigObjoffset(scip));
