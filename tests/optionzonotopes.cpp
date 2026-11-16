@@ -27,7 +27,8 @@ struct Fixture
    SCIP *scip = nullptr;
    std::vector<SCIP_VAR *> vars;
    Data data;
-   Fixture (bool clipping = false, bool shared = false, double scale = 1., bool search = false)
+   Fixture (bool clipping = false, bool shared = false, double scale = 1., bool search = false,
+            bool cancelled = false)
    {
       checked (SCIPcreate (&scip));
       checked (SCIPincludeDefaultPlugins (scip));
@@ -89,6 +90,16 @@ struct Fixture
          checked (SCIPchgVarObj (scip, x, -1));
          checked (SCIPchgVarObj (scip, z, 1));
          checked (SCIPsetObjsense (scip, SCIP_OBJSENSE_MAXIMIZE));
+      }
+      if (cancelled)
+      {
+         SCIP_VAR *nuisance = nullptr;
+         SCIP_VAR *complement = nullptr;
+         checked (SCIPcreateVarBasic (scip, &nuisance, "nuisance", 0, 1, 0, SCIP_VARTYPE_BINARY));
+         checked (SCIPaddVar (scip, nuisance));
+         vars.push_back (nuisance);
+         checked (SCIPgetNegatedVar (scip, nuisance, &complement));
+         row (scip, { x, nuisance, complement }, { 1, 1, 1 }, -inf, 100);
       }
       if (!search)
       {
@@ -218,23 +229,13 @@ main ()
          excludes |= ordinary.activity (c, { 0, 10, .5, .5 }) > exact (c.rhs);
       }
       require (excludes, "joint hull improves the source relaxation");
-      Fixture cancellation;
-      SCIP_VAR *nuisance = nullptr;
-      SCIP_VAR *complement = nullptr;
-      SCIP_VAR *activeX = nullptr;
-      checked (SCIPcreateVarBasic (cancellation.scip, &nuisance, "nuisance", 0, 1, 0, SCIP_VARTYPE_BINARY));
-      checked (SCIPaddVar (cancellation.scip, nuisance));
-      checked (SCIPgetNegatedVar (cancellation.scip, nuisance, &complement));
-      checked (SCIPgetTransformedVar (cancellation.scip, cancellation.vars[0], &activeX));
-      row (cancellation.scip, { activeX, nuisance, complement }, { 1, 1, 1 },
-           -SCIPinfinity (cancellation.scip), 100);
+      Fixture cancellation (false, false, 1., false, true);
       auto current = nativeRows (cancellation.scip, cancellation.data.work);
       for (auto &r : current)
          for (auto &kv : r.form.mag)
             require (r.form.a.count (kv.first) > 0, "no hidden cancelled nuisance column in a premise");
       require (!cancellation.cuts ().empty (),
                "cancellation refuses its row without losing independent certificates");
-      checked (SCIPreleaseVar (cancellation.scip, &nuisance));
       Fixture shared (false, true);
       bool normExcluded = false;
       for (auto &c : shared.cuts ())
