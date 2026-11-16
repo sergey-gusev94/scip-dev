@@ -906,13 +906,20 @@ static Ready prepareconstraint(SCIP *scip, Data *d, Poly p, Q rhs)
    p = scale(p, scaleq);
    rhs *= scaleq;
    Ready r;
+   Q peak = 0;
+   for (const auto &z : p)
+      peak = std::max(peak, Q(abs(z.second)));
+   SCIP_Real ratio = 1e4;
+   if (SCIPgetRealParam(scip, "separating/maxcoefratio", &ratio) != SCIP_OKAY)
+      throw Refusal("coefficient-policy");
+   Q threshold = peak / exact(std::min(ratio, 1e4));
    for (auto &z : p)
    {
       if (z.first.size() != 1)
          throw Refusal("nonlinear-compact");
       int i = z.first[0];
       double a = down(z.second);
-      if (SCIPisZero(scip, a))
+      if (SCIPisZero(scip, a) || abs(z.second) < threshold)
          a = 0;
       rhs += abs(exact(a) - z.second) * magnitude(d->box.at(i));
       if (a != 0)
@@ -1283,6 +1290,12 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          Q sq = Q(1) / (Z(1) << std::max(0, e));
          p = scale(p, sq);
          rhs *= sq;
+         SCIP_Real ratio = 1e4;
+         SCIP_CALL(SCIPgetRealParam(scip, "separating/maxcoefratio", &ratio));
+         Q peak = 0;
+         for (const auto &z : p)
+            peak = std::max(peak, Q(abs(z.second)));
+         Q threshold = peak / exact(std::min(ratio, 1e4));
          char name[80];
          std::snprintf(name, sizeof name, "%sF_%ld", d->prefix.c_str(), ++d->serial);
          SCIP_ROW *&row = owner.row;
@@ -1293,7 +1306,8 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          {
             if (z.first.size() != 1)
                throw Refusal("support-degree");
-            SCIP_CALL(SCIPaddVarToRow(scip, row, d->vars[z.first[0]], down(z.second)));
+            if (abs(z.second) >= threshold)
+               SCIP_CALL(SCIPaddVarToRow(scip, row, d->vars[z.first[0]], down(z.second)));
          }
          SCIP_CALL(SCIPflushRowExtensions(scip, row));
          // Certify the final stored column vector, including dropped coefficients.
