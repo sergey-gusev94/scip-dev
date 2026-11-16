@@ -33,5 +33,21 @@ int main() {
    b=line(4); b.rows.push_back({std::vector<std::int64_t>(b.edges.size(),INF),-INF,INF}); CHECK(refuses(b));
    auto q=quantize({0.7071067811865476,0.7071067811865476});
    CHECK(__int128(q[0])*q[0]+__int128(q[1])*q[1]<=__int128(DIR_SCALE)*DIR_SCALE);
+   // Independent subset enumeration pins the complete-search minimum, signed
+   // extra rows, sparse graphs and disconnected covers on almost-point regions.
+   auto tiny=line(6);const double positions[]={0,1,3,100,104,109};
+   for(int i=0;i<6;++i){tiny.regions[i].center={Interval(positions[i])};tiny.regions[i].radius2={Interval(std::ldexp(1.,-80))};}
+   tiny.edges.pop_back();Row signedrow;signedrow.lhs=signedrow.rhs=0;
+   for(std::size_t e=0;e<tiny.edges.size();++e)signedrow.weights.push_back(e%2?1:-1);
+   tiny.rows.push_back(signedrow);double reference=1e100;int feasible=0;
+   for(std::uint64_t mask=0;mask<(std::uint64_t(1)<<tiny.edges.size());++mask) {
+      int degree[6]={0};int side=0;double objective=0;
+      for(std::size_t e=0;e<tiny.edges.size();++e)if(mask&(std::uint64_t(1)<<e)) {
+         auto edge=tiny.edges[e];++degree[edge[0]];++degree[edge[1]];
+         side+=signedrow.weights[e];objective+=std::fabs(positions[edge[0]]-positions[edge[1]]);
+      }
+      if(side==0&&std::all_of(degree,degree+6,[](int v){return v==2;})){++feasible;reference=std::min(reference,objective);}
+   }
+   r=Search(tiny,5).run();CHECK(feasible>0&&r.complete&&r.lower<=reference&&r.lower>reference-1e-4);
    std::cout<<"neighborhood tours: "<<checks<<" certificate, graph, cycle-cover and interruption assertions passed\n";
 }

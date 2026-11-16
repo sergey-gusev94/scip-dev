@@ -242,19 +242,70 @@ class Search {
       }
       return accum;
    }
-   std::int64_t leafdual(std::int64_t floor) const {
-      std::vector<std::vector<int>> neighbors(n);
-      for( auto e:selected ) { neighbors[e[0]].push_back(e[1]); neighbors[e[1]].push_back(e[0]); }
+   double locationvalue(const Vector& x,Vector* gradient) {
+      budget.eval(); Vector g(n*d,0.0),points(n*d); double value=0;
+      for(std::size_t e=0;e<selected.size();++e)for(int k=0;k<d;++k) {
+         g[selected[e][0]*d+k]+=x[e*d+k];g[selected[e][1]*d+k]-=x[e*d+k];
+      }
+      for(int i=0;i<n;++i) {
+         double norm=1e-12;
+         for(int k=0;k<d;++k)norm+=std::pow(rv(i,k)*g[i*d+k],2);
+         norm=std::sqrt(norm);value+=norm;
+         for(int k=0;k<d;++k) {
+            value-=cv(i,k)*g[i*d+k];
+            points[i*d+k]=cv(i,k)-rv(i,k)*rv(i,k)*g[i*d+k]/norm;
+         }
+      }
+      if(gradient) {
+         gradient->resize(x.size());
+         for(std::size_t e=0;e<selected.size();++e)for(int k=0;k<d;++k)
+            (*gradient)[e*d+k]=points[selected[e][1]*d+k]-points[selected[e][0]*d+k];
+      }
+      return value;
+   }
+   void locationproject(Vector& x) const {
+      for(std::size_t e=0;e<selected.size();++e) {
+         double norm=0;for(int k=0;k<d;++k)norm+=x[e*d+k]*x[e*d+k];norm=std::sqrt(norm);
+         if(norm>1)for(int k=0;k<d;++k)x[e*d+k]/=norm;
+      }
+   }
+   std::int64_t certifylocation(const Vector& x) const {
       std::vector<Direction> g(n,Direction(d,0));
-      for( auto e:selected ) {
-         int i=e[0],j=e[1]; int a=neighbors[i][0]==j?neighbors[i][1]:neighbors[i][0];
-         int b=neighbors[j][0]==i?neighbors[j][1]:neighbors[j][0];
-         const auto& u=dirs[index(i,j,a)]; const auto& v=dirs[index(j,i,b)];
-         for( int k=0;k<d;++k ) { std::int64_t q=u[k]-v[k]; g[i][k]+=q; g[j][k]-=q; }
+      for(std::size_t e=0;e<selected.size();++e) {
+         auto q=quantize(Vector(x.begin()+e*d,x.begin()+(e+1)*d));
+         for(int k=0;k<d;++k){g[selected[e][0]][k]+=q[k];g[selected[e][1]][k]-=q[k];}
       }
       double lower=0;
-      for( int i=0;i<n;++i ) lower=down(lower+minimum(i,vector(g[i],double(2*DIR_SCALE))));
-      return std::max(floor,floorgrid(lower,21));
+      for(int i=0;i<n;++i)lower=down(lower+minimum(i,vector(g[i])));
+      return floorgrid(lower,21);
+   }
+   std::int64_t leafdual(std::int64_t floor) {
+      std::vector<std::vector<int>> neighbors(n);
+      for(auto e:selected){neighbors[e[0]].push_back(e[1]);neighbors[e[1]].push_back(e[0]);}
+      Vector x(selected.size()*d);
+      for(std::size_t e=0;e<selected.size();++e) {
+         int i=selected[e][0],j=selected[e][1];int a=neighbors[i][0]==j?neighbors[i][1]:neighbors[i][0];
+         int b=neighbors[j][0]==i?neighbors[j][1]:neighbors[j][0];
+         const auto& u=dirs[index(i,j,a)];const auto& v=dirs[index(j,i,b)];
+         for(int k=0;k<d;++k)x[e*d+k]=(u[k]-v[k])/double(2*DIR_SCALE);
+      }
+      std::int64_t certified=std::max(floor,certifylocation(x));
+      Vector y=x,bestx=x,g,next(x.size());double bestvalue=locationvalue(x,nullptr),step=1,momentum=1;
+      for(int iteration=0;iteration<128;++iteration) {
+         double old=locationvalue(y,&g),value=old;bool accepted=false;
+         for(int backtrack=0;backtrack<40;++backtrack) {
+            for(std::size_t k=0;k<x.size();++k)next[k]=y[k]-step*g[k];locationproject(next);
+            double linear=0,square=0;for(std::size_t k=0;k<x.size();++k){double z=next[k]-y[k];linear+=g[k]*z;square+=z*z;}
+            value=locationvalue(next,nullptr);
+            if(value<=old+linear+square/(2*step)+1e-12){accepted=true;break;}step*=.5;
+         }
+         if(!accepted)break;
+         if(value<bestvalue){bestvalue=value;bestx=next;}
+         double newer=(1+std::sqrt(1+4*momentum*momentum))/2;
+         for(std::size_t k=0;k<x.size();++k)y[k]=next[k]+(momentum-1)/newer*(next[k]-x[k]);
+         x=next;momentum=newer;step*=1.05;
+      }
+      return std::max(certified,certifylocation(bestx));
    }
    void dfs(std::uint64_t mask,std::int64_t accum) {
       budget.node(); if( partial(mask,accum)>=best ) return;

@@ -54,7 +54,7 @@ int main(int argc,char** argv) {
    // Optional read-only census mode: parsing/presolve is outside the gate timer.
    if(argc>1) {
       SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));SCIPsetMessagehdlrQuiet(s,TRUE);
-      call(SCIPreadProb(s,argv[1],nullptr));call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPpresolve(s));
+      call(SCIPreadProb(s,argv[1],nullptr));call(SCIPsetRealParam(s,"limits/time",1.0));call(SCIPpresolve(s));
       auto start=std::chrono::steady_clock::now();bool accepted=true;std::string reason="none";
       try{Capture c(s);}catch(const Refusal& e){accepted=false;reason=e.what();}
       std::cout<<accepted<<" "<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<" "<<reason<<"\n";
