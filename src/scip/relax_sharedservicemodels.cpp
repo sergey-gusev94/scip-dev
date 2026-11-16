@@ -487,8 +487,11 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
             }
          } owned{scip, &sol};
          Q exactRounded = s.model.offset;
+         std::vector<double> rounded;
+         rounded.reserve(x.size());
          for (size_t j = 0; j < x.size(); ++j) {
             double v = asDouble(x[j]);
+            rounded.push_back(v);
             SCIP_CALL(SCIPsetSolVal(scip, sol, s.vars[j], v));
             exactRounded += Q(SCIPvarGetObj(s.vars[j])) * Q(v);
          }
@@ -503,19 +506,25 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          // Check the deadline before the native commit. Once stored, finish
          // the closure checks in this callback without reopening the search.
          work.check();
-         // Transfer this original-space point, so its rounded coordinates
-         // remain the stored witness checked by SCIP's original-model path.
-         SCIP_SOL *storedwitness = sol;
+         // SCIP may canonicalize an original-space insertion, including
+         // replacing its allocation. Identify the stored point by its exact
+         // submitted original coordinates, then inspect its native objective.
          SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          acted = stored;
          require(stored, "witness-rejected");
-         bool found = false;
-         for (int j = 0; j < SCIPgetNSols(scip); ++j)
-            found = found || SCIPgetSols(scip)[j] == storedwitness;
-         require(found && SCIPsolIsOriginal(storedwitness), "witness-evicted");
-         for (size_t j = 0; j < x.size(); ++j)
-            require(SCIPgetSolVal(scip, storedwitness, s.vars[j]) == asDouble(x[j]),
-                    "stored-witness-representation");
+         SCIP_SOL *storedwitness = nullptr;
+         for (int k = 0; k < SCIPgetNSols(scip) && storedwitness == nullptr; ++k) {
+            auto candidate = SCIPgetSols(scip)[k];
+            bool same = true;
+            for (size_t j = 0; j < rounded.size() && same; ++j)
+               same = SCIPgetSolVal(scip, candidate, s.vars[j]) == rounded[j];
+            if (same)
+               storedwitness = candidate;
+         }
+         require(storedwitness != nullptr, "stored-witness-representation");
+         SCIP_Bool storedfeasible = FALSE;
+         SCIP_CALL(SCIPcheckSolOrig(scip, storedwitness, &storedfeasible, FALSE, TRUE));
+         require(storedfeasible, "stored-native-witness");
          require(internal(scip, proof.optimum) == bound, "objective-map-changed");
          v = SCIPgetSolTransObj(scip, storedwitness);
          require(std::isfinite(v), "stored-witness-objective");
