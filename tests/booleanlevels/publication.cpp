@@ -31,6 +31,8 @@ static void check(bool negative)
    SCIP *scip = nullptr;
    CALL(SCIPcreate(&scip));
    CALL(SCIPincludeDefaultPlugins(scip));
+   assert(SCIPpresolGetPriority(SCIPfindPresol(scip, "booleanlowreach")) == 100000000);
+   assert(SCIPpresolGetPriority(SCIPfindPresol(scip, "booleanlowreachlevels")) == 99999999);
    CALL(SCIPcreateProbBasic(scip, "publication"));
    SCIP_VAR *x = nullptr, *y = nullptr;
    CALL(SCIPcreateVarBasic(scip, &x, "x", 0, 1, 0, SCIP_VARTYPE_BINARY));
@@ -62,7 +64,7 @@ static void check(bool negative)
    CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_PRESOL *inspector = nullptr;
    CALL(SCIPincludePresolBasic(scip, &inspector, "publicationcheck",
-                               "stop immediately after the Boolean route", 99999999, 1,
+                               "stop immediately after the Boolean route", 99999998, 1,
                                SCIP_PRESOLTIMING_FAST, observe, nullptr));
    observed = 0;
    CALL(SCIPpresolve(scip));

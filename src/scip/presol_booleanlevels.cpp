@@ -419,11 +419,6 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          throw Refusal("native source metadata budget");
       if (proposedWidth >= span - shift - 1)
          throw Refusal("window comparison");
-      SCIP_Bool reflection = FALSE;
-      if (SCIPfindPresol(scip, "reflectionrescue") &&
-          SCIPgetBoolParam(scip, "presolving/reflectionrescue/enabled", &reflection) == SCIP_OKAY &&
-          reflection && n >= 25 && n <= 36)
-         throw Refusal("legacy reflection precedence");
       double remaining;
       SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &remaining));
       remaining -= SCIPgetSolvingTime(scip);

@@ -28,7 +28,7 @@ int main(int argc, char **argv)
    CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    CALL(SCIPsetRealParam(scip, "limits/time", 30));
    SCIP_PRESOL *stop = nullptr;
-   CALL(SCIPincludePresolBasic(scip, &stop, "gateprobe", "stop after exact gates", 99999999, 1,
+   CALL(SCIPincludePresolBasic(scip, &stop, "gateprobe", "stop after exact gates", 99999998, 1,
                                SCIP_PRESOLTIMING_FAST, stopAfterGate, nullptr));
    CALL(SCIPreadProb(scip, argv[1], nullptr));
    CALL(SCIPpresolve(scip));
