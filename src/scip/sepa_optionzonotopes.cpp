@@ -805,6 +805,15 @@ SCIP_DECL_CONSCHECK (captureCheck)
    return SCIP_OKAY;
 }
 SCIP_DECL_CONSLOCK (captureLock) { return SCIP_OKAY; }
+SCIP_DECL_CONSHDLRCOPY (captureCopy)
+{
+   // This handler owns no feasibility restrictions. Omitting this explicit
+   // certificate would mark every sub-SCIP copy invalid even with the switch
+   // off and suppress ordinary presolve/heuristic deductions. The helper and
+   // its root-local LP rows are deliberately not installed in the sub-SCIP.
+   *valid = TRUE;
+   return SCIP_OKAY;
+}
 SCIP_DECL_SEPAEXECLP (separateRoot)
 {
    *result = SCIP_DIDNOTRUN;
@@ -908,6 +917,7 @@ SCIPincludeSepaOptionzonotopes (SCIP *scip)
    SCIP_CALL (SCIPsetConshdlrInitpre (scip, handler, captureInitpre));
    SCIP_CALL (SCIPsetConshdlrExit (scip, handler, captureExit));
    SCIP_CALL (SCIPsetConshdlrFree (scip, handler, captureFree));
+   SCIP_CALL (SCIPsetConshdlrCopy (scip, handler, captureCopy, nullptr));
    SCIP_CALL (SCIPincludeSepaBasic (scip, &sepa, "optionzonotopes",
                                     "certified projected multiple-choice hull rows", 1000001, 0, 1., FALSE,
                                     FALSE, separateRoot, nullptr, reinterpret_cast<SCIP_SEPADATA *> (d)));

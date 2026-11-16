@@ -218,6 +218,17 @@ main ()
       }
       require (unbounded, "a vertex list is not a compactness certificate");
       Fixture ordinary;
+      for (SCIP_Bool enabled : { FALSE, TRUE })
+      {
+         checked (SCIPsetBoolParam (ordinary.scip, "constraints/optionzonotopes/enabled", enabled));
+         SCIP *copy = nullptr;
+         SCIP_Bool valid = FALSE;
+         checked (SCIPcreate (&copy));
+         checked (SCIPcopyOrig (ordinary.scip, copy, nullptr, nullptr, "copy", TRUE, FALSE, FALSE, &valid));
+         require (valid, "an empty capture handler must not invalidate problem copies");
+         checked (SCIPfree (&copy));
+      }
+      checked (SCIPsetBoolParam (ordinary.scip, "constraints/optionzonotopes/enabled", FALSE));
       require (!ordinary.data.comps.empty (), "native capture");
       auto cuts = ordinary.cuts ();
       require (!cuts.empty (), "native certificate activation");
