@@ -372,10 +372,11 @@ static SCIP_DECL_SEPAEXECLP(execute) {
       auto proof=neighborhoodtours::Search(capture.model,seconds).run();
       double internal=(Interval(proof.lower)-Interval(capture.objective_allowance)+enclosure(capture.offset)).lo;
       if(!platform()||SCIPisStopped(scip))throw Refusal("interrupted arithmetic contract");
+      if(!std::isfinite(internal)||SCIPisInfinity(scip,std::fabs(internal)))throw Refusal("objective bound range");
       if(internal>SCIPgetLocalLowerbound(scip)) {
          double external=SCIPretransformObj(scip,internal);
          for(int k=0;k<16&&SCIPtransformObj(scip,external)>internal;++k)external=down(external);
-         if(!std::isfinite(external)||SCIPtransformObj(scip,external)>internal)throw Refusal("objective conversion");
+         if(!std::isfinite(external)||SCIPisInfinity(scip,std::fabs(external))||SCIPtransformObj(scip,external)>internal)throw Refusal("objective conversion");
          // The accepted-set certificate belongs to this final presolve model.
          // Prevent a later presolve restart from silently loosening its premises.
          // Restore the user's setting at solving-stage exit; off/refused solves
