@@ -166,12 +166,13 @@ Test(finitefibers, one_sided_fiber_bound_is_checked)
    cr_assert_eq(fixings(), 1);
 }
 
-Test(finitefibers, complete_integer_infeasibility)
+Test(finitefibers, infeasible_integer_model_uses_native_solve)
 {
    variable("x", 0, 1, 0, SCIP_VARTYPE_INTEGER);
    constraint("[nonlinear] <empty>: (<x>-0.5)^2 <= 0.01;");
    SCIP_CALL( SCIPsolve(scip) );
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+   cr_assert_eq(fixings(), 0);
 }
 
 Test(finitefibers, maximization_carrier)
