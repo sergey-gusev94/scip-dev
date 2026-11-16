@@ -64,6 +64,7 @@ struct Capture
             auto children = SCIPexprGetChildren (expr);
             if (!item.second)
                {
+                  work.charge (nc);
                   stack.push_back ({ expr, true });
                   for (int j = 0; j < nc; ++j)
                      if (!memo.count (children[j]))

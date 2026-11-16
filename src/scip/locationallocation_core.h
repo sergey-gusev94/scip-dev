@@ -224,7 +224,7 @@ struct Structure
       need (!b.empty ());
       n = b.size ();
       K = b[0].size ();
-      need (K > 0);
+      need (n > 0 && n < 25 && K > 0 && uint64_t (n) * n * (uint64_t (1) << n) < 50000000, "floor work");
       std::set<int> ball;
       for (auto &cs : b)
          {
