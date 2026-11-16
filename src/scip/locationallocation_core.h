@@ -1037,8 +1037,9 @@ partitions (Structure &s, const Floor &base, const Q &capacity)
 {
    std::vector<Mon> parts;
    Mon path;
-   // Outer-vector capacity, each inner capacity, and allocator bookkeeping.
-   size_t partbytes = 2 * sizeof (Mon) + 2 * s.K * sizeof (int) + 32;
+   // Include old and new outer buffers during growth, each inner capacity,
+   // and allocator bookkeeping on the benchmark's standard library.
+   size_t partbytes = 3 * sizeof (Mon) + 2 * s.K * sizeof (int) + 32;
    std::function<void (int)> visit = [&] (int rem)
       {
          s.work.charge ();
