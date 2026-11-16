@@ -17,7 +17,7 @@ static SCIP* model(int a=-1,int b=-1,bool gcd=false,bool permute=false) {
    SCIPsetMessagehdlrQuiet(s,TRUE);call(SCIPcreateProbBasic(s,"geometric test"));
    std::vector<std::array<int,2>> edges;
    for(int i=0;i<4;++i)for(int j=i+1;j<4;++j)edges.push_back({i,j});
-   if(a>=0)edges.push_back({a,b});
+   if(a>=0){edges.push_back({a,b});if(a!=b)edges.push_back(a<b?std::array<int,2>{2,3}:std::array<int,2>{3,2});}
    int dimension=permute?2:1;
    for(int i=0;i<4;++i)for(int k=0;k<dimension;++k) {
       int coord=permute&&i%2?dimension-1-k:k;
