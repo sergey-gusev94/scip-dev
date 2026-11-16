@@ -350,7 +350,7 @@ Q evaluate(const Poly &p, const std::map<SCIP_VAR *, Q> &x) {
    }
    return total;
 }
-std::vector<Q> witness(const Source &source, const Certificate &c) {
+std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c) {
    std::vector<Q> x(source.vars.size(), 0);
    for (auto &p : c.winner) {
       const auto &s = source.model.stations[p.station];
@@ -373,7 +373,7 @@ std::vector<Q> witness(const Source &source, const Certificate &c) {
       require(SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS || denominator(x[j]) == 1,
               "witness-integrality");
       require(x[j] >= Q(SCIPvarGetLbGlobal(v)), "witness-bound");
-      if (std::isfinite(SCIPvarGetUbGlobal(v)) && SCIPvarGetUbGlobal(v) < 1e20)
+      if (!SCIPisInfinity(scip, SCIPvarGetUbGlobal(v)))
          require(x[j] <= Q(SCIPvarGetUbGlobal(v)), "witness-bound");
       obj += Q(SCIPvarGetObj(v)) * x[j];
    }
@@ -465,7 +465,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
              },
              work);
          nodes = work.nodes;
-         auto x = witness(s, proof);
+         auto x = witness(scip, s, proof);
          Q bound = internal(scip, proof.optimum);
          double m = std::min(down(bound), SCIPtransformObj(scip, down(proof.optimum)));
          require(std::isfinite(m) && Q(m) <= bound, "objective-lower-enclosure");
