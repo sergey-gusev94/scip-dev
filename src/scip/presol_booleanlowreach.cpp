@@ -383,7 +383,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
 static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
 {
    auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(presol));
-   if( !data->enabled ) { *result = SCIP_DIDNOTRUN; return SCIP_OKAY; }
+   if( !data->enabled || data->copied || SCIPgetSubscipDepth(scip) > 0 )
+      { *result = SCIP_DIDNOTRUN; return SCIP_OKAY; }
    data->applicable = FALSE;
    data->acted = FALSE;
    auto began = std::chrono::steady_clock::now();
@@ -404,7 +405,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanLevels)
 {
    *result = SCIP_DIDNOTRUN;
    auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(presol));
-   if( !data->enabled || !data->levels || data->copied || data->acted )
+   if( !data->enabled || !data->levels || data->copied || data->acted || SCIPgetSubscipDepth(scip) > 0 )
       return SCIP_OKAY;
    SCIP_PRESOL* reflection = SCIPfindPresol(scip, "reflectionrescue");
    if( reflection != nullptr && SCIPpresolGetNChgBds(reflection) > 0 )

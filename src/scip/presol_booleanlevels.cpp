@@ -63,6 +63,10 @@ struct Capture
    const std::unordered_map<SCIP_VAR *, int> &columns;
    uint64_t work = 200000, visits = 100000, stored = 0;
    std::unordered_map<SCIP_EXPR *, Poly> cache;
+   Capture(SCIP *solver, const std::unordered_map<SCIP_VAR *, int> &indices)
+       : scip(solver), columns(indices)
+   {
+   }
    Poly expression(SCIP_EXPR *e, unsigned depth = 0)
    {
       charge(visits);
@@ -200,6 +204,11 @@ Rat evaluate(SCIP *scip, SCIP_EXPR *e, const std::unordered_map<SCIP_VAR *, Rat>
    bounded(v);
    return v;
 }
+bool booleanType(SCIP_VAR *var)
+{
+   SCIP_VARTYPE type = SCIPvarGetType(var);
+   return type == SCIP_VARTYPE_BINARY || type == SCIP_VARTYPE_INTEGER;
+}
 bool row(SCIP_CONS *cons)
 {
    return cons && std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") == 0 &&
@@ -260,9 +269,9 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          }
          else
          {
-            if (SCIPvarGetType(v) != SCIP_VARTYPE_BINARY || SCIPvarGetLbGlobal(v) != 0 ||
-                SCIPvarGetUbGlobal(v) != 1 || SCIPvarGetType(original) != SCIP_VARTYPE_BINARY ||
-                SCIPvarGetLbOriginal(original) != 0 || SCIPvarGetUbOriginal(original) != 1)
+            if (!booleanType(v) || SCIPvarGetLbGlobal(v) != 0 || SCIPvarGetUbGlobal(v) != 1 ||
+                !booleanType(original) || SCIPvarGetLbOriginal(original) != 0 ||
+                SCIPvarGetUbOriginal(original) != 1)
                throw Refusal("Boolean box");
             columns[v] = int(binaries.size());
             columns[original] = int(binaries.size());
