@@ -405,21 +405,26 @@ struct Capture
       for (const auto &t : rows)
          require(!t.a.count(epi));
    }
-   Problem problem()
+   Problem problem() const
    {
       Problem p;
       p.n = int(centerorig.size());
-      p.constant = exactdouble(objective[{}]);
+      auto cost = [&](const std::vector<int> &term) -> Q
+      {
+         auto it = objective.find(term);
+         return it == objective.end() ? Q(0) : it->second;
+      };
+      p.constant = exactdouble(cost({}));
       for (int v : centerorig)
       {
          p.lo.push_back(lo[v]);
          p.hi.push_back(hi[v]);
-         p.c.push_back(exactdouble(objective[{v, v}]));
-         p.e.push_back(exactdouble(objective[{v}]));
+         p.c.push_back(exactdouble(cost({v, v})));
+         p.e.push_back(exactdouble(cost({v})));
       }
       for (const auto &kv : absvars)
-         p.edges.push_back({centerindex[kv.second.first], centerindex[kv.second.second],
-                            exactdouble(objective[{kv.first}])});
+         p.edges.push_back({centerindex.at(kv.second.first), centerindex.at(kv.second.second),
+                            exactdouble(cost({kv.first}))});
       std::vector<int> par(p.n);
       for (int i = 0; i < p.n; ++i)
          par[i] = i;
@@ -433,7 +438,7 @@ struct Capture
          std::map<std::pair<int, int>, std::vector<Row>> pairs;
          for (int b : bs)
          {
-            auto r = relations[b];
+            auto r = relations.at(b);
             pairs[{std::min(r.s, r.t), std::max(r.s, r.t)}].push_back(r);
             join(r.s, r.t);
          }
@@ -603,10 +608,19 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
    bool acted = false, published = false;
    auto start = Budget::Clock::now();
    SCIP_SOL *sol = nullptr;
+   SCIP_RETCODE retcode = SCIP_OKAY;
+   auto call = [&](SCIP_RETCODE code)
+   {
+      if (code != SCIP_OKAY)
+      {
+         retcode = code;
+         throw Refusal();
+      }
+   };
    try
    {
       SCIP_Bool enabled = FALSE;
-      SCIP_CALL(SCIPgetBoolParam(scip, "presolving/rectanglelayouts/enabled", &enabled));
+      call(SCIPgetBoolParam(scip, "presolving/rectanglelayouts/enabled", &enabled));
       if (!enabled || SCIPisStopped(scip) || SCIPisReoptEnabled(scip) || SCIPgetNActiveBenders(scip) > 0 ||
           SCIPgetNActivePricers(scip) > 0 || SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE ||
           SCIPgetNOrigVars(scip) != int(data->vars.size()) || SCIPgetNOrigConss(scip) != data->nconss)
@@ -645,13 +659,13 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
          throw Refusal();
       if (!precisionGap(Q(bl), internal(data->value), SCIPepsilon(scip)))
          throw Refusal();
-      if (SCIPgetBestSol(scip) && SCIPisLT(scip, SCIPtransformObj(scip, SCIPgetPrimalbound(scip)), bl))
+      if (SCIPgetBestSol(scip) && SCIPisLT(scip, SCIPgetUpperbound(scip), bl))
          throw Refusal();
-      SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+      call(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (size_t i = 0; i < data->point.size(); ++i)
-         SCIP_CALL(SCIPsetSolVal(scip, sol, data->vars[i], data->point[i]));
+         call(SCIPsetSolVal(scip, sol, data->vars[i], data->point[i]));
       SCIP_Bool ok = FALSE;
-      SCIP_CALL(SCIPcheckSolOrig(scip, sol, &ok, FALSE, TRUE));
+      call(SCIPcheckSolOrig(scip, sol, &ok, FALSE, TRUE));
       double native = SCIPgetSolOrigObj(scip, sol), ni = SCIPtransformObj(scip, native);
       budget.check();
       if (ok && std::isfinite(ni) &&
@@ -659,15 +673,15 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
           SCIPisGE(scip, bl, ni))
       {
          SCIP_Bool stored = FALSE;
-         SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         call(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          if (!stored)
             throw Refusal();
          acted = true;
-         double incumbent = SCIPtransformObj(scip, SCIPgetPrimalbound(scip));
+         double incumbent = SCIPgetCutoffbound(scip);
          if (std::isfinite(incumbent) && !SCIPisLT(scip, incumbent, bl) && SCIPisGE(scip, bl, incumbent) &&
              precisionGap(Q(bl), std::max(internal(data->value), Q(incumbent)), SCIPepsilon(scip)))
          {
-            SCIP_CALL(SCIPupdateLocalDualbound(scip, bound));
+            call(SCIPupdateLocalDualbound(scip, bound));
             published = true;
             SCIPinfoMessage(
                 scip, nullptr,
@@ -688,8 +702,8 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
    SCIPinfoMessage(scip, nullptr, "[rectanglelayouts] incumbent_submitted=%d bound_published=%d\n",
                    acted ? 1 : 0, published ? 1 : 0);
    SCIPinfoMessage(scip, nullptr, "[feature] name=rectanglelayouts applicable=1 acted=%d seconds=%.6f\n",
-                   acted ? 1 : 0, seconds);
-   return SCIP_OKAY;
+                   published ? 1 : 0, seconds);
+   return retcode;
 }
 static SCIP_DECL_EVENTINITSOL(startRectanglelayouts)
 {

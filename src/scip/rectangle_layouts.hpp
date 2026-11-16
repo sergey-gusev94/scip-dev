@@ -194,7 +194,7 @@ inline Convex solve(const Problem &p, const std::vector<Row> &rows, const Convex
                     int sweeps = 32)
 {
    budget.check();
-   if (++budget.qps > 512)
+   if (p.edges.size() > 240 || rows.size() > 240 || ++budget.qps > 512)
       throw Refusal();
    Convex a;
    if (empty(p, rows, budget))

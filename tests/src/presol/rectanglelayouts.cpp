@@ -10,14 +10,38 @@ static void check(bool yes)
       throw std::runtime_error("rectangle layout certificate regression");
 }
 
-static void nativeLayout()
+static SCIP_DECL_MESSAGEINFO(recordInfo)
+{
+   if (msg)
+      *reinterpret_cast<std::string *>(SCIPmessagehdlrGetData(messagehdlr)) += msg;
+}
+static SCIP_DECL_EVENTEXEC(unusedEvent)
+{
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(changeSource)
+{
+   auto *row = reinterpret_cast<SCIP_CONS *>(SCIPeventhdlrGetData(eventhdlr));
+   return SCIPchgRhsLinear(scip, row, 9);
+}
+/* Base, zero linear costs, offset transport, incumbent guard, source replay,
+ * extra row, objective on a binary, and a ranged premise. */
+static void nativeLayout(int kind)
 {
    SCIP *s = nullptr;
    check(SCIPcreate(&s) == SCIP_OKAY);
+   std::string messages;
+   SCIP_MESSAGEHDLR *handler = nullptr;
+   check(SCIPmessagehdlrCreate(&handler, FALSE, nullptr, FALSE, nullptr, nullptr, recordInfo, nullptr,
+                               reinterpret_cast<SCIP_MESSAGEHDLRDATA *>(&messages)) == SCIP_OKAY);
+   check(SCIPsetMessagehdlr(s, handler) == SCIP_OKAY);
+   check(SCIPmessagehdlrRelease(&handler) == SCIP_OKAY);
    check(SCIPincludeDefaultPlugins(s) == SCIP_OKAY);
    check(SCIPcreateProbBasic(s, "renamed_layout") == SCIP_OKAY);
    check(SCIPsetIntParam(s, "display/verblevel", 0) == SCIP_OKAY);
    check(SCIPsetLongintParam(s, "limits/nodes", 1) == SCIP_OKAY);
+   if (kind == 2)
+      check(SCIPaddOrigObjoffset(s, 13) == SCIP_OKAY);
    SCIP_VAR *x[9];
    for (int i = 0; i < 9; ++i)
    {
@@ -26,7 +50,7 @@ static void nativeLayout()
                                i == 8  ? SCIPinfinity(s)
                                : i < 4 ? 10
                                        : 1,
-                               i == 8 ? 1 : 0,
+                               i == 8 || (kind == 6 && i == 4) ? 1 : 0,
                                i >= 4 && i < 8 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) == SCIP_OKAY);
       check(SCIPaddVar(s, x[i]) == SCIP_OKAY);
    }
@@ -35,6 +59,13 @@ static void nativeLayout()
       SCIP_CONS *con = nullptr;
       check(SCIPcreateConsBasicLinear(s, &con, "row", n, vars, coefs, lhs, rhs) == SCIP_OKAY);
       check(SCIPaddCons(s, con) == SCIP_OKAY);
+      if (kind == 4 && n == 3 && vars[2] == x[4])
+      {
+         SCIP_EVENTHDLR *event = nullptr;
+         check(SCIPincludeEventhdlrBasic(s, &event, "change-source", "test replay refusal", unusedEvent,
+                                        reinterpret_cast<SCIP_EVENTHDLRDATA *>(con)) == SCIP_OKAY);
+         check(SCIPsetEventhdlrInitsol(s, event, changeSource) == SCIP_OKAY);
+      }
       check(SCIPreleaseCons(s, &con) == SCIP_OKAY);
    };
    double ones[] = {1, 1, 1, 1};
@@ -44,7 +75,12 @@ static void nativeLayout()
    {
       SCIP_VAR *vars[] = {x[left[k]], x[right[k]], x[4 + k]};
       double a[] = {1, -1, 11};
-      linear(3, vars, a, -SCIPinfinity(s), 10);
+      linear(3, vars, a, kind == 7 ? -20 : -SCIPinfinity(s), 10);
+   }
+   if (kind == 5)
+   {
+      double a[] = {1, 1};
+      linear(2, x, a, -SCIPinfinity(s), 19);
    }
    std::vector<SCIP_EXPR *> terms;
    std::vector<double> coefficients;
@@ -59,7 +95,7 @@ static void nativeLayout()
          terms.push_back(square);
          coefficients.push_back(3);
          terms.push_back(var);
-         coefficients.push_back(-2);
+         coefficients.push_back(kind == 1 ? 0 : -2);
       }
       else if (i == 8)
       {
@@ -82,14 +118,49 @@ static void nativeLayout()
    SCIP_Bool enabled = TRUE;
    check(SCIPgetBoolParam(s, "presolving/rectanglelayouts/enabled", &enabled) == SCIP_OKAY && !enabled);
    check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", TRUE) == SCIP_OKAY);
-   check(SCIPsolve(s) == SCIP_OKAY && SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL);
-   check(std::abs(SCIPgetPrimalbound(s) - 22.0 / 3) < 1e-9);
-   check(SCIPgetDualbound(s) <= SCIPgetPrimalbound(s) + 1e-9);
+   if (kind == 3)
+   {
+      SCIP_SOL *start = nullptr;
+      check(SCIPcreateOrigSol(s, &start, nullptr) == SCIP_OKAY);
+      double point[] = {0, 1, 1.0 / 3, 1.0 / 3, 1, 0, 0, 0, 22.0 / 3 - 1e-7};
+      for (int i = 0; i < 9; ++i)
+         check(SCIPsetSolVal(s, start, x[i], point[i]) == SCIP_OKAY);
+      SCIP_Bool accepted = FALSE, stored = FALSE;
+      check(SCIPcheckSolOrig(s, start, &accepted, FALSE, TRUE) == SCIP_OKAY && accepted);
+      check(SCIPaddSol(s, start, &stored) == SCIP_OKAY && stored);
+      check(SCIPfreeSol(s, &start) == SCIP_OKAY);
+   }
+   check(SCIPsolve(s) == SCIP_OKAY);
+   if (kind <= 2)
+   {
+      check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL);
+      double expected = kind == 1 ? 10 : 22.0 / 3 + (kind == 2 ? 13 : 0);
+      check(std::abs(SCIPgetPrimalbound(s) - expected) < 1e-9);
+      check(SCIPgetDualbound(s) <= SCIPgetPrimalbound(s) + 1e-9);
+      check(messages.find("bound_published=1") != std::string::npos);
+   }
+   else
+   {
+      check(messages.find("bound_published=1") == std::string::npos);
+      check(messages.find("acted=1") == std::string::npos);
+      if (kind <= 4)
+      {
+         check(messages.find("pending_certificate=1") != std::string::npos);
+         check(messages.find("incumbent_submitted=0 bound_published=0") != std::string::npos);
+      }
+      else
+         check(messages.find("applicable=0") != std::string::npos);
+      if (kind == 3)
+         check(SCIPgetPrimalbound(s) < 22.0 / 3 - 1e-8);
+   }
    check(SCIPfreeTransform(s) == SCIP_OKAY);
    check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", FALSE) == SCIP_OKAY);
    check(SCIPsetIntParam(s, "presolving/maxrounds", 0) == SCIP_OKAY);
    check(SCIPsetLongintParam(s, "limits/nodes", 0) == SCIP_OKAY);
+   messages.clear();
    check(SCIPsolve(s) == SCIP_OKAY);
+   check(SCIPgetNNodes(s) == 0 && SCIPgetStatus(s) == SCIP_STATUS_NODELIMIT);
+   check(messages.find("rectanglelayouts") == std::string::npos);
    for (auto &v : x)
       check(SCIPreleaseVar(s, &v) == SCIP_OKAY);
    check(SCIPfree(&s) == SCIP_OKAY);
@@ -143,7 +214,7 @@ int main()
    SCIP_Bool accepted = FALSE;
    check(SCIPcheckSolOrig(s, sol, &accepted, FALSE, TRUE) == SCIP_OKAY);
    check(accepted);
-   check(Q(5 - 1e-7) < 5);
+   check(!feasible(p, rows, {Q(0), Q(5 - 1e-7)}));
    SCIPfreeSol(s, &sol);
    SCIPreleaseCons(s, &c);
    SCIPreleaseVar(s, &z);
@@ -162,6 +233,7 @@ int main()
    Budget interrupted(5);
    interrupted.stopped = []() { return true; };
    check(!search(cover, interrupted).complete);
-   nativeLayout();
+   for (int kind = 0; kind < 8; ++kind)
+      nativeLayout(kind);
    return 0;
 }

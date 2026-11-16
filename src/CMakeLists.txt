@@ -737,6 +737,7 @@ set(scipheaders
     scip/nodesel_uct.h
     scip/paramset.h
     scip/presol_boundshift.h
+    scip/presol_rectanglelayouts.h
     scip/presol_milp.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h

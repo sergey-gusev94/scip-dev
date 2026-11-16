@@ -110,8 +110,8 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeReaderPpm(scip) );
    SCIP_CALL( SCIPincludeReaderPbm(scip) );
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
-#ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolRectanglelayouts(scip) );
+#ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
