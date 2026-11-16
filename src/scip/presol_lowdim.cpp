@@ -360,6 +360,8 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          throw Decline();
       if (probeonly)
          timelimit = std::min(timelimit, .675);
+      else
+         timelimit = 15 * std::max(0., std::min(4., timelimit / 15) - .005);
       stage = "engine";
       LDInput in{c.nodes.data(),
                  int(c.nodes.size()),
