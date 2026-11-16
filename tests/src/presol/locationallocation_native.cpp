@@ -192,9 +192,13 @@ gcdScaledRowRefuses ()
    d.rows[r].rhs *= 2;
    std::vector<SCIP_VAR *> vars;
    SCIP *scip = nativeModel (d, vars);
+   SCIP_CONS *source = SCIPfindCons (scip, ("r" + std::to_string (r)).c_str ());
+   assert (source && SCIPgetNVarsLinear (scip, source) == 2);
+   for (int j = 0; j < 2; ++j)
+      assert (std::fabs (SCIPgetValsLinear (scip, source)[j]) == 2.);
    ok (SCIPtransformProb (scip));
    SCIP_CONS *working = nullptr;
-   ok (SCIPgetTransformedCons (scip, SCIPgetOrigConss (scip)[r], &working));
+   ok (SCIPgetTransformedCons (scip, source, &working));
    std::vector<SCIP_VAR *> columns;
    std::vector<double> coefficients;
    for (auto term : d.rows[r].p)
