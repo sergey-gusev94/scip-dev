@@ -162,12 +162,19 @@ struct Fixture
 // interior margin. The lifted hull also permits independent selector errors;
 // its literal evaluation interval must fit inside the stored side.
 static void
-checkExactEnvelopeRounding (bool nulloption)
+checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
 {
    Fixture f (false, false, 1., false, false, nulloption, true);
    Component comp = f.data.comps.at (0);
+   // Presolve may map a captured continuous flow to a current selector.
+   // Reuse that current column to test coefficient combination independently
+   // of the presolver's choice of an aggregation representative.
+   if (sharedColumn)
+      comp.B[0] = comp.G[0];
    comp.normals = { { Q (1) / 3, Q (1) / 7 }, { Q (-17) / 13, Q (1) / 11 },
                     { Q (5) / 19, Q (-7) / 3 }, { Q (-1) / 7, Q (-1) / 3 } };
+   if (sharedColumn)
+      comp.normals.resize (1); // compare the same cold LP proposal in this case
    // This is a serialization test, independent of the admission-depth test.
    comp.comparison = { { 1000000, 1000000 }, { -1000000, -1000000 },
                        { -1000000, 1000000 }, { 1000000, -1000000 } };
@@ -215,7 +222,7 @@ checkExactEnvelopeRounding (bool nulloption)
    }
    auto cuts = certify (f.scip, f.data, comp, snapshot);
    require (cuts.size () == comp.normals.size (), "rounding fixture must publish every direction");
-   bool supportRound = false, differenceRound = false, sideRound = false;
+   bool supportRound = false, differenceRound = false, coefficientRound = false, sideRound = false;
    for (size_t d = 0; d < comp.normals.size (); ++d)
    {
       Vec n (e.vars.size ());
@@ -260,6 +267,7 @@ checkExactEnvelopeRounding (bool nulloption)
       for (auto &v : literal.a)
       {
          Q stored = exact (v.second.convert_to<double> ());
+         coefficientRound |= stored != v.second;
          int j = e.index.at (v.first);
          base += absq (stored - v.second) * maxq (absq (e.lo[j]), absq (e.hi[j]));
          if (stored != 0) a[v.first] = stored;
@@ -289,6 +297,8 @@ checkExactEnvelopeRounding (bool nulloption)
             for (size_t j = 0; j < selectors.size (); ++j)
             {
                auto *v = selectors[j].a.begin ()->first;
+               if (sharedColumn && n[e.index.at (v)] != 0)
+                  continue; // the same current column retains its vertex value
                Q coefficient = exact (cuts[d].a.count (v) ? cuts[d].a.at (v) : 0.);
                point[e.index.at (v)] = Q (int (j) == k) + (coefficient >= 0 ? e.eps : -e.eps);
             }
@@ -299,6 +309,7 @@ checkExactEnvelopeRounding (bool nulloption)
    }
    require (supportRound && sideRound, "exercise inexact supports and final sides");
    if (nulloption) require (differenceRound, "exercise inexact null-option differences");
+   if (sharedColumn) require (coefficientRound, "exercise inexact combined current coefficients");
 }
 
 static bool
@@ -947,6 +958,8 @@ main ()
       checkBoundaryContainment (true);
       checkExactEnvelopeRounding (false);
       checkExactEnvelopeRounding (true);
+      checkExactEnvelopeRounding (false, true);
+      checkExactEnvelopeRounding (true, true);
       checkCorruptedDuals ();
       checkUnrelatedRowsDoNotRepeatPerComponent ();
       Fixture ordinary;
