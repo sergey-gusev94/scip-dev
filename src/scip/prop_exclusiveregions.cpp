@@ -334,6 +334,7 @@ static SCIP_DECL_EVENTEXEC(eventExecExclusiveRegions)
          ++data->failures;data->failed=true;
          SCIPwarningMessage(scip,"exclusive-region-points: later incumbent %.17g below published bound %.17g; contract failure\n",SCIPgetSolOrigObj(scip,sol),data->floor);
          SCIPinfoMessage(scip,nullptr,"[exclusive-region-points] contract_failures=%d later_incumbent=1\n",data->failures);
+         return SCIP_INVALIDDATA;
       }
    }
    return SCIP_OKAY;
@@ -383,6 +384,14 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
       SCIP_Real limit=0;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
       double cap=std::min(0.5,0.01*limit);require(cap>0,"positive budget");Work work(cap);
       Capture capture(scip,work);capture.readrows();Gate gate(capture);Q floor=gate.floor();
+      Q magnitude=0;
+      for(size_t i=0;i<capture.objectives.size();++i) {
+         work.poll();magnitude+=absq(capture.objectives[i])*capture.box[i].magnitude();
+      }
+      Q operations=2*capture.objectives.size()+8;
+      Q roundoff=operations/Q(Int(1)<<50);
+      require(roundoff<Q(1)/4,"objective summation error");
+      floor-=roundoff*magnitude/(1-roundoff)+operations/Q(Int(1)<<1074);
       require(floor>0,"positive certificate");applicable=true;
       Q external=number(SCIPgetTransObjscale(scip))*(floor+number(SCIPgetTransObjoffset(scip)))+number(SCIPgetOrigObjoffset(scip));
       double internal=down(floor);double reported=SCIPretransformObj(scip,internal);

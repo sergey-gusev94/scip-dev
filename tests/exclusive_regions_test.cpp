@@ -20,7 +20,7 @@ static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<do
 static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
    SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
 }
-static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0) {
+static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false) {
    SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",aggregated?-1:0));
    call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",10));
@@ -64,6 +64,13 @@ static void model(bool enabled,bool scaled,bool aggregated,double weight=1,doubl
       call(SCIPsetSolVal(s,sol,t,1-2e-7));
       SCIP_Bool feasible=FALSE;call(SCIPcheckSol(s,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible));
       verify(feasible && bound<=SCIPgetSolOrigObj(s,sol));call(SCIPfreeSol(s,&sol));
+      if(contradict) {
+         // Deliberately bypass feasibility with the unchecked native admission
+         // API. A later contradiction must fail, never produce a claimed solve.
+         call(SCIPcreateSol(s,&sol,nullptr));for(SCIP_VAR*v:all)call(SCIPsetSolVal(s,sol,v,0));
+         SCIP_Bool stored=FALSE;SCIP_RETCODE code=SCIPaddSol(s,sol,&stored);
+         verify(code==SCIP_INVALIDDATA);call(SCIPfreeSol(s,&sol));
+      }
       call(SCIPfreeTransform(s));call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));verify(restarts==-1);
    }
    for(SCIP_VAR*v:all)call(SCIPreleaseVar(s,&v));call(SCIPfree(&s));
@@ -78,5 +85,6 @@ int main() {
    Work interrupted(0);Cover partial=subsetfloor(cost,2,interrupted);verify(partial.floor<=1);
    bool refused=false;try{subsetfloor(cost,5,w);}catch(const Refusal&){refused=true;}verify(refused);
    model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);model(true,true,false,.25,7);
+   model(true,false,false,1,0,true);
    std::puts("exclusive-region certificate and native row checks passed");return 0;
 }
