@@ -938,14 +938,16 @@ static void incumbentUlp(SCIP_Bool maximize)
    SCIP_CALL( SCIPaddOrigObjoffset(scip, 7.5) );
    variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
    variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), maximize ? -1 : 1, SCIP_VARTYPE_CONTINUOUS);
-   constraint("[nonlinear] <cost>: 100000000+<x>^2-<t> <= 0;");
+   constraint("[nonlinear] <cost>: 100000000+0.0000005*<x>^2-<t> <= 0;");
    isolateNumericalWitness();
    SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
-   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 1) );
    SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), nextafter(1e8, -INFINITY)) );
    SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
    cr_assert(feasible);
+   /* This incumbent is above m - feastol but strictly below m - epsilon. */
    cr_assert_gt(1e8 - nextafter(1e8, -INFINITY), SCIPepsilon(scip));
+   cr_assert_lt(1e8 - nextafter(1e8, -INFINITY), SCIPfeastol(scip));
    SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
    cr_assert(stored);
    SCIP_CALL( SCIPpresolve(scip) );
