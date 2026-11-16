@@ -1196,6 +1196,9 @@ SCIP_DECL_PRESOLINIT(presolInitOnehotfloor)
    return SCIP_OKAY;
 }
 
+extern SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved);
+extern SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip);
+
 static
 SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
 {
@@ -1204,6 +1207,7 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    SCIP_VAR* var = NULL;
    SCIP_Real bound = 0.0;
    SCIP_Bool found;
+   SCIP_Bool solved;
    SCIP_Bool infeasible;
    SCIP_Bool tightened;
 
@@ -1213,6 +1217,12 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    data->done = TRUE;
    *result = SCIP_DIDNOTFIND;
 
+   SCIP_CALL( SCIPtryConditionedOnehot(scip, &solved) );
+   if( solved )
+   {
+      *result = SCIP_CUTOFF; /* complete exact proof and independently checked incumbent */
+      return SCIP_OKAY;
+   }
    SCIP_CALL( computeFloor(scip, &origvar, &bound, &found) );
    if( !found )
       return SCIP_OKAY;
@@ -1254,6 +1264,7 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP_PRESOL* presol;
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   SCIP_CALL( SCIPincludeOnehotConditionedAudit(scip) );
    data->enabled = DEFAULT_ENABLED;
    data->done = FALSE;
 

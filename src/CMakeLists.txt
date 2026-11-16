@@ -207,6 +207,7 @@ set(scipsources
     scip/presol_stuffing.c
     scip/presol_trivial.c
     scip/presol_onehotfloor.c
+    scip/onehot_conditioned.cpp
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
     scip/prop_genvbounds.c
