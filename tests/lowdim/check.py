@@ -105,7 +105,7 @@ text, activity, _ = solve("large_offset", offset=1e8)
 assert activity == (1, 1), text
 proof = re.search(r"lowdim rational objective: lower=(\S+) witness=(\S+)", text)
 assert proof, text
-assert Fraction(proof[2]) - Fraction(proof[1]) <= Fraction(1e-9), text
+assert Fraction(proof[2]) - Fraction(proof[1]) <= Fraction(1, 10**9), text
 text, activity, _ = solve("large_offset_incumbent", offset=1e8, seed=-1e-8)
 assert activity[1] == 0 and "stage=witness" in text, text
 
