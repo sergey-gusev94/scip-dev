@@ -340,7 +340,8 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          if (vars[i] != c.carrier && SCIPvarGetObj(vars[i]) != 0)
             root = c.put(LD_ADD, root,
                          c.put(LD_MUL, c.con(sense * SCIPvarGetObj(vars[i])), c.variable(vars[i])));
-      root = c.put(LD_ADD, root, c.con(sense * SCIPgetOrigObjoffset(scip)));
+      // Keep the original constant offset exact outside the interval search.
+      Q signedoffset = Q(sense) * Q(SCIPgetOrigObjoffset(scip));
       std::vector<double> lo, hi, point(c.free.size());
       for (auto v : c.free) {
          lo.push_back(SCIPvarGetLbOriginal(v));
@@ -403,13 +404,13 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
             witness_values[i] = valuei;
             other += Q(SCIPvarGetObj(vars[i])) * Q(valuei);
          }
-      Q z = (Q(sense) * Q(out.upper) - other) / Q(objcoef);
+      Q z = (Q(sense) * (Q(out.upper) + signedoffset) - other) / Q(objcoef);
       auto zi = lowdim::rational(z);
       double witnessz = sense * objcoef > 0 ? zi.h : zi.l;
       if (SCIPisInfinity(scip, std::abs(witnessz)))
          throw Decline();
       Q value = Q(sense) * (other + Q(objcoef) * Q(witnessz));
-      Q m = Q(out.lower), internalm = (m - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) -
+      Q m = Q(out.lower) + signedoffset, internalm = (m - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) -
                                       Q(SCIPgetTransObjoffset(scip));
       Q internalv =
           (value - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) - Q(SCIPgetTransObjoffset(scip));
@@ -417,10 +418,19 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       if (value - m > Q(1e-9) || internalv - Q(transported) > Q(epsilon) || internalv < Q(transported))
          throw Decline();
       auto incumbent = SCIPgetBestSol(scip);
-      if (incumbent && Q(sense * SCIPgetSolOrigObj(scip, incumbent)) < m - Q(epsilon) * Q(scale))
-         throw Decline();
+      if (incumbent) {
+         double original = SCIPgetSolOrigObj(scip, incumbent);
+         double native = SCIPgetSolTransObj(scip, incumbent);
+         double upper = SCIPgetUpperbound(scip);
+         if (!std::isfinite(original) || !std::isfinite(native) || !std::isfinite(upper) ||
+             Q(sense) * Q(original) < m - source_epsilon ||
+             Q(native) < Q(transported) - Q(epsilon) ||
+             Q(upper) < Q(transported) - Q(epsilon))
+            throw Decline();
+      }
       stage = "native";
-      auto objective_safe = [&](double reported) {
+      auto objective_safe = [&](SCIP_SOL *candidate) {
+         double reported = SCIPgetSolOrigObj(scip, candidate);
          if (!std::isfinite(reported) || SCIPisInfinity(scip, std::abs(reported)) ||
              SCIPisInfinity(scip, std::abs(transported)))
             return false;
@@ -430,7 +440,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          Q ri = (r - Q(sense) * Q(SCIPgetOrigObjoffset(scip))) / Q(scale) - Q(SCIPgetTransObjoffset(scip));
          if (ri < Q(transported) || ri - Q(transported) > Q(epsilon))
             return false;
-         double native_internal = SCIPtransformObj(scip, reported);
+         double native_internal = SCIPgetSolTransObj(scip, candidate);
          return std::isfinite(native_internal) && !SCIPisInfinity(scip, std::abs(native_internal)) &&
                 Q(native_internal) >= Q(transported) && Q(native_internal) - Q(transported) <= Q(epsilon);
       };
@@ -442,7 +452,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          SCIP_CALL(SCIPsetSolVal(scip, sol, vars[i], witness_values[i]));
       }
       SCIP_Bool feasible = FALSE, stored = FALSE;
-      if (!objective_safe(SCIPgetSolOrigObj(scip, sol))) {
+      if (!objective_safe(sol)) {
          SCIP_CALL(SCIPfreeSol(scip, &sol));
          stage = "reported-objective";
          throw Decline();
@@ -469,7 +479,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
        * is checked AFTER storage. No partial unpaid lower bound is submitted. */
       stage = "closure";
       auto best = SCIPgetBestSol(scip);
-      if (!best || !objective_safe(SCIPgetSolOrigObj(scip, best)))
+      if (!best || !objective_safe(best))
          throw Decline();
       if (!SCIPisGE(scip, transported, SCIPgetCutoffbound(scip)))
          throw Decline();
@@ -480,8 +490,12 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       SCIPinfoMessage(scip, nullptr,
                       "lowdim certificate: lower=%.17g witness-upper=%.17g source-gap=%.17g "
                       "internal-gap=%.17g epsilon=%.17g\n",
-                      out.lower, lowdim::rational(value).h, lowdim::rational(value - m).h,
+                      lowdim::rational(m).l, lowdim::rational(value).h, lowdim::rational(value - m).h,
                       lowdim::rational(internalv - Q(transported)).h, epsilon);
+      auto exactlower = m.str(), exactwitness = value.str();
+      SCIPinfoMessage(scip, nullptr,
+                      "lowdim rational objective: lower=%s witness=%s transported-lower=%a\n",
+                      exactlower.c_str(), exactwitness.c_str(), transported);
       for (int i = 0; i < nv; ++i)
          SCIPinfoMessage(scip, nullptr, "lowdim witness: index=%d value=%a\n", i, witness_values[i]);
    } catch (const Decline &) {

@@ -20,12 +20,14 @@ def solve(
     seed=None,
     fixed=False,
     affine=False,
+    offset=0,
 ):
     model = args.scratch / (name + ".cip")
     model.write_text(f"""STATISTICS
   Problem name : {name}
 OBJECTIVE
   Sense : {sense}
+  Offset : {offset}
 VARIABLES
   [continuous] <x>: obj={-1 if affine else 0}, original bounds=[-1,1]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
@@ -47,7 +49,7 @@ VARIABLES
     if seed is not None:
         point = args.scratch / (name + ".sol")
         point.write_text(
-            f"solution status: unknown\nobjective value: {seed}\nx 0\nz {seed}\n"
+            f"solution status: unknown\nobjective value: {offset + seed}\nx 0\nz {seed}\n"
         )
         cmd += ["-c", f"read {point}"]
     cmd += ["-c", "optimize", "-c", "quit"]
@@ -94,6 +96,18 @@ assert "stage=witness" in text, text
 print(
     "native lowdim: closure, both objective senses, carrier scaling, incumbent guard and premise refusal passed"
 )
+
+# This incumbent is accepted at feastol but lies below the proved bound by
+# more than the objective epsilon. A one-ULP allowance is too large at 1e8.
+from fractions import Fraction
+
+text, activity, _ = solve("large_offset", offset=1e8)
+assert activity == (1, 1), text
+proof = re.search(r"lowdim rational objective: lower=(\S+) witness=(\S+)", text)
+assert proof, text
+assert Fraction(proof[2]) - Fraction(proof[1]) <= Fraction(1e-9), text
+text, activity, _ = solve("large_offset_incumbent", offset=1e8, seed=-1e-8)
+assert activity[1] == 0 and "stage=witness" in text, text
 
 text, activity, _ = solve("fixed_objective_units", fixed=True)
 assert activity == (1, 1), text
