@@ -3,9 +3,10 @@
 #define SCIP_SEPA_NEIGHBORHOODTOURS_H
 #include "scip/scip.h"
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
-SCIP_EXPORT SCIP_RETCODE SCIPincludeSepaNeighborhoodtours(SCIP* scip);
+   SCIP_EXPORT SCIP_RETCODE SCIPincludeSepaNeighborhoodtours( SCIP *scip );
 #ifdef __cplusplus
 }
 #endif
