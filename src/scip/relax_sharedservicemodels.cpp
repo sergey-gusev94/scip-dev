@@ -490,10 +490,30 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          }
          SCIP_Bool orig = FALSE, current = FALSE, stored = FALSE;
          SCIP_CALL(SCIPcheckSolOrig(scip, sol, &orig, FALSE, TRUE));
-         SCIP_CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &current));
-         require(orig && current, "native-witness");
+         require(orig, "native-witness");
+         // SCIPcheckSol dispatches original-space solutions back to the
+         // original checker. Check an actual transformed-space copy as well,
+         // while retaining the original-space coordinates for insertion.
+         SCIP_SOL *mapped = nullptr;
+         SCIP_CALL(SCIPcreateSol(scip, &mapped, nullptr));
+         Owned mappedOwned{scip, &mapped};
+         auto currentvars = SCIPgetVars(scip);
+         for (int j = 0; j < SCIPgetNVars(scip); ++j) {
+            if ((j & 127) == 0)
+               work.check();
+            double value = SCIPgetSolVal(scip, sol, currentvars[j]);
+            require(std::isfinite(value) && !SCIPisInfinity(scip, std::abs(value)), "witness-map");
+            SCIP_CALL(SCIPsetSolVal(scip, mapped, currentvars[j], value));
+         }
+         SCIP_CALL(SCIPcheckSol(scip, mapped, FALSE, TRUE, TRUE, TRUE, TRUE, &current));
+         require(current, "native-current-witness");
+         double currentvalue = SCIPgetSolTransObj(scip, mapped);
+         require(std::isfinite(currentvalue) &&
+                     incumbentPermits(Q(currentvalue), bound, SCIPepsilon(scip)),
+                 "witness-objective-map");
          double v = SCIPgetSolTransObj(scip, sol);
-         Q upper = std::max(bound, std::max(internal(scip, exactRounded), Q(v)));
+         Q upper = std::max(std::max(bound, Q(currentvalue)),
+                            std::max(internal(scip, exactRounded), Q(v)));
          require(publicationReady(upper, Q(m), SCIPepsilon(scip), SCIPisGE(scip, m, v)),
                  "precision");
          // Check the deadline before the native commit. Once stored, finish
