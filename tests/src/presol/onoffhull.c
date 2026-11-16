@@ -1,6 +1,7 @@
 /* Written-perspective supports preserve source checks and clean restart cuts. */
 #include "blockmemshell/memory.h"
 #include "scip/cons_linear.h"
+#include "scip/cons_nonlinear.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <criterion/criterion.h>
@@ -13,6 +14,7 @@ typedef struct
    int requested;
    int restarted;
    int injected;
+   int scaled;
 } Context;
 
 static SCIP_DECL_PRESOLINITPRE(observeInitpre)
@@ -55,18 +57,56 @@ static SCIP_DECL_EVENTEXEC(observeLP)
    SCIP_SOL *point;
    SCIP_Bool feasible;
    int i;
+   int scaledrow = 0;
    if (ctx->checked || SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")) == 0)
       return SCIP_OKAY;
    cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_SOLVING);
-   SCIP_CALL(SCIPcreateOrigSol(scip, &point, NULL));
+   SCIP_CALL(SCIPcreateLPSol(scip, &point, NULL));
+   cr_assert(!SCIPsolIsOriginal(point));
    for (i = 0; i < SCIPgetNOrigVars(scip); ++i)
    {
       SCIP_VAR *v = SCIPgetOrigVars(scip)[i];
       const char *name = SCIPvarGetName(v);
       SCIP_Real value = strcmp(name, "y") == 0 ? 1.0 :
          strcmp(name, "z") == 0 ? 0.5 - 0.5 * SCIPfeastol(scip) : 0.5;
-      SCIP_CALL(SCIPsetSolVal(scip, point, v, value));
+      SCIP_VAR *transformed;
+      SCIP_CALL(SCIPgetTransformedVar(scip, v, &transformed));
+      SCIP_CALL(SCIPsetSolVal(scip, point, transformed, value));
    }
+   for (i = 0; i < SCIPgetNConss(scip); ++i)
+   {
+      SCIP_CONS *cons = SCIPgetConss(scip)[i];
+      if (ctx->scaled && strcmp(SCIPconsGetName(cons), "simplex") == 0)
+      {
+         ++scaledrow;
+         cr_assert_eq(SCIPgetLhsLinear(scip, cons), 1.0);
+         cr_assert_eq(SCIPgetNVarsLinear(scip, cons), 2);
+         cr_assert_eq(SCIPgetValsLinear(scip, cons)[0], 1.0);
+         cr_assert_eq(SCIPgetValsLinear(scip, cons)[1], 1.0);
+      }
+      if (strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") == 0)
+      {
+         SCIP_EXPR *stack[64];
+         int remaining = 1;
+         stack[0] = SCIPgetExprNonlinear(cons);
+         SCIP_CALL(SCIPevalExpr(scip, stack[0], point, 0));
+         while (remaining > 0)
+         {
+            SCIP_EXPR *expr = stack[--remaining];
+            SCIP_VAR *aux = SCIPgetExprAuxVarNonlinear(expr);
+            int child;
+            if (aux != NULL)
+               SCIP_CALL(SCIPsetSolVal(scip, point, aux, SCIPexprGetEvalValue(expr)));
+            for (child = 0; child < SCIPexprGetNChildren(expr); ++child)
+            {
+               cr_assert_lt(remaining, 64);
+               stack[remaining++] = SCIPexprGetChildren(expr)[child];
+            }
+         }
+      }
+   }
+   if (ctx->scaled)
+      cr_assert_eq(scaledrow, 1);
    SCIP_CALL(SCIPcheckSol(scip, point, TRUE, TRUE, TRUE, TRUE, TRUE, &feasible));
    cr_assert(feasible);
    for (i = 0; i < SCIPgetNLPRows(scip); ++i)
@@ -115,14 +155,15 @@ static void addrow(SCIP *scip, const char *text)
    SCIP_CALL_ABORT(SCIPaddCons(scip, cons));
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &cons));
 }
-static void runPerspective(SCIP_Bool implied, int restart)
+static void runPerspective(SCIP_Bool implied, int restart, int scaled)
 {
    SCIP *scip;
    SCIP_VAR *v;
    SCIP_EVENTHDLR *event;
    SCIP_PRESOL *observer;
-   Context ctx = {0, 0, 0, 0, 0};
+   Context ctx = {0, 0, 0, 0, 0, 0};
    ctx.restart = restart;
+   ctx.scaled = scaled;
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    cr_assert_null(SCIPfindEventhdlr(scip, "onoffhull"));
@@ -130,6 +171,14 @@ static void runPerspective(SCIP_Bool implied, int restart)
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/onoffhull/maxrounds", -1));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrestarts", 2));
+   if (scaled)
+   {
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "constraints/linear/maxprerounds", 1));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/linear/dualpresolving", FALSE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/linear/aggregatevariables", FALSE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/donotaggr", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/donotmultaggr", TRUE));
+   }
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "timing/clocktype", 1));
    SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 20.0));
@@ -170,7 +219,18 @@ static void runPerspective(SCIP_Bool implied, int restart)
       SCIP_CALL_ABORT(SCIPaddVar(scip, v));
       SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
    }
-   addrow(scip, "[linear] <simplex>: <x> + <w> >= 1;");
+   if (scaled)
+   {
+      SCIP_CONS *cons;
+      SCIP_VAR *vars[2] = {SCIPfindVar(scip, "x"), SCIPfindVar(scip, "w")};
+      SCIP_Real coefs[2] = {2.0, 2.0};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(scip, &cons, "simplex", 2, vars, coefs,
+                                                2.0, SCIPinfinity(scip)));
+      SCIP_CALL_ABORT(SCIPaddCons(scip, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(scip, &cons));
+   }
+   else
+      addrow(scip, "[linear] <simplex>: <x> + <w> >= 1;");
    addrow(scip, "[nonlinear] <perspective>: (<x>^2+<w>^2)/(0.5+0.5*<y>) - <z> <= 0;");
    SCIP_CALL_ABORT(SCIPsolve(scip));
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
@@ -191,9 +251,10 @@ static void runPerspective(SCIP_Bool implied, int restart)
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
-Test(onoffhull, canonical_perspective) { runPerspective(FALSE, 0); }
-Test(onoffhull, restart) { runPerspective(FALSE, 1); }
-Test(onoffhull, implied_perspective_selector_refuses) { runPerspective(TRUE, 0); }
+Test(onoffhull, canonical_perspective) { runPerspective(FALSE, 0, 0); }
+Test(onoffhull, restart) { runPerspective(FALSE, 1, 0); }
+Test(onoffhull, implied_perspective_selector_refuses) { runPerspective(TRUE, 0, 0); }
+Test(onoffhull, presolved_tolerance) { runPerspective(FALSE, 0, 1); }
 Test(onoffhull, hull_plus_compact_wrong_answer)
 {
    SCIP *scip;
