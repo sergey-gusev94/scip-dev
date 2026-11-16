@@ -103,6 +103,7 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/onehot_source_acceptance.cpp)
     list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
     list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
     list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
