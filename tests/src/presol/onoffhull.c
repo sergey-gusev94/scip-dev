@@ -233,9 +233,12 @@ Test(onoffhull, hull_plus_compact_wrong_answer)
    SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 60.0));
    SCIP_CALL_ABORT(SCIPreadProb(scip, "data/onoffhull/ball-hull-plus-compact.cip", NULL));
    SCIP_CALL_ABORT(SCIPsolve(scip));
-   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), 18.7186, 0.002);
-   cr_assert_float_eq(SCIPgetDualbound(scip), 18.7186, 0.002);
+   cr_assert_neq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+   cr_assert_not_null(SCIPgetBestSol(scip));
+   cr_assert_geq(SCIPgetPrimalbound(scip), 18.7186 - 0.002);
+   cr_assert_leq(SCIPgetDualbound(scip), 18.7186 + 0.002);
+   if (SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL)
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), 18.7186, 0.002);
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }

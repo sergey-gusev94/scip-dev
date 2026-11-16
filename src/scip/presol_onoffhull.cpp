@@ -538,6 +538,14 @@ static bool finiteeq(SCIP *scip, const Linear &r, double rhs)
 }
 static void capture(SCIP *scip, Data *d)
 {
+   bool hasbinary = false;
+   for (int i = 0; i < SCIPgetNVars(scip); ++i)
+      hasbinary = hasbinary || SCIPvarIsBinary(SCIPgetVars(scip)[i]);
+   if (!hasbinary)
+   {
+      d->capturedfirst = true;
+      return;
+   }
    d->rows.clear();
    d->blocks.clear();
    d->links.clear();
