@@ -12,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 namespace pedigreedeep {
 struct Axis {
   int index = -1, sign = 0, constant = 0;
@@ -115,7 +116,11 @@ struct NativeRow {
   std::vector<double> values;
   double lhs = 0, rhs = 0;
 };
-inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons) {
+inline void nativeCount(int count, int limit) {
+  if (count < 0 || count > std::min(maxnonzeros, limit))
+    throw Refuse("native row staging ceiling");
+}
+inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons, int limit = maxnonzeros) {
   if (!cons || !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) ||
       !SCIPconsIsEnforced(cons) || SCIPconsIsLocal(cons) ||
       SCIPconsIsModifiable(cons))
@@ -125,6 +130,7 @@ inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons) {
   const char *name = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
   if (std::strcmp(name, "linear") == 0) {
     int n = SCIPgetNVarsLinear(scip, cons);
+    nativeCount(n, limit);
     row.vars.assign(SCIPgetVarsLinear(scip, cons),
                     SCIPgetVarsLinear(scip, cons) + n);
     row.values.assign(SCIPgetValsLinear(scip, cons),
@@ -139,6 +145,7 @@ inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons) {
     row.rhs = SCIPgetRhsVarbound(scip, cons);
   } else if (std::strcmp(name, "setppc") == 0) {
     int n = SCIPgetNVarsSetppc(scip, cons);
+    nativeCount(n, limit);
     row.vars.assign(SCIPgetVarsSetppc(scip, cons),
                     SCIPgetVarsSetppc(scip, cons) + n);
     row.values.assign(n, 1.);
@@ -147,6 +154,7 @@ inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons) {
     row.rhs = type == SCIP_SETPPCTYPE_COVERING ? SCIPinfinity(scip) : 1.;
   } else if (std::strcmp(name, "logicor") == 0) {
     int n = SCIPgetNVarsLogicor(scip, cons);
+    nativeCount(n, limit);
     row.vars.assign(SCIPgetVarsLogicor(scip, cons),
                     SCIPgetVarsLogicor(scip, cons) + n);
     row.values.assign(n, 1.);
@@ -154,6 +162,7 @@ inline NativeRow readRow(SCIP *scip, SCIP_CONS *cons) {
     row.rhs = SCIPinfinity(scip);
   } else if (std::strcmp(name, "knapsack") == 0) {
     int n = SCIPgetNVarsKnapsack(scip, cons);
+    nativeCount(n, limit);
     row.vars.assign(SCIPgetVarsKnapsack(scip, cons),
                     SCIPgetVarsKnapsack(scip, cons) + n);
     for (int j = 0; j < n; ++j) {
@@ -277,7 +286,7 @@ public:
     if (a.index >= 0 && b.index >= 0)
       term(a.index, b.index, lower(c * a.sign * b.sign));
   }
-  Q residual(Budget &budget) const {
+  Q residual(Budget &budget, std::size_t staged = 0) const {
     // Allocate positive Boolean linear mass to negative products. A product
     // demand can be paid by either endpoint because r_i*r_j <= r_i,r_j.
     // Exact max flow avoids an order-dependent loss from greedy allocation.
@@ -305,10 +314,10 @@ public:
         Int value = debt(cross[static_cast<std::size_t>(j) * (j + 1) / 2 + i]);
         if (value == 0)
           continue;
-        if (static_cast<std::size_t>(n) * n * 12 + (demands.size() + 1) * 384 +
-                n * 256 >
+        if (std::max(staged, static_cast<std::size_t>(n) * n * 12 + n * 256) +
+                (demands.size() + 1) * 384 >
             maxbytes)
-          throw Refuse("native residual-flow storage ceiling");
+          throw Limit("native residual-flow storage ceiling");
         total += value;
         demands.push_back({i, j, std::move(value)});
       }
@@ -419,6 +428,23 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
   auto quota = readRow(scip, SCIPfindCons(scip, name.c_str()));
   if (SCIPisInfinity(scip, std::abs(quota.rhs)) || source.side <= 0)
     throw Refuse("native upper budget required");
+  // Upgraded linear equalities can remain active until linear EXITPRE, then
+  // disappear in favour of another handler's differently scaled check.
+  if (!std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(quota.cons)),
+                   "linear") &&
+      quota.lhs == quota.rhs)
+    throw Refuse("pending linear-equality provenance");
+  std::size_t staged = static_cast<std::size_t>(source.n) * source.n * 16 +
+                       source.n * 1024ULL + quota.vars.size() * 512ULL;
+  // A useful premise contains source axes (including negations) and one load
+  // column. Larger optional rows are omitted, not allocated without a bound.
+  int workspace =
+      std::max(static_cast<int>(quota.vars.size()), 2 * source.n + 1);
+  staged += 32ULL * workspace;
+  if (staged > maxbytes)
+    throw Limit("native proof staging ceiling");
+  std::unordered_set<SCIP_VAR *> quotaColumns(quota.vars.begin(),
+                                              quota.vars.end());
   Q scale = rational(quota.rhs) / source.side;
   if (scale <= 0)
     scale = 1;
@@ -442,6 +468,8 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
           !SCIPconsIsEnforced(c) || SCIPconsIsLocal(c) ||
           SCIPconsIsModifiable(c) || SCIPgetNVarsAnd(scip, c) != 2)
         continue;
+      if (!quotaColumns.count(SCIPgetResultantAnd(scip, c)))
+        continue;
       try {
         auto x = SCIPgetVarsAnd(scip, c);
         ands.emplace(SCIPgetResultantAnd(scip, c),
@@ -460,7 +488,9 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
       if (c == quota.cons || !SCIPconsIsActive(c) || !SCIPconsIsChecked(c))
         continue;
       try {
-        NativeRow r = readRow(scip, c);
+        NativeRow r = readRow(scip, c, workspace);
+        if (!std::strcmp(kind, "linear") && r.lhs == r.rhs)
+          continue;
         budget.charge(r.vars.size() + 1);
         SCIP_VAR *w = nullptr;
         double cw = 0;
@@ -475,8 +505,11 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
             w = r.vars[i];
             cw = r.values[i];
           }
-        if (!w || multiple || cw == 0)
+        if (!w || multiple || cw == 0 || !quotaColumns.count(w))
           continue;
+        if (staged + 128 > maxbytes)
+          throw Limit("native link staging ceiling");
+        staged += 128;
         double lo = cw < 0 ? r.lhs : r.rhs, hi = cw < 0 ? r.rhs : r.lhs;
         if (!SCIPisInfinity(scip, std::abs(lo)))
           loads[w].lower.push_back({c, cw});
@@ -522,7 +555,7 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
       for (auto bc : record.bound) {
         if (found)
           break;
-        auto br = readRow(scip, bc);
+        auto br = readRow(scip, bc, workspace);
         auto factorvar = SCIPgetVbdvarVarbound(scip, bc);
         double c = SCIPgetVbdcoefVarbound(scip, bc);
         if (c == 0)
@@ -542,7 +575,7 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
               break;
             if (low.row == bc)
               continue;
-            NativeRow lr = readRow(scip, low.row);
+            NativeRow lr = readRow(scip, low.row, workspace);
             Q mul = -Q(1) / rational(low.coefficient);
             Q lowSide = rational(low.coefficient < 0 ? lr.lhs : lr.rhs) * mul;
             std::map<SCIP_VAR *, Q> raw;
@@ -569,7 +602,7 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
             for (auto up : record.upper) {
               if (up.row == bc || up.row == low.row)
                 continue;
-              NativeRow ur = readRow(scip, up.row);
+              NativeRow ur = readRow(scip, up.row, workspace);
               Q umul = -Q(1) / rational(up.coefficient);
               Q upSide = rational(up.coefficient < 0 ? ur.rhs : ur.lhs) * umul;
               std::map<SCIP_VAR *, Q> discrepancy = raw;
@@ -621,7 +654,7 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
     }
     payment = dyadicUpper(payment);
   }
-  result.residual = difference.residual(budget);
+  result.residual = difference.residual(budget, staged);
   result.gamma =
       dyadicUpper(std::max(Q(0), rational(quota.rhs) / scale - source.side +
                                      payment + result.residual));
@@ -640,7 +673,7 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
       if (result.affine.size() >= maxbackendrows)
         throw Refuse("native affine staging ceiling");
       try {
-        auto r = readRow(scip, c);
+        auto r = readRow(scip, c, workspace);
         std::map<int, Q> coefficients;
         Q constant = 0, norm = 0;
         for (std::size_t j = 0; j < r.vars.size(); ++j) {
@@ -677,8 +710,13 @@ inline NativeCertificate nativeCertificate(SCIP *scip, const Source &source,
         for (auto a : coefficients)
           if (a.second != 0)
             row.coefficients.push_back(a);
-        if (!row.coefficients.empty())
+        if (!row.coefficients.empty()) {
+          std::size_t bytes = 512 + row.coefficients.size() * 128;
+          if (staged + bytes > maxbytes)
+            throw Limit("native affine staging ceiling");
+          staged += bytes;
           result.affine.push_back(std::move(row));
+        }
         if (result.affine.size() >= maxbackendrows)
           throw Refuse("native affine staging ceiling");
       } catch (const Refuse &) {

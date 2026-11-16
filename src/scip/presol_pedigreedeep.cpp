@@ -34,6 +34,17 @@ struct CapturedTerm {
   SCIP_VAR *b;
   double coefficient;
 };
+static pd::Q nativeRadius(SCIP *scip) {
+  // SCIPgetLPFeastol is a solving-stage API. During presolve use the
+  // configured reset policy; relaxfeastol can only tighten this value.
+  double factor;
+  SCIP_CALL_ABORT(SCIPgetRealParam(scip, "numerics/lpfeastolfactor", &factor));
+  if (!std::isfinite(factor) || factor < 0)
+    throw pd::Refuse("unsupported LP feasibility policy");
+  return pd::rational(SCIPfeastol(scip)) *
+             std::max(pd::Q(1), pd::rational(factor)) +
+         pd::Q(128, pd::Int(1) << 52);
+}
 static double multiply(double a, double b) {
   if (a == 1)
     return b;
@@ -134,8 +145,7 @@ static void capture(SCIP *scip, SCIP_CONS *cons, DeepData &data) {
                             pd::rational(SCIPgetConstantExprSum(root)));
   if (source.side <= 0)
     throw pd::Refuse("positive source budget required");
-  pd::Q e = pd::rational(std::max(SCIPfeastol(scip), SCIPgetLPFeastol(scip))) +
-            pd::Q(128, pd::Int(1) << 52);
+  pd::Q e = nativeRadius(scip);
   if (e <= 0 || e >= pd::Q(1, 100))
     throw pd::Refuse("unsupported native integrality tolerance");
   pd::Factor factor = pd::recognize(source, e, data.budget);
@@ -444,7 +454,7 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
   auto start = std::chrono::steady_clock::now();
   try {
     if (std::fegetround() != FE_TONEAREST || SCIPisExact(scip) ||
-        SCIPgetNActivePricers(scip) > 0)
+        SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0)
       throw pd::Refuse("unsupported native arithmetic mode");
     SCIP_Bool reopt;
     SCIP_CALL(SCIPgetBoolParam(scip, "reoptimization/enable", &reopt));
@@ -452,7 +462,15 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
       throw pd::Refuse("reoptimization has a different presolve lifecycle");
     if (SCIPpedigreeliftIsActive(scip))
       throw pd::Refuse("legacy stage already applied");
+    double remaining;
+    SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &remaining));
+    remaining -= SCIPgetSolvingTime(scip);
+    data->budget = pd::Budget(remaining);
+    if (SCIPgetNOrigVars(scip) > 1000000)
+      throw pd::Refuse("deep original-variable ceiling");
     for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
+      if (i % 256 == 0)
+        data->budget.charge(256);
       auto v = SCIPgetOrigVars(scip)[i];
       double lo = SCIPvarGetLbOriginal(v), hi = SCIPvarGetUbOriginal(v);
       if (!((lo == 0 && hi == 0) ||
@@ -461,10 +479,6 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
              lo == 0 && hi == 1)))
         throw pd::Refuse("deep whole-model domain screen");
     }
-    double remaining;
-    SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &remaining));
-    remaining -= SCIPgetSolvingTime(scip);
-    data->budget = pd::Budget(remaining);
     std::vector<SCIP_CONS *> cons(SCIPgetConss(scip),
                                   SCIPgetConss(scip) + SCIPgetNConss(scip));
     for (auto c : cons) {
@@ -508,9 +522,7 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
     data->budget.resume(
         std::min(15 - data->seconds, limit - SCIPgetSolvingTime(scip)));
-    pd::Q e =
-        pd::rational(std::max(SCIPfeastol(scip), SCIPgetLPFeastol(scip))) +
-        pd::Q(128, pd::Int(1) << 52);
+    pd::Q e = nativeRadius(scip);
     if (e <= 0 || e >= pd::Q(1, 100))
       throw pd::Refuse("unsupported native integrality tolerance");
     data->factor.delta = pd::checked(data->factor.delta / data->radius * e);

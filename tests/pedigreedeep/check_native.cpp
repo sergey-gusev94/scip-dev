@@ -1,5 +1,5 @@
 /* Link against the same SCIP objects and options as the benchmark binary. */
-#include "scip/pedigreedeep_native.hpp"
+#include "scip/presol_pedigreedeep.cpp"
 #include "scip/scipdefplugins.h"
 #undef NDEBUG
 #include <cassert>
@@ -10,6 +10,13 @@ int main() {
   SCIP *scip = nullptr;
   CALL(SCIPcreate(&scip));
   CALL(SCIPincludeDefaultPlugins(scip));
+  CALL(SCIPincludePresolPedigreelift(scip));
+  CALL(SCIPincludePresolPedigreedeep(scip));
+  SCIP_Bool enabled = TRUE;
+  int frequency = 0;
+  CALL(SCIPgetBoolParam(scip, "presolving/pedigreedeep/enabled", &enabled));
+  CALL(SCIPgetIntParam(scip, "separating/pedigreedeep/freq", &frequency));
+  assert(!enabled && frequency == -1);
   CALL(SCIPcreateProbBasic(scip, "envelope"));
   std::vector<SCIP_VAR *> x(3);
   SCIP_VAR *w[2];
@@ -40,10 +47,27 @@ int main() {
                                  coefficients, -SCIPinfinity(scip),
                                  theta * .125));
   CALL(SCIPaddCons(scip, quota));
+  // Existing source names cannot be reused by the new continuous columns.
+  int serial = 0;
+  std::string name = uniqueName(scip, true, serial);
+  SCIP_VAR *collision = nullptr;
+  CALL(SCIPcreateVarBasic(scip, &collision, name.c_str(), 0, 1, 0,
+                          SCIP_VARTYPE_CONTINUOUS));
+  CALL(SCIPaddVar(scip, collision));
+  serial = 0;
+  assert(uniqueName(scip, true, serial) != name);
+  CALL(SCIPreleaseVar(scip, &collision));
   CALL(SCIPtransformProb(scip));
   std::vector<SCIP_VAR *> tx(3);
   for (int i = 0; i < 3; ++i)
     CALL(SCIPgetTransformedVar(scip, x[i], &tx[i]));
+  SCIP_VAR *negated = nullptr;
+  CALL(SCIPgetNegatedVar(scip, tx[0], &negated));
+  auto aliases = tx;
+  aliases.push_back(negated);
+  Axes identities(aliases);
+  auto alias = identities.get(negated);
+  assert(alias.index == 0 && alias.sign == -1 && alias.constant == 1);
   SCIP_SOL *sol = nullptr;
   CALL(SCIPcreateSol(scip, &sol, nullptr));
   CALL(SCIPsetSolVal(scip, sol, tx[0], 1 - .5e-6));
@@ -56,6 +80,12 @@ int main() {
   source.selected = {true, true, true};
   source.side = rational(theta);
   Q e = rational(SCIPfeastol(scip)) + Q(128, Int(1) << 52);
+  assert(nativeRadius(scip) == e);
+  double lpFactor;
+  CALL(SCIPgetRealParam(scip, "numerics/lpfeastolfactor", &lpFactor));
+  CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", 4.));
+  assert(nativeRadius(scip) >= 4 * rational(SCIPfeastol(scip)));
+  CALL(SCIPsetRealParam(scip, "numerics/lpfeastolfactor", lpFactor));
   Budget budget(10);
   auto certificate = nativeCertificate(scip, source, tx, "quota", e, budget);
   assert(certificate.ands == 2);

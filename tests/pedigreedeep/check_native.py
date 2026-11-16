@@ -14,5 +14,6 @@ cmd = shlex.split((build / "src/CMakeFiles/scip.dir/link.txt").read_text())
 cmd[cmd.index("CMakeFiles/scip.dir/main.c.o")] = str(pathlib.Path(__file__).with_suffix(".cpp"))
 cmd[cmd.index("-o") + 1] = str(pathlib.Path(sys.argv[2]).resolve())
 cmd += ["-std=c++14", "-ffp-contract=off", "-I" + str(source), "-I" + str(build),
-        "-I" + str(pathlib.Path.home() / "minlp-bench-data/conda/scip-deps/include")]
+        "-I" + str(pathlib.Path.home() / "minlp-bench-data/conda/scip-deps/include"),
+        str(source / "scip/presol_pedigreelift.cpp")]
 subprocess.run(cmd, cwd=build / "src", check=True)
