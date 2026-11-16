@@ -284,6 +284,11 @@ nativeRows (SCIP *scip, Work &w)
          add (f, expand (scip, r.vars[j], w), exact (r.vals[j]), w);
       if (f.a.size () > 64)
          continue;
+      bool cancelled = false;
+      for (auto &kv : f.mag)
+         cancelled |= !f.a.count (kv.first);
+      if (cancelled)
+         continue; // No box for a literal-only nuisance column.
       if (!SCIPisInfinity (scip, r.rhs))
          rows.push_back ({ f, exact (r.rhs), r.linear });
       if (!SCIPisInfinity (scip, -r.lhs))
