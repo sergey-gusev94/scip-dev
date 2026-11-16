@@ -1,8 +1,8 @@
 /* Copyright (c) 2026, licensed under Apache-2.0. */
 /** Root certificate for simple cycle covers through private ellipsoids.
  * Admission and every allowance concern the final checked model, not an earlier
- * source representation. No rows, variable bounds, incumbent or plugin policy
- * are changed. Partial searches retain only the independent cheap star floor.
+ * source representation. No model row, bound or incumbent is changed.
+ * Admitted publication disables later presolve restarts until stage exit. Partial searches retain only the independent cheap star floor.
  */
 #include "scip/sepa_neighborhoodtours.h"
 #include "scip/neighborhoodtours_core.hpp"
@@ -229,7 +229,7 @@ public:
       // Cheap necessary objective screen precedes exact polynomial work.
       auto conss=SCIPgetConss(scip);std::vector<SCIP_CONS*> nonlinear;
       for(int k=0;k<SCIPgetNConss(scip);++k) {
-         auto cons=conss[k];if(!SCIPconsIsChecked(cons)||SCIPconsIsLocal(cons)||SCIPconsIsModifiable(cons))throw Refusal("unverified checked row");
+         auto cons=conss[k];if(!SCIPconsIsChecked(cons)||SCIPconsIsLocal(cons)||SCIPconsIsModifiable(cons)||SCIPconsIsDynamic(cons)||SCIPconsIsRemovable(cons))throw Refusal("unverified checked row");
          if(std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)),"nonlinear")) {linearrows.push_back(cons);continue;}
          nonlinear.push_back(cons);
          auto expr=SCIPgetExprNonlinear(cons);
