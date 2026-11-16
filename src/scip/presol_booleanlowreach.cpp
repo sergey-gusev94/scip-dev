@@ -30,6 +30,7 @@ struct PresolData
    SCIP_Bool copied;
    SCIP_Bool levels;
    SCIP_Bool applicable;
+   SCIP_Bool acted;
    SCIP_Real levelseconds;
 };
 
@@ -346,6 +347,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       }
       SCIP_Bool stored = FALSE;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      data->acted = stored;
       if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, stored) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
@@ -383,13 +385,14 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
    auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(presol));
    if( !data->enabled ) { *result = SCIP_DIDNOTRUN; return SCIP_OKAY; }
    data->applicable = FALSE;
+   data->acted = FALSE;
    auto began = std::chrono::steady_clock::now();
    SCIP_CALL( presolExecLegacyBooleanlowreach(scip, presol, nrounds, presoltiming,
       nnewfixedvars, nnewaggrvars, nnewchgvartypes, nnewchgbds, nnewholes,
       nnewdelconss, nnewaddconss, nnewupgdconss, nnewchgcoefs, nnewchgsides,
       nfixedvars, naggrvars, nchgvartypes, nchgbds, naddholes,
       ndelconss, naddconss, nupgdconss, nchgcoefs, nchgsides, result) );
-   SCIP_Bool acted = *result == SCIP_SUCCESS;
+   SCIP_Bool acted = data->acted || *result == SCIP_SUCCESS;
    if( data->levels && !acted && !data->copied )
    {
       SCIP_Bool applicable = FALSE;
@@ -413,6 +416,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
    data->levels = FALSE;
    data->levelseconds = 300.0;
    data->applicable = FALSE;
+   data->acted = FALSE;
    SCIP_PRESOL* presol = nullptr;
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "booleanlowreach",
          "exact bounded-reach Boolean objective dynamic program", 100000000, 1, SCIP_PRESOLTIMING_FAST,
