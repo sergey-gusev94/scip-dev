@@ -56,7 +56,7 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
-    list(APPEND TEST_SRCS presol/conditioned_assignment.cpp)
+    list(APPEND TEST_SRCS presol/conditioned_assignment.cpp presol/onehot_source_acceptance.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
@@ -101,7 +101,7 @@ if( CRITERION_FOUND )
         endif()
         # Native certificate tests use private bridge symbols, which a shared
         # libscip hides. Link the owner locally into those two test executables.
-        if(testName STREQUAL "unittest-presol-onehotfloor" OR testName STREQUAL "unittest-presol-conditioned_assignment")
+        if(testName STREQUAL "unittest-presol-conditioned_assignment")
             target_sources(${testName} PRIVATE ../src/scip/onehot_conditioned.cpp)
             target_compile_features(${testName} PRIVATE cxx_std_17)
         endif()

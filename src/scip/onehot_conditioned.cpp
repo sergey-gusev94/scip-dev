@@ -158,9 +158,9 @@ double downward(const ca::Rational& x)
    return d;
 }
 bool unitCarrierPath(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier, bool unit,
-   uint64_t& visits, int& occurrences, const Clock::time_point& deadline, int depth = 0)
+   uint64_t& visits, int& occurrences, int depth = 0)
 {
-   if( ++visits > 8000000 || depth > 256 || ((visits & 1023) == 0 && Clock::now() >= deadline) )
+   if( ++visits > 8000000 || depth > 256 || ((visits & 1023) == 0 && SCIPisStopped(scip)) )
       return false;
    if( SCIPisExprVar(scip,expr) )
    {
@@ -185,7 +185,7 @@ bool unitCarrierPath(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier, bool unit,
          const int childnonunit = !SCIPisExprValue(scip,children[i]) || std::abs(SCIPgetValueExprValue(children[i])) != 1;
          childunit = unit && std::abs(SCIPgetCoefExprProduct(expr)) == 1 && nonunit-childnonunit == 0;
       }
-      if( !unitCarrierPath(scip,children[i],carrier,childunit,visits,occurrences,deadline,depth+1) )
+      if( !unitCarrierPath(scip,children[i],carrier,childunit,visits,occurrences,depth+1) )
          return false;
    }
    return true;
@@ -199,12 +199,12 @@ ca::Rational gamma(uint64_t operations)
 }
 
 /* A final collected coefficient -1 does not certify the native carrier path:
- * constant cancellation may amplify its evaluation error. Both routes require
+ * constant cancellation may amplify its evaluation error. The audited route requires
  * one occurrence reached only through unit sums and literal unit products. */
 extern "C" SCIP_Bool SCIPonehotUnitCarrier(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier)
 {
    uint64_t visits = 0; int occurrences = 0;
-   return unitCarrierPath(scip,expr,carrier,true,visits,occurrences,Clock::now()+std::chrono::seconds(1))
+   return unitCarrierPath(scip,expr,carrier,true,visits,occurrences)
       && occurrences == 1;
 }
 
@@ -353,29 +353,42 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       ca::Rational near = target-perturbation-epsilon;
       ca::Rational allowance = g*(magnitude+boost::multiprecision::abs(near))/(1-g);
       double lower = downward(near-allowance);
+      SCIP_SOL* attainer = nullptr;
+      const double paidlower = lower;
       if( certificate.completed && certificate.optimum && path
          && p.absolute+boost::multiprecision::abs(ca::Integer(*certificate.optimum)) < (ca::Integer(1)<<53) )
       {
          ca::Cost exact = ca::pathValue(model,certificate.winner,*path);
          double value = double(exact);
-         if( ca::Integer(value) != exact || value < SCIPvarGetLbOriginal(carrier) || value > SCIPvarGetUbOriginal(carrier) )
-            throw ca::Refusal("attainer objective domain");
-         SCIP_SOL* sol = nullptr; SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
-         for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],0) );
-         for( int i : certificate.winner ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],1) );
-         SCIP_CALL( SCIPsetSolVal(scip,sol,carrier,value) );
-         SCIP_Bool feasible = FALSE, stored = FALSE;
-         SCIP_CALL( SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
-         if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
-         if( feasible ) SCIP_CALL( SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored) );
-         else SCIP_CALL( SCIPfreeSol(scip,&sol) );
-         if( feasible && (stored || (SCIPgetBestSol(scip) && SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)) == value)) )
-         { lower = value; completed = true; }
+         if( ca::Integer(value) == exact && value >= SCIPvarGetLbOriginal(carrier) && value <= SCIPvarGetUbOriginal(carrier) )
+         {
+            SCIP_SOL* sol = nullptr; SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
+            for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],0) );
+            for( int i : certificate.winner ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],1) );
+            SCIP_CALL( SCIPsetSolVal(scip,sol,carrier,value) );
+            SCIP_Bool feasible = FALSE;
+            SCIP_CALL( SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
+            if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
+            if( feasible ) { attainer = sol; lower = value; completed = true; }
+            else SCIP_CALL( SCIPfreeSol(scip,&sol) );
+         }
       }
       if( SCIPgetBestSol(scip) )
       {
          double upper = SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
-         if( lower > std::nextafter(upper,INFINITY) ) throw ca::Refusal("incumbent below certificate");
+         if( lower > std::nextafter(upper,INFINITY) )
+         {
+            if( attainer ) SCIP_CALL( SCIPfreeSol(scip,&attainer) );
+            throw ca::Refusal("incumbent below certificate");
+         }
+      }
+      if( attainer )
+      {
+         SCIP_Bool stored = FALSE;
+         SCIP_CALL( SCIPtrySolFree(scip,&attainer,FALSE,TRUE,TRUE,TRUE,TRUE,&stored) );
+         completed = stored || (SCIPgetBestSol(scip) && SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)) == lower);
+         if( !completed ) lower = paidlower;
+         SCIPinfoMessage(scip,nullptr,"[onehotfloor] attainer_stored=%d\n",int(completed));
       }
       if( !SCIPisStopped(scip) )
       {
@@ -389,8 +402,8 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       }
       reason = completed ? "exact path" : "scalar bound";
    }
-   catch( const ca::Refusal& e ) { SCIPdebugMsg(scip,"conditioned floor refusal: %s\n",e.what()); reason = "refused"; }
-   catch( const std::exception& e ) { SCIPdebugMsg(scip,"conditioned floor exception: %s\n",e.what()); reason = "exception"; }
+   catch( const ca::Refusal& e ) { completed = false; SCIPdebugMsg(scip,"conditioned floor refusal: %s\n",e.what()); reason = "refused"; }
+   catch( const std::exception& e ) { completed = false; SCIPdebugMsg(scip,"conditioned floor exception: %s\n",e.what()); reason = "exception"; }
    double seconds = std::chrono::duration<double>(Clock::now()-started).count();
    *admitted = applicable ? TRUE : FALSE;
    *submitted = acted ? TRUE : FALSE;

@@ -20,7 +20,7 @@ def run(tmp_path, body, solution=None, extra=()):
         point.write_text(solution)
         commands.append(f"read {point}")
     commands += ["optimize", "display statistics", "quit"]
-    command = ["/home/sgusev/agent-tools/solver.sh", "45", BINARY]
+    command = [BINARY]
     for text in commands:
         command += ["-c", text]
     p = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -96,3 +96,49 @@ def test_scaled_or_unsupported_aggregated_premise_refuses(tmp_path, premise):
     # premise outside the exact unit-row grid/DAG grammar must stay inert.
     output = run(tmp_path, ASSIGNMENT.replace("item1: a + b = 1", premise))
     assert "name=onehotfloor applicable=0 acted=0" in output, output
+
+
+DAG = """Minimize
+ obj: z
+Subject To
+ source: a + b = 1
+ middle1: -a + c = 0
+ middle2: -b + d = 0
+ sink: -c - d = -1
+ cost: 2 a + 5 b + 3 c + d + [ 2 a * c - 3 b * d ] - z <= 0
+Bounds
+ z free
+Binary
+ a b c d
+End
+"""
+
+
+def test_complete_path_stores_attainer_and_solves_in_presolve(tmp_path):
+    output = run(tmp_path, DAG)
+    assert "attainer_stored=1" in output and "conditional_bound=3 completed=1" in output
+    assert "presolving solved problem" in output
+    assert re.search(r"Primal Bound\s*:\s*[+]?3[.]0+e[+]00", output)
+    assert re.search(r"Dual Bound\s*:\s*[+]?3[.]0+e[+]00", output)
+
+
+def test_lower_incumbent_refuses_before_attainer_storage(tmp_path):
+    output = run(tmp_path, DAG, "a 0\nb 1\nc 0\nd 1\nz 2.9999995\n")
+    assert "reason=refused completed=0" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
+    assert "applicable=1 acted=0" in output
+
+
+def test_exact_witness_outside_carrier_domain_keeps_paid_bound(tmp_path):
+    output = run(tmp_path, DAG.replace("z free", "-100 <= z <= 2.9999995"))
+    lower = float(re.search(r"conditional_bound=([^ ]+)", output)[1])
+    assert lower < 2.9999995 and "completed=0" in output
+    assert "attainer_stored=1" not in output and "acted=1" in output
+
+
+@pytest.mark.parametrize("capacity", ["4 a + 2 c <= 4", "2 a + 2 c <= 2"])
+def test_admitted_grid_with_later_gcd_scaling(tmp_path, capacity):
+    body = ASSIGNMENT.replace("bin1: a + c = 1", "bin1: "+capacity).replace(
+        "bin2: b + d = 1", "bin2: "+capacity.replace("a", "b").replace("c", "d"))
+    output = run(tmp_path, body, extra=["set limits nodes 1"])
+    assert "applicable=1 acted=1" in output and "conditional_bound=" in output
