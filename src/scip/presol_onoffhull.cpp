@@ -662,6 +662,7 @@ static SCIP_DECL_SEPAEXECLP(sepaexec) try
    int submitted = 0;
    for (size_t examined = 0; examined < d->f.size(); ++examined)
    {
+      d->charge(); // include disabled-candidate scans in the same callback quota
       FCand &c = d->f[d->cursor];
       d->cursor = (d->cursor + 1) % d->f.size();
       if (d->disabledf.count(c.cons))
