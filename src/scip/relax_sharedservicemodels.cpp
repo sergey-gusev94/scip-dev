@@ -154,7 +154,8 @@ std::unique_ptr<Source> capture(SCIP *scip) {
          if (t.first.size() == 2 && t.first[0] != t.first[1] && t.second > 0)
             for (int k = 0; k < 2; ++k) {
                auto s = t.first[k], load = t.first[1 - k];
-               if (binary(s) || SCIPvarGetLbGlobal(s) < 0 || !links.count(load))
+               if (SCIPvarGetType(s) != SCIP_VARTYPE_CONTINUOUS || SCIPvarGetLbGlobal(s) < 0 ||
+                   !links.count(load))
                   continue;
                auto link = links.at(load);
                auto y = link.y;
@@ -369,6 +370,8 @@ std::vector<Q> witness(const Source &source, const Certificate &c) {
    for (size_t j = 0; j < x.size(); ++j) {
       auto v = source.vars[j];
       map[v] = x[j];
+      require(SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS || denominator(x[j]) == 1,
+              "witness-integrality");
       require(x[j] >= Q(SCIPvarGetLbGlobal(v)), "witness-bound");
       if (std::isfinite(SCIPvarGetUbGlobal(v)) && SCIPvarGetUbGlobal(v) < 1e20)
          require(x[j] <= Q(SCIPvarGetUbGlobal(v)), "witness-bound");

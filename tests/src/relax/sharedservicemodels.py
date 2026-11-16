@@ -37,10 +37,10 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
-        source.write_text(model(opening, conditional, mixed))
+        source.write_text(model(opening, conditional, mixed) if text is None else text)
         commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
                     'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
         if near:
@@ -87,6 +87,24 @@ class Publication(unittest.TestCase):
                 self.assertIn('refusal=incumbent-guard', output)
                 self.assertIn('guard_refusals=1', output)
                 self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_integer_recourse_is_not_an_exact_witness(self):
+        # Native integrality accepts these near-integer recourse values. They
+        # cannot provide the exactly feasible witness required for an unpaid bound.
+        service = model(1).replace('[continuous] <s>', '[integer] <s>')
+        service = service.replace('-4<t0>', '-2<t0>')
+        service = service.replace('<s>*<t0>+<t0>-<s>',
+                                  f'<s>*<t0>+{1-2**-21:.17g}*<t0>-<s>')
+        load = model(1).replace('[continuous] <t0>: obj=0, original bounds=[0,1]',
+                                '[integer] <t0>: obj=0, original bounds=[0,2]')
+        load = load.replace('<t0>[C]', '<t0>[I]')
+        load = load.replace('<z>[B]-4<t0>[I]-8<t1>[C]',
+                            f'{2**21-1}<z>[B]-{2**21}<t0>[I]-{4*2**21}<t1>[C]')
+        load = load.replace('<s>*<t0>+<t0>-<s>', '<s>*<t0>+<t0>-2*<s>')
+        for text in (service, load):
+            with self.subTest(text=text):
+                output = run(text=text)
+                self.assertIn('name=shared-service-models applicable=0 acted=0', output)
 
     def test_gate_requires_source_indicator_monomial(self):
         for conditional, mixed in ((False, False), (False, True)):
