@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cmath>
+#include <chrono>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,30 @@ struct Refusal : std::runtime_error
 {
    explicit Refusal(const std::string &s) : std::runtime_error(s) {}
 };
+// One unit per visited node, sparse coefficient, product pair or series step.
+// The callback quota is one 512-by-512 sparse row-emission batch. Each node
+// receives its own quota; root work cannot consume the tree's allowance.
+constexpr size_t MAX_TERMS = 512;
+constexpr size_t CALLBACK_WORK = MAX_TERMS * MAX_TERMS;
+struct Work
+{
+   size_t visits = 0;
+   size_t limit = CALLBACK_WORK;
+   bool exhausted = false;
+   std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+   void charge(size_t n = 1)
+   {
+      if (n > limit - visits)
+      {
+         exhausted = true;
+         throw Refusal("work-limit");
+      }
+      visits += n;
+      if (std::chrono::steady_clock::now() > deadline)
+         throw Refusal("wall-backstop");
+   }
+};
+inline void charge(Work *work, size_t n = 1) { if (work) work->charge(n); }
 inline Q exact(double x)
 {
    if (!std::isfinite(x))
@@ -43,8 +68,9 @@ inline void check(const Q &q)
                    boost::multiprecision::msb(denominator(q)) > 4096)))
       throw Refusal("coefficient-bits");
 }
-inline void add(Poly &a, const Poly &b, Q factor = 1)
+inline void add(Poly &a, const Poly &b, Q factor = 1, Work *work = nullptr)
 {
+   charge(work, b.size());
    for (const auto &p : b)
    {
       Q &z = a[p.first];
@@ -58,10 +84,11 @@ inline void add(Poly &a, const Poly &b, Q factor = 1)
 }
 inline Poly constant(Q x) { return x == 0 ? Poly{} : Poly{{{}, x}}; }
 inline Poly variable(int x) { return {{{x}, Q(1)}}; }
-inline Poly mul(const Poly &a, const Poly &b)
+inline Poly mul(const Poly &a, const Poly &b, Work *work = nullptr)
 {
    if (a.size() * b.size() > 4096)
       throw Refusal("polynomial-work");
+   charge(work, a.size() * b.size());
    Poly c;
    for (const auto &x : a)
       for (const auto &y : b)
@@ -86,8 +113,9 @@ inline Q coeff(const Poly &p, const Mon &m)
    auto it = p.find(m);
    return it == p.end() ? Q(0) : it->second;
 }
-inline Poly scale(Poly p, const Q &a)
+inline Poly scale(Poly p, const Q &a, Work *work = nullptr)
 {
+   charge(work, p.size());
    for (auto &z : p)
    {
       z.second *= a;
@@ -98,11 +126,12 @@ inline Poly scale(Poly p, const Q &a)
    return p;
 }
 // Divide a polynomial by alpha+beta*y, regarding the other variables as coefficients.
-inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta)
+inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta, Work *work = nullptr)
 {
    Poly quot;
    while (true)
    {
+      charge(work, p.size());
       auto best = p.end();
       int degree = 0;
       for (auto it = p.begin(); it != p.end(); ++it)
@@ -119,8 +148,8 @@ inline std::pair<Poly, Poly> divide(Poly p, int y, const Q &alpha, const Q &beta
       Mon m = best->first;
       m.erase(std::find(m.begin(), m.end(), y));
       Q c = best->second / beta;
-      add(quot, {{m, c}});
-      add(p, mul({{m, c}}, {{{}, alpha}, {{y}, beta}}), -1);
+      add(quot, {{m, c}}, 1, work);
+      add(p, mul({{m, c}}, {{{}, alpha}, {{y}, beta}}, work), -1, work);
    }
    return {quot, p};
 }
@@ -134,7 +163,8 @@ struct Algebra
    int y;
    Q alpha, beta;
    Poly t;
-   Algebra(int yy, Q a, Q b) : y(yy), alpha(a), beta(b), t{{{}, a}, {{yy}, b}} {}
+   Work *work;
+   Algebra(int yy, Q a, Q b, Work *w = nullptr) : y(yy), alpha(a), beta(b), t{{{}, a}, {{yy}, b}}, work(w) {}
    RF reduce(RF r) const
    {
       if (r.num.empty())
@@ -144,7 +174,7 @@ struct Algebra
       }
       while (r.power > 0)
       {
-         auto qr = divide(r.num, y, alpha, beta);
+         auto qr = divide(r.num, y, alpha, beta, work);
          if (!qr.second.empty())
             break;
          r.num = qr.first;
@@ -156,22 +186,22 @@ struct Algebra
    {
       while (a.power < b.power)
       {
-         a.num = mul(a.num, t);
+         a.num = mul(a.num, t, work);
          ++a.power;
       }
       while (b.power < a.power)
       {
-         b.num = mul(b.num, t);
+         b.num = mul(b.num, t, work);
          ++b.power;
       }
-      add(a.num, b.num);
+      add(a.num, b.num, 1, work);
       return reduce(a);
    }
    RF product(const RF &a, const RF &b) const
    {
       if (a.power + b.power > 4)
          throw Refusal("denominator-degree");
-      return reduce({mul(a.num, b.num), a.power + b.power});
+      return reduce({mul(a.num, b.num, work), a.power + b.power});
    }
 };
 struct Interval
@@ -184,11 +214,12 @@ inline Interval times(Interval a, Interval b)
    Q p[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
    return {*std::min_element(p, p + 4), *std::max_element(p, p + 4)};
 }
-inline Interval range(const Poly &p, const std::vector<Interval> &box)
+inline Interval range(const Poly &p, const std::vector<Interval> &box, Work *work = nullptr)
 {
    Interval r{0, 0};
    for (const auto &term : p)
    {
+      charge(work, 1 + term.first.size());
       Interval a{term.second, term.second};
       for (int i : term.first)
       {
@@ -202,7 +233,7 @@ inline Interval range(const Poly &p, const std::vector<Interval> &box)
 }
 inline Interval range(const RF &r, const Algebra &alg, const std::vector<Interval> &box)
 {
-   Interval a = range(r.num, box), t = range(alg.t, box);
+   Interval a = range(r.num, box, alg.work), t = range(alg.t, box, alg.work);
    if (t.lo <= 0)
       throw Refusal("scale-domain");
    for (int i = 0; i < r.power; ++i)
@@ -210,7 +241,7 @@ inline Interval range(const RF &r, const Algebra &alg, const std::vector<Interva
    return a;
 }
 // Rational log enclosure: range reduction and the atanh series, including its tail.
-inline Interval logunit(Q u)
+inline Interval logunit(Q u, Work *work = nullptr)
 {
    if (u < 1 || u > 2)
       throw Refusal("log-reduction");
@@ -223,6 +254,7 @@ inline Interval logunit(Q u)
    Z z2l = lower(zl, zl), z2h = upper(zh, zh), pl = zl, ph = zh, sl = 0, sh = 0;
    for (int j = 0; j < 64; ++j)
    {
+      charge(work);
       int d = 2 * j + 1;
       sl += pl / d;
       sh += (ph + d - 1) / d;
@@ -231,28 +263,34 @@ inline Interval logunit(Q u)
    }
    Z threepow = 1;
    for (int j = 0; j < 129; ++j)
+   {
+      charge(work);
       threepow *= 3;
+   }
    Q tail = Q(9) / (Q(4) * 129 * Q(threepow));
    return {Q(2 * sl) / Q(S), Q(2 * sh) / Q(S) + tail};
 }
-inline Interval logarithm(Q x)
+inline Interval logarithm(Q x, Work *work = nullptr)
 {
    if (x <= 0)
       throw Refusal("log-domain");
    int k = 0;
    while (x < 1)
    {
+      charge(work);
       x *= 2;
       if (--k < -1024)
          throw Refusal("log-range");
    }
    while (x >= 2)
    {
+      charge(work);
       x /= 2;
       if (++k > 1024)
          throw Refusal("log-range");
    }
-   Interval u = logunit(x);
+   Interval u = logunit(x, work);
+   charge(work, 64 + 129); // conservatively charge the cached log(2) enclosure too
    static const Interval two = logunit(Q(2));
    return k >= 0 ? Interval{u.lo + k * two.lo, u.hi + k * two.hi}
                  : Interval{u.lo + k * two.hi, u.hi + k * two.lo};

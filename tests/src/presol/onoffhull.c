@@ -15,6 +15,7 @@ typedef struct
    int restarted;
    int injected;
    int scaled;
+   int dropped;
 } Context;
 
 static SCIP_DECL_PRESOLINITPRE(observeInitpre)
@@ -68,7 +69,8 @@ static SCIP_DECL_EVENTEXEC(observeLP)
       SCIP_VAR *v = SCIPgetOrigVars(scip)[i];
       const char *name = SCIPvarGetName(v);
       SCIP_Real value = strcmp(name, "y") == 0 ? 1.0 :
-         strcmp(name, "z") == 0 ? 0.5 - 0.5 * SCIPfeastol(scip) : 0.5;
+         strcmp(name, "z") == 0 ? (ctx->dropped ? 0.49 : 0.5) - 0.5 * SCIPfeastol(scip) :
+         strcmp(name, "u") == 0 ? 1e6 : 0.5;
       SCIP_VAR *transformed;
       SCIP_CALL(SCIPgetTransformedVar(scip, v, &transformed));
       SCIP_CALL(SCIPsetSolVal(scip, point, transformed, value));
@@ -117,8 +119,12 @@ static SCIP_DECL_EVENTEXEC(observeLP)
       if (strncmp(SCIProwGetName(row), "onoffhull_0_F_", 14) != 0)
          continue;
       for (j = 0; j < SCIProwGetNNonz(row); ++j)
+      {
+         if (ctx->dropped)
+            cr_assert_str_neq(SCIPvarGetName(SCIPcolGetVar(SCIProwGetCols(row)[j])), "t_u");
          activity += SCIProwGetVals(row)[j] *
             SCIPgetSolVal(scip, point, SCIPcolGetVar(SCIProwGetCols(row)[j]));
+      }
       cr_assert_leq(activity, SCIProwGetRhs(row));
    }
    SCIP_CALL(SCIPfreeSol(scip, &point));
@@ -155,15 +161,16 @@ static void addrow(SCIP *scip, const char *text)
    SCIP_CALL_ABORT(SCIPaddCons(scip, cons));
    SCIP_CALL_ABORT(SCIPreleaseCons(scip, &cons));
 }
-static void runPerspective(SCIP_Bool implied, int restart, int scaled)
+static void runPerspective(SCIP_Bool implied, int restart, int scaled, int dropped, SCIP_Real checkfactor)
 {
    SCIP *scip;
    SCIP_VAR *v;
    SCIP_EVENTHDLR *event;
    SCIP_PRESOL *observer;
-   Context ctx = {0, 0, 0, 0, 0, 0};
+   Context ctx = {0, 0, 0, 0, 0, 0, 0};
    ctx.restart = restart;
    ctx.scaled = scaled;
+   ctx.dropped = dropped;
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    cr_assert_null(SCIPfindEventhdlr(scip, "onoffhull"));
@@ -181,8 +188,9 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled)
    }
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "timing/clocktype", 1));
-   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 20.0));
-   if (!implied)
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 60.0));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "numerics/checkfeastolfac", checkfactor));
+   if (!implied && checkfactor == 1.0)
    {
       SCIP_CALL_ABORT(SCIPincludePresolBasic(scip, &observer, "perspective-observer", "test F cleanup", 9999999,
                                              -1, SCIP_PRESOLTIMING_FAST, observePresolve,
@@ -219,6 +227,12 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled)
       SCIP_CALL_ABORT(SCIPaddVar(scip, v));
       SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
    }
+   if (dropped)
+   {
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "u", 0.0, 1e6, 0.0, SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPaddVar(scip, v));
+      SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   }
    if (scaled)
    {
       SCIP_CONS *cons;
@@ -231,11 +245,14 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled)
    }
    else
       addrow(scip, "[linear] <simplex>: <x> + <w> >= 1;");
-   addrow(scip, "[nonlinear] <perspective>: (<x>^2+<w>^2)/(0.5+0.5*<y>) - <z> <= 0;");
+   if (dropped)
+      addrow(scip, "[nonlinear] <perspective>: (<x>^2+<w>^2)/(0.5+0.5*<y>) - <z> - 0.00000001*<u> <= 0;");
+   else
+      addrow(scip, "[nonlinear] <perspective>: (<x>^2+<w>^2)/(0.5+0.5*<y>) - <z> <= 0;");
    SCIP_CALL_ABORT(SCIPsolve(scip));
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.5, 1e-5);
-   if (implied)
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), dropped ? 0.49 : 0.5, 1e-5);
+   if (implied || checkfactor != 1.0)
       cr_assert_eq(SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")), 0);
    else
    {
@@ -248,13 +265,23 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled)
          cr_assert_gt(ctx.injected, 0);
       }
    }
+   if (checkfactor != 1.0)
+   {
+      SCIP_Real retained;
+      SCIP_CALL_ABORT(SCIPgetRealParam(scip, "numerics/checkfeastolfac", &retained));
+      cr_assert_eq(retained, checkfactor);
+      cr_assert(!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
+   }
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
-Test(onoffhull, canonical_perspective) { runPerspective(FALSE, 0, 0); }
-Test(onoffhull, restart) { runPerspective(FALSE, 1, 0); }
-Test(onoffhull, implied_perspective_selector_refuses) { runPerspective(TRUE, 0, 0); }
-Test(onoffhull, presolved_tolerance) { runPerspective(FALSE, 0, 1); }
+Test(onoffhull, canonical_perspective) { runPerspective(FALSE, 0, 0, 0, 1.0); }
+Test(onoffhull, restart) { runPerspective(FALSE, 1, 0, 0, 1.0); }
+Test(onoffhull, implied_perspective_selector_refuses) { runPerspective(TRUE, 0, 0, 0, 1.0); }
+Test(onoffhull, presolved_tolerance) { runPerspective(FALSE, 0, 1, 0, 1.0); }
+Test(onoffhull, dropped_coefficient_payment) { runPerspective(FALSE, 0, 0, 1, 1.0); }
+Test(onoffhull, enlarged_original_check_refuses) { runPerspective(FALSE, 0, 0, 0, 10.0); }
+Test(onoffhull, tightened_original_check_refuses) { runPerspective(FALSE, 0, 0, 0, 0.1); }
 Test(onoffhull, hull_plus_compact_wrong_answer)
 {
    SCIP *scip;

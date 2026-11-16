@@ -6,6 +6,17 @@
 using namespace onoffhull;
 int main()
 {
+   {
+      Work work;
+      work.limit = 3;
+      Poly a = mul(variable(1), variable(2), &work);
+      assert(work.visits == 1);
+      add(a, variable(3), 1, &work);
+      assert(work.visits == 2);
+      try { mul(a, a, &work); assert(false); }
+      catch (const Refusal &e) { assert(std::string(e.what()) == "work-limit"); }
+      assert(work.exhausted && work.visits == 2);
+   }
    assert(exact(0.1) * 10 != 1);
    assert(exact(std::numeric_limits<double>::denorm_min()) == Q(1) / (Z(1) << 1074));
    Algebra a(0, exact(0.001), exact(0.999));

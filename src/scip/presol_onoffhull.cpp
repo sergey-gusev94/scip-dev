@@ -45,7 +45,7 @@ struct FCand
 {
    SCIP_CONS *cons;
 };
-struct Data
+struct Data : Work
 {
    SCIP_Bool enabled = FALSE;
    std::vector<SCIP_VAR *> vars;
@@ -54,43 +54,58 @@ struct Data
    std::map<std::string, int> refusals;
    std::set<SCIP_CONS *> disabledf;
    std::vector<Interval> box;
-   long visits = 0, serial = 0, node = -1;
+   long serial = 0, node = -1;
+   size_t capturework = 0, rootwork = 0, treework = 0;
+   long rootcalls = 0, treecalls = 0, rootcuts = 0, treecuts = 0;
    size_t cursor = 0;
    int passes = 0, capturerun = -1;
    bool applicable = false, acted = false, capturedfirst = false;
    bool live = false;
    double certtol = 0;
-   double seconds = 0, fseconds = 0;
-   Clock::time_point deadline;
-   void charge(size_t n = 1)
-   {
-      if (n > static_cast<size_t>(std::max(0L, 250000L - visits)))
-      {
-         visits = 250001;
-         throw Refusal("work-limit");
-      }
-      visits += n;
-      if (Clock::now() > deadline)
-         throw Refusal("work-limit");
-   }
+   double seconds = 0;
+   bool fixedcheckfactor = false;
 };
 struct Scope
 {
    Data *d;
    Clock::time_point start;
-   explicit Scope(Data *p) : d(p), start(Clock::now()) {}
-   ~Scope() { d->seconds += std::chrono::duration<double>(Clock::now() - start).count(); }
+   size_t *work;
+   explicit Scope(Data *p, size_t *w) : d(p), start(Clock::now()), work(w)
+   {
+      d->visits = 0;
+      d->exhausted = false;
+      d->deadline = start + std::chrono::seconds(10); // emergency backstop, not admission
+   }
+   ~Scope()
+   {
+      *work += d->visits;
+      d->seconds += std::chrono::duration<double>(Clock::now() - start).count();
+   }
 };
 static Data *data(SCIP_PRESOL *p) { return reinterpret_cast<Data *>(SCIPpresolGetData(p)); }
-static void recordcontext(SCIP *scip, Data *d)
+static SCIP_RETCODE recordcontext(SCIP *scip, Data *d)
 {
+   // The original-space checker temporarily changes feastol. Refuse nonunit
+   // check factors before producing cuts, and keep that setting while live.
+   if (!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")))
+   {
+      SCIP_CALL(SCIPfixParam(scip, "numerics/checkfeastolfac"));
+      d->fixedcheckfactor = true;
+   }
    d->certtol = d->live ? std::min(d->certtol, SCIPfeastol(scip)) : SCIPfeastol(scip);
    d->live = true;
+   return SCIP_OKAY;
 }
-static void clearcontext(Data *d)
+static SCIP_RETCODE clearcontext(SCIP *scip, Data *d)
 {
+   if (d->fixedcheckfactor)
+   {
+      SCIP_CALL(SCIPunfixParam(scip, "numerics/checkfeastolfac"));
+      d->fixedcheckfactor = false;
+   }
    d->live = false;
    d->certtol = 0;
+   return SCIP_OKAY;
 }
 static bool activevar(SCIP_VAR *v)
 {
@@ -131,7 +146,7 @@ static Poly affine(SCIP *scip, Data *d, SCIP_EXPR *e, int depth = 0)
    {
       Poly p = constant(exact(SCIPgetConstantExprSum(e)));
       for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
-         add(p, affine(scip, d, SCIPexprGetChildren(e)[j], depth + 1), exact(SCIPgetCoefsExprSum(e)[j]));
+         add(p, affine(scip, d, SCIPexprGetChildren(e)[j], depth + 1), exact(SCIPgetCoefsExprSum(e)[j]), d);
       return p;
    }
    if (SCIPisExprProduct(scip, e))
@@ -139,7 +154,7 @@ static Poly affine(SCIP *scip, Data *d, SCIP_EXPR *e, int depth = 0)
       Poly p = constant(exact(SCIPgetCoefExprProduct(e)));
       for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
       {
-         p = mul(p, affine(scip, d, SCIPexprGetChildren(e)[j], depth + 1));
+         p = mul(p, affine(scip, d, SCIPexprGetChildren(e)[j], depth + 1), d);
          for (const auto &z : p)
             if (z.first.size() > 1)
                throw Refusal("not-affine");
@@ -343,7 +358,7 @@ static Interval exprange(SCIP *scip, Data *d, SCIP_EXPR *e, Q &error, int depth 
       Interval a = exprange(scip, d, SCIPexprGetChildren(e)[0], er, depth + 1);
       if (a.lo <= er)
          throw Refusal("log-domain");
-      r = {logarithm(a.lo).lo, logarithm(a.hi).hi};
+      r = {logarithm(a.lo, d).lo, logarithm(a.hi, d).hi};
       error = er / (a.lo - er) + eps * std::max(Q(1), magnitude(r));
    }
    else
@@ -397,19 +412,23 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    if (!SCIPconsIsActive(c.cons) || !SCIPconsIsChecked(c.cons) || SCIPconsIsModifiable(c.cons) ||
        strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c.cons)), "nonlinear"))
       throw Refusal("source-handler");
+   double rhs = SCIPgetRhsNonlinear(c.cons);
+   if (!std::isfinite(rhs) || SCIPisInfinity(scip, rhs) ||
+       !SCIPisInfinity(scip, -SCIPgetLhsNonlinear(c.cons)))
+      throw Refusal("current-row-side");
    int y = -1;
    Q a, b;
    SCIP_EXPR *expr = SCIPgetExprNonlinear(c.cons);
    if (!findscale(scip, d, expr, y, a, b))
       throw Refusal("current-scale");
-   Algebra alg(y, a, b);
+   Algebra alg(y, a, b, d);
    Form f = collect(scip, d, expr, alg);
    buildbox(scip, d);
    for (auto &z : f.r.num)
       for (int i : z.first)
          if (!activevar(d->vars[i]))
             throw Refusal("aggregation");
-   auto tbox = range(alg.t, d->box);
+   auto tbox = range(alg.t, d->box, d);
    if (tbox.lo <= 0)
       throw Refusal("scale-domain");
    double t = down(a + b * exact(SCIPgetSolVal(scip, sol, d->vars[y])));
@@ -427,7 +446,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    Poly p;
    if (rest.power == 1)
    {
-      auto qr = divide(rest.num, y, a, b);
+      auto qr = divide(rest.num, y, a, b, d);
       p = qr.first;
       rest.num = qr.second;
       for (auto it = rest.num.begin(); it != rest.num.end();)
@@ -436,7 +455,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
          {
             int i = it->first[0];
             Q q = it->second, w = exact(SCIPgetSolVal(scip, sol, d->vars[i]) / t);
-            add(out, variable(i), 2 * q * w);
+            add(out, variable(i), 2 * q * w, d);
             h -= q * w * w;
             it = rest.num.erase(it);
             nonlinear = true;
@@ -454,7 +473,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    {
       if (it->first.size() <= 1)
       {
-         add(out, {{it->first, it->second}});
+         add(out, {{it->first, it->second}}, 1, d);
          it = p.erase(it);
       }
       else
@@ -472,7 +491,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       if (aa <= 0 || coeff(arg.num, {}) != aa * a)
          throw Refusal("log-affine");
       Poly n = arg.num;
-      add(n, alg.t, -aa);
+      add(n, alg.t, -aa, d);
       if (n.size() != 1 || n.begin()->first.size() != 1)
          throw Refusal("log-argument");
       int i = n.begin()->first[0];
@@ -483,7 +502,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       if (cc <= 0)
          throw Refusal("log-sign");
       Poly residue = wcoef.num;
-      add(residue, alg.t, cc);
+      add(residue, alg.t, cc, d);
       if (!residue.empty())
          throw Refusal("nonperspective-log-coefficient");
       Interval ar = range(arg, alg, d->box);
@@ -494,13 +513,13 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
          w = 0;
       u = aa + k * w;
       Q slope = -cc * k / u;
-      add(out, variable(i), slope);
-      h += -cc * logarithm(u).hi - slope * w;
+      add(out, variable(i), slope, d);
+      h += -cc * logarithm(u, d).hi - slope * w;
       nonlinear = true;
    }
    if (!nonlinear)
       throw Refusal("no-perspective-curvature");
-   add(out, alg.t, h);
+   add(out, alg.t, h, d);
    Q err = 0;
    exprange(scip, d, expr, err);
    slack = exact(SCIPfeastol(scip)) + err;
@@ -564,25 +583,24 @@ static void capture(SCIP *scip, Data *d)
 static SCIP_RETCODE cleanup(SCIP *scip, Data *d)
 {
    // This is called only from first restarted PRESOLVING, never EXITPRESOLVE.
-   SCIP_CONS **cs = SCIPgetConss(scip);
-   std::vector<SCIP_CONS *> del;
-   for (int i = 0; i < SCIPgetNConss(scip); ++i)
+   for (int i = SCIPgetNConss(scip) - 1; i >= 0; --i)
+   {
+      SCIP_CONS **cs = SCIPgetConss(scip);
       if (!d->prefix.empty() && !strncmp(SCIPconsGetName(cs[i]), d->prefix.c_str(), d->prefix.size()))
-         del.push_back(cs[i]);
-   for (auto *c : del)
-      SCIP_CALL(SCIPdelCons(scip, c));
+         SCIP_CALL(SCIPdelCons(scip, cs[i]));
+   }
    d->disabledf.clear();
-   clearcontext(d);
+   d->node = -1;
+   d->passes = 0;
+   SCIP_CALL(clearcontext(scip, d));
    return SCIP_OKAY;
 }
-static SCIP_DECL_PRESOLEXEC(exec)
+static SCIP_DECL_PRESOLEXEC(exec) try
 {
    Data *d = data(presol);
    *result = SCIP_DIDNOTRUN;
    if (!d->enabled && d->capturerun < 0)
       return SCIP_OKAY;
-   Scope clock(d);
-   d->deadline = Clock::now() + std::chrono::milliseconds(100);
    if (d->capturerun == SCIPgetNRuns(scip))
       return SCIP_OKAY;
    if (d->capturerun >= 0)
@@ -592,25 +610,43 @@ static SCIP_DECL_PRESOLEXEC(exec)
       return SCIP_OKAY;
    }
    d->capturerun = SCIPgetNRuns(scip);
-   d->visits = 0;
+   SCIP_Real checkfactor;
+   SCIP_CALL(SCIPgetRealParam(scip, "numerics/checkfeastolfac", &checkfactor));
+   if (checkfactor != 1.0)
+   {
+      SCIPinfoMessage(scip, nullptr, "[onoffhull-capture] refusal=check-feasibility-factor\n");
+      return SCIP_OKAY;
+   }
+   Scope clock(d, &d->capturework);
    try
    {
       capture(scip, d);
    }
-   catch (const Refusal &e)
+   catch (const std::exception &e)
    {
       SCIPinfoMessage(scip, nullptr, "[onoffhull-capture] refusal=%s\n", e.what());
    }
+   catch (...)
+   {
+      SCIPinfoMessage(scip, nullptr, "[onoffhull-capture] refusal=unknown-exception\n");
+   }
    return SCIP_OKAY;
 }
-static SCIP_DECL_SEPAEXECLP(sepaexec)
+catch (...)
+{
+   SCIPinfoMessage(scip, nullptr, "[onoffhull-capture] refusal=exception\n");
+   return SCIP_OKAY;
+}
+static SCIP_DECL_SEPAEXECLP(sepaexec) try
 {
    Data *d = reinterpret_cast<Data *>(SCIPsepaGetData(sepa));
    *result = SCIP_DIDNOTRUN;
-   if (!d->enabled || !d->capturedfirst || !librarysupported() || d->f.empty() || d->fseconds >= 0.5)
+   if (!d->enabled || !d->capturedfirst || !librarysupported() || d->f.empty())
       return SCIP_OKAY;
-   auto fstart = Clock::now();
-   Scope clock(d);
+   SCIP_Real checkfactor;
+   SCIP_CALL(SCIPgetRealParam(scip, "numerics/checkfeastolfac", &checkfactor));
+   if (checkfactor != 1.0)
+      return SCIP_OKAY;
    SCIP_Longint node = SCIPnodeGetNumber(SCIPgetCurrentNode(scip));
    if (d->node != node)
    {
@@ -619,8 +655,10 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
    }
    if (d->passes >= (SCIPgetDepth(scip) == 0 ? 64 : 2))
       return SCIP_OKAY;
-   d->deadline = Clock::now() + std::chrono::milliseconds(100);
-   d->visits = 0;
+   ++d->passes;
+   bool root = SCIPgetDepth(scip) == 0;
+   ++(root ? d->rootcalls : d->treecalls);
+   Scope clock(d, root ? &d->rootwork : &d->treework);
    int submitted = 0;
    for (size_t examined = 0; examined < d->f.size(); ++examined)
    {
@@ -651,7 +689,7 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          int e;
          std::frexp(up(largest), &e);
          Q sq = Q(1) / (Z(1) << std::max(0, e));
-         p = scale(p, sq);
+         p = scale(p, sq, d);
          rhs *= sq;
          SCIP_Real ratio = 1e4;
          SCIP_CALL(SCIPgetRealParam(scip, "separating/maxcoefratio", &ratio));
@@ -681,10 +719,10 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          for (int j = 0; j < SCIProwGetNNonz(row); ++j)
          {
             d->charge();
-            add(actual, variable(vid(d, SCIPcolGetVar(cols[j]))), exact(vals[j]));
+            add(actual, variable(vid(d, SCIPcolGetVar(cols[j]))), exact(vals[j]), d);
          }
-         add(actual, p, -1);
-         rhs += magnitude(range(actual, d->box));
+         add(actual, p, -1, d);
+         rhs += magnitude(range(actual, d->box, d));
          rhs -= exact(SCIProwGetConstant(row));
          Q activity = abs(exact(SCIProwGetConstant(row)));
          for (int j = 0; j < SCIProwGetNNonz(row); ++j)
@@ -698,8 +736,9 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
          if (SCIPisCutEfficacious(scip, nullptr, row))
          {
             SCIP_Bool infeasible = FALSE;
+            SCIP_CALL(recordcontext(scip, d));
             SCIP_CALL(SCIPaddRow(scip, row, FALSE, &infeasible));
-            recordcontext(scip, d);
+            ++(root ? d->rootcuts : d->treecuts);
             d->acted = true;
             ++submitted;
             *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
@@ -711,22 +750,35 @@ static SCIP_DECL_SEPAEXECLP(sepaexec)
       catch (const Refusal &e)
       {
          ++d->refusals[e.what()];
-         if (std::strcmp(e.what(), "work-limit"))
+         if (std::strcmp(e.what(), "work-limit") && std::strcmp(e.what(), "wall-backstop"))
             d->disabledf.insert(c.cons);
       }
-      if (d->visits > 250000 || Clock::now() > d->deadline)
+      catch (const std::exception &e)
+      {
+         SCIPinfoMessage(scip, nullptr, "[onoffhull-refusal] exception=%s\n", e.what());
+         break;
+      }
+      catch (...)
+      {
+         SCIPinfoMessage(scip, nullptr, "[onoffhull-refusal] exception=unknown\n");
+         break;
+      }
+      if (d->exhausted || d->visits >= d->limit || Clock::now() > d->deadline)
          break;
    }
-   d->fseconds += std::chrono::duration<double>(Clock::now() - fstart).count();
-   if (submitted)
-      ++d->passes;
+   return SCIP_OKAY;
+}
+catch (...)
+{
+   SCIPinfoMessage(scip, nullptr, "[onoffhull-refusal] exception=callback\n");
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINIT(init)
 {
    Data *d = data(presol);
    d->seconds = 0;
-   d->fseconds = 0;
+   d->capturework = d->rootwork = d->treework = 0;
+   d->rootcalls = d->treecalls = d->rootcuts = d->treecuts = 0;
    d->applicable = false;
    d->acted = false;
    d->refusals.clear();
@@ -739,10 +791,14 @@ static SCIP_DECL_PRESOLINIT(init)
 static SCIP_DECL_PRESOLEXIT(exit)
 {
    Data *d = data(presol);
-   clearcontext(d);
+   SCIP_CALL(clearcontext(scip, d));
    if (d->enabled)
       SCIPinfoMessage(scip, nullptr, "[feature] name=onoffhull applicable=%d acted=%d seconds=%.9f\n",
                       d->applicable, d->acted, d->seconds);
+   if (d->enabled)
+      SCIPinfoMessage(scip, nullptr, "[onoffhull-work] capture=%zu root=%zu tree=%zu root-calls=%ld tree-calls=%ld root-cuts=%ld tree-cuts=%ld\n",
+                      d->capturework, d->rootwork, d->treework, d->rootcalls, d->treecalls,
+                      d->rootcuts, d->treecuts);
    if (d->enabled)
       for (const auto &r : d->refusals)
          SCIPinfoMessage(scip, nullptr, "[onoffhull-refusal] reason=%s count=%d\n", r.first.c_str(),
