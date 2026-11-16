@@ -202,7 +202,7 @@ class Capture {
       for(auto side:{std::make_pair(row.haslhs,row.lhs),std::make_pair(row.hasrhs,row.rhs)})if(side.first) {
          if(boost::multiprecision::denominator(side.second)!=1)throw Refusal("noninteger side");
          Rat t=tol*std::max(Rat(1),absolute(side.second+offset))/(1-tol);
-         allow=std::max(allow,t);
+         allow=std::max(allow,Rat(t+u*(1+absolute(side.second+offset))));
       }
       // Includes native summation, comparison and affine-negation rounding.
       Rat error=u*Rat(4*count+8)*(1+weight*(1+tol));
@@ -251,7 +251,7 @@ public:
          double lo=SCIPvarGetLbGlobal(vars[i]),hi=SCIPvarGetUbGlobal(vars[i]);
          if(i==std::size_t(epi)) {boxes.emplace_back(0.0);continue;}
          if(SCIPisInfinity(scip,-lo)||SCIPisInfinity(scip,hi))throw Refusal("unbounded point box");
-         auto beta=[&](double b)->Rat{return tol*std::max(Rat(1),absolute(exact(b)))/(1-tol);};
+         auto beta=[&](double b)->Rat{return tol*std::max(Rat(1),absolute(exact(b)))/(1-tol)+u*(1+absolute(exact(b)));};
          boxes.emplace_back(enclosure(exact(lo)-beta(lo)).lo,enclosure(exact(hi)+beta(hi)).hi);
       }
       for(auto cons:nonlinear)if(SCIPgetExprNonlinear(cons)!=epiexpr) {
@@ -354,7 +354,7 @@ public:
       // every lower certificate. The finite live lower bound covers the other end.
       double lb=SCIPvarGetLbGlobal(vars[epi]);if(SCIPisInfinity(scip,-lb))throw Refusal("unbounded objective lower end");
       Rat cap=(1+tol)*sumG+absolute(offset)+1;
-      Rat beta=tol*std::max(Rat(1),absolute(exact(lb)))/(1-tol);
+      Rat beta=tol*std::max(Rat(1),absolute(exact(lb)))/(1-tol)+u*(1+absolute(exact(lb)));
       boxes[epi]=Interval(enclosure(exact(lb)-beta).lo,enclosure(cap).hi);
       visits=0;auto error=eval(epiexpr).error;
       objective_allowance=enclosure(tol*sumG+error+tol+u*(1+absolute(episide))).hi;
