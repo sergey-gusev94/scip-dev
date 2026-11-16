@@ -949,10 +949,12 @@ static SCIP_RETCODE addconstraint(SCIP *scip, Data *d, const Ready &r)
    d->acted = true;
    return SCIP_OKAY;
 }
-static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi)
+static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi,
+                            const std::multimap<std::string, std::string> &finalhandlers)
 {
    std::string refusal;
    int upgraded = 0, aggregated = 0, changed = 0, multicopy = 0, multix = 0, rewritteny = 0;
+   int varbound = 0, setppc = 0, otherreplacement = 0, missing = 0;
    std::set<int> sources(block.agg.begin(), block.agg.end());
    sources.insert(block.terms.begin(), block.terms.end());
    sources.insert(block.partition);
@@ -966,7 +968,19 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi)
    }
    for (int r : sources)
       if (!SCIPconsIsActive(d->rows[r].cons) || !linearcons(d->rows[r].cons))
+      {
          ++upgraded;
+         auto range = finalhandlers.equal_range(SCIPconsGetName(d->rows[r].cons));
+         if (range.first == range.second)
+            ++missing;
+         for (auto it = range.first; it != range.second; ++it)
+            if (it->second == "varbound")
+               ++varbound;
+            else if (it->second == "setppc")
+               ++setppc;
+            else
+               ++otherreplacement;
+      }
    for (const auto &z : block.copyx)
       if (!activevar(d->vars[z.first]) || !activevar(d->vars[z.second]))
          ++aggregated;
@@ -1150,9 +1164,11 @@ static SCIP_RETCODE publishH(SCIP *scip, Data *d, const Block &block, int bi)
       refusal = e.what();
    }
    SCIPinfoMessage(scip, nullptr,
-                   "[onoffhull-block] block=%d admitted=%d inactive-sources=%d aggregated=%d multi-copies=%d "
-                   "multi-aggregates=%d rewritten-selectors=%d changed-terms=%d reason=%s\n",
-                   bi, refusal.empty(), upgraded, aggregated, multicopy, multix, rewritteny, changed,
+                   "[onoffhull-block] block=%d partition=%s admitted=%d inactive-sources=%d "
+                   "replacement-varbound=%d replacement-setppc=%d replacement-other=%d deleted-or-renamed=%d "
+                   "aggregated=%d multi-copies=%d multi-aggregates=%d rewritten-selectors=%d changed-terms=%d reason=%s\n",
+                   bi, SCIPconsGetName(d->rows[block.partition].cons), refusal.empty(), upgraded,
+                   varbound, setppc, otherreplacement, missing, aggregated, multicopy, multix, rewritteny, changed,
                    refusal.empty() ? "linear" : refusal.c_str());
    return SCIP_OKAY;
 }
@@ -1227,8 +1243,15 @@ static SCIP_DECL_EVENTEXEC(eventexec)
    if (rel)
       return SCIP_OKAY;
    // NODEFOCUSED precedes INITLP, after final EXITPRE/INITSOL rewrites.
+   std::multimap<std::string, std::string> finalhandlers;
+   if (!d->blocks.empty())
+      for (int i = 0; i < SCIPgetNConss(scip); ++i)
+      {
+         SCIP_CONS *cons = SCIPgetConss(scip)[i];
+         finalhandlers.emplace(SCIPconsGetName(cons), SCIPconshdlrGetName(SCIPconsGetHdlr(cons)));
+      }
    for (size_t b = 0; b < d->blocks.size(); ++b)
-      SCIP_CALL(publishH(scip, d, d->blocks[b], b));
+      SCIP_CALL(publishH(scip, d, d->blocks[b], b, finalhandlers));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(eventinit)
