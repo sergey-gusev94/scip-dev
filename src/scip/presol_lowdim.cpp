@@ -269,7 +269,32 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
           !SCIPisInfinity(scip, SCIPvarGetUbOriginal(c.carrier)))
          throw Decline();
       stage = "tape";
-      auto normalized = c.split(expr);
+      // The NL objective carrier is usually a direct sum term. Capture its
+      // remaining tape once; read() refuses any hidden second occurrence.
+      Capture::Split normalized;
+      bool direct = false;
+      if (!strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "sum")) {
+         auto children = SCIPexprGetChildren(expr);
+         auto coefficients = SCIPgetCoefsExprSum(expr);
+         int n = SCIPexprGetNChildren(expr), pivot = -1;
+         for (int j = 0; j < n; ++j)
+            if (!strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(children[j])), "var") &&
+                SCIPgetVarExprVar(children[j]) == c.carrier) {
+               if (pivot >= 0)
+                  throw Decline();
+               pivot = j;
+            }
+         if (pivot >= 0) {
+            std::vector<int> rest{c.con(SCIPgetConstantExprSum(expr))};
+            for (int j = 0; j < n; ++j)
+               if (j != pivot)
+                  rest.push_back(c.put(LD_MUL, c.con(coefficients[j]), c.read(children[j])));
+            normalized = {Q(coefficients[pivot]), c.con(coefficients[pivot]), c.sum(rest)};
+            direct = true;
+         }
+      }
+      if (!direct)
+         normalized = c.split(expr);
       Q a = normalized.a;
       if (a == 0)
          throw Decline();
