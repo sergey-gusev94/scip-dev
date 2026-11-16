@@ -49,6 +49,12 @@ inline Z lcm(const Z &a, const Z &b) { return a / gcd(a, b) * b; }
 struct Work {
    std::chrono::steady_clock::time_point end;
    long long nodes = 0, limit = 2000000;
+   long long setup = 0;
+   void charge(size_t count = 1) {
+      require(count <= 2000000 && setup <= 2000000 - (long long)count, "setup-budget");
+      setup += count;
+      check();
+   }
    void tick() {
       if (++nodes > limit)
          throw Refuse("node-budget");
@@ -395,6 +401,7 @@ using LP = std::function<std::vector<double>(const std::vector<Pattern> &)>;
 inline Certificate solve(const Model &model, const LP &lp, Work &work) {
    require(model.items > 0 && !model.stations.empty(), "empty-model");
    require(model.items <= 1024, "search-stack-budget");
+   work.charge(model.stations.size() * (size_t)(model.items + 1));
    auto winner = greedy(model, work);
    Q upper = model.offset;
    for (auto &p : winner)
@@ -420,6 +427,7 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       work.check();
       if (work.nodes >= 1500000 && !proposed.empty())
          break;
+      work.charge(unique.size() * (size_t)(model.items + 1));
       std::vector<Pattern> pool(unique.begin(), unique.end());
       proposed = lp(pool);
       require(proposed.size() == (size_t)model.items, "lp-prices");
@@ -450,6 +458,7 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       exactPrice(model, j, prices, work, &threshold, &pool);
    }
    // Include the incumbent on ties; threshold lists cover every strict improvement.
+   work.charge((pool.size() + winner.size()) * (size_t)(model.items + 1));
    retention(pool.size() + winner.size() + unique.size(), model.items);
    pool.insert(pool.end(), winner.begin(), winner.end());
    if (!restrictCommon(pool, model.stations.size(), model.items, work))

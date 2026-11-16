@@ -178,7 +178,7 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
 
 std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
    int certificatework=0,attempts=0;
-   Parser parser; std::vector<Side> affine; std::vector<Source> nonlinear;
+   Parser parser; parser.timed=true; parser.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2); std::vector<Side> affine; std::vector<Source> nonlinear;
    auto conss=SCIPgetOrigConss(scip); int nconss=SCIPgetNOrigConss(scip);
    for(int i=0;i<nconss;++i) {
       parser.charge();
@@ -201,11 +201,12 @@ std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
                }
                lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
             } else if(strcmp(name,"varbound")==0) {
+               if(SCIPgetVarVarbound(scip,cons)==SCIPgetVbdvarVarbound(scip,cons)) throw Decline();
                p[{SCIPgetVarVarbound(scip,cons)}]+=1; p[{SCIPgetVbdvarVarbound(scip,cons)}]+=Q(SCIPgetVbdcoefVarbound(scip,cons));
                lhs=SCIPgetLhsVarbound(scip,cons); rhs=SCIPgetRhsVarbound(scip,cons);
             } else if(strcmp(name,"setppc")==0) {
                auto vs=SCIPgetVarsSetppc(scip,cons); int nv=SCIPgetNVarsSetppc(scip,cons);
-               for(int j=0;j<nv;++j) {parser.charge();p[{vs[j]}]+=1;}
+               for(int j=0;j<nv;++j) {parser.charge();if(!p.emplace(Key{vs[j]},Q(1)).second) throw Decline();}
                auto type=SCIPgetTypeSetppc(scip,cons);
                if(type!=SCIP_SETPPCTYPE_COVERING) rhs=1.0;
                if(type!=SCIP_SETPPCTYPE_PACKING) lhs=1.0;
@@ -233,7 +234,7 @@ std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
    std::map<SCIP_VAR*,std::map<SCIP_VAR*,int,VarLess>,VarLess> gates;
    std::vector<Poly> packs;
    for(size_t index=0;index<affine.size();++index) {
-      const auto& p=affine[index].p; std::vector<std::pair<SCIP_VAR*,Q>> terms;
+      const auto& p=affine[index].p; parser.charge(1+(int)p.size()); std::vector<std::pair<SCIP_VAR*,Q>> terms;
       for(const auto& t:p) if(t.first.size()==1) terms.push_back({t.first[0],t.second});
       if(terms.size()==2 && get(p,{})>=0) for(int k=0;k<2;++k) {
          auto a=terms[k],b=terms[1-k];
@@ -259,7 +260,7 @@ std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
             Poly expected{{mon(s,t),q},{{t},c},{{s},-al}};
             if(c>0 && al>0 && a==expected) {
                bool duplicate=false;
-               for(const auto& m:modes) if(m.s==s && m.t==t && m.y==y && m.c==c/q && m.alpha==al/q) duplicate=true;
+               for(const auto& m:modes) {parser.charge(); if(m.s==s && m.t==t && m.y==y && m.c==c/q && m.alpha==al/q) duplicate=true;}
                if(!duplicate) {
                   modes.push_back({s,t,y,c/q,al/q,(int)index,link.second});
                   // Test the complete source polynomial before y=1 substitution.

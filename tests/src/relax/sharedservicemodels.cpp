@@ -34,6 +34,11 @@ int main() {
    check(!incumbentPermits(Q(1) - Q(1) / 10000000, Q(1), 1e-6));
    Q large = Q(1LL << 30);
    check(!incumbentPermits(large - Q(1) / (1LL << 22), large, 1e-9));
+   auto setup = budget();
+   setup.charge(2000000);
+   bool setuprefused = false;
+   try { setup.charge(); } catch (const Refuse &) { setuprefused = true; }
+   check(setuprefused);
    Model model;
    model.items = 3;
    for (int j = 0; j < 2; ++j) {

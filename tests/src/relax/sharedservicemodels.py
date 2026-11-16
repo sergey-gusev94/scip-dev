@@ -66,6 +66,26 @@ def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, ep
 
 @unittest.skipUnless(BINARY, 'set SCIP_TEST_BINARY')
 class Publication(unittest.TestCase):
+    def test_implicit_selectors_refuse(self):
+        text = model(1, conditional=True).replace('[binary] <y', '[implicit] <y')
+        text = text.replace('<y0>[B]', '<y0>[M]').replace('<y1>[B]', '<y1>[M]')
+        for gate in (False, True):
+            with self.subTest(gate=gate):
+                output = run(text=text, gate=gate)
+                name = 'shared-service-perspective' if gate else 'shared-service-models'
+                self.assertIn(f'name={name} applicable=0 acted=0', output)
+
+    def test_whole_capacity_row_including_outer_scale(self):
+        text=model(1,conditional=True)
+        law='<s>*<t0>+<t0>-<s>*<y0>'
+        wrapped=text.replace(f'{law} <= 0;',f'-2*({law}) >= 0;')
+        extra=text.replace(f'{law} <= 0;',f'{law}+<y1> <= 0;')
+        for gate in (False,True):
+            with self.subTest(gate=gate):
+                name='shared-service-perspective' if gate else 'shared-service-models'
+                self.assertIn(f'name={name} applicable=1 acted=1',run(text=wrapped,gate=gate))
+                self.assertIn(f'name={name} applicable=0 acted=0',run(text=extra,gate=gate))
+
     def test_exact_closure(self):
         output = run()
         self.assertIn('name=shared-service-models applicable=1 acted=1', output)

@@ -49,7 +49,8 @@ inline Q get(const Poly &p, const Key &k) {
    return i == p.end() ? Q(0) : i->second;
 }
 inline bool binary(SCIP_VAR *v) {
-   return SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbGlobal(v) >= 0.0 &&
+   return (SCIPvarGetType(v) == SCIP_VARTYPE_BINARY ||
+           SCIPvarGetType(v) == SCIP_VARTYPE_INTEGER) && SCIPvarGetLbGlobal(v) >= 0.0 &&
           SCIPvarGetUbGlobal(v) <= 1.0;
 }
 struct RationalPoly {
@@ -61,6 +62,8 @@ struct Parser {
    int nexttimecheck = 0;
    std::chrono::steady_clock::time_point deadline;
    void charge(int n = 1) {
+      if (n < 0 || n > 200000 - ops)
+         throw Budget();
       ops += n;
       if (timed && ops >= nexttimecheck) {
          nexttimecheck = ops + 128;

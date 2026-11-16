@@ -42,6 +42,7 @@ Poly affine(SCIP *scip, SCIP_CONS *c, Parser &p, double &lo, double &hi) {
       lo = SCIPgetLhsLinear(scip, c);
       hi = SCIPgetRhsLinear(scip, c);
    } else if (!strcmp(h, "varbound")) {
+      require(SCIPgetVarVarbound(scip, c) != SCIPgetVbdvarVarbound(scip, c), "column-alias");
       result[{SCIPgetVarVarbound(scip, c)}] = 1;
       result[{SCIPgetVbdvarVarbound(scip, c)}] = Q(SCIPgetVbdcoefVarbound(scip, c));
       lo = SCIPgetLhsVarbound(scip, c);
@@ -72,6 +73,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    int nv = SCIPgetNOrigVars(scip);
    require(nv > 0, "empty");
    auto vs = SCIPgetOrigVars(scip);
+   parser.charge(nv); // Pay before allocating the source column tables.
    out->vars.assign(vs, vs + nv);
    std::map<SCIP_VAR *, int> index;
    for (int v = 0; v < nv; ++v) {
@@ -79,6 +81,11 @@ std::unique_ptr<Source> capture(SCIP *scip) {
       index[vs[v]] = v;
       require(std::isfinite(SCIPvarGetObj(vs[v])), "objective");
    }
+   auto column = [&](SCIP_VAR *v) {
+      auto it = index.find(v);
+      require(it != index.end(), "missing-source-column");
+      return it->second;
+   };
    m.offset = Q(SCIPgetOrigObjoffset(scip));
    auto cs = SCIPgetOrigConss(scip);
    for (int i = 0; i < SCIPgetNOrigConss(scip); ++i) {
@@ -120,6 +127,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    };
    for (int i = 0; i < (int)out->rows.size(); ++i) {
       auto &r = out->rows[i];
+      parser.charge(1 + r.p.size());
       if (r.nonlinear || r.lo || !r.hi || r.rhs != 0 || r.p.size() != 2)
          continue;
       for (auto &a : r.p)
@@ -143,6 +151,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    std::vector<Candidate> modes;
    for (int i = 0; i < (int)out->rows.size(); ++i) {
       auto &r = out->rows[i];
+      parser.charge(1 + r.p.size());
       if (!r.nonlinear)
          continue;
       require(r.lo != r.hi, "capacity-side");
@@ -194,11 +203,14 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    std::set<SCIP_VAR *> roles;
    std::vector<std::vector<int>> itemsByStation;
    std::map<SCIP_VAR *, std::vector<Candidate>, service_structure::VarLess> groups;
-   for (auto &c : modes)
+   for (auto &c : modes) {
+      parser.charge();
       groups[c.s].push_back(c);
+   }
    std::map<SCIP_VAR *, int> assignment;
    for (int i = 0; i < (int)out->rows.size(); ++i) {
       const auto &r = out->rows[i];
+      parser.charge(1 + r.p.size());
       if (r.nonlinear || !r.lo || !r.hi || r.lhs != r.rhs || r.p.empty())
          continue;
       Q a = r.p.begin()->second;
@@ -217,7 +229,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
       parser.charge();
       auto sv = entry.first;
       Station st;
-      st.service = index.at(sv);
+      st.service = column(sv);
       st.F = Q(SCIPvarGetObj(sv));
       st.lo = Q(SCIPvarGetLbGlobal(sv));
       require(st.F > 0 && st.lo >= 0, "service-objective");
@@ -236,11 +248,12 @@ std::unique_ptr<Source> capture(SCIP *scip) {
             upper = std::min(upper, Q(SCIPvarGetUbGlobal(c.t)));
          require(upper > 0, "utilization-bound");
          st.modes.push_back(
-             {0, Q(SCIPvarGetObj(c.y)), c.c, c.alpha, c.M, upper, index.at(c.y), index.at(c.t)});
+             {0, Q(SCIPvarGetObj(c.y)), c.c, c.alpha, c.M, upper, column(c.y), column(c.t)});
          used.insert(c.cap);
          used.insert(c.link);
       }
       int pack = -1, loadrow = -1;
+      parser.charge(3 * m.items);
       st.d.assign(m.items, 0);
       st.a.assign(m.items, 0);
       st.z.assign(m.items, -1);
@@ -284,7 +297,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
             if (t.second > 0) {
                int item = assignment.at(v);
                require(st.z[item] < 0, "item-alias");
-               st.z[item] = index.at(v);
+               st.z[item] = column(v);
                st.d[item] = t.second;
                st.a[item] = Q(SCIPvarGetObj(v));
                require(roles.insert(v).second, "assignment-alias");
@@ -305,7 +318,8 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    return out;
 }
 std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pattern> &pool,
-                           double seconds) {
+                           double seconds, Work &work) {
+   work.charge(pool.size());
    SCIP_LPI *lpi = nullptr;
    require(SCIPlpiCreate(&lpi, SCIPgetMessagehdlr(scip), "service-models", SCIP_OBJSEN_MINIMIZE) ==
                SCIP_OKAY,
@@ -314,10 +328,12 @@ std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pat
       SCIP_LPI **p;
       ~Cleanup() { SCIPlpiFree(p); }
    } cleanup{&lpi};
+   work.charge(model.items + model.stations.size());
    int nr = model.items + model.stations.size();
    std::vector<double> obj, lb, ub, a, sides(nr, 1), dual(nr);
    std::vector<int> beg, ind;
    for (auto &p : pool) {
+      work.charge(2 + p.items.size());
       beg.push_back(ind.size());
       obj.push_back(asDouble(p.cost));
       lb.push_back(0);
@@ -329,10 +345,12 @@ std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pat
          a.push_back(1);
       }
    }
+   work.check();
    require(SCIPlpiLoadColLP(lpi, SCIP_OBJSEN_MINIMIZE, pool.size(), obj.data(), lb.data(),
                             ub.data(), nullptr, nr, sides.data(), sides.data(), nullptr, ind.size(),
                             beg.data(), ind.data(), a.data()) == SCIP_OKAY,
            "lp-load");
+   work.check();
    SCIPlpiSetRealpar(lpi, SCIP_LPPAR_LPTILIM, seconds);
    SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPINFO, 0);
    require(SCIPlpiSolveDual(lpi) == SCIP_OKAY && SCIPlpiIsDualFeasible(lpi), "lp-solve");
@@ -346,7 +364,11 @@ Q evaluate(const Poly &p, const std::map<SCIP_VAR *, Q> &x) {
    for (auto &t : p) {
       Q v = t.second;
       for (auto z : t.first)
-         v *= x.at(z);
+         {
+            auto it = x.find(z);
+            require(it != x.end(), "missing-witness-column");
+            v *= it->second;
+         }
       total += v;
    }
    return total;
@@ -462,7 +484,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
                 return master(scip, s.model, p,
                               std::max(.001, std::chrono::duration<double>(
                                                  work.end - std::chrono::steady_clock::now())
-                                                 .count()));
+                                                 .count()), work);
              },
              work);
          nodes = work.nodes;
