@@ -157,6 +157,12 @@ struct Capture {
       if (positive != 0 && (boost::multiprecision::msb(numerator(positive)) > 4095 ||
                             boost::multiprecision::msb(denominator(positive)) > 4095))
          throw Decline();
+      if (positive != 0) {
+         unsigned bits = std::max(boost::multiprecision::msb(numerator(positive)),
+                                  boost::multiprecision::msb(denominator(positive))) + 1;
+         unsigned limbs = (bits + 63) / 64;
+         check(1 + limbs * limbs);
+      }
    }
    Q exactconstant(SCIP_EXPR *e, int depth = 0) {
       check();
@@ -204,6 +210,12 @@ struct Capture {
       if (positive != 0 && (boost::multiprecision::msb(numerator(positive)) > 4095 ||
                             boost::multiprecision::msb(denominator(positive)) > 4095))
          throw Decline();
+      if (positive != 0) {
+         unsigned bits = std::max(boost::multiprecision::msb(numerator(positive)),
+                                  boost::multiprecision::msb(denominator(positive))) + 1;
+         unsigned limbs = (bits + 63) / 64;
+         check(1 + limbs * limbs);
+      }
       return value;
    }
    struct Split {
@@ -336,6 +348,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
       if (!direct)
          normalized = c.split(expr);
       Q a = normalized.a;
+      c.checkexact(a);
       if (a == 0)
          throw Decline();
       double objcoef = SCIPvarGetObj(c.carrier);
