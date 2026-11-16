@@ -37,16 +37,16 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
         commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
                     'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
-        if near or existing_exact:
+        if near or existing_exact or warm_text is not None:
             sol = Path(tmp)/'near.sol'
             y = 1-2**-21 if near else 1.
-            sol.write_text(f's 0.3333333333333333\nt0 0.25\ny0 {y:.17g}\nz 1\n')
+            sol.write_text(warm_text if warm_text is not None else f's 0.3333333333333333\nt0 0.25\ny0 {y:.17g}\nz 1\n')
             commands.append(f'read {sol}')
         if gate:
             commands += ['set separating sharedservice enabled TRUE',
@@ -88,6 +88,38 @@ class Publication(unittest.TestCase):
                 self.assertIn('refusal=incumbent-guard', output)
                 self.assertIn('guard_refusals=1', output)
                 self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_guard_uses_objective_epsilon_instead_of_feastol(self):
+        output = run(1, near=True)  # incumbent saves 2^-21, between 1e-9 and 1e-6
+        self.assertIn('refusal=incumbent-guard', output)
+        self.assertIn('guard_refusals=1', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_guard_has_no_one_ulp_allowance(self):
+        text = model(2**26).replace('<s>*<t0>+<t0>-<s>', '<s>*<t0>+3*<t0>-<s>')
+        text = text.replace('<s>*<t1>+<t1>-<s>', '<s>*<t1>+3*<t1>-<s>')
+        # The exact optimum is 2^26+1; this accepted incumbent is one ulp
+        # below it (2^-26 > 1e-9), but still within feasibility tolerance.
+        warm = f's 1\nt0 0.25\ny0 {1-2**-52:.17g}\nz 1\n'
+        output = run(text=text, warm_text=warm)
+        self.assertIn('refusal=incumbent-guard', output)
+        self.assertIn('guard_refusals=1', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+
+    def test_large_offset_uses_native_objective_units_and_transport(self):
+        for coefficient in (1, 3):
+            with self.subTest(coefficient=coefficient):
+                text = model(1).replace('  Sense : minimize\n', f'  Sense : minimize\n  Offset : {2**30}\n')
+                for mode in (0, 1):
+                    text = text.replace(f'<s>*<t{mode}>+<t{mode}>-<s>',
+                                        f'<s>*<t{mode}>+{coefficient}*<t{mode}>-<s>')
+                output = run(text=text)
+                if coefficient == 1:
+                    self.assertIn('refusal=precision', output)
+                    self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+                else:
+                    self.assertIn('name=shared-service-models applicable=1 acted=1', output)
+                    self.assertIn('exact_finishes=1', output)
 
     def test_rejected_witness_leaves_no_unpaid_bound(self):
         output = run(existing_exact=True)

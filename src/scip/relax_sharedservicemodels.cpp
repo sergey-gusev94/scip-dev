@@ -5,6 +5,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_varbound.h"
+#include "scip/pub_sol.h"
 #include "scip/shared_service_models.hpp"
 #include "scip/shared_service_structure.hpp"
 #include <memory>
@@ -480,7 +481,10 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          struct Owned {
             SCIP *s;
             SCIP_SOL **p;
-            ~Owned() { SCIPfreeSol(s, p); }
+            ~Owned() {
+               if (*p != nullptr)
+                  SCIPfreeSol(s, p);
+            }
          } owned{scip, &sol};
          Q exactRounded = s.model.offset;
          for (size_t j = 0; j < x.size(); ++j) {
@@ -488,50 +492,45 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
             SCIP_CALL(SCIPsetSolVal(scip, sol, s.vars[j], v));
             exactRounded += Q(SCIPvarGetObj(s.vars[j])) * Q(v);
          }
-         SCIP_Bool orig = FALSE, current = FALSE, stored = FALSE;
+         SCIP_Bool orig = FALSE, stored = FALSE;
          SCIP_CALL(SCIPcheckSolOrig(scip, sol, &orig, FALSE, TRUE));
          require(orig, "native-witness");
-         // SCIPcheckSol dispatches original-space solutions back to the
-         // original checker. Check an actual transformed-space copy as well,
-         // while retaining the original-space coordinates for insertion.
-         SCIP_SOL *mapped = nullptr;
-         SCIP_CALL(SCIPcreateSol(scip, &mapped, nullptr));
-         Owned mappedOwned{scip, &mapped};
-         auto currentvars = SCIPgetVars(scip);
-         for (int j = 0; j < SCIPgetNVars(scip); ++j) {
-            if ((j & 127) == 0)
-               work.check();
-            double value = SCIPgetSolVal(scip, sol, currentvars[j]);
-            require(std::isfinite(value) && !SCIPisInfinity(scip, std::abs(value)), "witness-map");
-            SCIP_CALL(SCIPsetSolVal(scip, mapped, currentvars[j], value));
-         }
-         SCIP_CALL(SCIPcheckSol(scip, mapped, FALSE, TRUE, TRUE, TRUE, TRUE, &current));
-         require(current, "native-current-witness");
-         double currentvalue = SCIPgetSolTransObj(scip, mapped);
-         require(std::isfinite(currentvalue), "witness-objective-map");
          double v = SCIPgetSolTransObj(scip, sol);
-         require(precision(std::max(Q(currentvalue), Q(v)), std::min(Q(currentvalue), Q(v)),
-                           SCIPepsilon(scip)),
-                 "witness-objective-map");
-         Q upper = std::max(std::max(bound, Q(currentvalue)),
-                            std::max(internal(scip, exactRounded), Q(v)));
+         require(std::isfinite(v), "native-objective");
+         Q upper = std::max(bound, std::max(internal(scip, exactRounded), Q(v)));
          require(publicationReady(upper, Q(m), SCIPepsilon(scip), SCIPisGE(scip, m, v)),
                  "precision");
          // Check the deadline before the native commit. Once stored, finish
          // the closure checks in this callback without reopening the search.
          work.check();
-         SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+         // Transfer this original-space point, so its rounded coordinates
+         // remain the stored witness checked by SCIP's original-model path.
+         SCIP_SOL *storedwitness = sol;
+         SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          acted = stored;
          require(stored, "witness-rejected");
+         bool found = false;
+         for (int j = 0; j < SCIPgetNSols(scip); ++j)
+            found = found || SCIPgetSols(scip)[j] == storedwitness;
+         require(found && SCIPsolIsOriginal(storedwitness), "witness-evicted");
+         for (size_t j = 0; j < x.size(); ++j)
+            require(SCIPgetSolVal(scip, storedwitness, s.vars[j]) == asDouble(x[j]),
+                    "stored-witness-representation");
+         require(internal(scip, proof.optimum) == bound, "objective-map-changed");
+         v = SCIPgetSolTransObj(scip, storedwitness);
+         require(std::isfinite(v), "stored-witness-objective");
          require(SCIPgetBestSol(scip) != nullptr, "witness-rejected");
-         v = SCIPgetSolTransObj(scip, SCIPgetBestSol(scip));
-         if (!incumbentPermits(Q(v), bound, SCIPepsilon(scip))) {
+         double bestvalue = SCIPgetSolTransObj(scip, SCIPgetBestSol(scip));
+         require(std::isfinite(bestvalue), "native-incumbent");
+         if (!incumbentPermits(Q(bestvalue), bound, SCIPepsilon(scip))) {
             ++guard;
             throw Refuse("incumbent-guard");
          }
-         require(publicationReady(std::max(upper, Q(v)), Q(m), SCIPepsilon(scip),
-                                  SCIPisGE(scip, m, SCIPgetCutoffbound(scip))),
-                 "does-not-close");
+         upper = std::max(upper, std::max(Q(v), Q(bestvalue)));
+         require(
+             publicationReady(upper, Q(m), SCIPepsilon(scip),
+                              SCIPisGE(scip, m, v) && SCIPisGE(scip, m, SCIPgetCutoffbound(scip))),
+             "does-not-close");
          *lowerbound = m;
          *result = SCIP_SUCCESS;
          acted = true;

@@ -28,6 +28,12 @@ int main() {
       check(!incumbentPermits(Q(b) * (1 - delta) + Q(1) / 3, Q(b) + Q(1) / 3, 1e-9));
       check(Q(b) - Q(b) * (1 - delta) == (b == (1LL << 20) ? Q(1) / 2 : Q(512)));
    }
+   // An incumbent inside feastol but outside the capped objective epsilon
+   // vetoes publication. A single ulp above 1e7 can also exceed that cap.
+   check(!incumbentPermits(Q(1) - Q(1) / 10000000, Q(1), 1e-9));
+   check(!incumbentPermits(Q(1) - Q(1) / 10000000, Q(1), 1e-6));
+   Q large = Q(1LL << 30);
+   check(!incumbentPermits(large - Q(1) / (1LL << 22), large, 1e-9));
    Model model;
    model.items = 3;
    for (int j = 0; j < 2; ++j) {
