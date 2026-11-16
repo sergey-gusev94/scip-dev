@@ -50,6 +50,14 @@ int main() {
       s.modes = {{12, Q(j + 1), 1, 1, 1, 1}};
       model.stations.push_back(s);
    }
+   // Exhaust setup after the support's term pass, before its integer arrays
+   // and suffix table are complete. This is not entry-time exhaustion.
+   auto during = budget();
+   during.setup = 2000000 - (3 * 3 + 4) - 3;
+   bool partialrefused = false;
+   try {support(model.stations[0], model.stations[0].modes[0], {4,5,6}, {0,1,2}, Q(0), during);}
+   catch(const Refuse&) {partialrefused = true;}
+   check(partialrefused && during.setup == 2000000);
    std::vector<Q> prices{4, 5, 6};
    auto work = budget();
    for (int j = 0; j < 2; ++j) {

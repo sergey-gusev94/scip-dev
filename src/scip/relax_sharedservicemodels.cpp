@@ -201,7 +201,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    require(!modes.empty(), "no-capacity");
    std::set<int> used;
    std::set<SCIP_VAR *> roles;
-   std::vector<std::vector<int>> itemsByStation;
+   std::vector<int> itemrows;
    std::map<SCIP_VAR *, std::vector<Candidate>, service_structure::VarLess> groups;
    for (auto &c : modes) {
       parser.charge();
@@ -221,6 +221,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
          int item = m.items++;
          for (auto &t : r.p)
             require(assignment.emplace(t.first[0], item).second, "assignment-overlap");
+         itemrows.push_back(i);
          used.insert(i);
       }
    }
@@ -315,6 +316,15 @@ std::unique_ptr<Source> capture(SCIP *scip) {
       used.insert(loadrow);
       m.stations.push_back(st);
    }
+   for (int item = 0; item < m.items; ++item) {
+      const auto &row = out->rows[itemrows[item]].p;
+      parser.charge(1 + row.size());
+      require(row.size() == m.stations.size(), "assignment-row-identity");
+      for (const auto &st : m.stations) {
+         parser.charge();
+         require(row.count(Key{vs[st.z[item]]}) == 1, "assignment-row-identity");
+      }
+   }
    require(used.size() == out->rows.size() && roles.size() == out->vars.size(), "ownership");
    return out;
 }
@@ -354,7 +364,17 @@ std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pat
    work.check();
    SCIPlpiSetRealpar(lpi, SCIP_LPPAR_LPTILIM, seconds);
    SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPINFO, 0);
-   require(SCIPlpiSolveDual(lpi) == SCIP_OKAY && SCIPlpiIsDualFeasible(lpi), "lp-solve");
+   int iterations = (int)(2000000 - work.setup);
+   require(iterations > 0, "lp-iteration-budget");
+   require(SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPITLIM, iterations) == SCIP_OKAY, "lp-limit");
+   auto status = SCIPlpiSolveDual(lpi);
+   require(status == SCIP_OKAY, "lp-solve");
+   int used = 0;
+   require(SCIPlpiGetIterations(lpi, &used) == SCIP_OKAY && used >= 0 && used <= iterations,
+           "lp-iteration-count");
+   work.charge(used);
+   require(work.setup < 2000000 && !SCIPlpiIsIterlimExc(lpi), "lp-iteration-budget");
+   require(status == SCIP_OKAY && SCIPlpiIsDualFeasible(lpi), "lp-solve");
    require(SCIPlpiGetSol(lpi, nullptr, nullptr, dual.data(), nullptr, nullptr) == SCIP_OKAY,
            "lp-dual");
    dual.resize(model.items);
@@ -399,9 +419,9 @@ std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c, W
       map[v] = x[j];
       require(SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS || denominator(x[j]) == 1,
               "witness-integrality");
-      require(x[j] >= Q(SCIPvarGetLbGlobal(v)), "witness-bound");
-      if (!SCIPisInfinity(scip, SCIPvarGetUbGlobal(v)))
-         require(x[j] <= Q(SCIPvarGetUbGlobal(v)), "witness-bound");
+      require(x[j] >= Q(SCIPvarGetLbOriginal(v)), "witness-bound");
+      if (!SCIPisInfinity(scip, SCIPvarGetUbOriginal(v)))
+         require(x[j] <= Q(SCIPvarGetUbOriginal(v)), "witness-bound");
       obj += Q(SCIPvarGetObj(v)) * x[j];
    }
    for (auto &r : source.rows) {
@@ -563,7 +583,7 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
             ++guard;
             throw Refuse("incumbent-guard");
          }
-         upper = std::max(upper, std::max(Q(v), Q(bestvalue)));
+         upper = std::max(upper, Q(v));
          require(
              publicationReady(upper, Q(m), SCIPepsilon(scip),
                               SCIPisGE(scip, m, v) && SCIPisGE(scip, m, SCIPgetCutoffbound(scip))),
@@ -608,6 +628,8 @@ SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
    SCIP_CALL(SCIPsetRelaxInit(scip, r, initServiceModels));
    SCIP_CALL(SCIPsetRelaxExit(scip, r, exitServiceModels));
    SCIP_CALL(SCIPsetRelaxFree(scip, r, freeServiceModels));
+   // The switch also controls pre-presolve source capture; the root relaxator
+   // consumes that captured model. Keep its declared presolving namespace.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/sharedservicemodels/enabled",
                               "enable root station-pattern optimum certificates", &d->enabled,
                               FALSE, FALSE, nullptr, nullptr));

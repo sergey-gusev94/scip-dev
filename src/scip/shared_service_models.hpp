@@ -253,7 +253,8 @@ struct Support {
    std::vector<Z> terms, suffix;
 };
 inline Support support(const Station &s, const Mode &m, const std::vector<Q> &pi,
-                       const std::vector<int> &order, const Q &x) {
+                       const std::vector<int> &order, const Q &x, Work &work) {
+   work.charge(3 * order.size() + 4);
    Q C = m.K * m.alpha;
    require(x >= 0 && x < C, "anchor");
    Q g = s.F * m.c * C / ((C - x) * (C - x));
@@ -266,6 +267,7 @@ inline Support support(const Station &s, const Mode &m, const std::vector<Q> &pi
    std::vector<Q> terms;
    Z den = denominator(a);
    for (int i : order) {
+      work.charge();
       terms.push_back(s.a[i] - pi[i] + g * s.d[i]);
       den = lcm(den, denominator(terms.back()));
    }
@@ -273,11 +275,16 @@ inline Support support(const Station &s, const Mode &m, const std::vector<Q> &pi
    Support result;
    result.denominator = den;
    result.constant = numerator(a) * (den / denominator(a));
-   for (const Q &t : terms)
+   for (const Q &t : terms) {
+      work.charge();
       result.terms.push_back(numerator(t) * (den / denominator(t)));
+   }
+   work.charge(terms.size() + 1);
    result.suffix.assign(terms.size() + 1, 0);
-   for (int k = (int)terms.size() - 1; k >= 0; --k)
+   for (int k = (int)terms.size() - 1; k >= 0; --k) {
+      work.charge();
       result.suffix[k] = result.suffix[k + 1] + std::min(Z(0), result.terms[k]);
+   }
    return result;
 }
 // Complete exact pricing/listing. Every prune is an integer comparison of a
@@ -305,14 +312,18 @@ inline Q exactPrice(const Model &model, int j, const std::vector<Q> &pi, Work &w
          work.check();
          double x = asDouble(C) * (1 - std::pow(.5, h / 4.));
          if (Q(x) < C)
-            supports.push_back(support(s, m, pi, order, Q(x)));
+            supports.push_back(support(s, m, pi, order, Q(x), work));
       }
       Z loadDen = denominator(C);
-      for (const Q &d : s.d)
+      for (const Q &d : s.d) {
+         work.charge();
          loadDen = lcm(loadDen, denominator(d));
+      }
       std::vector<Z> weights;
-      for (int i : order)
+      for (int i : order) {
+         work.charge();
          weights.push_back(numerator(s.d[i]) * (loadDen / denominator(s.d[i])));
+      }
       Z capacity = numerator(C) * (loadDen / denominator(C));
       std::vector<Z> selected(supports.size(), 0);
       std::vector<int> chosen;

@@ -38,14 +38,12 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False, improvingsols=True):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
         commands = ['set presolving maxrounds 0', 'set propagating maxroundsroot 0', 'set propagating maxrounds 0', 'set heuristics emphasis off', 'set limits nodes 1',
                     'set limits time 10', f'set numerics epsilon {epsilon}', f'read {source}']
-        if not improvingsols:
-            commands.append('set misc improvingsols FALSE')
         if near or existing_exact or warm_text is not None:
             sol = Path(tmp)/'near.sol'
             y = 1-2**-21 if near else 1.
@@ -74,13 +72,21 @@ def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, ep
 
 @unittest.skipUnless(BINARY, 'set SCIP_TEST_BINARY')
 class Publication(unittest.TestCase):
+    def test_assignment_rows_cannot_contain_mode_selectors(self):
+        for name in ('leak1', 'leak2'):
+            with self.subTest(model=name):
+                text = Path(__file__).with_name(f'sharedservicemodels_{name}.cip').read_text()
+                output = run(text=text)
+                self.assertIn('name=shared-service-models applicable=0 acted=0', output)
+                self.assertNotIn('exact_finishes=1', output)
+
     def test_implicit_selectors_refuse(self):
         text = model(1, conditional=True).replace('[binary] <y', '[implicit] <y')
         text = text.replace('<y0>[B]', '<y0>[M]').replace('<y1>[B]', '<y1>[M]')
         for gate in (False, True):
             with self.subTest(gate=gate):
                 output = run(text=text, gate=gate)
-                name = 'shared-service-perspective' if gate else 'shared-service-models'
+                name = 'shared-service-conditional' if gate else 'shared-service-models'
                 self.assertIn(f'name={name} applicable=0 acted=0', output)
 
     def test_whole_capacity_row_including_outer_scale(self):
@@ -90,7 +96,7 @@ class Publication(unittest.TestCase):
         extra=text.replace(f'{law} <= 0;',f'{law}+<y1> <= 0;')
         for gate in (False,True):
             with self.subTest(gate=gate):
-                name='shared-service-perspective' if gate else 'shared-service-models'
+                name='shared-service-conditional' if gate else 'shared-service-models'
                 self.assertIn(f'name={name} applicable=1 acted=1',run(text=wrapped,gate=gate))
                 self.assertIn(f'name={name} applicable=0 acted=0',run(text=extra,gate=gate))
 
@@ -98,7 +104,7 @@ class Publication(unittest.TestCase):
         for gate in (False,True):
             with self.subTest(gate=gate):
                 output=run(conditional=True,gate=gate,repeat=True)
-                name='shared-service-perspective' if gate else 'shared-service-models'
+                name='shared-service-conditional' if gate else 'shared-service-models'
                 self.assertEqual(output.count(f'name={name} applicable=1 acted=1'),2)
 
     def test_exact_closure(self):
@@ -163,26 +169,25 @@ class Publication(unittest.TestCase):
         self.assertIn('name=shared-service-models applicable=1 acted=0', output)
 
     def test_stored_witness_must_remain_the_best_solution(self):
-        # Mode 0 has exact optimum 4/3. The stored binary64 opening cost
-        # makes mode 1 slightly dearer, but its tolerance-feasible service
-        # can save less than epsilon. Its distinct selector vector keeps
-        # both points in the pool when non-improving solutions are enabled.
-        text = model(1).replace('[binary] <y1>: obj=3,',
-                                '[binary] <y1>: obj=1.1904761904761907,')
-        service = 1/7-2**-32
-        minimum = Fraction(4, 3)
-        opening = Fraction(1.1904761904761907)
-        self.assertGreater(opening + Fraction(1, 7), minimum)
-        saving = minimum - opening - Fraction(service)
-        self.assertGreater(saving, 0)
-        self.assertLess(saving, Fraction(1, 10**9))
-        warm = f's {service:.17g}\nt1 0.125\ny1 1\nz 1\n'
-        output = run(text=text, warm_text=warm, improvingsols=False)
-        self.assertIn('1/1 feasible solution given by solution candidate storage', output)
-        self.assertIn('refusal=witness-not-best', output)
-        self.assertIn('name=shared-service-models applicable=1 acted=1', output)
-        self.assertIn('guard_refusals=1 exact_finishes=0', output)
-        self.assertNotIn('optimal solution found', output)
+        # The two conditional modes have the same exact optimum 4/3. A
+        # different selector vector can remain best while SCIP also stores
+        # our witness, even with an objective saving smaller than epsilon.
+        text = model(1, conditional=True).replace('[binary] <y1>: obj=3,',
+                                                  '[binary] <y1>: obj=1,')
+        text = text.replace('-8<t1>', '-4<t1>')
+        for saving in (0., 4e-10):
+            with self.subTest(saving=saving):
+                service = 1/3-saving
+                gap = Fraction(4, 3)-1-Fraction(service)
+                self.assertGreater(gap, 0)
+                self.assertLess(gap, Fraction(1, 10**9))
+                warm = f's {service:.17g}\nt1 0.25\ny1 1\nz 1\n'
+                output = run(text=text, warm_text=warm)
+                self.assertIn('1/1 feasible solution given by solution candidate storage', output)
+                self.assertIn('refusal=witness-not-best', output)
+                self.assertIn('name=shared-service-models applicable=1 acted=1', output)
+                self.assertIn('guard_refusals=1 exact_finishes=0', output)
+                self.assertNotIn('optimal solution found', output)
 
     def test_integer_recourse_is_not_an_exact_witness(self):
         # Native integrality accepts these near-integer recourse values. They
@@ -206,9 +211,9 @@ class Publication(unittest.TestCase):
         for conditional, mixed in ((False, False), (False, True)):
             with self.subTest(conditional=conditional, mixed=mixed):
                 output = run(conditional=conditional, mixed=mixed, gate=True)
-                self.assertIn('name=shared-service-perspective applicable=0 acted=0', output)
+                self.assertIn('name=shared-service-conditional applicable=0 acted=0', output)
         output = run(conditional=True, gate=True)
-        self.assertIn('name=shared-service-perspective applicable=1 acted=1', output)
+        self.assertIn('name=shared-service-conditional applicable=1 acted=1', output)
 
 
 if __name__ == '__main__':
