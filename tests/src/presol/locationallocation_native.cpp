@@ -2,10 +2,13 @@
 #include "locationallocation_fixture.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_var.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_message.h"
 #include "scip/presol.h"
 #include "scip/struct_scip.h"
+#include "scip/struct_cons.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <cstring>
@@ -277,6 +280,81 @@ exactCompletion ()
    ok (SCIPfree (&scip));
 }
 static void
+absoluteCheckRowRefuses ()
+{
+   // The nonlinear-to-linear upgrade is the only setter of checkabsolute.
+   // Obtain genuine flagged data without exposing a production test setter or
+   // duplicating the linear handler's private bitfield layout.
+   SCIP *donor = nullptr;
+   ok (SCIPcreate (&donor));
+   ok (SCIPincludeDefaultPlugins (donor));
+   ok (SCIPsetIntParam (donor, "display/verblevel", 0));
+   ok (SCIPcreateProbBasic (donor, "absolute-check-source"));
+   SCIP_EXPR *children[3], *sum = nullptr;
+   for (int j = 0; j < 3; ++j)
+      {
+         SCIP_VAR *v = nullptr;
+         ok (SCIPcreateVarBasic (donor, &v, ("a" + std::to_string (j)).c_str (), 0., 1.,
+                                 1., SCIP_VARTYPE_CONTINUOUS));
+         ok (SCIPaddVar (donor, v));
+         ok (SCIPcreateExprVar (donor, &children[j], v, nullptr, nullptr));
+         ok (SCIPreleaseVar (donor, &v));
+      }
+   ok (SCIPcreateExprSum (donor, &sum, 3, children, nullptr, 0., nullptr, nullptr));
+   SCIP_CONS *nonlinear = nullptr;
+   ok (SCIPcreateConsBasicNonlinear (donor, &nonlinear, "upgrade-me", sum, 1.5,
+                                     SCIPinfinity (donor)));
+   ok (SCIPaddCons (donor, nonlinear));
+   ok (SCIPreleaseCons (donor, &nonlinear));
+   ok (SCIPreleaseExpr (donor, &sum));
+   for (auto &child : children)
+      ok (SCIPreleaseExpr (donor, &child));
+   ok (SCIPsetPresolving (donor, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetIntParam (donor, "constraints/nonlinear/maxprerounds", 1));
+   ok (SCIPsetIntParam (donor, "presolving/maxrounds", 1));
+   ok (SCIPpresolve (donor));
+   SCIP_CONS *flagged = nullptr;
+   for (int j = 0; j < SCIPgetNConss (donor); ++j)
+      {
+         auto cons = SCIPgetConss (donor)[j];
+         if (!std::strcmp (SCIPconshdlrGetName (SCIPconsGetHdlr (cons)), "linear")
+             && SCIPisCheckabsoluteLinear (donor, cons))
+            flagged = cons;
+      }
+   assert (flagged);
+
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (toy (), vars);
+   SCIP_MESSAGEHDLR *handler = nullptr;
+   capturedInfo.clear ();
+   ok (SCIPmessagehdlrCreate (&handler, FALSE, nullptr, FALSE, nullptr, nullptr,
+                              captureInfo, nullptr, nullptr));
+   ok (SCIPsetMessagehdlr (scip, handler));
+   ok (SCIPmessagehdlrRelease (&handler));
+   ok (SCIPtransformProb (scip));
+   auto halfrow = SCIPfindOrigCons (scip, "r3");
+   assert (halfrow && !SCIPisCheckabsoluteLinear (scip, halfrow));
+   // Borrow the opaque data only for the gate call. The checkabsolute guard
+   // must refuse before accessing its columns. Restore ownership before any
+   // solve or cleanup; neither model is otherwise changed.
+   std::swap (halfrow->consdata, flagged->consdata);
+   assert (SCIPisCheckabsoluteLinear (scip, halfrow));
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   auto code = SCIPpresolInitpre (SCIPfindPresol (scip, "locationallocation"), scip->set);
+   std::swap (halfrow->consdata, flagged->consdata);
+   ok (code);
+   assert (capturedInfo.find ("stop=checkabsolute") != std::string::npos);
+   assert (capturedInfo.find ("internal-error") == std::string::npos);
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPsetRealParam (scip, "limits/time", 5));
+   ok (SCIPsolve (scip));
+   assert (SCIPgetStatus (scip) == SCIP_STATUS_OPTIMAL);
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+   ok (SCIPfree (&donor));
+}
+static void
 malformedCoordinatesFallBack ()
 {
    for (int kind = 0; kind < 3; ++kind)
@@ -368,6 +446,7 @@ main ()
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();
+   absoluteCheckRowRefuses ();
    exactCompletion ();
    largeOriginalOffsetRefuses ();
    malformedCoordinatesFallBack ();
