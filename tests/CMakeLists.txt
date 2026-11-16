@@ -75,6 +75,14 @@ target_link_libraries(unittest-dualgap-native PRIVATE libscip)
 target_compile_definitions(unittest-dualgap-native PRIVATE DUALGAP_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/dualgap")
 add_test(NAME dualgap-native COMMAND unittest-dualgap-native)
 
+# Publication checks run without Criterion or GMP/MPFR.
+add_executable(unittest-reflectionrescue-publication EXCLUDE_FROM_ALL
+    src/presol/reflectionrescue_publication.cpp)
+target_link_libraries(unittest-reflectionrescue-publication PRIVATE libscip)
+target_include_directories(unittest-reflectionrescue-publication PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+add_test(NAME reflectionrescue-publication COMMAND unittest-reflectionrescue-publication)
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
