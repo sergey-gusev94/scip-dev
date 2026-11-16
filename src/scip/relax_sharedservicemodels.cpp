@@ -260,6 +260,7 @@ std::unique_ptr<Source> capture(SCIP *scip) {
       for (int i = 0; i < (int)out->rows.size(); ++i) {
          parser.charge();
          auto &r = out->rows[i];
+         parser.charge((int)r.p.size());
          if (r.nonlinear)
             continue;
          if (!r.lo && r.hi && r.p.size() == ys.size()) {
@@ -373,9 +374,11 @@ Q evaluate(const Poly &p, const std::map<SCIP_VAR *, Q> &x) {
    }
    return total;
 }
-std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c) {
+std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c, Work &work) {
+   work.charge(source.vars.size());
    std::vector<Q> x(source.vars.size(), 0);
    for (auto &p : c.winner) {
+      work.charge(1 + p.items.size());
       const auto &s = source.model.stations[p.station];
       x[s.service] = s.lo;
       for (int i : p.items)
@@ -391,6 +394,7 @@ std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c) {
    std::map<SCIP_VAR *, Q> map;
    Q obj = source.model.offset;
    for (size_t j = 0; j < x.size(); ++j) {
+      work.charge();
       auto v = source.vars[j];
       map[v] = x[j];
       require(SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS || denominator(x[j]) == 1,
@@ -401,6 +405,7 @@ std::vector<Q> witness(SCIP *scip, const Source &source, const Certificate &c) {
       obj += Q(SCIPvarGetObj(v)) * x[j];
    }
    for (auto &r : source.rows) {
+      work.charge(1 + 2 * (r.p.size() + r.d.size()));
       Q den = evaluate(r.d, map);
       require(den > 0, "witness-domain");
       Q v = evaluate(r.p, map) / den;
@@ -488,7 +493,8 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
              },
              work);
          nodes = work.nodes;
-         auto x = witness(scip, s, proof);
+         auto x = witness(scip, s, proof, work);
+         work.charge(2 * x.size());
          Q bound = internal(scip, proof.optimum);
          double m = std::min(down(bound), SCIPtransformObj(scip, down(proof.optimum)));
          require(std::isfinite(m) && Q(m) <= bound, "objective-lower-enclosure");
