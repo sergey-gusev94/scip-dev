@@ -121,10 +121,118 @@ struct Capture {
       memo[e] = at;
       return at;
    }
+   std::map<SCIP_EXPR *, bool> carrier_cache;
+   bool hascarrier(SCIP_EXPR *e, int depth = 0) {
+      check();
+      if (depth > 128)
+         throw Decline();
+      auto old = carrier_cache.find(e);
+      if (old != carrier_cache.end())
+         return old->second;
+      const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+      bool yes = false;
+      if (!strcmp(name, "var"))
+         yes = SCIPgetVarExprVar(e) == carrier;
+      else
+         for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
+            yes |= hascarrier(SCIPexprGetChildren(e)[j], depth + 1);
+      return carrier_cache[e] = yes;
+   }
+   Q exactconstant(SCIP_EXPR *e, int depth = 0) {
+      check();
+      if (depth > 128)
+         throw Decline();
+      const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+      auto children = SCIPexprGetChildren(e);
+      int n = SCIPexprGetNChildren(e);
+      Q value;
+      if (!strcmp(name, "val"))
+         value = Q(SCIPgetValueExprValue(e));
+      else if (!strcmp(name, "sum")) {
+         value = Q(SCIPgetConstantExprSum(e));
+         auto co = SCIPgetCoefsExprSum(e);
+         for (int j = 0; j < n; ++j)
+            value += Q(co[j]) * exactconstant(children[j], depth + 1);
+      } else if (!strcmp(name, "prod")) {
+         value = Q(SCIPgetCoefExprProduct(e));
+         for (int j = 0; j < n; ++j)
+            value *= exactconstant(children[j], depth + 1);
+      } else if (!strcmp(name, "pow")) {
+         double exponent = SCIPgetExponentExprPow(e);
+         if (std::abs(exponent) > 32 || exponent != int(exponent))
+            throw Decline();
+         int k = int(exponent);
+         Q base = exactconstant(children[0], depth + 1);
+         if (k < 0) {
+            if (base == 0)
+               throw Decline();
+            base = 1 / base;
+            k = -k;
+         }
+         value = 1;
+         for (int j = 0; j < k; ++j)
+            value *= base;
+      } else
+         throw Decline();
+      Q positive = value < 0 ? -value : value;
+      if (positive != 0 && (boost::multiprecision::msb(numerator(positive)) > 4095 ||
+                            boost::multiprecision::msb(denominator(positive)) > 4095))
+         throw Decline();
+      return value;
+   }
+   struct Split {
+      Q a;
+      int coefficient, rest;
+   };
+   Split split(SCIP_EXPR *e, int depth = 0) {
+      check();
+      if (depth > 128)
+         throw Decline();
+      if (!hascarrier(e))
+         return {0, con(0), read(e)};
+      const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+      auto children = SCIPexprGetChildren(e);
+      int n = SCIPexprGetNChildren(e);
+      if (!strcmp(name, "var"))
+         return {1, con(1), con(0)};
+      if (!strcmp(name, "sum")) {
+         Q a = 0;
+         std::vector<int> coefficients, rest{con(SCIPgetConstantExprSum(e))};
+         auto co = SCIPgetCoefsExprSum(e);
+         for (int j = 0; j < n; ++j) {
+            auto part = split(children[j], depth + 1);
+            a += Q(co[j]) * part.a;
+            coefficients.push_back(put(LD_MUL, con(co[j]), part.coefficient));
+            rest.push_back(put(LD_MUL, con(co[j]), part.rest));
+         }
+         return {a, sum(coefficients), sum(rest)};
+      }
+      if (!strcmp(name, "prod")) {
+         int active = -1;
+         Q factor = Q(SCIPgetCoefExprProduct(e));
+         int factor_node = con(SCIPgetCoefExprProduct(e));
+         for (int j = 0; j < n; ++j) {
+            if (hascarrier(children[j])) {
+               if (active >= 0)
+                  throw Decline();
+               active = j;
+            } else {
+               factor *= exactconstant(children[j]);
+               factor_node = put(LD_MUL, factor_node, read(children[j]));
+            }
+         }
+         if (active < 0)
+            throw Decline();
+         auto part = split(children[active], depth + 1);
+         return {factor * part.a, put(LD_MUL, factor_node, part.coefficient),
+                 put(LD_MUL, factor_node, part.rest)};
+      }
+      throw Decline();
+   }
 };
 /* No premise row is used for a paid bound here. Non-carrier rows, including
  * gcd-scaled/aggregated rows, refuse before any model change. */
-SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds) {
+SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeonly = false) {
    Capture c{scip};
    bool applicable = false, acted = false;
    const char *stage = "header";
@@ -137,12 +245,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds) {
       if (strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear"))
          throw Decline();
       SCIP_EXPR *expr = SCIPgetExprNonlinear(cons);
-      if (strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "sum"))
-         throw Decline();
       stage = "carrier";
-      int n = SCIPexprGetNChildren(expr);
-      auto children = SCIPexprGetChildren(expr);
-      auto coefficients = SCIPgetCoefsExprSum(expr);
       double sense = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1. : -1.;
       Q other = Q(SCIPgetOrigObjoffset(scip));
       auto vars = SCIPgetOrigVars(scip);
@@ -165,31 +268,22 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds) {
       if (!c.carrier || !SCIPisInfinity(scip, -SCIPvarGetLbOriginal(c.carrier)) ||
           !SCIPisInfinity(scip, SCIPvarGetUbOriginal(c.carrier)))
          throw Decline();
-      int pivot = -1;
-      double a = 0, objcoef = SCIPvarGetObj(c.carrier);
-      for (int j = 0; j < n; ++j)
-         if (!strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(children[j])), "var") &&
-             SCIPgetVarExprVar(children[j]) == c.carrier) {
-            if (pivot >= 0)
-               throw Decline();
-            pivot = j;
-            a = coefficients[j];
-         }
-      if (pivot < 0 || a == 0)
+      stage = "tape";
+      auto normalized = c.split(expr);
+      Q a = normalized.a;
+      if (a == 0)
          throw Decline();
+      double objcoef = SCIPvarGetObj(c.carrier);
       double lhs = SCIPgetLhsNonlinear(cons), rhs = SCIPgetRhsNonlinear(cons), side;
-      if (sense * objcoef * a > 0 && !SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs))
+      Q direction = Q(sense) * Q(objcoef) * a;
+      if (direction > 0 && !SCIPisInfinity(scip, -lhs) && SCIPisInfinity(scip, rhs))
          side = lhs;
-      else if (sense * objcoef * a < 0 && SCIPisInfinity(scip, -lhs) && !SCIPisInfinity(scip, rhs))
+      else if (direction < 0 && SCIPisInfinity(scip, -lhs) && !SCIPisInfinity(scip, rhs))
          side = rhs;
       else
          throw Decline();
-      stage = "tape";
-      std::vector<int> terms{c.con(SCIPgetConstantExprSum(expr)), c.con(-side)};
-      for (int j = 0; j < n; ++j)
-         if (j != pivot)
-            terms.push_back(c.put(LD_MUL, c.con(coefficients[j]), c.read(children[j])));
-      int carrierexpr = c.put(LD_DIV, c.put(LD_MUL, c.con(-1), c.sum(terms)), c.con(a));
+      int numerator = c.put(LD_ADD, c.con(side), c.put(LD_MUL, c.con(-1), normalized.rest));
+      int carrierexpr = c.put(LD_DIV, numerator, normalized.coefficient);
       int root = c.put(LD_ADD, c.put(LD_MUL, c.con(sense * objcoef), carrierexpr),
                        c.put(LD_MUL, c.con(sense), c.con(0)));
       /* Keep the fixed objective contribution exact on the tape, without first
@@ -207,13 +301,15 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds) {
       }
       double timelimit;
       SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &timelimit));
-      double scale = SCIPgetTransObjscale(scip);
+      double scale = probeonly ? 1. : SCIPgetTransObjscale(scip);
       if (!(scale > 0) || !std::isfinite(scale))
          throw Decline();
       double epsilon = std::min(1e-9, SCIPepsilon(scip));
       double target = lowdim::rational(Q(epsilon) * Q(scale) / 8).l;
       if (target <= 0 || c.elapsed() >= .045)
          throw Decline();
+      if (probeonly)
+         timelimit = std::min(timelimit, .675);
       stage = "engine";
       LDInput in{c.nodes.data(),
                  int(c.nodes.size()),
@@ -233,7 +329,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds) {
       ld_minimize(&in, &out);
       applicable = out.status != LD_REFUSED;
       stage = "gap";
-      if (out.status != LD_GAP)
+      if (probeonly || out.status != LD_GAP)
          throw Decline();
       /* The carrier is chosen outward, hence the DYADIC point itself satisfies
        * the exact stored epigraph/hypograph row. Other coordinates are dyadic. */
@@ -340,4 +436,12 @@ extern "C" SCIP_RETCODE SCIPincludePresolLowdim(SCIP *scip) {
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/lowdim/enabled", "enable certified low-dimensional engine",
                               &data->enabled, FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
+}
+
+/* Read-only entry used by the full-corpus gate-cost diagnostic. It never stores
+ * solutions or publishes bounds, and caps private proof work at 0.045 seconds. */
+extern "C" SCIP_RETCODE SCIPprobeLowdim(SCIP *scip) {
+   SCIP_RESULT result = SCIP_DIDNOTRUN;
+   int changes = 0;
+   return attempt(scip, &result, &changes, true);
 }
