@@ -64,6 +64,16 @@ main ()
       double outward = transportLower (Q (external), Q (1), offset, Q (0));
       assert (Q (nearest) > exact && Q (outward) <= exact);
       assert (!precision (Q (outward) + offset, Q (10), epsilon));
+      // Gcd scaling doubles the source allowance; aggregation residuals count.
+      Q x = Q (1, 2) - Q (3, 4) * feastol, y = Q (1, 2);
+      Q working = x - y, source = 2 * x - 2 * y;
+      assert (source == 2 * working && working >= -feastol && source < -feastol);
+      assert (source >= -2 * feastol);
+      Q u (1, 4), v (1, 4), residual = -Q (1) / (uint64_t (1) << 40);
+      working = u + v - 2 * y + Q (1, 2);
+      source = (u + v + residual) - 2 * y + Q (1, 2);
+      assert (working == 0 && source - working == residual);
+      assert (source >= working - absq (residual));
    }
    for (bool implication : { false, true })
       {

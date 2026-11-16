@@ -300,6 +300,18 @@ malformedCoordinatesFallBack ()
          ok (SCIPfree (&scip));
       }
 }
+static void
+largeOriginalOffsetRefuses ()
+{
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (toy (), vars);
+   ok (SCIPaddOrigObjoffset (scip, std::ldexp (1., 50)));
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPpresolve (scip));
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+}
 static bool requestedRestart = false;
 static SCIP_DECL_EVENTEXEC (restartAtRoot)
 {
@@ -353,6 +365,7 @@ main ()
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();
    exactCompletion ();
+   largeOriginalOffsetRefuses ();
    malformedCoordinatesFallBack ();
    restartKeepsFloor ();
    std::cout << "location-allocation native contracts passed\n";
