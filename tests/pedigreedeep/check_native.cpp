@@ -6,6 +6,11 @@
 #include <iostream>
 using namespace pedigreedeep;
 #define CALL(x) assert((x) == SCIP_OKAY)
+static SCIP_DECL_PRESOLEXITPRE(unprovedCleanup) { return SCIP_OKAY; }
+static SCIP_DECL_PRESOLEXEC(inertPresolver) {
+  *result = SCIP_DIDNOTRUN;
+  return SCIP_OKAY;
+}
 int main() {
   SCIP *scip = nullptr;
   CALL(SCIPcreate(&scip));
@@ -17,6 +22,17 @@ int main() {
   CALL(SCIPgetBoolParam(scip, "presolving/pedigreedeep/enabled", &enabled));
   CALL(SCIPgetIntParam(scip, "separating/pedigreedeep/freq", &frequency));
   assert(!enabled && frequency == -1);
+  Budget inventory(10);
+  checkLifecycle(scip, inventory);
+  SCIP_PRESOL *extra = nullptr;
+  CALL(SCIPincludePresolBasic(scip, &extra, "deep_test_cleanup", "test", -2,
+                              0, SCIP_PRESOLTIMING_FAST, inertPresolver, nullptr));
+  checkLifecycle(scip, inventory); // No later callback: admitted without a name entry.
+  CALL(SCIPsetPresolExitpre(scip, extra, unprovedCleanup));
+  bool lifecycleRefused = false;
+  try { checkLifecycle(scip, inventory); }
+  catch (const Refuse &) { lifecycleRefused = true; }
+  assert(lifecycleRefused);
   CALL(SCIPcreateProbBasic(scip, "envelope"));
   std::vector<SCIP_VAR *> x(3);
   SCIP_VAR *w[2];

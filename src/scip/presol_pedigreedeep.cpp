@@ -9,9 +9,42 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
+#include "scip/struct_cons.h"
+#include "scip/struct_presol.h"
 #include <cfenv>
 #include <memory>
 namespace pd = pedigreedeep;
+// After this insertion no ordinary presolve round remains. Inspect callback
+// presence, so unrelated plugins with no cleanup callback need no name entry.
+static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
+  if (SCIPgetNPresols(scip) > 1024 || SCIPgetNConshdlrs(scip) > 1024)
+    throw pd::Refuse("deep cleanup inventory ceiling");
+  auto known = [](const char *name, std::initializer_list<const char *> names) {
+    for (const char *candidate : names)
+      if (!std::strcmp(name, candidate))
+        return true;
+    return false;
+  };
+  for (int i = 0; i < SCIPgetNPresols(scip); ++i) {
+    budget.charge();
+    auto p = SCIPgetPresols(scip)[i];
+    // gateextraction is empty; partitionpatterns only prints its marker.
+    if (p->presolexitpre && !known(SCIPpresolGetName(p),
+                                  {"gateextraction", "partitionpatterns", "pedigreedeep"}))
+      throw pd::Refuse("unproved later presolver cleanup");
+  }
+  for (int i = 0; i < SCIPgetNConshdlrs(scip); ++i) {
+    budget.charge();
+    auto h = SCIPgetConshdlrs(scip)[i];
+    // These callbacks release state, add restrictions or resolve existing
+    // aliases. Linear's pending upgraded equalities are excluded as premises.
+    if (h->consexitpre && !known(SCIPconshdlrGetName(h),
+          {"linear", "exactlinear", "setppc", "and", "logicor", "knapsack",
+           "bounddisjunction", "xor", "cumulative", "orbisack", "orbitope_full",
+           "orbitope_pp", "symresack"}))
+      throw pd::Refuse("unproved later constraint-handler cleanup");
+  }
+}
 struct DeepData {
   SCIP_Bool enabled = FALSE;
   bool done = false, captured = false, applied = false, restartsChanged = false;
@@ -547,6 +580,7 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
     SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
     data->budget.resume(
         std::min(15 - data->seconds, limit - SCIPgetSolvingTime(scip)));
+    checkLifecycle(scip, data->budget);
     pd::Q e = nativeRadius(scip);
     if (e <= 0 || e >= pd::Q(1, 100))
       throw pd::Refuse("unsupported native integrality tolerance");
