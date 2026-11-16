@@ -71,6 +71,8 @@ up (const Q &v)
       throw Refusal ("overflow");
    if (Q (x) < v)
       x = std::nextafter (x, INFINITY);
+   if (!std::isfinite (x) || Q (x) < v)
+      throw Refusal ("outward conversion");
    return x;
 }
 inline Q

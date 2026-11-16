@@ -202,6 +202,8 @@ main ()
    {
       require (exact (.1) == Q (Z ("3602879701896397")) / Q (Z ("36028797018963968")),
                "exact dyadic arithmetic");
+      for (Q v : Vec{ Q (1) / 3, Q (-1) / 3, Q (1) / Q (Z (1) << 1075) })
+         require (Q (up (v)) >= v, "independently checked outward conversion");
       Work work;
       Mat inv;
       require (!invert ({ { 1, 2 }, { 2, 4 } }, inv, work), "singular basis");
