@@ -12,8 +12,9 @@ static void check(bool yes)
 
 static SCIP_DECL_MESSAGEINFO(recordInfo)
 {
-   if (msg)
-      *reinterpret_cast<std::string *>(SCIPmessagehdlrGetData(messagehdlr)) += msg;
+   auto *messages = reinterpret_cast<std::string *>(SCIPmessagehdlrGetData(messagehdlr));
+   if (msg && messages)
+      *messages += msg;
 }
 static SCIP_DECL_EVENTEXEC(unusedEvent)
 {
@@ -40,6 +41,7 @@ static void nativeLayout(int kind)
    check(SCIPcreateProbBasic(s, "renamed_layout") == SCIP_OKAY);
    check(SCIPsetIntParam(s, "display/verblevel", 0) == SCIP_OKAY);
    check(SCIPsetLongintParam(s, "limits/nodes", 1) == SCIP_OKAY);
+   check(SCIPsetRealParam(s, "limits/time", 1) == SCIP_OKAY);
    if (kind == 2)
       check(SCIPaddOrigObjoffset(s, 13) == SCIP_OKAY);
    SCIP_VAR *x[9];
