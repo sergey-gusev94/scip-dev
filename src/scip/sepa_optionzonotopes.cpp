@@ -819,7 +819,7 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
    *result = SCIP_DIDNOTRUN;
    auto *d = reinterpret_cast<Data *> (SCIPsepaGetData (sepa));
    if (!d->enabled || d->comps.empty () || SCIPgetDepth (scip) != 0 || SCIPgetSubscipDepth (scip) > 0
-       || d->lastRun == SCIPgetNRuns (scip))
+       || SCIPinProbing (scip) || SCIPinDive (scip) || d->lastRun == SCIPgetNRuns (scip))
       return SCIP_OKAY;
    d->lastRun = SCIPgetNRuns (scip);
    auto t = Clock::now ();
