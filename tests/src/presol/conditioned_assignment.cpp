@@ -40,6 +40,45 @@ static void certificates()
       try { (void)search(m,*d,work); } catch(const Refusal&) { refused=true; }
       assert(refused);
    }
+   for(int trial=0;trial<30;++trial)
+   {
+      // Independently enumerate matchings and binary grid assignments with signs.
+      std::vector<std::vector<Rational>> a(4,std::vector<Rational>(4));
+      for(auto& row:a) for(auto& value:row) value=Rational(int(rng()%21)-10)/(1+rng()%4);
+      std::vector<int> permutation{0,1,2,3}; std::optional<Rational> best;
+      do {
+         Rational value=0; for(int i=0;i<4;++i) value+=a[i][permutation[i]];
+         if(!best || value<*best) best=value;
+      } while(std::next_permutation(permutation.begin(),permutation.end()));
+      assert(assignment(a,work)==*best);
+      Model gridmodel; gridmodel.linear.resize(6); gridmodel.pair.assign(6,std::vector<Cost>(6));
+      for(int k=0;k<3;++k) { Row row;row.entries={{2*k,1},{2*k+1,1}};row.lower=row.upper=1;gridmodel.rows.push_back(row); }
+      Row left,right;left.entries={{0,2},{2,1},{4,1}};left.upper=1;
+      right.entries={{1,2},{3,1},{5,1}};right.upper=4;
+      gridmodel.rows.push_back(left);gridmodel.rows.push_back(right);
+      for(int i=0;i<6;++i) {
+         gridmodel.linear[i]=int(rng()%7)-3;
+         for(int j=i+1;j<6;++j) gridmodel.pair[i][j]=gridmodel.pair[j][i]=int(rng()%11)-5;
+      }
+      auto grouping=grid(gridmodel,work);assert(grouping);
+      auto floor=gridFloor(gridmodel,*grouping,work);assert(floor.omitted==1);
+      std::optional<Cost> exact;
+      for(int mask=0;mask<8;++mask) {
+         std::vector<int> x(6,0);for(int k=0;k<3;++k)x[2*k+((mask>>k)&1)]=1;
+         if(2*x[0]+x[2]+x[4]>1 || 2*x[1]+x[3]+x[5]>4)continue;
+         Cost value=0;
+         for(int i=0;i<6;++i) {
+            value+=gridmodel.linear[i]*x[i];
+            for(int j=i+1;j<6;++j)value+=gridmodel.pair[i][j]*x[i]*x[j];
+         }
+         if(!exact || value<*exact)exact=value;
+      }
+      assert(exact && ceil(floor.lower)<=*exact);
+      left.upper=0;right.upper=0;gridmodel.rows[3]=left;gridmodel.rows[4]=right;
+      grouping=grid(gridmodel,work);assert(grouping);
+      bool empty=false;try { (void)gridFloor(gridmodel,*grouping,work); }catch(const Refusal&){empty=true;}
+      assert(empty);
+   }
    Model m; m.linear.assign(4,0); m.pair.assign(4,std::vector<Cost>(4));
    Row a,b,c,d;
    a.entries={{0,1},{1,1}};a.lower=a.upper=1;
