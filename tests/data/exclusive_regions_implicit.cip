@@ -1,0 +1,29 @@
+STATISTICS
+  Problem name     : implint
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <x0>: obj=0, original bounds=[0,10]
+  [implicit] <z00>: obj=0, original bounds=[0,1]
+  [implicit] <z01>: obj=0, original bounds=[0,1]
+  [implicit] <z02>: obj=0, original bounds=[0,1]
+  [continuous] <x1>: obj=0, original bounds=[0,10]
+  [implicit] <z10>: obj=0, original bounds=[0,1]
+  [implicit] <z11>: obj=0, original bounds=[0,1]
+  [implicit] <z12>: obj=0, original bounds=[0,1]
+  [continuous] <t>: obj=1, original bounds=[0,10]
+CONSTRAINTS
+  [linear] <oh0>: <z00> + <z01> + <z02> == 1;
+  [linear] <oh1>: <z10> + <z11> + <z12> == 1;
+  [linear] <cap0>: <z00> + <z10> <= 1;
+  [linear] <cap1>: <z01> + <z11> <= 1;
+  [linear] <cap2>: <z02> + <z12> <= 1;
+  [linear] <ep>: <x0> - <x1> - <t> <= 0;
+  [linear] <en>: -<x0> + <x1> - <t> <= 0;
+  [nonlinear] <b00>: (<x0> - 2)^2 + 200*<z00> <= 201;
+  [nonlinear] <b01>: (<x0> - 5)^2 + 200*<z01> <= 201;
+  [nonlinear] <b02>: (<x0> - 9)^2 + 200*<z02> <= 201;
+  [nonlinear] <b10>: (<x1> - 2)^2 + 200*<z10> <= 201;
+  [nonlinear] <b11>: (<x1> - 5)^2 + 200*<z11> <= 201;
+  [nonlinear] <b12>: (<x1> - 9)^2 + 200*<z12> <= 201;
+END
