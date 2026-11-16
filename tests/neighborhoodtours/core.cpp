@@ -3,6 +3,9 @@
 #include "scip/neighborhoodtours_rational.hpp"
 #include <cassert>
 #include <iostream>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 using namespace neighborhoodtours;
 static int checks=0;
 #define CHECK(c) do{++checks;if(!(c))throw std::runtime_error("failed: " #c);}while(false)
@@ -15,11 +18,16 @@ static Model line(int n) {
 static bool refuses(Model m) { try { Search(m,5).run(); } catch(const Refusal&) { return true; } return false; }
 int main() {
    CHECK(arithmetic_contract());
+   int rounding=std::fegetround();std::fesetround(FE_UPWARD);bool denied=!arithmetic_contract();std::fesetround(rounding);CHECK(denied);
+#if defined(__x86_64__)
+   auto csr=_mm_getcsr();_mm_setcsr(csr|0x8040);denied=!arithmetic_contract();_mm_setcsr(csr);CHECK(denied);
+#endif
    CHECK(exact(0.1)==Rat(Int(3602879701896397LL))/Rat(Int(1)<<55));
    auto q3=enclosure(Rat(1)/3);CHECK(exact(q3.lo)<=Rat(1)/3&&exact(q3.hi)>=Rat(1)/3);
    for(double x:{0.0,std::numeric_limits<double>::denorm_min(),1e-300,0.1,1.0,2.0,1e300}) {
       double r=rootup(x); CHECK(x==0 || (Interval(r)*Interval(r)).lo>=x);
    }
+   bool domain=false;try{rootup(-std::numeric_limits<double>::denorm_min());}catch(const Refusal&){domain=true;}CHECK(domain);
    auto a=line(3); auto r=Search(a,5).run();
    CHECK(r.complete && r.leaves>0 && r.lower<=36.0 && r.lower>35.9);
    auto b=line(5); r=Search(b,5).run(); CHECK(r.complete && r.lower<=76.0 && r.lower>75.0);

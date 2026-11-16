@@ -74,9 +74,53 @@ int main(int argc,char** argv) {
    call(SCIPsetSolVal(s,sol,SCIPfindVar(s,"t"),objective));SCIP_Bool feasible=FALSE;
    call(SCIPcheckSol(s,sol,TRUE,TRUE,TRUE,TRUE,TRUE,&feasible));CHECK(feasible);CHECK(lower<=objective);
    call(SCIPfreeSol(s,&sol));call(SCIPfree(&s));
+   for(int kind=0;kind<5;++kind) {
+      s=model();SCIP_VAR* vv[]={SCIPfindVar(s,"y0"),SCIPfindVar(s,"y1")};SCIP_CONS* cons=nullptr;
+      if(kind==0){SCIP_Longint weights[]={1,2};call(SCIPcreateConsBasicKnapsack(s,&cons,"extra",2,vv,weights,2));}
+      if(kind==1)call(SCIPcreateConsBasicSetpart(s,&cons,"extra",2,vv));
+      if(kind==2)call(SCIPcreateConsBasicSetpack(s,&cons,"extra",2,vv));
+      if(kind==3)call(SCIPcreateConsBasicSetcover(s,&cons,"extra",2,vv));
+      if(kind==4){call(SCIPgetNegatedVar(s,vv[1],&vv[1]));call(SCIPcreateConsBasicLogicor(s,&cons,"extra",2,vv));}
+      call(SCIPaddCons(s,cons));call(SCIPreleaseCons(s,&cons));call(SCIPtransformProb(s));Capture upgraded(s);
+      CHECK(upgraded.model.rows.size()==1);const auto& extra=upgraded.model.rows[0];
+      if(kind==0)CHECK(extra.rhs==2&&extra.weights[0]==1&&extra.weights[1]==2);
+      if(kind==1)CHECK(extra.lhs==1&&extra.rhs==1);
+      if(kind==2)CHECK(extra.rhs==1);
+      if(kind==3)CHECK(extra.lhs==1);
+      if(kind==4)CHECK(extra.lhs==0&&extra.weights[0]==1&&extra.weights[1]==-1);
+      call(SCIPfree(&s));
+   }
+   for(bool parallel:{false,true}) {
+      s=parallel?model(0,1):model();
+      if(!SCIPfindSepa(s,"neighborhoodtours"))call(SCIPincludeSepaNeighborhoodtours(s));
+      call(SCIPsetBoolParam(s,"presolving/neighborhoodtours/enabled",TRUE));
+      call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetIntParam(s,"presolving/maxrestarts",4));
+      call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",2));call(SCIPsolve(s));
+      auto data=SCIPsepaGetData(SCIPfindSepa(s,"neighborhoodtours"));CHECK(data->acted==!parallel);
+      int restarts=-1;if(parallel){call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));CHECK(restarts==4);}
+      call(SCIPfreeTransform(s));call(SCIPgetIntParam(s,"presolving/maxrestarts",&restarts));CHECK(restarts==4);
+      call(SCIPfree(&s));
+   }
    s=model(-1,-1,false,true);call(SCIPtransformProb(s));Capture permuted(s);CHECK(permuted.model.regions[0].center.size()==2);call(SCIPfree(&s));
    s=model(-1,-1,true);call(SCIPsetIntParam(s,"presolving/maxrounds",1));call(SCIPpresolve(s));
    // Gcd-scaled degree rows are re-read in their final units, or refused.
    CHECK(refused(s));call(SCIPfree(&s));
+   s=model();row(s,"[linear] <aggregate>: <p0_0>+<p1_0> == 10;");
+   call(SCIPsetIntParam(s,"presolving/maxrounds",1));call(SCIPpresolve(s));
+   SCIP_VAR* a=nullptr;SCIP_VAR* b=nullptr;
+   call(SCIPgetTransformedVar(s,SCIPfindVar(s,"p0_0"),&a));
+   call(SCIPgetTransformedVar(s,SCIPfindVar(s,"p1_0"),&b));
+   CHECK(!SCIPvarIsActive(a)||!SCIPvarIsActive(b));CHECK(refused(s));call(SCIPfree(&s));
+   // A finite narrow box may accept a point outside its exact bounds. The
+   // whole-ellipsoid certificate never subtracts a box-based dilation loss.
+   s=model();call(SCIPchgVarLbGlobal(s,SCIPfindVar(s,"p0_0"),0));
+   call(SCIPchgVarUbGlobal(s,SCIPfindVar(s,"p0_0"),1e-12));call(SCIPtransformProb(s));
+   Capture narrow(s);CHECK(neighborhoodtours::Search(narrow.model,5).run().lower<=56);
+   call(SCIPcreateSol(s,&sol,nullptr));
+   for(int i=0;i<4;++i)call(SCIPsetSolVal(s,sol,SCIPfindVar(s,("p"+std::to_string(i)+"_0").c_str()),i?10*i-1:5e-7));
+   for(int e=0;e<6;++e)call(SCIPsetSolVal(s,sol,SCIPfindVar(s,("y"+std::to_string(e)).c_str()),(e==0||e==2||e==3||e==5)?1:0));
+   call(SCIPsetSolVal(s,sol,SCIPfindVar(s,"t"),2*(29-5e-7)));
+   call(SCIPcheckSol(s,sol,TRUE,TRUE,TRUE,TRUE,TRUE,&feasible));CHECK(feasible);
+   call(SCIPfreeSol(s,&sol));call(SCIPfree(&s));
    std::cout<<"neighborhood tours native: "<<checks<<" assertions passed\n";
 }

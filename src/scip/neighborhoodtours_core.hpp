@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -44,10 +45,15 @@ inline double rootup(double x) {
    throw Refusal("unverified square root");
 }
 inline bool arithmetic_contract() {
+   // Volatile operations plus bit checks test FTZ and DAZ at runtime; a
+   // constant-folded product or floating comparison of denormals would not.
+   volatile double normal=std::numeric_limits<double>::min(),half=0.5;
+   volatile double tiny=std::numeric_limits<double>::denorm_min(),two=2.0;
+   double a=normal*half,b=tiny*two;std::uint64_t abits=0,bbits=0;
+   std::memcpy(&abits,&a,sizeof(a));std::memcpy(&bbits,&b,sizeof(b));
    return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
       && std::fegetround()==FE_TONEAREST
-      && std::numeric_limits<double>::min()*0.5 == std::ldexp(1.0,-1023)
-      && std::numeric_limits<double>::denorm_min()*2.0 > std::numeric_limits<double>::denorm_min();
+      && abits==UINT64_C(0x0008000000000000) && bbits==2;
 }
 using Vector = std::vector<double>;
 using Direction = std::vector<std::int64_t>;
