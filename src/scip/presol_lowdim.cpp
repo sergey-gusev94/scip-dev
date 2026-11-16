@@ -335,7 +335,10 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, int *nchgbds, bool probeon
       if (!(scale > 0) || !std::isfinite(scale))
          throw Decline();
       double epsilon = std::min(1e-9, SCIPepsilon(scip));
-      double target = lowdim::rational(std::min(Q(1e-9), Q(epsilon) * Q(scale)) / 2).l;
+      Q source_epsilon = Q(epsilon) * Q(scale);
+      if (source_epsilon > Q(1e-9))
+         source_epsilon = Q(1e-9);
+      double target = lowdim::rational(source_epsilon / 2).l;
       if (target <= 0 || c.elapsed() >= .045)
          throw Decline();
       if (probeonly)
