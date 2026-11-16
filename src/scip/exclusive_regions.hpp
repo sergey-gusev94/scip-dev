@@ -43,6 +43,14 @@ inline double down(const Q& q) {
    double x=q.convert_to<double>(); if(!std::isfinite(x))throw Refusal("bound overflow");
    return std::nextafter(x,-INFINITY);
 }
+inline Q relative_allowance(const Q& side,const Q& epsilon) {
+   if(epsilon<=0 || epsilon>=Q(1)/4)throw Refusal("feasibility tolerance");
+   const Q u=Q(1)/Q(Int(1)<<50),tiny=Q(1)/Q(Int(1)<<128);
+   // Native relative comparison rounds its residual and its division by
+   // max(1,|activity|,|side|). Eliminate the unknown activity from both errors.
+   Q effective=(epsilon+tiny)/(1-u),p=absq(side);
+   return (effective*maxq(Q(1),p)+2*u*p+tiny)/(1-effective-u);
+}
 struct Work {
    std::chrono::steady_clock::time_point end;
    size_t count=0;

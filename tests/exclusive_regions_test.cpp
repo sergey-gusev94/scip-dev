@@ -82,6 +82,13 @@ static void model(bool enabled,bool scaled,bool aggregated,double weight=1,doubl
 int main() {
    verify(Q(0.1)*10!=1);verify(floorint(Q(-3)/2)==-2);
    Q q=Q(7)/13,root=sqrtup(q);verify(root*root>=q);
+   SCIP*comparison=nullptr;call(SCIPcreate(&comparison));
+   for(double side:{-10000.,-1.,0.,1.,10000.}) {
+      double lo=side,hi=side+4*SCIPfeastol(comparison)*std::max(1.,std::abs(side));
+      for(int j=0;j<80;++j){double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)break;if(SCIPisFeasLE(comparison,mid,side))lo=mid;else hi=mid;}
+      verify(number(lo)-number(side)<=relative_allowance(number(side),number(SCIPfeastol(comparison))));
+   }
+   call(SCIPfree(&comparison));
    Work w(1);Ball a{{Q(0)},Q(1)},b{{Q(5)},Q(1)};Q value=pairfloor(a,b,{Q(2)},w);verify(value<=6 && value>Q(599999)/100000);
    bool invalid=false;try{pairfloor(Ball{{Q(0)},Q(-1)},b,{Q(1)},w);}catch(const Refusal&){invalid=true;}verify(invalid);
    std::vector<std::vector<Q>> cost(4,std::vector<Q>(4));for(int i=0;i<4;++i)for(int j=0;j<4;++j)cost[i][j]=std::abs(i-j);

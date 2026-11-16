@@ -68,8 +68,8 @@ struct Capture {
          require(!SCIPisInfinity(scip,-l) && !SCIPisInfinity(scip,u),"finite source bounds");
          require(std::isfinite(l) && std::isfinite(u) && l<=u,"source bounds");
          variables.push_back(v);index[v]=i;objectives.push_back(number(SCIPvarGetObj(v)));
-         Q el=epsilon*maxq(Q(1),absq(number(l)))/(1-epsilon);
-         Q eu=epsilon*maxq(Q(1),absq(number(u)))/(1-epsilon);
+         Q el=relative_allowance(number(l),epsilon);
+         Q eu=relative_allowance(number(u),epsilon);
          boundlower.push_back(el);box.emplace_back(number(l)-el,number(u)+eu);
          if(SCIPvarIsBinary(v)) {require(l>=0 && u<=1,"binary bounds");binaries.insert(i);box.back()=I(-eta,1+eta);}
          else require(SCIPvarGetType(v)==SCIP_VARTYPE_CONTINUOUS,"continuous positions and carriers");
@@ -104,8 +104,8 @@ struct Capture {
    void sides(Row&r,double lo,double hi,bool nonlinear_row=false) {
       require(!std::isnan(lo) && !std::isnan(hi),"nonfinite side");
       r.haslo=!SCIPisInfinity(scip,-lo);r.hashi=!SCIPisInfinity(scip,hi);
-      if(r.haslo) {r.lo=number(lo);r.allowlo=(nonlinear_row?epsilon:epsilon*maxq(Q(1),absq(r.lo))/(1-epsilon))+linear_error(r);}
-      if(r.hashi) {r.hi=number(hi);r.allowhi=(nonlinear_row?epsilon:epsilon*maxq(Q(1),absq(r.hi))/(1-epsilon))+linear_error(r);}
+      if(r.haslo) {r.lo=number(lo);r.allowlo=(nonlinear_row?epsilon:relative_allowance(r.lo,epsilon))+linear_error(r);}
+      if(r.hashi) {r.hi=number(hi);r.allowhi=(nonlinear_row?epsilon:relative_allowance(r.hi,epsilon))+linear_error(r);}
       require(r.haslo || r.hashi,"finite row side");
    }
    void readrows() {
@@ -244,7 +244,8 @@ struct Gate {
          for(const auto&t:p)require(t.first.empty() || (t.first.size()==1 && diagonal.count(t.first[0])) || t.first.size()==2,"foreign selected coordinate");
          Q r2=-p[{}]/scale;for(const Q&x:center)r2+=x*x;require(r2>=0,"nonempty selected slice");
          std::vector<I> box=c.box;box[z]=I(1-c.eta,1+c.eta);Jet eval=evaluate(c.nodes,entry.first,z,box,c.work);
-         Q extra=c.epsilon+eval.error+c.eta*eval.derivative.magnitude();Q radius=sqrtup(r2+extra/scale);
+         Q comparison=(eval.value.magnitude()+eval.error+absq(entry.second))/Q(Int(1)<<50)+Q(1)/Q(Int(1)<<128);
+         Q extra=c.epsilon+eval.error+comparison+c.eta*eval.derivative.magnitude();Q radius=sqrtup(r2+extra/scale);
          require(found.find(z)==found.end(),"ambiguous membership");found[z]={z,entry.first,coords,{center,radius}};
          std::vector<int> coordinateRoles;for(int v:coords)coordinateRoles.push_back(roles.at(v));
          cache[key]={{center,radius},coordinateRoles};
