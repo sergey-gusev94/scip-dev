@@ -58,7 +58,7 @@ Rat evaluate(SCIP* scip,SCIP_EXPR* e,const std::unordered_map<SCIP_VAR*,Rat>& po
 }
 bool row(SCIP_CONS* cons) {return cons&&std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)),"nonlinear")==0&&SCIPconsIsActive(cons)&&SCIPconsIsEnabled(cons)&&SCIPconsIsChecked(cons)&&SCIPconsIsEnforced(cons)&&!SCIPconsIsLocal(cons)&&!SCIPconsIsModifiable(cons);}
 }
-SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP* scip,SCIP_Bool* applicable,SCIP_Bool* acted,int* changes) {
+SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP* scip,SCIP_Bool* applicable,SCIP_Bool* acted,int* changes,double maxseconds) {
    *applicable=FALSE;*acted=FALSE;
    if(SCIPgetSubscipDepth(scip)||SCIPisReoptEnabled(scip)||!SCIPallowWeakDualReds(scip)||SCIPgetNConss(scip)!=1||SCIPgetNOrigConss(scip)!=1||SCIPgetNVars(scip)!=SCIPgetNOrigVars(scip)||SCIPgetNVars(scip)>40001||SCIPgetNFixedVars(scip)||SCIPgetNCliques(scip)||SCIPgetNActivePricers(scip)||SCIPgetNActiveBenders(scip)||SCIPisStopped(scip))return SCIP_OKAY;
    SCIP_CONS* cons=SCIPgetConss(scip)[0];SCIP_CONS* orig=SCIPgetOrigConss(scip)[0];SCIP_CONS* mapped=nullptr;
@@ -87,7 +87,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP* scip,SCIP_Bool* applicable,SCIP_Boo
       bool flip=std::all_of(problem.fields.begin(),problem.fields.end(),[](int64_t h){return h==0;});unsigned shift=flip?1:0;
       uint64_t work=2000000;Graph graph(n);for(auto& e:problem.edges){graph[e.u].push_back(e.v);graph[e.v].push_back(e.u);}auto partition=levels(graph,work);auto order=closing(graph,partition,work);if(profile(graph,order,work).width>=span-shift-1)throw Refusal("window comparison");
       SCIP_Bool reflection=FALSE;if(SCIPfindPresol(scip,"reflectionrescue")&&SCIPgetBoolParam(scip,"presolving/reflectionrescue/enabled",&reflection)==SCIP_OKAY&&reflection&&n>=25&&n<=36)throw Refusal("legacy reflection precedence");
-      double remaining;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&remaining));remaining-=SCIPgetSolvingTime(scip);Limits limits;limits.seconds=std::min(300.0,remaining/2);bool admitted=false;
+      double remaining;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&remaining));remaining-=SCIPgetSolvingTime(scip);Limits limits;limits.seconds=std::min(maxseconds,remaining/2);bool admitted=false;
       Result solution;try{solution=minimize(problem,[&](){return SCIPisStopped(scip);},limits,&admitted);}catch(...){*applicable=admitted;throw;}*applicable=admitted;
       Rat minimum=constant+Rat(solution.value)/denominator;bounded(minimum);double value=minimum.convert_to<double>();if(!std::isfinite(value)||exact(value)!=minimum||SCIPisInfinity(scip,std::abs(value)))throw Refusal("exact objective representation");double z=gamma*value;
       if(z<SCIPvarGetLbGlobal(carrier)||z>SCIPvarGetUbGlobal(carrier)||!SCIPbooleanIncumbentsCompatible(scip,value))throw Refusal("incumbent or carrier bound");

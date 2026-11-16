@@ -30,6 +30,7 @@ struct PresolData
    SCIP_Bool copied;
    SCIP_Bool levels;
    SCIP_Bool applicable;
+   SCIP_Real levelseconds;
 };
 
 /** Polynomial source recognition. Every subtree is visited, including zero terms:
@@ -392,7 +393,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
    if( data->levels && !acted && !data->copied )
    {
       SCIP_Bool applicable = FALSE;
-      SCIP_CALL( SCIPpresolveBooleanLevels(scip, &applicable, &acted, nchgbds) );
+      SCIP_CALL( SCIPpresolveBooleanLevels(scip, &applicable, &acted, nchgbds, data->levelseconds) );
       data->applicable = data->applicable || applicable;
       if( acted ) *result = SCIP_SUCCESS;
    }
@@ -410,6 +411,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
    data->enabled = FALSE;
    data->copied = FALSE;
    data->levels = FALSE;
+   data->levelseconds = 300.0;
    data->applicable = FALSE;
    SCIP_PRESOL* presol = nullptr;
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "booleanlowreach",
@@ -422,5 +424,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
          FALSE, nullptr, nullptr) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/booleanlowreach/levels",
       "enable the exact thin-level extension", &data->levels, FALSE, FALSE, nullptr, nullptr) );
+   SCIP_CALL( SCIPaddRealParam(scip, "presolving/booleanlowreach/levelseconds",
+      "cap optional level action time (zero measures detection only)", &data->levelseconds, FALSE, 300.0, 0.0, 300.0, nullptr, nullptr) );
    return SCIP_OKAY;
 }
