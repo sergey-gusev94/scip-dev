@@ -826,6 +826,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/presol_redvub.o \
 			scip/presol_trivial.o \
 			scip/presol_onehotfloor.o \
+			scip/onehot_conditioned.o \
 			scip/presol_tworowbnd.o \
 			scip/presol_sparsify.o \
 			scip/presol_dualsparsify.o \
@@ -2026,3 +2027,6 @@ help:
 
 # --- EOF ---------------------------------------------------------------------
 # DO NOT DELETE
+
+# Only the conditioned certificate needs C++17.
+$(LIBOBJDIR)/scip/onehot_conditioned.o: CXXFLAGS += $(CXX17FLAG)

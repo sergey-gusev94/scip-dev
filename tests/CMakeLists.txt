@@ -56,6 +56,7 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/conditioned_assignment.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
@@ -95,6 +96,9 @@ if( CRITERION_FOUND )
         # add compile target
         #
         add_executable(${testName} src/${testSrc})
+        if(testName STREQUAL "unittest-presol-conditioned_assignment")
+            target_compile_features(${testName} PRIVATE cxx_std_17)
+        endif()
 
         #
         # link the executable against both criterion and the SCIP library target

@@ -417,6 +417,9 @@ set(scipsources
     ${amplsrc}
 )
 
+# The conditioned certificate uses C++17 without changing existing source flags.
+set_property(SOURCE scip/onehot_conditioned.cpp APPEND PROPERTY COMPILE_OPTIONS ${CMAKE_CXX17_STANDARD_COMPILE_OPTION})
+
 set(objscipsources
     objscip/objbenders.cpp
     objscip/objbenderscut.cpp
