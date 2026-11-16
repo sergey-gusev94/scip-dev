@@ -506,7 +506,6 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       Interval ar = range(arg, alg, d->box);
       if (ar.lo <= 0)
          throw Refusal("log-domain");
-      Interval lr{logarithm(ar.lo).lo, logarithm(ar.hi).hi};
       Q w = exact(SCIPgetSolVal(scip, sol, d->vars[i]) / t), u = aa + k * w;
       if (u <= 0)
          w = 0;

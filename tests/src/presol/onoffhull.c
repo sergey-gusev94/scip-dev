@@ -233,6 +233,36 @@ Test(onoffhull, publication) { run(0, 0); }
 Test(onoffhull, refusal) { run(1, 0); }
 Test(onoffhull, aggregated_or_upgraded_refusal) { run(2, 0); }
 Test(onoffhull, restart) { run(0, 1); }
+Test(onoffhull, canonical_perspective)
+{
+   SCIP *scip;
+   SCIP_VAR *v;
+   Context ctx = {NULL, 0, 0, 0, 0, 0};
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/onoffhull/maxrounds", -1));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/onoffhull/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "timing/clocktype", 1));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 20.0));
+   SCIP_CALL_ABORT(SCIPcreateProbBasic(scip, "canonical-perspective"));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "x", 0.5, 1.0, 0.0, SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL_ABORT(SCIPaddVar(scip, v));
+   SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY));
+   SCIP_CALL_ABORT(SCIPaddVar(scip, v));
+   SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   SCIP_CALL_ABORT(SCIPcreateVarBasic(scip, &v, "z", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL_ABORT(SCIPaddVar(scip, v));
+   SCIP_CALL_ABORT(SCIPreleaseVar(scip, &v));
+   addrow(scip, "[nonlinear] <perspective>: <x>^2/(0.5+0.5*<y>) - <z> <= 0;", &ctx);
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), 0.25, 1e-5);
+   cr_assert_gt(SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")), 0);
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
 Test(onoffhull, hull_plus_compact_wrong_answer)
 {
    SCIP *scip;
