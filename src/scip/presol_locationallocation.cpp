@@ -1,137 +1,501 @@
 #include "scip/presol_locationallocation.h"
-#include "scip/locationallocation_core.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/expr_value.h"
+#include "scip/expr_var.h"
+#include "scip/locationallocation_core.h"
+#include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_var.h"
-#include "scip/pub_cons.h"
-#include "scip/expr_var.h"
-#include "scip/expr_value.h"
 #include <cstring>
 using namespace locationallocation;
-namespace {
-struct ExprValue { Poly p; double magnitude=0,error=0; };
-struct Capture {
-   SCIP* scip; Work& work; std::map<SCIP_VAR*,int> index; std::vector<double> magnitudes;
-   std::map<SCIP_EXPR*,ExprValue> memo;
-   ExprValue expression(SCIP_EXPR* root) {
-      std::vector<std::pair<SCIP_EXPR*,bool>> stack={{root,false}};
-      while(!stack.empty()){
-         auto item=stack.back();stack.pop_back();auto expr=item.first;if(memo.count(expr))continue;work.charge();
-         const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));ExprValue out;
-         if(!std::strcmp(name,"var")){auto var=SCIPgetVarExprVar(expr);need(index.count(var));int j=index[var];out.p[Mon{j}]=1;out.magnitude=magnitudes[j];memo[expr]=out;continue;}
-         if(!std::strcmp(name,"val")){double v=SCIPgetValueExprValue(expr);need(std::isfinite(v));if(v)out.p[Mon{}]=Q(v);out.magnitude=std::fabs(v);memo[expr]=out;continue;}
-         bool sum=!std::strcmp(name,"sum"),product=!std::strcmp(name,"prod");need(sum||product,name);
-         int nc=SCIPexprGetNChildren(expr);need(nc<=4096);auto children=SCIPexprGetChildren(expr);
-         if(!item.second){stack.push_back({expr,true});for(int j=0;j<nc;++j)if(!memo.count(children[j]))stack.push_back({children[j],false});continue;}
-         if(sum){double constant=SCIPgetConstantExprSum(expr);need(std::isfinite(constant));if(constant)out.p[Mon{}]=Q(constant);out.magnitude=std::fabs(constant);auto coefs=SCIPgetCoefsExprSum(expr);
-            for(int j=0;j<nc;++j){auto value=memo.at(children[j]);double co=coefs[j];need(std::isfinite(co));work.charge(value.p.size());for(auto term:value.p)out.p[term.first]+=Q(co)*term.second;
-               double mm=upper(std::fabs(co)*value.magnitude),ee=upper(std::fabs(co)*value.error+4*std::numeric_limits<double>::epsilon()*(mm+value.error));out.magnitude=upper(out.magnitude+mm);out.error=upper(out.error+ee+4*std::numeric_limits<double>::epsilon()*(out.magnitude+out.error+ee));}}
-         else {double co=SCIPgetCoefExprProduct(expr);need(std::isfinite(co));out.p[Mon{}]=Q(co);out.magnitude=std::fabs(co);
-            for(int j=0;j<nc;++j){auto value=memo.at(children[j]);Poly next;work.charge(out.p.size()*value.p.size());for(auto a:out.p)for(auto b:value.p){Mon mon=a.first;mon.insert(mon.end(),b.first.begin(),b.first.end());std::sort(mon.begin(),mon.end());need(mon.size()<=3&&std::adjacent_find(mon.begin(),mon.end())==mon.end());next[mon]+=a.second*b.second;}
-               double ma=out.magnitude,ea=out.error,mb=value.magnitude,eb=value.error;out.magnitude=upper(ma*mb);out.error=upper(ma*eb+mb*ea+ea*eb+4*std::numeric_limits<double>::epsilon()*(ma+ea)*(mb+eb));out.p=std::move(next);}}
-         for(auto it=out.p.begin();it!=out.p.end();)if(it->second==0)it=out.p.erase(it);else {exact(it->second);++it;}need(out.p.size()<=4096);memo[expr]=out;
-      }
-      return memo.at(root);
+namespace
+{
+struct ExprValue
+{
+   Poly p;
+   double magnitude = 0, error = 0;
+};
+struct Capture
+{
+   SCIP *scip;
+   Work &work;
+   std::map<SCIP_VAR *, int> index;
+   std::vector<double> magnitudes;
+   std::map<SCIP_EXPR *, ExprValue> memo;
+   ExprValue
+   expression (SCIP_EXPR *root)
+   {
+      std::vector<std::pair<SCIP_EXPR *, bool>> stack = { { root, false } };
+      while (!stack.empty ())
+         {
+            auto item = stack.back ();
+            stack.pop_back ();
+            auto expr = item.first;
+            if (memo.count (expr))
+               continue;
+            work.charge ();
+            const char *name = SCIPexprhdlrGetName (SCIPexprGetHdlr (expr));
+            ExprValue out;
+            if (!std::strcmp (name, "var"))
+               {
+                  auto var = SCIPgetVarExprVar (expr);
+                  need (index.count (var));
+                  int j = index[var];
+                  out.p[Mon{ j }] = 1;
+                  out.magnitude = magnitudes[j];
+                  memo[expr] = out;
+                  continue;
+               }
+            if (!std::strcmp (name, "val"))
+               {
+                  double v = SCIPgetValueExprValue (expr);
+                  need (std::isfinite (v));
+                  if (v)
+                     out.p[Mon{}] = Q (v);
+                  out.magnitude = std::fabs (v);
+                  memo[expr] = out;
+                  continue;
+               }
+            bool sum = !std::strcmp (name, "sum"), product = !std::strcmp (name, "prod");
+            need (sum || product, name);
+            int nc = SCIPexprGetNChildren (expr);
+            need (nc <= 4096);
+            auto children = SCIPexprGetChildren (expr);
+            if (!item.second)
+               {
+                  stack.push_back ({ expr, true });
+                  for (int j = 0; j < nc; ++j)
+                     if (!memo.count (children[j]))
+                        stack.push_back ({ children[j], false });
+                  continue;
+               }
+            if (sum)
+               {
+                  double constant = SCIPgetConstantExprSum (expr);
+                  need (std::isfinite (constant));
+                  if (constant)
+                     out.p[Mon{}] = Q (constant);
+                  out.magnitude = std::fabs (constant);
+                  auto coefs = SCIPgetCoefsExprSum (expr);
+                  for (int j = 0; j < nc; ++j)
+                     {
+                        auto value = memo.at (children[j]);
+                        double co = coefs[j];
+                        need (std::isfinite (co));
+                        work.charge (value.p.size ());
+                        for (auto term : value.p)
+                           out.p[term.first] += Q (co) * term.second;
+                        double mm = upper (std::fabs (co) * value.magnitude),
+                               ee
+                               = upper (std::fabs (co) * value.error
+                                        + 4 * std::numeric_limits<double>::epsilon () * (mm + value.error));
+                        out.magnitude = upper (out.magnitude + mm);
+                        out.error = upper (out.error + ee
+                                           + 4 * std::numeric_limits<double>::epsilon ()
+                                                 * (out.magnitude + out.error + ee));
+                     }
+               }
+            else
+               {
+                  double co = SCIPgetCoefExprProduct (expr);
+                  need (std::isfinite (co));
+                  out.p[Mon{}] = Q (co);
+                  out.magnitude = std::fabs (co);
+                  for (int j = 0; j < nc; ++j)
+                     {
+                        auto value = memo.at (children[j]);
+                        Poly next;
+                        work.charge (out.p.size () * value.p.size ());
+                        for (auto a : out.p)
+                           for (auto b : value.p)
+                              {
+                                 Mon mon = a.first;
+                                 mon.insert (mon.end (), b.first.begin (), b.first.end ());
+                                 std::sort (mon.begin (), mon.end ());
+                                 need (mon.size () <= 3
+                                       && std::adjacent_find (mon.begin (), mon.end ()) == mon.end ());
+                                 next[mon] += a.second * b.second;
+                              }
+                        double ma = out.magnitude, ea = out.error, mb = value.magnitude, eb = value.error;
+                        out.magnitude = upper (ma * mb);
+                        out.error
+                            = upper (ma * eb + mb * ea + ea * eb
+                                     + 4 * std::numeric_limits<double>::epsilon () * (ma + ea) * (mb + eb));
+                        out.p = std::move (next);
+                     }
+               }
+            for (auto it = out.p.begin (); it != out.p.end ();)
+               if (it->second == 0)
+                  it = out.p.erase (it);
+               else
+                  {
+                     exact (it->second);
+                     ++it;
+                  }
+            need (out.p.size () <= 4096);
+            memo[expr] = out;
+         }
+      return memo.at (root);
    }
-   Row row(SCIP_CONS* cons) {
-      need(SCIPconsIsChecked(cons)&&(SCIPconsIsOriginal(cons)||SCIPconsIsActive(cons))&&!SCIPconsIsLocal(cons)&&!SCIPconsIsModifiable(cons),"unchecked premise");
-      const char* handler=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));Row row;double lhs,rhs;
-      if(!std::strcmp(handler,"linear")){
-         int n=SCIPgetNVarsLinear(scip,cons);need(n<=4096);auto vars=SCIPgetVarsLinear(scip,cons);auto vals=SCIPgetValsLinear(scip,cons);std::set<int> seen;
-         lhs=SCIPgetLhsLinear(scip,cons);rhs=SCIPgetRhsLinear(scip,cons);
-         for(int i=0;i<n;++i){work.charge();need(index.count(vars[i]));int j=index[vars[i]];need(seen.insert(j).second,"repeated affine column");need(std::isfinite(vals[i]));if(vals[i])row.p[Mon{j}]=Q(vals[i]);row.magnitude=upper(row.magnitude+std::fabs(vals[i])*magnitudes[j]);}
-         double u=std::numeric_limits<double>::epsilon();need(n*u<0.25);row.error=upper((n+2)*u/(1-(n+2)*u)*row.magnitude);
-      }else if(!std::strcmp(handler,"nonlinear")){
-         auto value=expression(SCIPgetExprNonlinear(cons));row.p=value.p;row.magnitude=value.magnitude;row.error=value.error;lhs=SCIPgetLhsNonlinear(cons);rhs=SCIPgetRhsNonlinear(cons);
-      }else throw Refuse("handler");
-      bool left=!SCIPisInfinity(scip,-lhs),right=!SCIPisInfinity(scip,rhs);need(left||right);
-      row.eq=left&&right;need(!row.eq||lhs==rhs,"range row");double side=left?lhs:rhs;need(std::isfinite(side));int sign=left?1:-1;
-      Q constant=0;auto ci=row.p.find(Mon{});if(ci!=row.p.end()){constant=ci->second;row.p.erase(ci);}row.rhs=sign*(Q(side)-constant);if(sign<0)for(auto& term:row.p)term.second=-term.second;
+   Row
+   row (SCIP_CONS *cons)
+   {
+      need (SCIPconsIsChecked (cons) && (SCIPconsIsOriginal (cons) || SCIPconsIsActive (cons))
+                && !SCIPconsIsLocal (cons) && !SCIPconsIsModifiable (cons),
+            "unchecked premise");
+      const char *handler = SCIPconshdlrGetName (SCIPconsGetHdlr (cons));
+      Row row;
+      double lhs, rhs;
+      if (!std::strcmp (handler, "linear"))
+         {
+            int n = SCIPgetNVarsLinear (scip, cons);
+            need (n <= 4096);
+            auto vars = SCIPgetVarsLinear (scip, cons);
+            auto vals = SCIPgetValsLinear (scip, cons);
+            std::set<int> seen;
+            lhs = SCIPgetLhsLinear (scip, cons);
+            rhs = SCIPgetRhsLinear (scip, cons);
+            for (int i = 0; i < n; ++i)
+               {
+                  work.charge ();
+                  need (index.count (vars[i]));
+                  int j = index[vars[i]];
+                  need (seen.insert (j).second, "repeated affine column");
+                  need (std::isfinite (vals[i]));
+                  if (vals[i])
+                     row.p[Mon{ j }] = Q (vals[i]);
+                  row.magnitude = upper (row.magnitude + std::fabs (vals[i]) * magnitudes[j]);
+               }
+            double u = std::numeric_limits<double>::epsilon ();
+            need (n * u < 0.25);
+            row.error = upper ((n + 2) * u / (1 - (n + 2) * u) * row.magnitude);
+         }
+      else if (!std::strcmp (handler, "nonlinear"))
+         {
+            auto value = expression (SCIPgetExprNonlinear (cons));
+            row.p = value.p;
+            row.magnitude = value.magnitude;
+            row.error = value.error;
+            lhs = SCIPgetLhsNonlinear (cons);
+            rhs = SCIPgetRhsNonlinear (cons);
+         }
+      else
+         throw Refuse ("handler");
+      bool left = !SCIPisInfinity (scip, -lhs), right = !SCIPisInfinity (scip, rhs);
+      need (left || right);
+      row.eq = left && right;
+      need (!row.eq || lhs == rhs, "range row");
+      double side = left ? lhs : rhs;
+      need (std::isfinite (side));
+      int sign = left ? 1 : -1;
+      Q constant = 0;
+      auto ci = row.p.find (Mon{});
+      if (ci != row.p.end ())
+         {
+            constant = ci->second;
+            row.p.erase (ci);
+         }
+      row.rhs = sign * (Q (side) - constant);
+      if (sign < 0)
+         for (auto &term : row.p)
+            term.second = -term.second;
       return row;
    }
 };
-struct SolOwner {
-   SCIP* scip; SCIP_SOL* value=nullptr;
-   explicit SolOwner(SCIP* s):scip(s){}
-   ~SolOwner(){if(value)SCIPfreeSol(scip,&value);}
+struct SolOwner
+{
+   SCIP *scip;
+   SCIP_SOL *value = nullptr;
+   explicit SolOwner (SCIP *s) : scip (s) {}
+   ~SolOwner ()
+   {
+      if (value)
+         SCIPfreeSol (scip, &value);
+   }
 };
-struct ConsOwner {
-   SCIP* scip; SCIP_CONS* value=nullptr;
-   explicit ConsOwner(SCIP* s):scip(s){}
-   ~ConsOwner(){if(value)SCIPreleaseCons(scip,&value);}
+struct ConsOwner
+{
+   SCIP *scip;
+   SCIP_CONS *value = nullptr;
+   explicit ConsOwner (SCIP *s) : scip (s) {}
+   ~ConsOwner ()
+   {
+      if (value)
+         SCIPreleaseCons (scip, &value);
+   }
 };
-struct Plan { bool attempted=false,applicable=false,acted=false,closed=false,pending=false;double seconds=0,paid=0,unpaid=0;Q witnessvalue=0;std::string reason="screen"; };
+struct Plan
+{
+   bool attempted = false, applicable = false, acted = false, closed = false, pending = false;
+   double seconds = 0, paid = 0, unpaid = 0;
+   Q witnessvalue = 0;
+   std::string reason = "screen";
+};
 }
-struct SCIP_PresolData { SCIP_Bool enabled=FALSE;Plan plan; };
-namespace {
-static SCIP_DECL_PRESOLFREE(freeLocation) { delete SCIPpresolGetData(presol);SCIPpresolSetData(presol,nullptr);return SCIP_OKAY; }
-static SCIP_DECL_PRESOLINIT(initLocation) { SCIPpresolGetData(presol)->plan=Plan();return SCIP_OKAY; }
-static SCIP_DECL_PRESOLCOPY(copyLocation) { SCIP_CALL(SCIPincludePresolLocationallocation(scip));return SCIP_OKAY; }
-static SCIP_RETCODE readModel(SCIP* scip,Work& work,Data& data,std::vector<SCIP_VAR*>& originals,std::vector<SCIP_VAR*>& variables) {
-   need(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE&&SCIPgetOrigObjoffset(scip)==0&&SCIPgetOrigObjscale(scip)==1&&SCIPgetTransObjoffset(scip)==0&&SCIPgetTransObjscale(scip)==1,"objective map");
-   int nv=SCIPgetNOrigVars(scip),nr=SCIPgetNOrigConss(scip);need(nv>0&&nv<=4096&&nr>0&&nr<=20000);need(SCIPgetNVars(scip)==nv&&SCIPgetNConss(scip)==nr,"identity map");
-   Capture reader{scip,work,{}, {}, {}};double tau=SCIPfeastol(scip);need(tau>0&&tau<1);auto vs=SCIPgetOrigVars(scip);
-   for(int i=0;i<nv;++i){SCIP_VAR* v=vs[i];SCIP_VAR* t=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,v,&t));need(t&&SCIPvarIsActive(t)&&!SCIPvarIsNegated(t),"identity map");
-      double l=SCIPvarGetLbOriginal(v),u=SCIPvarGetUbOriginal(v);need(std::isfinite(l)&&std::isfinite(u)&&!SCIPisInfinity(scip,std::fabs(l))&&!SCIPisInfinity(scip,std::fabs(u))&&l<=u);
-      need(l==SCIPvarGetLbGlobal(t)&&u==SCIPvarGetUbGlobal(t)&&SCIPvarGetObj(v)==SCIPvarGetObj(t),"identity map");
-      bool binary=SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS;need(!binary||(l==0&&u==1));if(binary)data.binary.insert(i);
-      originals.push_back(v);variables.push_back(t);reader.index[v]=reader.index[t]=i;data.lo.emplace_back(l);data.hi.emplace_back(u);reader.magnitudes.push_back(up(std::max(absq(Q(l)),absq(Q(u)))+Q(tau)*std::max(Q(1),std::max(absq(Q(l)),absq(Q(u))))/(1-Q(tau))));
-      double obj=SCIPvarGetObj(v);if(obj){need(obj==1);data.objective[i]=1;}}
-   need(!data.objective.empty());auto cs=SCIPgetOrigConss(scip);
-   for(int r=0;r<nr;++r){work.charge();SCIP_CONS* trans=nullptr;SCIP_CALL(SCIPgetTransformedCons(scip,cs[r],&trans));need(trans!=nullptr,"identity map");
-      Row original=reader.row(cs[r]),working=reader.row(trans);need(original.eq==working.eq&&original.rhs==working.rhs&&original.p==working.p,"identity map");data.rows.push_back(std::move(working));}
+struct SCIP_PresolData
+{
+   SCIP_Bool enabled = FALSE;
+   Plan plan;
+};
+namespace
+{
+static SCIP_DECL_PRESOLFREE (freeLocation)
+{
+   delete SCIPpresolGetData (presol);
+   SCIPpresolSetData (presol, nullptr);
    return SCIP_OKAY;
 }
-static SCIP_DECL_PRESOLINITPRE(prepareLocation) {
-   auto data=SCIPpresolGetData(presol);auto& plan=data->plan;if(!data->enabled||plan.attempted||SCIPgetNRuns(scip)>1||SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;plan.attempted=true;
-   auto start=std::chrono::steady_clock::now();
-   try {
-      SCIP_Bool relmax=FALSE;SCIP_CALL(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relmax));need(!relmax,"checkrelmaxabs");
-      need(SCIPgetSubscipDepth(scip)==0&&!SCIPisExact(scip),"solve mode");double limit;SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));double budget=std::min(5.,std::max(0.,limit-SCIPgetSolvingTime(scip))/10);Work work(0.9*budget);
-      Data source;std::vector<SCIP_VAR*> originals,variables;SCIP_CALL(readModel(scip,work,source,originals,variables));Structure structure(source,work);plan.applicable=true;
-      work.stage(50000000);auto allowance=allowances(structure,SCIPfeastol(scip));auto base=floor(structure,allowance.capacity);double paid=down(Q(base.lower)-allowance.error);plan.reason="floor";
-      bool exactcert=false;double unpaid=0;Q witnessvalue=0;SolOwner candidate(scip);
-      if(structure.single){work.stage(500000000);try {auto result=partitions(structure,base,allowance.capacity);paid=std::max(paid,down(Q(result.lower)-allowance.error));plan.reason="partitions";
-            auto point=witness(structure,result);Q eps=std::min(Q(SCIPepsilon(scip)),Q(1,1000000000));Q lower(result.lower);SCIP_SOL* old=SCIPgetBestSol(scip);Q incumbent;const Q* guard=nullptr;
-            if(old){incumbent=Q(SCIPgetSolOrigObj(scip,old));guard=&incumbent;}need(precision(lower,point.second,eps,guard),"objective enclosure or incumbent guard");
-            SolOwner sol(scip);SCIP_CALL(SCIPcreateOrigSol(scip,&sol.value,nullptr));
-            SCIP_CALL(SCIPsetSolVals(scip,sol.value,static_cast<int>(originals.size()),originals.data(),point.first.data()));
-            SCIP_Bool feasible=FALSE;SCIP_CALL(SCIPcheckSolOrig(scip,sol.value,&feasible,FALSE,TRUE));
-            need(feasible,"native witness");double native=SCIPgetSolOrigObj(scip,sol.value);unpaid=std::min(result.lower,native);Q upper=std::max(point.second,Q(native));
-            need(precision(Q(unpaid),upper,eps,guard)&&SCIPisEQ(scip,native,unpaid),"native objective comparison");
-            work.charge();candidate.value=sol.value;sol.value=nullptr;exactcert=true;witnessvalue=upper;
-         }catch(const Refuse& e){plan.reason=e.what();}}
-      need(!SCIPisStopped(scip),"stopped");SCIP_SOL* best=SCIPgetBestSol(scip);if(best)need(Q(SCIPgetSolOrigObj(scip,best))>=Q(paid),"incumbent below paid floor");
-      std::vector<SCIP_VAR*> vs;std::vector<double> coefficients;for(auto t:source.objective){vs.push_back(variables[t.first]);coefficients.push_back(1.);}
-      ConsOwner cons(scip);SCIP_CALL(SCIPcreateConsLinear(scip,&cons.value,"location_allocation_floor",vs.size(),vs.data(),coefficients.data(),paid,SCIPinfinity(scip),TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE));
-      need(SCIPgetLhsLinear(scip,cons.value)==paid&&SCIPgetNVarsLinear(scip,cons.value)==(int)vs.size(),"stored floor");
-      for(int j=0;j<(int)vs.size();++j)need(SCIPgetVarsLinear(scip,cons.value)[j]==vs[j]&&SCIPgetValsLinear(scip,cons.value)[j]==1.,"stored floor");
-      need(std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<=budget,"publication deadline");
-      SCIP_CALL(SCIPaddCons(scip,cons.value));plan.paid=paid;plan.acted=true;
-      if(candidate.value){SCIP_Bool stored=FALSE;SCIP_CALL(SCIPaddSol(scip,candidate.value,&stored));}
-      plan.pending=exactcert;plan.unpaid=unpaid;plan.witnessvalue=witnessvalue;
-   }catch(const Refuse& e){plan.reason=e.what();}catch(const std::bad_alloc&){plan.reason="memory";}
-   plan.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-   SCIPinfoMessage(scip,nullptr,"[feature] name=location-allocation applicable=%d acted=%d seconds=%.9f\n",(int)plan.applicable,(int)plan.acted,plan.seconds);
-   SCIPinfoMessage(scip,nullptr,"[location-allocation] stop=%s\n",plan.reason.c_str());return SCIP_OKAY;
+static SCIP_DECL_PRESOLINIT (initLocation)
+{
+   SCIPpresolGetData (presol)->plan = Plan ();
+   return SCIP_OKAY;
 }
-static SCIP_DECL_PRESOLEXEC(execLocation) {
-   *result=SCIP_DIDNOTRUN;auto data=SCIPpresolGetData(presol);auto& p=data->plan;if(!data->enabled||!p.pending)return SCIP_OKAY;p.pending=false;
-   try {SCIP_SOL* best=SCIPgetBestSol(scip);need(best!=nullptr);Q incumbent(SCIPgetSolOrigObj(scip,best));
-      Q scale(SCIPgetTransObjscale(scip));need(scale>0&&SCIPgetOrigObjscale(scip)==1);Q offset(SCIPgetOrigObjoffset(scip)),shift(SCIPgetTransObjoffset(scip));
-      Q exactinternal=(Q(p.unpaid)-offset)/scale-shift;double internal=std::min(SCIPtransformObj(scip,p.unpaid),down(exactinternal));
-      Q transported=(Q(internal)+shift)*scale+offset;Q epsilon=std::min(Q(SCIPepsilon(scip)),Q(1,1000000000));Q epsoriginal=epsilon*scale;
-      need(precision(transported,p.witnessvalue,std::min(epsoriginal,Q(1,1000000000)),&incumbent),"transported enclosure or incumbent guard");
-      double native=SCIPgetSolTransObj(scip,best);need(SCIPisEQ(scip,native,internal),"native comparison");
-      double external=down(transported);SCIP_CALL(SCIPupdateLocalDualbound(scip,external));p.closed=true;
-      SCIPinfoMessage(scip,nullptr,"location-allocation: optimal within objective-comparison precision\n");*result=SCIP_DIDNOTFIND;
-   }catch(const Refuse& e){p.reason=e.what();}return SCIP_OKAY;
+static SCIP_DECL_PRESOLCOPY (copyLocation)
+{
+   SCIP_CALL (SCIPincludePresolLocationallocation (scip));
+   return SCIP_OKAY;
+}
+static SCIP_RETCODE
+readModel (SCIP *scip, Work &work, Data &data, std::vector<SCIP_VAR *> &originals,
+           std::vector<SCIP_VAR *> &variables)
+{
+   need (SCIPgetObjsense (scip) == SCIP_OBJSENSE_MINIMIZE && SCIPgetOrigObjoffset (scip) == 0
+             && SCIPgetOrigObjscale (scip) == 1 && SCIPgetTransObjoffset (scip) == 0
+             && SCIPgetTransObjscale (scip) == 1,
+         "objective map");
+   int nv = SCIPgetNOrigVars (scip), nr = SCIPgetNOrigConss (scip);
+   need (nv > 0 && nv <= 4096 && nr > 0 && nr <= 20000);
+   need (SCIPgetNVars (scip) == nv && SCIPgetNConss (scip) == nr, "identity map");
+   Capture reader{ scip, work, {}, {}, {} };
+   double tau = SCIPfeastol (scip);
+   need (tau > 0 && tau < 1);
+   auto vs = SCIPgetOrigVars (scip);
+   for (int i = 0; i < nv; ++i)
+      {
+         SCIP_VAR *v = vs[i];
+         SCIP_VAR *t = nullptr;
+         SCIP_CALL (SCIPgetTransformedVar (scip, v, &t));
+         need (t && SCIPvarIsActive (t) && !SCIPvarIsNegated (t), "identity map");
+         double l = SCIPvarGetLbOriginal (v), u = SCIPvarGetUbOriginal (v);
+         need (std::isfinite (l) && std::isfinite (u) && !SCIPisInfinity (scip, std::fabs (l))
+               && !SCIPisInfinity (scip, std::fabs (u)) && l <= u);
+         need (l == SCIPvarGetLbGlobal (t) && u == SCIPvarGetUbGlobal (t)
+                   && SCIPvarGetObj (v) == SCIPvarGetObj (t),
+               "identity map");
+         bool binary = SCIPvarGetType (v) != SCIP_VARTYPE_CONTINUOUS;
+         need (!binary || (l == 0 && u == 1));
+         if (binary)
+            data.binary.insert (i);
+         originals.push_back (v);
+         variables.push_back (t);
+         reader.index[v] = reader.index[t] = i;
+         data.lo.emplace_back (l);
+         data.hi.emplace_back (u);
+         reader.magnitudes.push_back (
+             up (std::max (absq (Q (l)), absq (Q (u)))
+                 + Q (tau) * std::max (Q (1), std::max (absq (Q (l)), absq (Q (u)))) / (1 - Q (tau))));
+         double obj = SCIPvarGetObj (v);
+         if (obj)
+            {
+               need (obj == 1);
+               data.objective[i] = 1;
+            }
+      }
+   need (!data.objective.empty ());
+   auto cs = SCIPgetOrigConss (scip);
+   for (int r = 0; r < nr; ++r)
+      {
+         work.charge ();
+         SCIP_CONS *trans = nullptr;
+         SCIP_CALL (SCIPgetTransformedCons (scip, cs[r], &trans));
+         need (trans != nullptr, "identity map");
+         Row original = reader.row (cs[r]), working = reader.row (trans);
+         need (original.eq == working.eq && original.rhs == working.rhs && original.p == working.p,
+               "identity map");
+         data.rows.push_back (std::move (working));
+      }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLINITPRE (prepareLocation)
+{
+   auto data = SCIPpresolGetData (presol);
+   auto &plan = data->plan;
+   if (!data->enabled || plan.attempted || SCIPgetNRuns (scip) > 1 || SCIPgetSubscipDepth (scip) > 0)
+      return SCIP_OKAY;
+   plan.attempted = true;
+   auto start = std::chrono::steady_clock::now ();
+   try
+      {
+         SCIP_Bool relmax = FALSE;
+         SCIP_CALL (SCIPgetBoolParam (scip, "constraints/linear/checkrelmaxabs", &relmax));
+         need (!relmax, "checkrelmaxabs");
+         need (SCIPgetSubscipDepth (scip) == 0 && !SCIPisExact (scip), "solve mode");
+         double limit;
+         SCIP_CALL (SCIPgetRealParam (scip, "limits/time", &limit));
+         double budget = std::min (5., std::max (0., limit - SCIPgetSolvingTime (scip)) / 10);
+         Work work (0.9 * budget);
+         Data source;
+         std::vector<SCIP_VAR *> originals, variables;
+         SCIP_CALL (readModel (scip, work, source, originals, variables));
+         Structure structure (source, work);
+         plan.applicable = true;
+         work.stage (50000000);
+         auto allowance = allowances (structure, SCIPfeastol (scip));
+         auto base = floor (structure, allowance.capacity);
+         double paid = down (Q (base.lower) - allowance.error);
+         plan.reason = "floor";
+         bool exactcert = false;
+         double unpaid = 0;
+         Q witnessvalue = 0;
+         SolOwner candidate (scip);
+         if (structure.single)
+            {
+               work.stage (500000000);
+               try
+                  {
+                     auto result = partitions (structure, base, allowance.capacity);
+                     paid = std::max (paid, down (Q (result.lower) - allowance.error));
+                     plan.reason = "partitions";
+                     auto point = witness (structure, result);
+                     Q eps = std::min (Q (SCIPepsilon (scip)), Q (1, 1000000000));
+                     Q lower (result.lower);
+                     SCIP_SOL *old = SCIPgetBestSol (scip);
+                     Q incumbent;
+                     const Q *guard = nullptr;
+                     if (old)
+                        {
+                           incumbent = Q (SCIPgetSolOrigObj (scip, old));
+                           guard = &incumbent;
+                        }
+                     need (precision (lower, point.second, eps, guard),
+                           "objective enclosure or incumbent guard");
+                     SolOwner sol (scip);
+                     SCIP_CALL (SCIPcreateOrigSol (scip, &sol.value, nullptr));
+                     SCIP_CALL (SCIPsetSolVals (scip, sol.value, static_cast<int> (originals.size ()),
+                                                originals.data (), point.first.data ()));
+                     SCIP_Bool feasible = FALSE;
+                     SCIP_CALL (SCIPcheckSolOrig (scip, sol.value, &feasible, FALSE, TRUE));
+                     need (feasible, "native witness");
+                     double native = SCIPgetSolOrigObj (scip, sol.value);
+                     unpaid = std::min (result.lower, native);
+                     Q upper = std::max (point.second, Q (native));
+                     need (precision (Q (unpaid), upper, eps, guard) && SCIPisEQ (scip, native, unpaid),
+                           "native objective comparison");
+                     work.charge ();
+                     candidate.value = sol.value;
+                     sol.value = nullptr;
+                     exactcert = true;
+                     witnessvalue = upper;
+                  }
+               catch (const Refuse &e)
+                  {
+                     plan.reason = e.what ();
+                  }
+            }
+         need (!SCIPisStopped (scip), "stopped");
+         SCIP_SOL *best = SCIPgetBestSol (scip);
+         if (best)
+            need (Q (SCIPgetSolOrigObj (scip, best)) >= Q (paid), "incumbent below paid floor");
+         std::vector<SCIP_VAR *> vs;
+         std::vector<double> coefficients;
+         for (auto t : source.objective)
+            {
+               vs.push_back (variables[t.first]);
+               coefficients.push_back (1.);
+            }
+         ConsOwner cons (scip);
+         SCIP_CALL (SCIPcreateConsLinear (scip, &cons.value, "location_allocation_floor", vs.size (),
+                                          vs.data (), coefficients.data (), paid, SCIPinfinity (scip), TRUE,
+                                          TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE));
+         need (SCIPgetLhsLinear (scip, cons.value) == paid
+                   && SCIPgetNVarsLinear (scip, cons.value) == (int)vs.size (),
+               "stored floor");
+         for (int j = 0; j < (int)vs.size (); ++j)
+            need (SCIPgetVarsLinear (scip, cons.value)[j] == vs[j]
+                      && SCIPgetValsLinear (scip, cons.value)[j] == 1.,
+                  "stored floor");
+         need (std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count () <= budget,
+               "publication deadline");
+         SCIP_CALL (SCIPaddCons (scip, cons.value));
+         plan.paid = paid;
+         plan.acted = true;
+         if (candidate.value)
+            {
+               SCIP_Bool stored = FALSE;
+               SCIP_CALL (SCIPaddSol (scip, candidate.value, &stored));
+            }
+         plan.pending = exactcert;
+         plan.unpaid = unpaid;
+         plan.witnessvalue = witnessvalue;
+      }
+   catch (const Refuse &e)
+      {
+         plan.reason = e.what ();
+      }
+   catch (const std::bad_alloc &)
+      {
+         plan.reason = "memory";
+      }
+   plan.seconds = std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ();
+   SCIPinfoMessage (scip, nullptr, "[feature] name=location-allocation applicable=%d acted=%d seconds=%.9f\n",
+                    (int)plan.applicable, (int)plan.acted, plan.seconds);
+   SCIPinfoMessage (scip, nullptr, "[location-allocation] stop=%s\n", plan.reason.c_str ());
+   return SCIP_OKAY;
+}
+static SCIP_DECL_PRESOLEXEC (execLocation)
+{
+   *result = SCIP_DIDNOTRUN;
+   auto data = SCIPpresolGetData (presol);
+   auto &p = data->plan;
+   if (!data->enabled || !p.pending)
+      return SCIP_OKAY;
+   p.pending = false;
+   try
+      {
+         SCIP_SOL *best = SCIPgetBestSol (scip);
+         need (best != nullptr);
+         Q incumbent (SCIPgetSolOrigObj (scip, best));
+         Q scale (SCIPgetTransObjscale (scip));
+         need (scale > 0 && SCIPgetOrigObjscale (scip) == 1);
+         Q offset (SCIPgetOrigObjoffset (scip)), shift (SCIPgetTransObjoffset (scip));
+         Q exactinternal = (Q (p.unpaid) - offset) / scale - shift;
+         double internal = std::min (SCIPtransformObj (scip, p.unpaid), down (exactinternal));
+         Q transported = (Q (internal) + shift) * scale + offset;
+         Q epsilon = std::min (Q (SCIPepsilon (scip)), Q (1, 1000000000));
+         Q epsoriginal = epsilon * scale;
+         need (precision (transported, p.witnessvalue, std::min (epsoriginal, Q (1, 1000000000)), &incumbent),
+               "transported enclosure or incumbent guard");
+         double native = SCIPgetSolTransObj (scip, best);
+         need (SCIPisEQ (scip, native, internal), "native comparison");
+         double external = down (transported);
+         SCIP_CALL (SCIPupdateLocalDualbound (scip, external));
+         p.closed = true;
+         SCIPinfoMessage (scip, nullptr,
+                          "location-allocation: optimal within objective-comparison precision\n");
+         *result = SCIP_DIDNOTFIND;
+      }
+   catch (const Refuse &e)
+      {
+         p.reason = e.what ();
+      }
+   return SCIP_OKAY;
 }
 }
-SCIP_RETCODE SCIPincludePresolLocationallocation(SCIP* scip) {
-   SCIP_PRESOL* presol=nullptr;auto data=new SCIP_PresolData;
-   SCIP_CALL(SCIPincludePresolBasic(scip,&presol,"locationallocation","certified L1 location-allocation floors",9999999,1,SCIP_PRESOLTIMING_FAST,execLocation,data));
-   SCIP_CALL(SCIPsetPresolCopy(scip,presol,copyLocation));SCIP_CALL(SCIPsetPresolFree(scip,presol,freeLocation));SCIP_CALL(SCIPsetPresolInit(scip,presol,initLocation));SCIP_CALL(SCIPsetPresolInitpre(scip,presol,prepareLocation));
-   SCIP_CALL(SCIPaddBoolParam(scip,"presolving/locationallocation/enabled","enable certified location-allocation floors",&data->enabled,FALSE,FALSE,nullptr,nullptr));return SCIP_OKAY;
+SCIP_RETCODE
+SCIPincludePresolLocationallocation (SCIP *scip)
+{
+   SCIP_PRESOL *presol = nullptr;
+   auto data = new SCIP_PresolData;
+   SCIP_CALL (SCIPincludePresolBasic (scip, &presol, "locationallocation",
+                                      "certified L1 location-allocation floors", 9999999, 1,
+                                      SCIP_PRESOLTIMING_FAST, execLocation, data));
+   SCIP_CALL (SCIPsetPresolCopy (scip, presol, copyLocation));
+   SCIP_CALL (SCIPsetPresolFree (scip, presol, freeLocation));
+   SCIP_CALL (SCIPsetPresolInit (scip, presol, initLocation));
+   SCIP_CALL (SCIPsetPresolInitpre (scip, presol, prepareLocation));
+   SCIP_CALL (SCIPaddBoolParam (scip, "presolving/locationallocation/enabled",
+                                "enable certified location-allocation floors", &data->enabled, FALSE, FALSE,
+                                nullptr, nullptr));
+   return SCIP_OKAY;
 }
