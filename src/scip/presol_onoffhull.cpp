@@ -436,12 +436,11 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    Q h = 0;
    RF rest = f.r;
    bool nonlinear = false;
-   while (rest.power > 1)
-   {
-      auto qr = divide(rest.num, y, a, b);
-      add(out, constant(range(RF{qr.second, rest.power}, alg, d->box).lo));
-      rest = {qr.first, rest.power - 1};
-   }
+   // A box-paid non-perspective residual is mathematically valid, but its
+   // numerically weak rows exposed wrong global conclusions in the native
+   // hull-plus-compact regression. Admit only an exact perspective identity.
+   if (rest.power > 1)
+      throw Refusal("noncanonical-perspective-residual");
    Poly p;
    if (rest.power == 1)
    {
@@ -478,7 +477,8 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
       else
          ++it;
    }
-   add(out, constant(range(p, d->box).lo + range(rest, alg, d->box).lo));
+   if (!p.empty() || !rest.num.empty())
+      throw Refusal("noncanonical-perspective-residual");
    for (auto &atom : f.logs)
    {
       const RF &arg = atom.first;
@@ -501,11 +501,12 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
          throw Refusal("log-sign");
       Poly residue = wcoef.num;
       add(residue, alg.t, cc);
+      if (!residue.empty())
+         throw Refusal("nonperspective-log-coefficient");
       Interval ar = range(arg, alg, d->box);
       if (ar.lo <= 0)
          throw Refusal("log-domain");
       Interval lr{logarithm(ar.lo).lo, logarithm(ar.hi).hi};
-      add(out, constant(times(range(residue, d->box), lr).lo));
       Q w = exact(SCIPgetSolVal(scip, sol, d->vars[i]) / t), u = aa + k * w;
       if (u <= 0)
          w = 0;
