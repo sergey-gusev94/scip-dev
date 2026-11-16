@@ -254,7 +254,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
    const char *stage = "header";
    try {
       if (SCIPgetNOrigVars(scip) > 4096 || SCIPgetNOrigConss(scip) != 1 || SCIPgetNOrigBinVars(scip) ||
-          SCIPgetNOrigIntVars(scip) || SCIPgetNOrigBinImplVars(scip) || SCIPgetNOrigIntImplVars(scip))
+          SCIPgetNOrigIntVars(scip) || SCIPgetNOrigImplVars(scip))
          throw Decline();
       if (SCIPgetSubscipDepth(scip) > 0 || !SCIPallowStrongDualReds(scip))
          throw Decline();
