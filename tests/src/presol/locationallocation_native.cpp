@@ -1,7 +1,5 @@
 /* Native acceptance and publication tests. Link against SCIP with this main. */
-#define main core_contract_main
-#include "locationallocation_core.cpp"
-#undef main
+#include "locationallocation_fixture.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
@@ -153,6 +151,21 @@ optionalNoiseModeRefuses ()
    ok (SCIPfree (&scip));
 }
 static void
+nonidentityMapRefuses ()
+{
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (toy (), vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPtransformProb (scip));
+   SCIP_VAR *trans = nullptr;
+   ok (SCIPgetTransformedVar (scip, vars[0], &trans));
+   ok (SCIPchgVarUbGlobal (scip, trans, .9));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 0));
+   ok (SCIPpresolve (scip));
+   assert (!SCIPfindCons (scip, "location_allocation_floor"));
+   ok (SCIPfree (&scip));
+}
+static void
 exactCompletion ()
 {
    std::vector<SCIP_VAR *> vars;
@@ -168,6 +181,7 @@ main ()
 {
    optionalNoiseModeRefuses ();
    nearToleranceAndGuard ();
+   nonidentityMapRefuses ();
    exactCompletion ();
    std::cout << "location-allocation native contracts passed\n";
 }
