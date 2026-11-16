@@ -466,6 +466,141 @@ checkStopAndLPBudgets ()
             "sequential option LPs share the lifetime work cap");
 }
 
+struct CoverObservation
+{
+   std::map<SCIP_VAR *, Q> values;
+   int calls = 0, accepted = 0, rows = 0;
+};
+SCIP_DECL_EVENTEXEC (checkCoverPublication)
+{
+   auto &d = *reinterpret_cast<CoverObservation *> (SCIPeventhdlrGetData (eventhdlr));
+   SCIP_SOL *sol = nullptr;
+   SCIP_Bool accepted = FALSE;
+   SCIP_CALL (SCIPcreateSol (scip, &sol, nullptr));
+   for (auto &kv : d.values)
+      SCIP_CALL (SCIPsetSolVal (scip, sol, kv.first, kv.second.convert_to<double> ()));
+   SCIP_CALL (SCIPcheckSol (scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &accepted));
+   ++d.calls;
+   d.accepted += accepted;
+   for (int j = 0; j < SCIPgetNLPRows (scip); ++j)
+   {
+      auto *r = SCIPgetLPRows (scip)[j];
+      if (std::strncmp (SCIProwGetName (r), "optionzonotope_", 15))
+         continue;
+      ++d.rows;
+      Q activity = exact (SCIProwGetConstant (r));
+      for (int k = 0; k < SCIProwGetNNonz (r); ++k)
+         activity += exact (SCIProwGetVals (r)[k]) * d.values.at (SCIPcolGetVar (SCIProwGetCols (r)[k]));
+      require (!accepted || activity <= exact (SCIProwGetRhs (r)),
+               "published row must contain the native set-covering boundary point");
+   }
+   SCIP_CALL (SCIPfreeSol (scip, &sol));
+   return SCIP_OKAY;
+}
+
+static void
+checkSetcoverPublication ()
+{
+   SCIP *scip = nullptr;
+   checked (SCIPcreate (&scip));
+   checked (SCIPincludeDefaultPlugins (scip));
+   checked (SCIPsetIntParam (scip, "display/verblevel", 0));
+   checked (SCIPcreateProbBasic (scip, "setcover-boundary"));
+   std::vector<SCIP_VAR *> vars;
+   for (int i = 0; i < 10; ++i)
+   {
+      SCIP_VAR *v = nullptr;
+      checked (SCIPcreateVarBasic (scip, &v, ("v" + std::to_string (i)).c_str (), 0., i < 2 ? 60. : 1.,
+                                   0., i < 2 ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_BINARY));
+      checked (SCIPaddVar (scip, v));
+      vars.push_back (v);
+   }
+   std::vector<SCIP_VAR *> y (vars.begin () + 2, vars.end ());
+   auto x = vars[0], z = vars[1];
+   for (bool cover : { false, true })
+   {
+      SCIP_CONS *cons = nullptr;
+      if (cover)
+         checked (SCIPcreateConsBasicSetcover (scip, &cons, "cover", y.size (), y.data ()));
+      else
+         checked (SCIPcreateConsBasicSetpack (scip, &cons, "pack", y.size (), y.data ()));
+      checked (SCIPaddCons (scip, cons));
+      checked (SCIPreleaseCons (scip, &cons));
+   }
+   for (int k = 0; k < 8; ++k)
+      for (int sign : { 1, -1 })
+         row (scip, { x, z, y[k] }, { -sign * (k < 4 ? 1. : 2.), double (sign), 40. },
+              -SCIPinfinity (scip), 40.);
+   auto capacity = y;
+   capacity.push_back (x);
+   std::vector<double> coefficients (8, 10000.);
+   coefficients.push_back (1.);
+   row (scip, capacity, coefficients, -SCIPinfinity (scip), 10010.);
+   checked (SCIPchgVarObj (scip, x, -1.));
+   checked (SCIPchgVarObj (scip, z, 1.));
+   checked (SCIPsetObjsense (scip, SCIP_OBJSENSE_MAXIMIZE));
+   checked (SCIPsetBoolParam (scip, "constraints/optionzonotopes/enabled", TRUE));
+   checked (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   checked (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   checked (SCIPsetSeparating (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   checked (SCIPsetIntParam (scip, "separating/optionzonotopes/freq", 0));
+   checked (SCIPsetIntParam (scip, "propagating/maxrounds", 0));
+   checked (SCIPsetIntParam (scip, "propagating/maxroundsroot", 0));
+   checked (SCIPsetIntParam (scip, "misc/usesymmetry", 0));
+   checked (SCIPsetLongintParam (scip, "limits/nodes", 1));
+   CoverObservation observed;
+   SCIP_EVENTHDLR *event = nullptr;
+   checked (SCIPincludeEventhdlrBasic (scip, &event, "cover-publication-test", "check native boundary point",
+                                      checkCoverPublication, reinterpret_cast<SCIP_EVENTHDLRDATA *> (&observed)));
+   checked (SCIPtransformProb (scip));
+   for (int i = 0; i < 10; ++i)
+   {
+      SCIP_VAR *v = nullptr;
+      checked (SCIPgetTransformedVar (scip, vars[i], &v));
+      observed.values[v] = exact (i < 2 ? 10.05 : i == 2 ? 1. : -9e-7);
+   }
+   Work w;
+   auto current = nativeRows (scip, w);
+   bool packing = false;
+   for (auto &r : current)
+   {
+      require (r.kind != RowKind::Covering, "no early-exit covering premise");
+      packing |= r.kind == RowKind::Packing;
+   }
+   require (packing && !SCIPisFeasLE (scip, 1. + 2. * SCIPfeastol (scip), 1.),
+            "accepted packing checks must consume the full row");
+   checked (SCIPcatchEvent (scip, SCIP_EVENTTYPE_LPEVENT, event, nullptr, nullptr));
+   checked (SCIPsolve (scip));
+   auto *data = reinterpret_cast<Data *> (SCIPsepaGetData (SCIPfindSepa (scip, "optionzonotopes")));
+   require (data->applicable && data->applied == 0 && observed.calls > 0 && observed.accepted > 0,
+            "native set-cover point remains accepted at LP events; invalid batch refuses publication");
+   // At the smallest permitted tolerance the early-exit threshold rounds to
+   // one. Such packing/partitioning rows must also refuse as premises.
+   Fixture tinyFixture;
+   SCIP_VAR *ta = nullptr, *tb = nullptr;
+   checked (SCIPgetTransformedVar (tinyFixture.scip, tinyFixture.vars[2], &ta));
+   checked (SCIPgetTransformedVar (tinyFixture.scip, tinyFixture.vars[3], &tb));
+   SCIP_VAR *tinyvars[] = { ta, tb };
+   for (bool partition : { false, true })
+   {
+      SCIP_CONS *cons = nullptr;
+      if (partition)
+         checked (SCIPcreateConsBasicSetpart (tinyFixture.scip, &cons, "tiny-part", 2, tinyvars));
+      else
+         checked (SCIPcreateConsBasicSetpack (tinyFixture.scip, &cons, "tiny-pack", 2, tinyvars));
+      checked (SCIPaddCons (tinyFixture.scip, cons));
+      checked (SCIPreleaseCons (tinyFixture.scip, &cons));
+   }
+   checked (SCIPsetRealParam (tinyFixture.scip, "numerics/feastol", 1e-17));
+   Work tiny;
+   for (auto &r : nativeRows (tinyFixture.scip, tiny))
+      require (r.kind != RowKind::Packing && r.kind != RowKind::Partitioning,
+               "rounded early-exit threshold cannot certify a full row");
+   for (auto *&v : vars)
+      checked (SCIPreleaseVar (scip, &v));
+   checked (SCIPfree (&scip));
+}
+
 struct Lifetime
 {
    int oldRun = -1;
@@ -531,6 +666,7 @@ main ()
       checkAggregation ();
       checkSelectorTypes ();
       checkStopAndLPBudgets ();
+      checkSetcoverPublication ();
       Fixture ordinary;
       for (SCIP_Bool enabled : { FALSE, TRUE })
       {

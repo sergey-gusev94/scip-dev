@@ -14,6 +14,14 @@ namespace
 {
 using namespace optionhull;
 using Clock = std::chrono::steady_clock;
+enum class RowKind
+{
+   Linear,
+   Varbound,
+   Partitioning,
+   Packing,
+   Covering
+};
 struct Form
 {
    std::map<SCIP_VAR *, Q> a, mag;
@@ -24,7 +32,7 @@ struct Native
 {
    Form form;
    Q side;
-   bool linear = false;
+   RowKind kind;
 };
 struct Data
 {
@@ -136,13 +144,12 @@ struct Raw
    std::vector<SCIP_VAR *> vars;
    std::vector<double> vals;
    double lhs, rhs;
-   bool linear;
+   RowKind kind;
 };
 bool
 rawrow (SCIP *scip, SCIP_CONS *cons, Raw &out)
 {
    const char *name = SCIPconshdlrGetName (SCIPconsGetHdlr (cons));
-   out.linear = false;
    if (!strcmp (name, "linear"))
    {
       int n = SCIPgetNVarsLinear (scip, cons);
@@ -154,7 +161,7 @@ rawrow (SCIP *scip, SCIP_CONS *cons, Raw &out)
       out.vals.assign (aa, aa + n);
       out.lhs = SCIPgetLhsLinear (scip, cons);
       out.rhs = SCIPgetRhsLinear (scip, cons);
-      out.linear = true;
+      out.kind = RowKind::Linear;
    }
    else if (!strcmp (name, "setppc"))
    {
@@ -165,11 +172,15 @@ rawrow (SCIP *scip, SCIP_CONS *cons, Raw &out)
       out.vars.assign (vv, vv + n);
       out.vals.assign (n, 1.);
       auto type = SCIPgetTypeSetppc (scip, cons);
+      out.kind = type == SCIP_SETPPCTYPE_COVERING ? RowKind::Covering
+                 : type == SCIP_SETPPCTYPE_PACKING ? RowKind::Packing
+                                                  : RowKind::Partitioning;
       out.lhs = type == SCIP_SETPPCTYPE_PACKING ? -SCIPinfinity (scip) : 1.;
       out.rhs = type == SCIP_SETPPCTYPE_COVERING ? SCIPinfinity (scip) : 1.;
    }
    else if (!strcmp (name, "varbound"))
    {
+      out.kind = RowKind::Varbound;
       out.vars = { SCIPgetVarVarbound (scip, cons), SCIPgetVbdvarVarbound (scip, cons) };
       out.vals = { 1., SCIPgetVbdcoefVarbound (scip, cons) };
       out.lhs = SCIPgetLhsVarbound (scip, cons);
@@ -285,6 +296,17 @@ nativeRows (SCIP *scip, Work &w)
       Raw r;
       if (!rawrow (scip, cons, r))
          continue;
+      // Covering stops at the first partial sum >= 1 and can skip negative
+      // near-zero selectors. It does not certify a slab on the full sum.
+      if (r.kind == RowKind::Covering)
+         continue;
+      // Packing/partitioning stop only at 1+2*feastol. Retain them only when
+      // that actual binary64 threshold is itself natively rejected: then an
+      // accepted check must have read every term. Tiny feastols can round
+      // the threshold to 1 and invalidate that implication.
+      if ((r.kind == RowKind::Packing || r.kind == RowKind::Partitioning)
+          && SCIPisFeasLE (scip, 1. + 2. * SCIPfeastol (scip), 1.))
+         continue;
       refs += r.vars.size () + 1;
       if (refs > 262144)
          throw Refusal ("current row references");
@@ -308,12 +330,12 @@ nativeRows (SCIP *scip, Work &w)
       if (cancelled)
          continue; // No box for a literal-only nuisance column.
       if (!SCIPisInfinity (scip, r.rhs))
-         rows.push_back ({ f, exact (r.rhs), r.linear });
+         rows.push_back ({ f, exact (r.rhs), r.kind });
       if (!SCIPisInfinity (scip, -r.lhs))
       {
          Form g;
          add (g, f, Q (-1), w);
-         rows.push_back ({ g, -exact (r.lhs), r.linear });
+         rows.push_back ({ g, -exact (r.lhs), r.kind });
       }
    }
    return rows;
@@ -368,6 +390,8 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
       for (auto &r : rows)
       {
          w.charge (r.form.a.size () + 1);
+         if (r.kind == RowKind::Covering)
+            continue;
          if (r.form.a.size () > 8)
             continue;
          bool touch = false;
@@ -408,6 +432,8 @@ envelope (SCIP *scip, const std::vector<Native> &rows, const std::vector<Form> &
    for (auto &r : rows)
    {
       w.charge (r.form.a.size () + 1);
+      if (r.kind == RowKind::Covering)
+         continue;
       bool subset = true;
       for (auto &kv : r.form.a)
          subset &= selected.count (kv.first) > 0;
@@ -459,14 +485,14 @@ struct ProposalLP
 {
    LPReservation reservation;
    SCIP_LPI *lpi = nullptr;
-   SCIP *scip;
+   SCIP *owner;
    Envelope &e;
    Work &w;
    Data &data;
    Mat A;
    Vec b, scales;
    ProposalLP (SCIP *scip, Envelope &env, Work &work, Data &d, const std::vector<Form> &sel, int option)
-       : reservation (d, env, sel, option, work), scip (scip), e (env), w (work), data (d)
+       : reservation (d, env, sel, option, work), owner (scip), e (env), w (work), data (d)
    {
       A.reserve (e.A.size () + (option >= 0 ? 2 * sel.size () : 0));
       for (auto &row : e.A)
@@ -565,10 +591,10 @@ struct ProposalLP
       checked (SCIPlpiChgObj (lpi, normal.size (), indices.data (), obj.data ()));
       std::vector<double> dual (A.size (), 0.);
       double remaining;
-      checked (SCIPgetRealParam (scip, "limits/time", &remaining));
-      if (!SCIPisInfinity (scip, remaining))
+      checked (SCIPgetRealParam (owner, "limits/time", &remaining));
+      if (!SCIPisInfinity (owner, remaining))
       {
-         remaining -= SCIPgetSolvingTime (scip);
+         remaining -= SCIPgetSolvingTime (owner);
          if (remaining <= 0.)
          {
             w.stopped = true;
