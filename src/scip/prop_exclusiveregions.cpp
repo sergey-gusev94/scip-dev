@@ -126,8 +126,15 @@ struct Capture {
             coefficient(r,SCIPgetVarVarbound(scip,c),1);coefficient(r,SCIPgetVbdvarVarbound(scip,c),SCIPgetVbdcoefVarbound(scip,c));
             sides(r,SCIPgetLhsVarbound(scip,c),SCIPgetRhsVarbound(scip,c));rows.push_back(r);
          } else if(std::strcmp(kind,"nonlinear")==0) {
-            require(!SCIPisInfinity(scip,SCIPgetRhsNonlinear(c)),"upper nonlinear side required");
-            nonlinear.push_back({expression(SCIPgetExprNonlinear(c)),number(SCIPgetRhsNonlinear(c))});
+            int root=expression(SCIPgetExprNonlinear(c));
+            double lo=SCIPgetLhsNonlinear(c),hi=SCIPgetRhsNonlinear(c);
+            if(!SCIPisInfinity(scip,hi))nonlinear.push_back({root,number(hi)});
+            if(!SCIPisInfinity(scip,-lo)) {
+               Node negative;negative.kind='+';negative.children={root};negative.coefficients={Q(-1)};
+               require(nodes.size()<200000,"expression storage");
+               int negated=static_cast<int>(nodes.size());nodes.push_back(negative);
+               nonlinear.push_back({negated,-number(lo)});
+            }
          }
       }
    }
@@ -227,7 +234,10 @@ struct Gate {
          p[{}]-=entry.second;if(p[{}]==0)p.erase(Monomial{});
          std::map<int,Q> diagonal;std::vector<int> coords;
          for(const auto&t:p)if(t.first.size()==2) {require(t.first[0]==t.first[1],"isotropic slice");diagonal[t.first[0]]=t.second;}
-         require(!diagonal.empty(),"quadratic selected slice");Q scale=diagonal.begin()->second;require(scale>0,"convex selected slice");
+         // A band contributes both signed sides. Only its convex ball side
+         // supplies an outer region; ignoring the other side relaxes the model.
+         if(diagonal.empty())continue;
+         Q scale=diagonal.begin()->second;if(scale<=0)continue;
          std::vector<Q> center;for(const auto&t:diagonal) {require(t.second==scale,"isotropic selected slice");coords.push_back(t.first);center.push_back(-p[{t.first}]/(2*scale));}
          for(const auto&t:p)require(t.first.empty() || (t.first.size()==1 && diagonal.count(t.first[0])) || t.first.size()==2,"foreign selected coordinate");
          Q r2=-p[{}]/scale;for(const Q&x:center)r2+=x*x;require(r2>=0,"nonempty selected slice");

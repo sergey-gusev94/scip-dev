@@ -20,7 +20,7 @@ static void row(SCIP*s,const char*name,std::vector<SCIP_VAR*>vars,std::vector<do
 static SCIP_VAR* variable(SCIP*s,const char*name,SCIP_VARTYPE type,double upper,double obj=0) {
    SCIP_VAR*v=nullptr;call(SCIPcreateVarBasic(s,&v,name,0,upper,obj,type));call(SCIPaddVar(s,v));return v;
 }
-static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false) {
+static void model(bool enabled,bool scaled,bool aggregated,double weight=1,double offset=0,bool contradict=false,bool lower=false) {
    SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"region certificate contract"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",aggregated?-1:0));
    call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetLongintParam(s,"limits/nodes",1));call(SCIPsetRealParam(s,"limits/time",10));
@@ -45,8 +45,9 @@ static void model(bool enabled,bool scaled,bool aggregated,double weight=1,doubl
       call(SCIPcreateExprVar(s,&v,x[i],nullptr,nullptr));double unit=1;
       call(SCIPcreateExprSum(s,&shift,1,&v,&unit,-centers[a],nullptr,nullptr));call(SCIPcreateExprPow(s,&square,shift,2,nullptr,nullptr));
       call(SCIPcreateExprVar(s,&y,z[i][a],nullptr,nullptr));SCIP_EXPR*children[2]={square,y};double coeff[2]={1,200};
+      if(lower){coeff[0]=-1;coeff[1]=-200;}
       call(SCIPcreateExprSum(s,&body,2,children,coeff,0,nullptr,nullptr));
-      call(SCIPcreateConsBasicNonlinear(s,&c,"selected ball",body,-SCIPinfinity(s),201));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+      call(SCIPcreateConsBasicNonlinear(s,&c,"selected ball",body,lower?-201:-SCIPinfinity(s),lower?SCIPinfinity(s):201));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
       for(SCIP_EXPR**e:{&body,&y,&square,&shift,&v})call(SCIPreleaseExpr(s,e));
    }
    call(SCIPsolve(s));
@@ -86,5 +87,6 @@ int main() {
    bool refused=false;try{subsetfloor(cost,5,w);}catch(const Refusal&){refused=true;}verify(refused);
    model(true,false,false);model(true,true,false);model(true,true,true);model(false,false,false);model(true,true,false,.25,7);
    model(true,false,false,1,0,true);
+   model(true,false,false,1,0,false,true);
    std::puts("exclusive-region certificate and native row checks passed");return 0;
 }
