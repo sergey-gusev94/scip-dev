@@ -1,6 +1,8 @@
 /* Native acceptance tests; include the adapter to test its private gate. */
 #include "scip/sepa_neighborhoodtours.cpp"
 #include "scip/scipdefplugins.h"
+#include "scip/pub_heur.h"
+#include "scip/pub_tree.h"
 #include <iostream>
 #include <sstream>
 #include <cstdlib>
@@ -144,6 +146,97 @@ static bool refused( SCIP *s )
       return true;
    }
    return false;
+}
+
+/** Observe the real solve without adding cuts, solutions or bounds. */
+struct PublicationObservation
+{
+   int separationcalls = 0;
+   int heuristiccalls = 0;
+   int branchcalls = 0;
+   int children = 0;
+   int filter = -1;
+   bool premature = false;
+   bool actedatbranch = false;
+   bool childbounds = true;
+};
+static void observeBeforePublication( SCIP *scip, PublicationObservation *observation )
+{
+   auto data = SCIPsepaGetData( SCIPfindSepa( scip, "neighborhoodtours" ) );
+   observation->premature |= data->acted || data->lastrun >= 0 || data->publicationlpiterations >= 0;
+}
+static SCIP_DECL_SEPAEXECLP( observeSeparation )
+{
+   if( SCIPgetDepth( scip ) == 0 )
+   {
+      auto observation = reinterpret_cast<PublicationObservation *>( SCIPsepaGetData( sepa ) );
+      ++observation->separationcalls;
+      observeBeforePublication( scip, observation );
+   }
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_HEUREXEC( observeHeuristics )
+{
+   if( SCIPgetDepth( scip ) == 0 )
+   {
+      auto observation = reinterpret_cast<PublicationObservation *>( SCIPheurGetData( heur ) );
+      ++observation->heuristiccalls;
+      observeBeforePublication( scip, observation );
+   }
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC( observeBranching )
+{
+   if( SCIPgetDepth( scip ) == 0 )
+   {
+      auto observation = reinterpret_cast<PublicationObservation *>( SCIPeventhdlrGetData( eventhdlr ) );
+      ++observation->branchcalls;
+      auto data = SCIPsepaGetData( SCIPfindSepa( scip, "neighborhoodtours" ) );
+      observation->actedatbranch = data->acted;
+      if( data->acted )
+      {
+         SCIP_NODE **children = nullptr;
+         int nchildren = 0;
+         SCIP_CALL( SCIPgetChildren( scip, &children, &nchildren ) );
+         observation->children = nchildren;
+         for( int k = 0; k < nchildren; ++k )
+            observation->childbounds &=
+                SCIPnodeGetLowerbound( children[k] ) >= SCIPgetLocalLowerbound( scip );
+      }
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL( observeInitsol )
+{
+   auto observation = reinterpret_cast<PublicationObservation *>( SCIPeventhdlrGetData( eventhdlr ) );
+   // The producer subscribes in EVENTINIT. Subscribing in EVENTINITSOL puts
+   // this observer after it without relying on plugin registration order.
+   SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED, eventhdlr, nullptr, &observation->filter ) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL( observeExitsol )
+{
+   auto observation = reinterpret_cast<PublicationObservation *>( SCIPeventhdlrGetData( eventhdlr ) );
+   SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED, eventhdlr, nullptr, observation->filter ) );
+   return SCIP_OKAY;
+}
+static void observePublication( SCIP *scip, PublicationObservation *observation )
+{
+   SCIP_SEPA *sepa = nullptr;
+   call( SCIPincludeSepaBasic( scip, &sepa, "observe-publication", "observe root separation", 1000000, 1, 1.0,
+                               FALSE, FALSE, observeSeparation, nullptr,
+                               reinterpret_cast<SCIP_SEPADATA *>( observation ) ) );
+   SCIP_HEUR *heur = nullptr;
+   call( SCIPincludeHeurBasic( scip, &heur, "observe-publication", "observe root heuristics", 'o', 0, 1, 0, 0,
+                               SCIP_HEURTIMING_AFTERLPLOOP, FALSE, observeHeuristics,
+                               reinterpret_cast<SCIP_HEURDATA *>( observation ) ) );
+   SCIP_EVENTHDLR *eventhdlr = nullptr;
+   call( SCIPincludeEventhdlrBasic( scip, &eventhdlr, "observe-publication", "observe root child bounds",
+                                    observeBranching, reinterpret_cast<SCIP_EVENTHDLRDATA *>( observation ) ) );
+   call( SCIPsetEventhdlrInitsol( scip, eventhdlr, observeInitsol ) );
+   call( SCIPsetEventhdlrExitsol( scip, eventhdlr, observeExitsol ) );
 }
 int main( int argc, char **argv )
 {
@@ -319,6 +412,8 @@ int main( int argc, char **argv )
       call( SCIPsetIntParam( s, "presolving/maxrounds", 0 ) );
       call( SCIPsetIntParam( s, "separating/maxroundsroot", 1 ) );
       call( SCIPsetHeuristics( s, SCIP_PARAMSETTING_OFF, TRUE ) );
+      PublicationObservation observation;
+      observePublication( s, &observation );
       call( SCIPsetIntParam( s, "presolving/maxrestarts", 4 ) );
       call( SCIPsetLongintParam( s, "limits/nodes", 1 ) );
       call( SCIPsetRealParam( s, "limits/time", 10 ) );
@@ -327,10 +422,17 @@ int main( int argc, char **argv )
       std::cerr << "publication fixture parallel=" << parallel << " reason=" << data->refusal
                 << " LP=" << data->publicationlpiterations << std::endl;
       CHECK( data->acted == !parallel );
+      CHECK( observation.separationcalls > 0 );
+      CHECK( observation.heuristiccalls > 0 );
+      CHECK( !observation.premature );
+      CHECK( observation.branchcalls == 1 );
+      CHECK( observation.actedatbranch == !parallel );
       if( data->acted )
       {
-         CHECK( data->publicationlpiterations >= 0 );
+         CHECK( data->publicationlpiterations > 0 );
          CHECK( SCIPgetDualbound( s ) > 55.9 );
+         CHECK( observation.children > 0 );
+         CHECK( observation.childbounds );
       }
       SCIP_RESULT result = SCIP_DIDNOTFIND;
       call( execute( s, SCIPfindSepa( s, "neighborhoodtours" ), &result, FALSE, 0 ) );
