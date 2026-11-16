@@ -4,6 +4,8 @@
 #undef NDEBUG
 #include <cassert>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 using namespace pedigreedeep;
 #define CALL(x) assert((x) == SCIP_OKAY)
 static SCIP_DECL_PRESOLEXITPRE(unprovedCleanup) { return SCIP_OKAY; }
@@ -11,7 +13,174 @@ static SCIP_DECL_PRESOLEXEC(inertPresolver) {
   *result = SCIP_DIDNOTRUN;
   return SCIP_OKAY;
 }
+static SCIP_DECL_PROPEXEC(inertPropagator) {
+  *result = SCIP_DIDNOTRUN;
+  return SCIP_OKAY;
+}
+// sol1's counterexample: exact row scaling enlarges its accepted envelope.
+static SCIP_DECL_PROPEXITPRE(rescaleQuota) {
+  SCIP_CONS *quota = SCIPfindCons(scip, "quota"), *transformed = nullptr;
+  SCIP_CALL(SCIPgetTransformedCons(scip, quota, &transformed));
+  quota = transformed;
+  int n = SCIPgetNVarsLinear(scip, quota);
+  std::vector<SCIP_VAR *> vars(SCIPgetVarsLinear(scip, quota),
+                              SCIPgetVarsLinear(scip, quota) + n);
+  std::vector<double> coefs(SCIPgetValsLinear(scip, quota),
+                           SCIPgetValsLinear(scip, quota) + n);
+  for (auto &a : coefs)
+    a /= 1024;
+  SCIP_CONS *replacement = nullptr;
+  SCIP_CALL(SCIPcreateConsBasicLinear(scip, &replacement, "scaled_quota", n,
+      vars.data(), coefs.data(), -SCIPinfinity(scip),
+      SCIPgetRhsLinear(scip, quota) / 1024));
+  SCIP_CALL(SCIPaddCons(scip, replacement));
+  SCIP_CALL(SCIPdelCons(scip, quota));
+  SCIP_CALL(SCIPreleaseCons(scip, &replacement));
+  return SCIP_OKAY;
+}
+static std::string parameters(SCIP *scip) {
+  std::ostringstream values;
+  values << std::setprecision(17);
+  for (int i = 0; i < SCIPgetNParams(scip); ++i) {
+    auto p = SCIPgetParams(scip)[i];
+    values << SCIPparamGetName(p) << ':' << SCIPparamIsFixed(p) << ':';
+    switch (SCIPparamGetType(p)) {
+    case SCIP_PARAMTYPE_BOOL: values << SCIPparamGetBool(p); break;
+    case SCIP_PARAMTYPE_INT: values << SCIPparamGetInt(p); break;
+    case SCIP_PARAMTYPE_LONGINT: values << SCIPparamGetLongint(p); break;
+    case SCIP_PARAMTYPE_REAL: values << SCIPparamGetReal(p); break;
+    case SCIP_PARAMTYPE_CHAR: values << SCIPparamGetChar(p); break;
+    case SCIP_PARAMTYPE_STRING: values << SCIPparamGetString(p); break;
+    }
+    values << '\n';
+  }
+  return values.str();
+}
+static void checkPropagatorCleanupRefusal() {
+  SCIP *scip = nullptr;
+  CALL(SCIPcreate(&scip));
+  CALL(SCIPincludeDefaultPlugins(scip));
+  CALL(SCIPincludePresolPedigreelift(scip));
+  CALL(SCIPincludePresolPedigreedeep(scip));
+  SCIP_PROP *prop = nullptr;
+  CALL(SCIPincludePropBasic(scip, &prop, "row_scale_cleanup_probe", "test",
+      0, -1, FALSE, SCIP_PROPTIMING_BEFORELP, inertPropagator, nullptr));
+  Budget budget(10);
+  checkLifecycle(scip, budget); // Unknown name with no cleanup is safe.
+  CALL(SCIPsetPropExitpre(scip, prop, rescaleQuota));
+  CALL(SCIPcreateProbBasic(scip, "propagator_cleanup"));
+  std::vector<SCIP_VAR *> x(3), w(2), tx(3);
+  for (int i = 0; i < 3; ++i) {
+    CALL(SCIPcreateVarBasic(scip, &x[i], ("x" + std::to_string(i)).c_str(),
+        0, 1, 0, SCIP_VARTYPE_BINARY));
+    CALL(SCIPaddVar(scip, x[i]));
+  }
+  for (int i = 0; i < 2; ++i) {
+    CALL(SCIPcreateVarBasic(scip, &w[i], ("w" + std::to_string(i)).c_str(),
+        0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+    CALL(SCIPaddVar(scip, w[i]));
+    SCIP_Bool bad = FALSE;
+    CALL(SCIPchgVarImplType(scip, w[i], SCIP_IMPLINTTYPE_WEAK, &bad));
+    assert(!bad);
+    SCIP_VAR *operands[] = {x[i], x[2]};
+    SCIP_CONS *c = nullptr;
+    CALL(SCIPcreateConsBasicAnd(scip, &c, ("and" + std::to_string(i)).c_str(),
+        w[i], 2, operands));
+    CALL(SCIPaddCons(scip, c));
+    CALL(SCIPreleaseCons(scip, &c));
+  }
+  SCIP_CONS *quota = nullptr;
+  SCIP_VAR *columns[] = {x[0], x[1], x[2], w[0], w[1]};
+  double coefs[] = {1, 1, 1, 1, 1}, theta = 2 - 1e-4;
+  CALL(SCIPcreateConsBasicLinear(scip, &quota, "quota", 5, columns, coefs,
+      -SCIPinfinity(scip), theta));
+  CALL(SCIPaddCons(scip, quota));
+  CALL(SCIPtransformProb(scip));
+  for (int i = 0; i < 3; ++i)
+    CALL(SCIPgetTransformedVar(scip, x[i], &tx[i]));
+  Source source;
+  source.n = 3;
+  source.a = {1, 0, .5, 0, 1, .5, .5, .5, 1};
+  source.selected = {true, true, true};
+  source.side = rational(theta);
+  auto radius = nativeRadius(scip);
+  auto cert = nativeCertificate(scip, source, tx, "quota", radius, budget);
+  auto factor = recognize(source, radius, budget);
+  auto form = initialForm(source, factor, radius, cert.gamma, budget);
+  for (int k = 0; k < 3; ++k)
+    if (form.y[k] >= 0)
+      for (int j = 0; j < form.cells[k]; ++j)
+        assert(chord(form, factor, k, j));
+  SCIP_SOL *sol = nullptr;
+  CALL(SCIPcreateSol(scip, &sol, nullptr));
+  CALL(SCIPsetSolVal(scip, sol, tx[0], 1));
+  CALL(SCIPsetSolVal(scip, sol, tx[1], 1));
+  SCIP_Bool feasible = TRUE;
+  CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+  assert(!feasible);
+
+  auto before = parameters(scip);
+  int nvars = SCIPgetNVars(scip), nconss = SCIPgetNConss(scip);
+  bool refused = false;
+  try { checkLifecycle(scip, budget); }
+  catch (const Refuse &e) {
+    refused = std::string(e.what()) == "unproved later propagator cleanup";
+  }
+  assert(refused);
+  assert(parameters(scip) == before);
+  assert(SCIPgetNVars(scip) == nvars && SCIPgetNConss(scip) == nconss);
+  auto presol = SCIPfindPresol(scip, "pedigreedeep");
+  auto data = reinterpret_cast<DeepData *>(SCIPpresolGetData(presol));
+  data->enabled = TRUE;
+  data->done = data->captured = true;
+  data->source = source;
+  data->factor = factor;
+  data->radius = radius;
+  data->sourceName = "quota";
+  data->variables = tx;
+  data->objective.assign(3, 0);
+  for (auto v : tx)
+    CALL(SCIPcaptureVar(scip, v));
+  before = parameters(scip);
+  CALL(addDeep(scip, presol));
+  assert(!data->applied && data->variables.empty());
+  assert(parameters(scip) == before);
+  assert(SCIPgetNVars(scip) == nvars && SCIPgetNConss(scip) == nconss);
+  SCIP_CONS *tquota = nullptr;
+  CALL(SCIPgetTransformedCons(scip, quota, &tquota));
+  assert(SCIPconsIsActive(tquota) && SCIPgetRhsLinear(scip, tquota) == theta);
+  for (int i = 0; i < 5; ++i)
+    assert(SCIPgetValsLinear(scip, tquota)[i] == 1);
+  // The refused callback really changes native acceptance. The old paid
+  // formulation excludes this point, as sol1's original LP probe established.
+  CALL(rescaleQuota(scip, prop));
+  CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible));
+  assert(feasible && Q(2) > source.side + cert.gamma + factor.delta);
+  Lpi lp;
+  CALL(SCIPlpiCreate(&lp.ptr, SCIPgetMessagehdlr(scip), "extension", SCIP_OBJSEN_MINIMIZE));
+  int n = 3 + form.lb.size();
+  std::vector<double> cost(n, 0), lo{1, 1, 0}, hi = lo;
+  lo.insert(lo.end(), form.lb.begin(), form.lb.end());
+  hi.insert(hi.end(), form.ub.begin(), form.ub.end());
+  CALL(SCIPlpiAddCols(lp.ptr, n, cost.data(), lo.data(), hi.data(), nullptr,
+      0, nullptr, nullptr, nullptr));
+  for (auto &row : form.rows) {
+    auto r = exportRow(scip, row);
+    int start = 0;
+    CALL(SCIPlpiAddRows(lp.ptr, 1, &r.lhs, &r.rhs, nullptr, r.indices.size(),
+        &start, r.indices.data(), r.values.data()));
+  }
+  CALL(SCIPlpiSolveDual(lp.ptr));
+  assert(SCIPlpiIsPrimalInfeasible(lp.ptr));
+  CALL(SCIPlpiFree(&lp.ptr));
+  CALL(SCIPfreeSol(scip, &sol));
+  CALL(SCIPreleaseCons(scip, &quota));
+  for (auto &v : x) CALL(SCIPreleaseVar(scip, &v));
+  for (auto &v : w) CALL(SCIPreleaseVar(scip, &v));
+  CALL(SCIPfree(&scip));
+}
 int main() {
+  checkPropagatorCleanupRefusal();
   SCIP *scip = nullptr;
   CALL(SCIPcreate(&scip));
   CALL(SCIPincludeDefaultPlugins(scip));

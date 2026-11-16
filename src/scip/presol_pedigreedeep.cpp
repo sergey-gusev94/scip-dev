@@ -11,13 +11,15 @@
 #include "scip/expr_var.h"
 #include "scip/struct_cons.h"
 #include "scip/struct_presol.h"
+#include "scip/struct_prop.h"
 #include <cfenv>
 #include <memory>
 namespace pd = pedigreedeep;
 // After this insertion no ordinary presolve round remains. Inspect callback
 // presence, so unrelated plugins with no cleanup callback need no name entry.
 static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
-  if (SCIPgetNPresols(scip) > 1024 || SCIPgetNConshdlrs(scip) > 1024)
+  if (SCIPgetNPresols(scip) > 1024 || SCIPgetNProps(scip) > 1024 ||
+      SCIPgetNConshdlrs(scip) > 1024)
     throw pd::Refuse("deep cleanup inventory ceiling");
   auto known = [](const char *name, std::initializer_list<const char *> names) {
     for (const char *candidate : names)
@@ -32,6 +34,16 @@ static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
     if (p->presolexitpre && !known(SCIPpresolGetName(p),
                                   {"gateextraction", "partitionpatterns", "pedigreedeep"}))
       throw pd::Refuse("unproved later presolver cleanup");
+  }
+  for (int i = 0; i < SCIPgetNProps(scip); ++i) {
+    budget.charge();
+    auto p = SCIPgetProps(scip)[i];
+    // probing frees its sorted-variable cache; genvbounds rewrites only its
+    // private bound store. symmetry adds restrictions (allowchgbds=FALSE).
+    // None rescales, removes or relaxes the checked certificate premises.
+    if (p->propexitpre && !known(SCIPpropGetName(p),
+                               {"genvbounds", "probing", "symmetry"}))
+      throw pd::Refuse("unproved later propagator cleanup");
   }
   for (int i = 0; i < SCIPgetNConshdlrs(scip); ++i) {
     budget.charge();
