@@ -20,8 +20,8 @@ struct Capture {
          auto item=stack.back();stack.pop_back();auto expr=item.first;if(memo.count(expr))continue;work.charge();
          const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));ExprValue out;
          if(!std::strcmp(name,"var")){auto var=SCIPgetVarExprVar(expr);need(index.count(var));int j=index[var];out.p[Mon{j}]=1;out.magnitude=magnitudes[j];memo[expr]=out;continue;}
-         if(!std::strcmp(name,"value")){double v=SCIPgetValueExprValue(expr);need(std::isfinite(v));if(v)out.p[Mon{}]=Q(v);out.magnitude=std::fabs(v);memo[expr]=out;continue;}
-         bool sum=!std::strcmp(name,"sum"),product=!std::strcmp(name,"prod");need(sum||product,"expression");
+         if(!std::strcmp(name,"val")){double v=SCIPgetValueExprValue(expr);need(std::isfinite(v));if(v)out.p[Mon{}]=Q(v);out.magnitude=std::fabs(v);memo[expr]=out;continue;}
+         bool sum=!std::strcmp(name,"sum"),product=!std::strcmp(name,"prod");need(sum||product,name);
          int nc=SCIPexprGetNChildren(expr);need(nc<=4096);auto children=SCIPexprGetChildren(expr);
          if(!item.second){stack.push_back({expr,true});for(int j=0;j<nc;++j)if(!memo.count(children[j]))stack.push_back({children[j],false});continue;}
          if(sum){double constant=SCIPgetConstantExprSum(expr);need(std::isfinite(constant));if(constant)out.p[Mon{}]=Q(constant);out.magnitude=std::fabs(constant);auto coefs=SCIPgetCoefsExprSum(expr);
@@ -84,7 +84,7 @@ static SCIP_RETCODE readModel(SCIP* scip,Work& work,Data& data,std::vector<SCIP_
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINITPRE(prepareLocation) {
-   auto data=SCIPpresolGetData(presol);auto& plan=data->plan;if(!data->enabled||plan.attempted||SCIPgetNRuns(scip)>1)return SCIP_OKAY;plan.attempted=true;
+   auto data=SCIPpresolGetData(presol);auto& plan=data->plan;if(!data->enabled||plan.attempted||SCIPgetNRuns(scip)>1||SCIPgetSubscipDepth(scip)>0)return SCIP_OKAY;plan.attempted=true;
    auto start=std::chrono::steady_clock::now();
    try {
       SCIP_Bool relmax=FALSE;SCIP_CALL(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relmax));need(!relmax,"checkrelmaxabs");
