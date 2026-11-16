@@ -37,7 +37,7 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
@@ -53,7 +53,12 @@ def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, ep
                          'set separating sharedservice conditionalonly TRUE']
         else:
             commands += ['set presolving sharedservicemodels enabled TRUE']
-        commands += ['optimize', 'quit']
+        commands += ['optimize']
+        if repeat:
+            second=Path(tmp)/'second.cip'
+            second.write_text(source.read_text().replace('+<t0>', '+2*<t0>').replace('+<t1>', '+2*<t1>'))
+            commands += [f'read {second}', 'optimize']
+        commands += ['quit']
         args = [BINARY]
         for command in commands:
             args += ['-c', command]
@@ -85,6 +90,13 @@ class Publication(unittest.TestCase):
                 name='shared-service-perspective' if gate else 'shared-service-models'
                 self.assertIn(f'name={name} applicable=1 acted=1',run(text=wrapped,gate=gate))
                 self.assertIn(f'name={name} applicable=0 acted=0',run(text=extra,gate=gate))
+
+    def test_new_problem_has_no_cached_rows_or_witness(self):
+        for gate in (False,True):
+            with self.subTest(gate=gate):
+                output=run(conditional=True,gate=gate,repeat=True)
+                name='shared-service-perspective' if gate else 'shared-service-models'
+                self.assertEqual(output.count(f'name={name} applicable=1 acted=1'),2)
 
     def test_exact_closure(self):
         output = run()

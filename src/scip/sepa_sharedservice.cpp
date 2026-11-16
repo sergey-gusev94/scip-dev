@@ -302,7 +302,8 @@ std::vector<Group> discover(SCIP* scip, bool conditionalonly=false) {
          for(auto& m:g) for(SCIP_VAR** v:{&m.s,&m.t,&m.y}) {
             SCIP_VAR* mapped=nullptr;
             if(SCIPgetTransformedVar(scip,*v,&mapped)!=SCIP_OKAY || mapped==nullptr ||
-               (SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_LOOSE) || SCIPvarGetLbGlobal(mapped)<0.0) { valid=false; break; }
+               (SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_LOOSE) || SCIPvarGetLbGlobal(mapped)<0.0 ||
+               (v==&m.y && !binary(mapped))) { valid=false; break; }
             *v=mapped;
          }
          std::set<SCIP_VAR*,VarLess> roles;
@@ -465,6 +466,8 @@ static SCIP_DECL_SEPAINIT(initSharedservice) {
    auto d=SCIPsepaGetData(sepa);
    d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip);
    if(d->main) activeMain=scip;
+   // A new transformed problem cannot replay rows owning the old columns.
+   d->saved.clear();d->replay=false;
    SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
@@ -491,6 +494,10 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
          for(const auto& group:d->groups) for(const auto& mode:group)
             for(auto var:{mode.s,mode.t,mode.y}) { SCIP_CALL( SCIPcaptureVar(scip,var) ); }
       }
+      // Integrality metadata is not an integrality check. Revalidate the live
+      // selectors on every call, including replay after a root restart.
+      for(const auto& group:d->groups) for(const auto& mode:group)
+         if(!binary(mode.y)) {d->saved.clear();d->replay=false;throw Decline();}
       *result=SCIP_DIDNOTFIND;
       auto insert=[&](const Group& group,const std::vector<double>& anchors,bool seed)->SCIP_RETCODE {
          if(d->rows>=128) return SCIP_OKAY;
