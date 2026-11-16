@@ -49,7 +49,7 @@ VARIABLES
     ]
     for setting in settings:
         cmd += ["-c", setting]
-    if fixed:
+    if fixed or seed is not None:
         cmd += ["-c", "set heuristics trivial freq -1"]
     if seed is not None:
         point = args.scratch / (name + ".sol")
@@ -143,9 +143,9 @@ OBJECTIVE
   Offset : 2
 VARIABLES
   [continuous] <y>: obj=1099511627776, original bounds=[0.5,0.5]
-  [continuous] <x>: obj=0, original bounds=[-1,1]
-  [continuous] <u>: obj=-1099511627776, original bounds=[0.5,0.5]
   [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+  [continuous] <u>: obj=-1099511627776, original bounds=[0.5,0.5]
+  [continuous] <x>: obj=0, original bounds=[-1,1]
 CONSTRAINTS
   [nonlinear] <carrier>: -1099511627776*<y> + 1099511627776*<u> - 1e-6*(1+2*(<x>^2)^0.5+1.25*<x>^2)*exp(-2*(<x>^2)^0.5) - <z> <= 0;
 END

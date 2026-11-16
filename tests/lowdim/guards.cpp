@@ -6,28 +6,27 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
 static std::string fault;
-static int originals, transformed, bests;
-static SCIP_Real observedOriginal(SCIP* s, SCIP_SOL* p) {
+static int bests;
+static SCIP_Real observedOriginal(SCIP* s, SCIP_SOL* p, const char* stage) {
    double v = SCIPgetSolOrigObj(s,p);
-   ++originals;
-   if ((fault == "pre-original" && originals == 1) ||
-       (fault == "post-original" && originals > 1)) return v+1;
-   if (fault == "incumbent-source" && originals == 1) return v-1e-7;
+   if ((fault == "pre-original" && !std::strcmp(stage,"native")) ||
+       (fault == "post-original" && !std::strcmp(stage,"closure"))) return v+1;
+   if (fault == "incumbent-source" && !std::strcmp(stage,"witness")) return v-1e-7;
    if (fault == "exact-gap") return 0;
    return v;
 }
-static SCIP_Real observedTransformed(SCIP* s, SCIP_SOL* p) {
+static SCIP_Real observedTransformed(SCIP* s, SCIP_SOL* p, const char* stage) {
    double v = SCIPgetSolTransObj(s,p);
-   ++transformed;
-   if ((fault == "pre-transformed" && transformed == 1) ||
-       (fault == "post-transformed" && transformed > 1)) return v+1;
-   if (fault == "incumbent-native" && transformed == 1) return v-1e-7;
+   if ((fault == "pre-transformed" && !std::strcmp(stage,"native")) ||
+       (fault == "post-transformed" && !std::strcmp(stage,"closure"))) return v+1;
+   if (fault == "incumbent-native" && !std::strcmp(stage,"witness")) return v-1e-7;
    if (fault == "exact-gap") return 0;
    return v;
 }
@@ -67,8 +66,8 @@ static int observedMinimize(const LDInput* in, LDOutput* out) {
    }
    return ld_minimize(in,out);
 }
-#define SCIPgetSolOrigObj observedOriginal
-#define SCIPgetSolTransObj observedTransformed
+#define SCIPgetSolOrigObj(s,p) observedOriginal(s,p,stage)
+#define SCIPgetSolTransObj(s,p) observedTransformed(s,p,stage)
 #define SCIPgetBestSol observedBest
 #define SCIPcheckSolOrig observedCheck
 #define SCIPtrySolFree observedTry
@@ -122,7 +121,7 @@ int main(int argc, char** argv) {
          okay(SCIPaddSolFree(s,&seed,&stored));
          require(stored,"seed not stored");
       }
-      originals=transformed=bests=0;
+      bests=0;
       SCIP_RESULT result=SCIP_DIDNOTFIND;
       okay(attempt(s,&result));
       if (fault=="rounding") {
