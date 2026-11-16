@@ -15,7 +15,11 @@ namespace pd = pedigreedeep;
 struct DeepData {
   SCIP_Bool enabled = FALSE;
   bool done = false, captured = false, applied = false, restartsChanged = false;
-  int previousRestarts = 0;
+  int previousRestarts = 0, previousFrequency = -1, rounds = 0, cuts = 0;
+  bool frequencyChanged = false;
+  SCIP_SEPA *separator = nullptr;
+  pd::Form form;
+  std::vector<SCIP_VAR *> lifted;
   pd::Source source;
   pd::Factor factor;
   pd::Q radius;
@@ -231,7 +235,8 @@ static SCIP_RETCODE separate(SCIP *scip, DeepData &data, pd::Form &form,
     SCIP_CALL(add(r));
   std::vector<double> solution(columns);
   int iterations = 0;
-  for (int round = 0; round < 32; ++round) {
+  for (; data.rounds < 24;) {
+    ++data.rounds;
     double remaining =
         std::chrono::duration<double>(data.budget.deadline -
                                       std::chrono::steady_clock::now())
@@ -336,11 +341,20 @@ static SCIP_RETCODE addRows(SCIP *scip, DeepData &data, const pd::Form &form,
     throw pd::Refuse("fixed restart policy");
   if (SCIPgetNSols(scip) > 0)
     throw pd::Refuse("stored incumbent before deep augmentation");
+  SCIP_CALL(SCIPgetIntParam(scip, "separating/pedigreedeep/freq",
+                            &data.previousFrequency));
+  if (data.previousFrequency != 1 &&
+      SCIPisParamFixed(scip, "separating/pedigreedeep/freq"))
+    throw pd::Refuse("fixed deep separation frequency");
   // Final-boundary insertion admits no later presolve. Freeze automatic
   // restarts only for an admitted model, restoring the setting at exit.
   if (data.previousRestarts != 0) {
     SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 0));
     data.restartsChanged = true;
+  }
+  if (data.previousFrequency != 1) {
+    SCIP_CALL(SCIPsetIntParam(scip, "separating/pedigreedeep/freq", 1));
+    data.frequencyChanged = true;
   }
   std::vector<SCIP_VAR *> vars = data.variables;
   for (int i = 0; i < data.source.n; ++i)
@@ -354,6 +368,8 @@ static SCIP_RETCODE addRows(SCIP *scip, DeepData &data, const pd::Form &form,
     SCIP_CALL(SCIPmarkDoNotAggrVar(scip, v));
     SCIP_CALL(SCIPmarkDoNotMultaggrVar(scip, v));
     vars.push_back(v);
+    SCIP_CALL(SCIPcaptureVar(scip, v));
+    data.lifted.push_back(v);
     SCIP_CALL(SCIPreleaseVar(scip, &v));
   }
   for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -372,6 +388,18 @@ static SCIP_RETCODE addRows(SCIP *scip, DeepData &data, const pd::Form &form,
   return SCIP_OKAY;
 }
 static SCIP_RETCODE clear(SCIP *scip, DeepData &data) {
+  if (data.frequencyChanged) {
+    int value;
+    SCIP_CALL(SCIPgetIntParam(scip, "separating/pedigreedeep/freq", &value));
+    if (value == 1 && !SCIPisParamFixed(scip, "separating/pedigreedeep/freq"))
+      SCIP_CALL(SCIPsetIntParam(scip, "separating/pedigreedeep/freq",
+                                data.previousFrequency));
+    data.frequencyChanged = false;
+  }
+  for (auto &v : data.lifted)
+    SCIP_CALL(SCIPreleaseVar(scip, &v));
+  data.lifted.clear();
+  data.form = pd::Form();
   if (data.restartsChanged) {
     int value;
     SCIP_CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &value));
@@ -398,6 +426,7 @@ static SCIP_DECL_PRESOLINIT(initDeep) {
   auto data = reinterpret_cast<DeepData *>(SCIPpresolGetData(presol));
   data->done = data->captured = data->applied = false;
   data->seconds = 0;
+  data->rounds = data->cuts = 0;
   data->budget = pd::Budget();
   return SCIP_OKAY;
 }
@@ -494,14 +523,16 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
       throw pd::Refuse("private LP refusal");
     applicable = true;
     SCIP_CALL(addRows(scip, *data, form, certificate));
+    data->form = std::move(form);
+    const auto &retained = data->form;
     SCIPinfoMessage(
         scip, nullptr,
         "[pedigreedeep] Gamma_q=%.17g epsilon_minus=%.17g Delta=%.17g "
         "residual=%.17g rows=%d nonzeros=%d ands=%d glovers=%d\n",
         pd::upper(certificate.gamma), pd::upper(data->factor.epsilon),
         pd::upper(data->factor.delta), pd::upper(certificate.residual),
-        static_cast<int>(form.rows.size()), form.nonzeros, certificate.ands,
-        certificate.glovers);
+        static_cast<int>(retained.rows.size()), retained.nonzeros,
+        certificate.ands, certificate.glovers);
   } catch (const pd::Limit &reason) {
     SCIPinfoMessage(scip, nullptr, "[pedigreedeep] limit: %s\n", reason.what());
   } catch (const pd::Refuse &reason) {
@@ -524,6 +555,83 @@ static SCIP_DECL_PRESOLEXITPRE(addDeep) {
       applicable, data->applied, data->seconds);
   return SCIP_OKAY;
 }
+/** Use the remaining round quota after private root separation (at least eight
+ * rounds are reserved). Every chord shares the paid full-range side.
+ */
+static SCIP_DECL_SEPAEXECLP(separateDeep) {
+  *result = SCIP_DIDNOTRUN;
+  auto data = reinterpret_cast<DeepData *>(SCIPsepaGetData(sepa));
+  if (!data->applied || SCIPgetSubscipDepth(scip) > 0 || data->rounds >= 32 ||
+      data->form.rows.size() >= pd::maxrows || data->seconds >= 15)
+    return SCIP_OKAY;
+  auto start = std::chrono::steady_clock::now();
+  try {
+    data->budget.resume(15 - data->seconds);
+    ++data->rounds;
+    std::vector<std::tuple<double, int, int>> proposals;
+    for (int k = 0; k < data->source.n; ++k)
+      if (data->form.y[k] >= 0) {
+        data->budget.charge();
+        int d = data->factor.denominators[k];
+        double y = SCIPgetSolVal(
+            scip, nullptr, data->lifted[data->form.y[k] - data->source.n]);
+        double w = SCIPgetSolVal(
+            scip, nullptr, data->lifted[data->form.w[k] - data->source.n]);
+        if (!std::isfinite(y) || !std::isfinite(w))
+          throw pd::Refuse("nonfinite node pricing point");
+        int j = static_cast<int>(std::floor(
+            std::max(0., std::min(static_cast<double>(data->form.cells[k] - 1),
+                                  d * y))));
+        double violation = pd::upper(data->factor.diagonal[k]) *
+                               ((2 * j + 1) * y / d -
+                                static_cast<double>(j) * (j + 1) / d / d) -
+                           w;
+        if (violation > 1e-8 && !data->form.retained[k].count(j))
+          proposals.emplace_back(violation, k, j);
+      }
+    std::sort(proposals.rbegin(), proposals.rend());
+    *result = SCIP_DIDNOTFIND;
+    for (auto proposal : proposals) {
+      data->budget.charge();
+      if (!pd::chord(data->form, data->factor, std::get<1>(proposal),
+                     std::get<2>(proposal)))
+        break;
+      auto exported = exportRow(scip, data->form.rows.back());
+      SCIP_ROW *row = nullptr;
+      std::string name = "__pedigreedeep_cut_" + std::to_string(data->cuts++);
+      SCIP_CALL(SCIPcreateEmptyRowSepa(scip, &row, sepa, name.c_str(),
+                                       exported.lhs, exported.rhs, FALSE, FALSE,
+                                       TRUE));
+      SCIP_CALL(SCIPcacheRowExtensions(scip, row));
+      for (std::size_t j = 0; j < exported.indices.size(); ++j)
+        SCIP_CALL(SCIPaddVarToRow(
+            scip, row, data->lifted[exported.indices[j] - data->source.n],
+            exported.values[j]));
+      SCIP_CALL(SCIPflushRowExtensions(scip, row));
+      SCIP_Bool infeasible = FALSE;
+      SCIP_CALL(SCIPaddRow(scip, row, FALSE, &infeasible));
+      SCIP_CALL(SCIPreleaseRow(scip, &row));
+      *result = infeasible ? SCIP_CUTOFF : SCIP_SEPARATED;
+      if (infeasible)
+        break;
+    }
+  } catch (const pd::Limit &) {
+    data->rounds = 32;
+  } catch (const pd::Refuse &) {
+    data->rounds = 32;
+  } catch (const pedigreelift::Refuse &) {
+    data->rounds = 32;
+  }
+  data->seconds +=
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  if (*result == SCIP_SEPARATED || *result == SCIP_CUTOFF)
+    SCIPinfoMessage(scip, nullptr,
+                    "[pedigreedeep] emitted_rows=%d node_chords=%d rounds=%d\n",
+                    static_cast<int>(data->form.rows.size()), data->cuts,
+                    data->rounds);
+  return SCIP_OKAY;
+}
 static SCIP_DECL_PRESOLEXEC(execDeep) {
   *result = SCIP_DIDNOTRUN;
   return SCIP_OKAY;
@@ -535,6 +643,10 @@ static SCIP_DECL_PRESOLCOPY(copyDeep) {
 SCIP_RETCODE SCIPincludePresolPedigreedeep(SCIP *scip) {
   auto data = new DeepData;
   SCIP_PRESOL *p = nullptr;
+  SCIP_CALL(SCIPincludeSepaBasic(scip, &data->separator, "pedigreedeep",
+                                 "bounded paid lattice chord separation", 100,
+                                 -1, 1.0, FALSE, FALSE, separateDeep, nullptr,
+                                 reinterpret_cast<SCIP_SEPADATA *>(data)));
   SCIP_CALL(SCIPincludePresolBasic(scip, &p, "pedigreedeep",
                                    "paid sparse deep-pedigree stage", -1, 0,
                                    SCIP_PRESOLTIMING_FAST, execDeep,
