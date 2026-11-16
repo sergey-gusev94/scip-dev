@@ -209,6 +209,7 @@ restartKeepsFloor ()
    ok (SCIPsetEventhdlrExitsol (scip, handler, dropRoot));
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
    ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetIntParam (scip, "presolving/maxrestarts", 1));
    ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
    ok (SCIPsetSeparating (scip, SCIP_PARAMSETTING_OFF, TRUE));
    ok (SCIPsetLongintParam (scip, "limits/nodes", 3));

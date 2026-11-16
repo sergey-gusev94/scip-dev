@@ -79,12 +79,13 @@ main ()
                   Poly p;
                   for (auto term : r.p)
                      {
-                        if (term.first.size () > 1)
+                        Mon monomial = term.first;
+                        if (monomial.size () > 1)
                            {
-                              term.first.push_back (w);
-                              std::sort (term.first.begin (), term.first.end ());
+                              monomial.push_back (w);
+                              std::sort (monomial.begin (), monomial.end ());
                            }
-                        p[term.first] = term.second;
+                        p[monomial] = term.second;
                      }
                   r.p = p;
                }
