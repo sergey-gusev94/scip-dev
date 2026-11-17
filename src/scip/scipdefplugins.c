@@ -258,6 +258,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaClosecuts(scip) );
    SCIP_CALL( SCIPincludeSepaFlower(scip) );
    SCIP_CALL( SCIPincludeSepaRlt(scip) );
+   SCIP_CALL( SCIPincludeSepaOptionzonotopes(scip) );
    SCIP_CALL( SCIPincludeSepaDisjunctive(scip) );
    SCIP_CALL( SCIPincludeSepaPolarpair(scip) );
    SCIP_CALL( SCIPincludeSepaGauge(scip) );
