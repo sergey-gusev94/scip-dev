@@ -32,6 +32,7 @@
 
 #include "scip/scipdefplugins.h"
 #include "scip/presol_pedigreelift.h"
+#include "scip/presol_pedigreedeep.h"
 #include "scip/presol_partitionpatterns.h"
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
@@ -157,6 +158,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolRedvub(scip) );
    SCIP_CALL( SCIPincludePresolMixfix(scip) );
    SCIP_CALL( SCIPincludePresolPedigreelift(scip) );
+   SCIP_CALL( SCIPincludePresolPedigreedeep(scip) );
    SCIP_CALL( SCIPincludeNodeselEstimate(scip) );
    SCIP_CALL( SCIPincludeNodeselBfs(scip) );
    SCIP_CALL( SCIPincludeNodeselHybridestim(scip) );
