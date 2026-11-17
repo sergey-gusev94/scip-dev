@@ -239,7 +239,7 @@ struct Plan
 }
 struct SCIP_PresolData
 {
-   SCIP_Bool enabled = FALSE;
+   SCIP_Bool enabled = TRUE;
    Plan plan;
 };
 namespace
@@ -550,7 +550,7 @@ SCIPincludePresolLocationallocation (SCIP *scip)
    SCIP_CALL (SCIPsetPresolInit (scip, presol, initLocation));
    SCIP_CALL (SCIPsetPresolInitpre (scip, presol, prepareLocation));
    SCIP_CALL (SCIPaddBoolParam (scip, "presolving/locationallocation/enabled",
-                                "enable certified location-allocation floors", &data->enabled, FALSE, FALSE,
+                                "enable certified location-allocation floors", &data->enabled, FALSE, TRUE,
                                 nullptr, nullptr));
    return SCIP_OKAY;
 }
