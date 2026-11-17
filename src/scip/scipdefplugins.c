@@ -35,6 +35,7 @@
 #include "scip/presol_partitionpatterns.h"
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
+#include "scip/presol_lowdim.h"
 #include "scip/debug.h"
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/presol_trimlosscells.h"
@@ -133,6 +134,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolGridcounts(scip) );
    SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
    SCIP_CALL( SCIPincludePresolOnehotfloor(scip) );
+   SCIP_CALL( SCIPincludePresolLowdim(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
    SCIP_CALL( SCIPincludePresolLogspace(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
