@@ -180,6 +180,7 @@
 #include "scip/nodesel_restartdfs.h"
 #include "scip/presol_mixfix.h"
 #include "scip/presol_binaryaliases.h"
+#include "scip/presol_rectanglelayouts.h"
 #include "scip/presol_boundshift.h"
 #include "scip/presol_booleanlowreach.h"
 #include "scip/presol_convertinttobin.h"

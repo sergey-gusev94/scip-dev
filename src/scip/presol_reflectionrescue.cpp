@@ -188,6 +188,7 @@ void plugins(SCIP* scip)
        * model during initialization, before capture audits its rows and domains. */
       "fractional-root", "mixfix", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
+      {"rectanglelayouts", "presolving/rectanglelayouts/enabled"},
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
       {"frustratedcycles", "separating/frustratedcycles/enabled"}};

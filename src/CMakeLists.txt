@@ -197,6 +197,7 @@ set(scipsources
     scip/presol_pottselimination.cpp
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
+    scip/presol_rectanglelayouts.cpp
     scip/presol_milp.cpp
     scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
@@ -776,6 +777,7 @@ set(scipheaders
     scip/presol_partitionpatterns.h
     scip/partition_certificate.hpp
     scip/partition_scip_adapter.hpp
+    scip/presol_rectanglelayouts.h
     scip/presol_milp.h
     scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
