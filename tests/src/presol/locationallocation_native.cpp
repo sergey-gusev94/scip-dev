@@ -250,6 +250,9 @@ aggregatedRowRefuses ()
    int t = std::get<2> (original.absolute.begin ()->first);
    std::vector<SCIP_VAR *> vars;
    SCIP *scip = nativeModel (d, vars);
+   // Keep this setup presolve free of our now default-on INITPRE action.
+   // SCIPsetPresolving(OFF) disables rounds, not initialization callbacks.
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", FALSE));
    ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_PRESOL *helper = nullptr;
    aggregateDone = false;
