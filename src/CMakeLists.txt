@@ -280,6 +280,7 @@ set(scipsources
     scip/sepa_gomory.c
     scip/sepa_impliedbounds.c
     scip/sepa_interminor.c
+    scip/sepa_neighborhoodtours.cpp
     scip/sepa_intobj.c
     scip/sepa_lagromory.c
     scip/sepa_mcf.c
