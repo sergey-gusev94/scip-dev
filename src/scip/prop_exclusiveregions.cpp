@@ -37,7 +37,7 @@ struct Link
 };
 struct Data
 {
-   SCIP_Bool enabled = FALSE;
+   SCIP_Bool enabled = TRUE;
    bool attempted = false, failed = false, caught = false, copied = false;
    bool published = false;
    double floor = 0, internal = 0;
@@ -1093,6 +1093,6 @@ extern "C" SCIP_RETCODE SCIPincludePropExclusiveRegions(SCIP *scip)
    SCIP_CALL(SCIPsetPropExitsol(scip, prop, propExitsolExclusiveRegions));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/exclusiveregions/enabled",
                               "enable budgeted root dual progress from exclusive ball regions",
-                              &data->enabled, FALSE, FALSE, nullptr, nullptr));
+                              &data->enabled, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
