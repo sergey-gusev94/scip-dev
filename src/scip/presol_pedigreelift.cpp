@@ -1,6 +1,6 @@
 /** Add certified integer-square epigraph rows; retain native nonlinear
  * enforcement. */
-#include "scip/presol_pedigreelift.h"
+#include "presol_pedigreelift.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_pow.h"
@@ -16,13 +16,15 @@ using namespace pedigreelift;
 struct PedigreeData {
   SCIP_Bool enabled = TRUE;
   bool done = false;
+  bool applied = false;
 };
 static SCIP_DECL_PRESOLFREE(freePedigree) {
   delete reinterpret_cast<PedigreeData *>(SCIPpresolGetData(presol));
   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINIT(initPedigree) {
-  reinterpret_cast<PedigreeData *>(SCIPpresolGetData(presol))->done = false;
+  auto data = reinterpret_cast<PedigreeData *>(SCIPpresolGetData(presol));
+  data->done = data->applied = false;
   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC(execPedigree) {
@@ -211,7 +213,7 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
                             rational(SCIPfeastol(scip)),
                             rational(SCIPfeastol(scip)), beta, budget);
         SCIP_CALL(addLift(scip, lift, vars));
-        acted = true;
+        acted = data->applied = true;
         break; /* One lift per problem; the output ceiling is global. */
       } catch (const Refuse &) {
       } catch (const std::out_of_range &) {
@@ -242,4 +244,9 @@ SCIP_RETCODE SCIPincludePresolPedigreelift(SCIP *scip) {
       "add certified square lifts while retaining original enforcement",
       &data->enabled, FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
+}
+
+SCIP_Bool SCIPpedigreeliftIsActive(SCIP* scip) {
+  auto p=SCIPfindPresol(scip,"pedigreelift");
+  return p && reinterpret_cast<PedigreeData*>(SCIPpresolGetData(p))->applied;
 }

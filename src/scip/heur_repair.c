@@ -584,6 +584,7 @@ SCIP_RETCODE applyRepair(
    (void) SCIPsnprintf(probname, SCIP_MAXSTRLEN, "%s_repairsub", SCIPgetProbName(scip));
 
    SCIP_CALL( SCIPcreateProb(subscip, probname, NULL, NULL, NULL, NULL, NULL, NULL, NULL) );
+   SCIPsetSubscipDepth(subscip, SCIPgetSubscipDepth(scip) + 1);
    assert(!SCIPisExact(subscip));
 
    /* a trivial feasible solution can be constructed if violations are modeled with slack variables */

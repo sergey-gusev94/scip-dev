@@ -201,6 +201,7 @@ set(scipsources
     scip/presol_milp.cpp
     scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
+    scip/presol_pedigreedeep.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
@@ -768,6 +769,11 @@ set(scipheaders
     scip/nodesel_uct.h
     scip/paramset.h
     scip/presol_mixfix.h
+    scip/presol_pedigreelift.h
+    scip/pedigreelift.hpp
+    scip/presol_pedigreedeep.h
+    scip/pedigreedeep.hpp
+    scip/pedigreedeep_native.hpp
     scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
     scip/presol_trimlosscells.h
