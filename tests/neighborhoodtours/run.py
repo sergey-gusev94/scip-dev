@@ -23,3 +23,9 @@ link[link.index('-o')+1] = str(output/'native-test')
 subprocess.run(link, cwd=build/'src', check=True)
 for name in ('core-test', 'native-test'):
     subprocess.run([str(Path.home()/'agent-tools/solver.sh'), '60', str(output/name)], check=True)
+
+# Main includes reflection-rescue. Exercise the cross-plugin regression on
+# ordinary test runs too; the baseline has no such plugin/source.
+if (root/'src/scip/presol_reflectionrescue.cpp').is_file():
+    subprocess.run([str(Path.home()/'agent-tools/solver.sh'), '60',
+                    str(output/'native-test'), '--reflection'], check=True)
