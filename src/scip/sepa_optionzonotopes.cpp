@@ -1149,7 +1149,7 @@ SCIPincludeSepaOptionzonotopes (SCIP *scip)
                                     "certified projected multiple-choice hull rows", 1000001, 0, 1., FALSE,
                                     FALSE, separateRoot, nullptr, reinterpret_cast<SCIP_SEPADATA *> (d)));
    SCIP_CALL (SCIPaddBoolParam (scip, "constraints/optionzonotopes/enabled",
-                                "certify native multiple-choice hull rows", &d->enabled, FALSE, FALSE,
+                                "certify native multiple-choice hull rows", &d->enabled, FALSE, TRUE,
                                 nullptr, nullptr));
    return SCIP_OKAY;
 }
