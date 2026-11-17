@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
          &changed,&changed,&changed,&changed,&changed,&result));
       return result;
    };
+   okay(SCIPsetBoolParam(s,"presolving/lowdim/enabled",FALSE));
    require(execute()==SCIP_DIDNOTRUN,"disabled presolver attempted proof");
    okay(SCIPsetBoolParam(s,"presolving/lowdim/enabled",TRUE));
    okay(initLowdim(s,presol));
