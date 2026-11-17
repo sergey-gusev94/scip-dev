@@ -708,7 +708,7 @@ int main() {
   int frequency = 0;
   CALL(SCIPgetBoolParam(scip, "presolving/pedigreedeep/enabled", &enabled));
   CALL(SCIPgetIntParam(scip, "separating/pedigreedeep/freq", &frequency));
-  assert(!enabled && frequency == -1);
+  assert(enabled && frequency == -1);
   Budget inventory(10);
   checkLifecycle(scip, inventory);
   SCIP_PRESOL *extra = nullptr;

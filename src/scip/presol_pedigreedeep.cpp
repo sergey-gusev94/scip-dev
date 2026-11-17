@@ -64,7 +64,7 @@ static void checkLifecycle(SCIP *scip, pd::Budget &budget) {
   }
 }
 struct DeepData {
-  SCIP_Bool enabled = FALSE;
+  SCIP_Bool enabled = TRUE;
   bool copied = false;
   bool done = false, captured = false, applied = false, restartsChanged = false;
   int previousRestarts = 0, previousFrequency = -1, rounds = 0, cuts = 0;
@@ -785,6 +785,6 @@ SCIP_RETCODE SCIPincludePresolPedigreedeep(SCIP *scip) {
   SCIP_CALL(
       SCIPaddBoolParam(scip, "presolving/pedigreedeep/enabled",
                        "add paid deep-pedigree rows after native presolve",
-                       &data->enabled, FALSE, FALSE, nullptr, nullptr));
+                       &data->enabled, FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
 }
