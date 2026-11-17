@@ -599,14 +599,14 @@ SCIP_DECL_PRESOLFREE(freeLowdim) {
 }
 } // namespace
 extern "C" SCIP_RETCODE SCIPincludePresolLowdim(SCIP *scip) {
-   auto data = new SCIP_PresolData{FALSE, FALSE};
+   auto data = new SCIP_PresolData{TRUE, FALSE};
    SCIP_PRESOL *presol = nullptr;
    SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "lowdim", "certified low dimensional exact optimum",
                                     9000000, 1, SCIP_PRESOLTIMING_FAST, execLowdim, data));
    SCIP_CALL(SCIPsetPresolFree(scip, presol, freeLowdim));
    SCIP_CALL(SCIPsetPresolInit(scip, presol, initLowdim));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/lowdim/enabled", "enable certified low-dimensional engine",
-                              &data->enabled, FALSE, FALSE, nullptr, nullptr));
+                              &data->enabled, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
 
