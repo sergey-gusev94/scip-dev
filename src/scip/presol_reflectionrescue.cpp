@@ -199,7 +199,10 @@ void plugins(SCIP* scip)
        * starts only on publication there and is restored in EXITSOL. Its gate
        * also needs private continuous regions and degree rows, absent from
        * this single-row binary/free-carrier reflection source. */
-      "neighborhoodtours", nullptr};
+      "neighborhoodtours",
+      /* This root-bound audit subscribes in INITSOL, after this presolve proof.
+       * It checks later incumbents but cannot add a row, bound, or solution. */
+      "exclusiveregions", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},

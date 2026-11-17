@@ -235,6 +235,7 @@ set(scipsources
     scip/prop_nlobbt.c
     scip/prop_obbt.c
     scip/prop_probing.c
+    scip/prop_exclusiveregions.cpp
     scip/prop_pseudoobj.c
     scip/prop_redcost.c
     scip/prop_rootredcost.c
@@ -829,6 +830,8 @@ set(scipheaders
     scip/prop_nlobbt.h
     scip/prop_obbt.h
     scip/prop_probing.h
+    scip/prop_exclusiveregions.h
+    scip/exclusive_regions.hpp
     scip/prop_pseudoobj.h
     scip/prop_redcost.h
     scip/prop_rootredcost.h

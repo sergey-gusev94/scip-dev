@@ -270,6 +270,12 @@ if( CRITERION_FOUND )
     endforeach(testSrc)
 endif()
 
+# This feature's exact arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-exclusive-regions EXCLUDE_FROM_ALL exclusive_regions_test.cpp)
+target_link_libraries(unittest-exclusive-regions libscip)
+target_include_directories(unittest-exclusive-regions PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
+target_compile_definitions(unittest-exclusive-regions PRIVATE EXCLUSIVE_REGION_TEST_CIP="${CMAKE_CURRENT_SOURCE_DIR}/data/exclusive_regions_implicit.cip")
 # These C++ certificate tests use assertions, including in release builds.
 foreach(kind core native)
     set(name unittest-presol-locationallocation-${kind})

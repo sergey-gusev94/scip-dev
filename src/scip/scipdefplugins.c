@@ -32,6 +32,7 @@
 
 #include "scip/sepa_neighborhoodtours.h"
 #include "scip/scipdefplugins.h"
+#include "scip/prop_exclusiveregions.h"
 #include "scip/presol_pedigreelift.h"
 #include "scip/presol_pedigreedeep.h"
 #include "scip/presol_partitionpatterns.h"
@@ -256,6 +257,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePropGenvbounds(scip) );
    SCIP_CALL( SCIPincludePropVbounds(scip) );
    SCIP_CALL( SCIPincludePropPseudoobj(scip) );
+   SCIP_CALL( SCIPincludePropExclusiveRegions(scip) );
    /* Preserve both legacy tie orders: symmetry before obbt, and obbt before redcost. */
    SCIP_CALL( SCIPincludePropSymmetry(scip) );
    SCIP_CALL( SCIPincludePropObbt(scip) );
