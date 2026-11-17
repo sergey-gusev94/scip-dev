@@ -1187,6 +1187,11 @@ add_library(librectlu EXCLUDE_FROM_ALL
     scip/bitencode.c)
 setLibProperties(librectlu "rectlu")
 
+# The certified box engine is versioned and built with this solver.
+list(APPEND scipsources scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp)
+set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp
+    PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
+
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})
 if(MSVC)
    # msvc otherwise is not smart enough and tries to link the scip.exe binary as a library
@@ -1380,3 +1385,8 @@ if(SCIP_WITH_MPFR)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/scip)
 endif()
 
+
+# Guard isolation uses the real adapter with compile-time native-call wrappers.
+add_executable(lowdim_guard_test EXCLUDE_FROM_ALL ../tests/lowdim/guards.cpp)
+target_link_libraries(lowdim_guard_test PRIVATE libscip)
+target_compile_options(lowdim_guard_test PRIVATE -std=c++17 -ffp-contract=off -fno-fast-math)
