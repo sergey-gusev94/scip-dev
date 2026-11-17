@@ -192,6 +192,7 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_locationallocation.cpp
     scip/presol_trimlosscells.cpp
     scip/presol_logspace.cpp
     scip/presol_pottselimination.cpp
@@ -777,6 +778,8 @@ set(scipheaders
     scip/pedigreedeep_native.hpp
     scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
+    scip/presol_locationallocation.h
+    scip/locationallocation_core.h
     scip/presol_trimlosscells.h
     scip/presol_pottselimination.h
     scip/presol_booleanlowreach.h

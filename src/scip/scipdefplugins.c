@@ -127,6 +127,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolLocationallocation(scip) );
    SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
    SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
    SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
