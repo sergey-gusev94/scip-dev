@@ -282,7 +282,7 @@ static void reflectionPresolve( bool enabled, const char *filename = nullptr, do
    // EVENTINIT has run, so the enabled handler is already subscribed.
    CHECK( ( data->filter >= 0 ) == enabled );
    CHECK( refused( s ) );
-   call( SCIPpresolve( s ) );
+   call( SCIPsolve( s ) );
    CHECK( SCIPpresolGetNChgBds( SCIPfindPresol( s, "reflectionrescue" ) ) > 0 );
    CHECK( SCIPgetStatus( s ) == SCIP_STATUS_OPTIMAL );
    CHECK( SCIPisEQ( s, SCIPgetPrimalbound( s ), expected ) );
