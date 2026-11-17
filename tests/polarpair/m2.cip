@@ -1,0 +1,23 @@
+STATISTICS
+  Problem name     : m2
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <r>: obj=0, original bounds=[0,5]
+  [continuous] <s>: obj=0, original bounds=[-3,0]
+  [continuous] <m>: obj=0, original bounds=[-1,2]
+  [continuous] <q>: obj=0, original bounds=[0.5,+inf]
+  [continuous] <t>: obj=0, original bounds=[-10,10]
+  [continuous] <t2>: obj=0, original bounds=[-10,10]
+  [continuous] <t3>: obj=0, original bounds=[-10,10]
+  [continuous] <w1>: obj=-1, original bounds=[-100,100]
+  [continuous] <w2>: obj=-1, original bounds=[-100,100]
+  [continuous] <w3>: obj=-1, original bounds=[-100,100]
+  [continuous] <w4>: obj=-1, original bounds=[-100,100]
+CONSTRAINTS
+  [nonlinear] <c1>: <r>*cos(<t>) + 3*<r>*sin(<t>) - <w1> == 0;
+  [nonlinear] <c2>: <s>*cos(<t2>+0.5) - <s>*sin(-<t2>-0.5) - 2*<s>*cos(-<t2>-0.5) - <w2> == 0;
+  [nonlinear] <c3>: <m>*cos(<t3>) + <m>*sin(<t3>) - <w3> == 0;
+  [nonlinear] <c4>: <q>*cos(<t>-<t2>) - <q>*sin(<t>-<t2>) - <w4> + 0.01*<q> == 0;
+  [linear] <l1>: <q> <= 30;
+END

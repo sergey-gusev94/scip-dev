@@ -1,0 +1,324 @@
+/* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Licensed under Apache-2.0. */
+/** @file frustratedcycles.cpp
+ *  @brief Native acceptance and certificate regressions, without Criterion.
+ */
+#include "scip/frustratedcycles_model.hpp"
+#include "scip/frustratedcycles_acceptance.hpp"
+#include "scip/frustratedcycles_native.hpp"
+#include "scip/frustratedcycles_lattice.hpp"
+#include <boost/multiprecision/cpp_int.hpp>
+#include "scip/scipdefplugins.h"
+#include "scip/cons_and.h"
+#include "scip/cons_varbound.h"
+#include "scip/pub_message.h"
+#include <iostream>
+#include <iomanip>
+
+using namespace frustratedcycles;
+static void check(bool ok, const char* reason) { if( !ok ) throw std::runtime_error(reason); }
+static void call(SCIP_RETCODE result) { if( result != SCIP_OKAY ) throw std::runtime_error("SCIP API failed"); }
+static SCIP_VAR* variable(SCIP* scip,const char* name,double lo,double hi,SCIP_VARTYPE type)
+{
+   SCIP_VAR* var = nullptr;
+   call(SCIPcreateVarBasic(scip,&var,name,lo,hi,0.0,type)); call(SCIPaddVar(scip,var));
+   return var;
+}
+
+#include "frustratedcycles_rows.hpp"
+
+static void graphTests()
+{
+   std::vector<Atom> atoms{{0,1,.5,true},{1,2,.5,true},{0,2,.5,true}};
+   Graph graph(atoms); std::uint64_t scans = 0; std::size_t prefix = 0;
+   Packing shortpack = graph.shortPacking(scans);
+   check(scans <= 50000000 && shortpack.size()==1,"short packing work or support");
+   check(graph.certify(Interval(-1.5),shortpack,prefix).lo()==-1.0,"short bound");
+   Packing overloaded{{{0,1,2},16.0}};
+   check(graph.certify(Interval(-1.5),overloaded,prefix).lo()==-1.0,"load repair");
+   bool refused = false;
+   try { graph.certify(Interval(-1.5),Packing{{{0,1},1.0}},prefix); }
+   catch( const Refusal& ) { refused = true; }
+   check(refused,"corrupt support accepted");
+   scans = 0; Packing longpack = graph.longPacking(scans,10000);
+   check(scans <= 10000,"long arc budget");
+   check(graph.certify(Interval(-1.5),longpack,prefix).lo()<=-1.0,"inward long certificate");
+   for( int pattern=0; pattern<8; ++pattern )
+   {
+      double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
+      double value = -x[0]-x[1]-x[2]+x[0]*x[1]+x[0]*x[2]+x[1]*x[2];
+      check(value>=-1.0,"full-box corner oracle");
+   }
+}
+
+static void arithmeticTests()
+{
+   using boost::multiprecision::cpp_rational;
+   using boost::multiprecision::cpp_int;
+   cpp_rational huge(cpp_int(1)<<60);
+   check(huge+1-huge==1,"header-only exact arithmetic lost a unit");
+   check(cpp_rational(0.1)*10!=1,"binary64-to-rational conversion was rounded");
+   checkPlatform();
+   Model lattice; lattice.boxes={{0,1},{0,1},{0,1}};
+   for(int i=0;i<3;++i) lattice.polynomial[{i,-1}]=Interval(-1);
+   for(auto pair:{Monomial{0,1},Monomial{0,2},Monomial{1,2}}) lattice.polynomial[pair]=Interval(1);
+   check(latticeBound(lattice,-1.4)==-1,"full-box vertex lattice was not used");
+   Model projected;projected.boxes={{0,1},{0,1},{0,1}};projected.original=lattice.polynomial;
+   double radius=1e-6;
+   double movement=gradientMovement(projected,{radius,radius,radius});
+   check(movement<4*radius,"signed projection gradient lost its cancellation");
+   for(int bits=0;bits<8;++bits) for(int signs=0;signs<8;++signs)
+   {
+      cpp_rational atvertex=0,perturbed=0;
+      for(const auto& t:projected.original)
+      {
+         int i=t.first.first,j=t.first.second;
+         cpp_rational bi((bits>>i)&1),xi=bi+cpp_rational((signs>>i)&1 ? radius : -radius);
+         cpp_rational exact=t.second.lo(),nearby=exact;
+         exact*=bi;nearby*=xi;
+         if(j>=0)
+         {cpp_rational bj((bits>>j)&1);exact*=bj;nearby*=bj+cpp_rational((signs>>j)&1 ? radius : -radius);}
+         atvertex+=exact;perturbed+=nearby;
+      }
+      check(abs(perturbed-atvertex)<=cpp_rational(movement),"expanded-corner movement escaped the gradient enclosure");
+   }
+   lattice.boxes[0]={0,2};
+   check(latticeBound(lattice,-1.4)==-1.4,"nonunit product lattice was accepted");
+   Envelope tiny=times(Envelope(Interval(std::numeric_limits<double>::denorm_min())),Envelope(Interval(.5)));
+   Envelope amplified=times(tiny,Envelope(Interval(std::ldexp(1.,1000))));
+   Envelope error=evaluationError(amplified,8);
+   cpp_rational exact=cpp_rational(std::numeric_limits<double>::denorm_min())/2*cpp_rational(std::ldexp(1.,1000));
+   check(cpp_rational(error.absolute.hi())>=exact,"scaled underflow escaped the evaluation enclosure");
+   cpp_rational eps(SCIP_DEFAULT_FEASTOL);
+   for(double side:{0.,-91.,82.,std::ldexp(1.,60)})
+   {
+      Interval payment=relativeAllowance(side,SCIP_DEFAULT_FEASTOL);
+      cpp_rational exactpayment=eps*std::max(cpp_rational(1),cpp_rational(abs(cpp_rational(side))))/(1-eps);
+      check(cpp_rational(payment.hi())>=exactpayment,"relative allowance rounded inward");
+   }
+}
+
+static void andTests()
+{
+   SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"AND acceptance"));
+   SCIP_VAR* x = variable(scip,"x",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* y = variable(scip,"y",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* w = variable(scip,"w",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* operands[2] = {x,y}; SCIP_CONS* cons = nullptr;
+   call(SCIPcreateConsBasicAnd(scip,&cons,"product",w,2,operands)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
+   int checked = 0;
+   for( int a=0; a<2; ++a ) for( int b=0; b<2; ++b )
+      for( double dx : {-rho,0.0,rho} ) for( double dy : {-rho,0.0,rho} )
+      {
+         double vx=a+dx, vy=b+dy;
+         double lower=std::max(-rho,vx+vy-1.0-rho), upper=std::min(1.0+rho,std::min(vx,vy)+rho);
+         if( lower>upper ) continue;
+         for( double vw : {lower,(lower+upper)/2.0,upper} )
+         {
+            Interval cornererror=Interval(vw)-Interval(vx)*Interval(vy);
+            check(cornererror.magnitude()<=andCornerDeviation(rho,rho,rho,eps).hi(),"continuous Fortet corner outside refined enclosure");
+            SCIP_SOL* sol = nullptr; call(SCIPcreateOrigSol(scip,&sol,nullptr));
+            call(SCIPsetSolVal(scip,sol,x,vx)); call(SCIPsetSolVal(scip,sol,y,vy)); call(SCIPsetSolVal(scip,sol,w,vw));
+            SCIP_Bool feasible = FALSE;
+            call(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+            if( feasible )
+            {
+               Interval deviation = andDeviation(rho,rho,rho,eps);
+               Interval actual = Interval(vw)-Interval(vx)*Interval(vy);
+               check(actual.magnitude()<=deviation.hi(),"accepted AND point outside enclosure");
+               check(actual.magnitude()<=andCornerDeviation(rho,rho,rho,eps).hi(),"accepted AND corner outside refined enclosure"); ++checked;
+            }
+            call(SCIPfreeSol(scip,&sol));
+         }
+      }
+   check(checked>=40,"AND tolerance corners not exercised");
+   call(SCIPreleaseVar(scip,&x)); call(SCIPreleaseVar(scip,&y)); call(SCIPreleaseVar(scip,&w)); call(SCIPfree(&scip));
+}
+
+static void factorTests(bool negate)
+{
+   SCIP* scip = nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"factor acceptance"));
+   double eps = SCIPfeastol(scip), rho = eps*(1.0-1e-7);
+   std::vector<double> coefficients{-35.0,40.0,-56.0,10.0/3.0,23.0/3.0,31.0};
+   double a=0.0,b=0.0;
+   for( double c : coefficients ) { a+=std::min(c,0.0); b+=std::max(c,0.0); }
+   SCIP_VAR* x = variable(scip,"factor",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* w = variable(scip,"auxiliary",a,b,SCIP_VARTYPE_CONTINUOUS);
+   std::vector<SCIP_VAR*> partners;
+   for( int i=0; i<6; ++i ) partners.push_back(variable(scip,("v"+std::to_string(i)).c_str(),0,1,SCIP_VARTYPE_BINARY));
+   SCIP_CONS* cons = nullptr;
+   call(SCIPcreateConsBasicVarbound(scip,&cons,"upper",w,x,-b,-SCIPinfinity(scip),0.0)); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   call(SCIPcreateConsBasicVarbound(scip,&cons,"lower",w,x,-a,0.0,SCIPinfinity(scip))); call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   for( int side=0; side<2; ++side )
+   {
+      std::vector<SCIP_VAR*> vars=partners; vars.push_back(w); vars.push_back(x);
+      std::vector<double> coefs=coefficients; coefs.push_back(-1.0); coefs.push_back(side==0 ? a : b);
+      double lhs=side==0 ? a : -SCIPinfinity(scip), rhs=side==0 ? SCIPinfinity(scip) : b;
+      if( negate && side==0 )
+      { for( double& c : coefs ) c=-c; double old=lhs; lhs=-rhs; rhs=-old; }
+      call(SCIPcreateConsBasicLinear(scip,&cons,side==0 ? "bigM_lower" : "bigM_upper",static_cast<int>(vars.size()),vars.data(),coefs.data(),lhs,rhs));
+      call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   }
+   std::vector<double> values{0.0,1.0,0.0,0.0,1.0,1.0};
+   double sum=0.0; for( int i=0; i<6; ++i ) sum+=coefficients[i]*values[i];
+   double e0=relativeAllowance(0,eps).hi(), e1=std::max(relativeAllowance(a,eps).hi(),relativeAllowance(b,eps).hi());
+   Interval deviation=factorDeviation(a,b,coefficients,rho,std::vector<double>(6,rho),e0,e1);
+   for( int rounded : {0,1} )
+   {
+      double vx=rounded==0 ? rho : 1.0-rho;
+      // Each point lies just inside an actual defining-row tolerance endpoint.
+      double vw=rounded==0 ? b*vx+rho : sum+a*(vx-1.0)+relativeAllowance(a,eps).lo()*(1.0-1e-7);
+      SCIP_SOL* sol=nullptr; call(SCIPcreateOrigSol(scip,&sol,nullptr));
+      call(SCIPsetSolVal(scip,sol,x,vx)); call(SCIPsetSolVal(scip,sol,w,vw));
+      for( int i=0; i<6; ++i ) call(SCIPsetSolVal(scip,sol,partners[i],values[i]));
+      SCIP_Bool feasible=FALSE; call(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+      check(feasible,"factorized endpoint was not natively accepted");
+      Interval actual=Interval(vw)-Interval(vx)*Interval(sum);
+      check(actual.magnitude()<=deviation.hi(),"accepted factorized point outside enclosure");
+      if( rounded==1 ) check(actual.magnitude()>200.0*eps,"big-M endpoint did not exercise amplified tolerance");
+      call(SCIPfreeSol(scip,&sol));
+   }
+   check(relativeAllowance(a,eps).lo()==relativeAllowance(-a,eps).lo(),"negation changed the relative allowance");
+   for( SCIP_VAR*& var : partners ) call(SCIPreleaseVar(scip,&var));
+   call(SCIPreleaseVar(scip,&x)); call(SCIPreleaseVar(scip,&w)); call(SCIPfree(&scip));
+}
+
+static SCIP_VAR* pricevariables[5];
+static SCIP_DECL_EVENTEXEC(priceInjection)
+{
+   SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[0],1));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[4],1));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[0],0));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,pricevariables[3],1));
+   check(SCIPgetSolOrigObj(scip,sol)==0,"cache regression did not exercise cancellation");
+   SCIP_Bool feasible=FALSE,stored=FALSE;
+   SCIP_CALL(SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE));
+   check(feasible,"cache regression point was not natively feasible");
+   SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
+   check(SCIPgetSolOrigObj(scip,sol)==1,"admitted point retained its trial-history price");
+   check(SCIPgetPrimalbound(scip)>=1,"cache corrupted the primal cutoff");
+   SCIP_VAR* activevar=nullptr; SCIP_CALL(SCIPgetTransformedVar(scip,pricevariables[0],&activevar));
+   for(double coefficient:{3e-10,1.-5e-10})
+   {
+      SCIP_ROW* row=nullptr;
+      SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"native_storage",0,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+      SCIP_CALL(SCIPaddVarToRow(scip,row,activevar,coefficient));
+      double stored=nativeRowCoefficient(scip,coefficient);
+      check(SCIProwGetNNonz(row)==(stored==0 ? 0 : 1),"native row dropped an unpriced coefficient");
+      if(stored!=0) check(SCIProwGetVals(row)[0]==stored,"native integer snap was not predicted");
+      Interval box=stored==0 ? Interval(0,1e10) : Interval(-1e10,0);
+      Interval payment=(Interval(stored)-Interval(coefficient))*box;
+      check(payment.lo()<-2.9,"native storage change was not paid over the column box");
+      SCIP_CALL(SCIPreleaseRow(scip,&row));
+   }
+   SCIP_CALL(SCIPfreeSol(scip,&sol));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(priceStart)
+{ SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr)); return SCIP_OKAY; }
+static SCIP_DECL_EVENTEXITSOL(priceStop)
+{ SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,-1)); return SCIP_OKAY; }
+static void pricingTest()
+{
+   SCIP* scip=nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip)); call(SCIPcreateProbBasic(scip,"point pricing"));
+   call(SCIPsetIntParam(scip,"display/verblevel",0));
+   call(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",TRUE));
+   call(SCIPsetBoolParam(scip,"separating/frustratedcycles/bounds",TRUE));
+   call(SCIPsetIntParam(scip,"presolving/maxrounds",0));
+   pricevariables[0]=variable(scip,"large_cost",0,1,SCIP_VARTYPE_CONTINUOUS);
+   call(SCIPchgVarObj(scip,pricevariables[0],std::ldexp(1.0,60)));
+   for(int i=1;i<=3;++i) pricevariables[i]=variable(scip,("b"+std::to_string(i)).c_str(),0,1,SCIP_VARTYPE_BINARY);
+   pricevariables[4]=variable(scip,"z",0,2,SCIP_VARTYPE_CONTINUOUS); call(SCIPchgVarObj(scip,pricevariables[4],1));
+   SCIP_VAR* linear[4]={pricevariables[1],pricevariables[2],pricevariables[3],pricevariables[4]};
+   double lincoef[4]={1,1,1,1},quadcoef[3]={-1,-1,-1};
+   SCIP_VAR* left[3]={pricevariables[1],pricevariables[1],pricevariables[2]};
+   SCIP_VAR* right[3]={pricevariables[2],pricevariables[3],pricevariables[3]};
+   SCIP_CONS* cons=nullptr;
+   call(SCIPcreateConsBasicQuadraticNonlinear(scip,&cons,"carrier",4,linear,lincoef,3,left,right,quadcoef,2,SCIPinfinity(scip)));
+   call(SCIPaddCons(scip,cons)); call(SCIPreleaseCons(scip,&cons));
+   SCIP_EVENTHDLR* handler=nullptr; call(SCIPincludeEventhdlrBasic(scip,&handler,"priceinjection","candidate construction",priceInjection,nullptr));
+   call(SCIPsetEventhdlrInitsol(scip,handler,priceStart)); call(SCIPsetEventhdlrExitsol(scip,handler,priceStop));
+   call(SCIPsolve(scip)); check(SCIPgetPrimalbound(scip)>=1,"incorrect optimum from a stale cache");
+   for(SCIP_VAR*& var:pricevariables) call(SCIPreleaseVar(scip,&var));
+   call(SCIPfree(&scip));
+}
+
+static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;
+static SCIP_DECL_EVENTEXEC(restartRecordRoot)
+{
+ if(SCIPgetDepth(scip)!=0) return SCIP_OKAY;
+ ++observed;
+ if(SCIPgetNRuns(scip)>1 && !changedpresolve) SCIP_CALL(SCIPchgVarLbGlobal(scip,x[0],1));
+ double endpoint=-SCIPinfinity(scip);bool supported=true;
+ try {endpoint=Native(scip,*original,{}).endpoint(mathematical);}catch(const Refusal& e){supported=false;std::printf("adapter_refusal=%s\n",e.what());}
+ if(changedpresolve && SCIPgetNRuns(scip)>1) endpoint=Native(scip,*original,{},true).endpoint(mathematical,true);
+ double internal=SCIPgetNodeLowerbound(scip,SCIPgetCurrentNode(scip));
+ double ext=SCIPretransformObj(scip,internal);
+ if(SCIPgetOrigObjoffset(scip)==0 && supported) check(internal<=endpoint+SCIPepsilon(scip),"restart floor exceeded its new witness beyond cutoff epsilon");
+ if(SCIPgetNRuns(scip)==1 && SCIPgetOrigObjoffset(scip)>=1048576) check(SCIPisInfinity(scip,-internal),"large cancelling offsets did not refuse first publication");
+ std::printf("root run=%d endpoint_supported=%d endpoint=%.17g internal=%.17g original=%.17g epsilon=%.17g\n",SCIPgetNRuns(scip),supported,endpoint,internal,ext,SCIPepsilon(scip));
+ if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));SCIP_CALL(SCIPrestartSolve(scip));}
+ return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(restartStart){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
+static SCIP_DECL_EVENTEXITSOL(restartStop){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,-1));return SCIP_OKAY;}
+static void restartTest(double offset,bool change=false)
+{
+ requested=false;observed=0;changedpresolve=change;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
+ SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",30));
+ for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x[i],name,0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL_ABORT(SCIPaddVar(s,x[i]));}
+ SCIP_CALL_ABORT(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+ SCIP_CALL_ABORT(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
+ SCIP_VAR*z=nullptr;SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&z,"z",-offset-10,-offset+10,1,SCIP_VARTYPE_CONTINUOUS));SCIP_CALL_ABORT(SCIPaddVar(s,z));SCIP_CALL_ABORT(SCIPaddOrigObjoffset(s,offset));
+ SCIP_VAR* vars[4]={z,x[0],x[1],x[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={x[0],x[0],x[1]};SCIP_VAR* right[3]={x[1],x[2],x[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
+ SCIP_CALL_ABORT(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));SCIP_CALL_ABORT(SCIPaddCons(s,c));SCIP_CALL_ABORT(SCIPreleaseCons(s,&c));
+ Model data=Reader(s).capture();original=&data;
+ SCIP_EVENTHDLR*h=nullptr;SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(s,&h,"restartmeasurement","forced restart with a changed binary witness",restartRecordRoot,nullptr));SCIP_CALL_ABORT(SCIPsetEventhdlrInitsol(s,h,restartStart));SCIP_CALL_ABORT(SCIPsetEventhdlrExitsol(s,h,restartStop));SCIP_CALL_ABORT(SCIPsolve(s));
+ std::printf("summary offset=%.17g observed_roots=%d runs=%d primal=%.17g dual=%.17g\n",offset,observed,SCIPgetNRuns(s),SCIPgetPrimalbound(s),SCIPgetDualbound(s));
+ for(auto&v:x)SCIP_CALL_ABORT(SCIPreleaseVar(s,&v));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));check(observed>=2,"forced restart did not reach its second root");
+}
+
+static bool refusalMarkerSeen=false;
+static SCIP_DECL_MESSAGEINFO(checkRefusalMarker)
+{
+   double seconds; char ending;
+   if(msg && std::sscanf(msg,"[feature] name=frustrated-cycles applicable=0 acted=0 seconds=%lf%c",&seconds,&ending)==2
+      && ending=='\n' && std::isfinite(seconds) && seconds>=0) refusalMarkerSeen=true;
+}
+static void refusalMarkerTest()
+{
+   refusalMarkerSeen=false;
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+   SCIP_MESSAGEHDLR* messages=nullptr;
+   call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,checkRefusalMarker,nullptr,nullptr));
+   call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+   call(SCIPcreateProbBasic(s,"linear gate refusal"));
+   SCIP_VAR* x=variable(s,"x",0,1,SCIP_VARTYPE_CONTINUOUS);call(SCIPchgVarObj(s,x,1));
+   call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
+   call(SCIPsolve(s));call(SCIPfreeTransform(s));
+   check(refusalMarkerSeen,"declined gate did not report a parseable measured cost");
+   call(SCIPreleaseVar(s,&x));call(SCIPfree(&s));
+}
+
+int main(int argc,char** argv)
+{
+   try
+   {
+      if( argc==3 && std::strcmp(argv[1],"--capture")==0 )
+      {
+         SCIP* scip=nullptr; call(SCIPcreate(&scip)); call(SCIPincludeDefaultPlugins(scip));
+         call(SCIPsetIntParam(scip,"display/verblevel",0)); call(SCIPreadProb(scip,argv[2],nullptr));
+         try
+         {
+            Model data=Reader(scip).capture();
+            std::cout<<std::setprecision(17)<<"frustrated-cycles applicable=1 atoms="<<data.atoms.size()<<" K="<<data.constant.lo()<<" H="<<data.half.hi()<<"\n";
+         }
+         catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
+         call(SCIPfree(&scip));
+      }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); std::cout<<"frustrated-cycle native tests passed\n"; }
+      return 0;
+   }
+   catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
+}

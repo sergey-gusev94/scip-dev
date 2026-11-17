@@ -18322,6 +18322,22 @@ SCIP_RETCODE SCIPdelCoefLinear(
    return SCIP_OKAY;
 }
 
+/** whether a linear constraint uses the absolute feasibility check */
+SCIP_Bool SCIPisCheckabsoluteLinear(
+   SCIP*                 scip,
+   SCIP_CONS*            cons
+   )
+{
+   SCIP_CONSDATA* consdata;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+   assert(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) == 0);
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   return consdata->checkabsolute;
+}
+
 /** gets left hand side of linear constraint */
 SCIP_Real SCIPgetLhsLinear(
    SCIP*                 scip,               /**< SCIP data structure */
