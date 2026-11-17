@@ -193,7 +193,13 @@ void plugins(SCIP* scip)
       "fractional-root", "rectanglelayouts",
       /* Mixfix changes the transformed model during initialization, before
        * capture audits its rows and domains. */
-      "mixfix", nullptr};
+      "mixfix",
+      /* Neighborhood tours is inert during this presolve proof: its only
+       * subscription is NODEBRANCHED, emitted in SOLVING. Its restart guard
+       * starts only on publication there and is restored in EXITSOL. Its gate
+       * also needs private continuous regions and degree rows, absent from
+       * this single-row binary/free-carrier reflection source. */
+      "neighborhoodtours", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
