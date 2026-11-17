@@ -1,5 +1,5 @@
 /* Link against the same SCIP objects and options as the benchmark binary. */
-#include "scip/presol_pedigreedeep.cpp"
+#include "../../src/scip/presol_pedigreedeep.cpp"
 #include "scip/scipdefplugins.h"
 #undef NDEBUG
 #include <cassert>
