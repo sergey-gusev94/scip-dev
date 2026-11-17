@@ -65,6 +65,24 @@ static SCIP_DECL_EVENTFREE(freeAudit)
    SCIPeventhdlrSetData(eventhdlr,nullptr);
    return SCIP_OKAY;
 }
+/* A transformed solution setter cannot assign a fixed variable another value,
+ * even temporarily. Check the live representative before constructing a point;
+ * unsupported multi-aggregations keep the paid certificate only. */
+static SCIP_RETCODE liveWitnessValue(SCIP* scip, SCIP_VAR* var, double value, bool& supported)
+{
+   double scalar = 1, constant = 0;
+   SCIP_CALL( SCIPgetProbvarSum(scip,&var,&scalar,&constant) );
+   if( scalar == 0 ) supported = value == constant;
+   else if( SCIPvarGetStatus(var) != SCIP_VARSTATUS_LOOSE && SCIPvarGetStatus(var) != SCIP_VARSTATUS_COLUMN )
+      supported = false;
+   else
+   {
+      double mapped = (value-constant)/scalar;
+      supported = std::isfinite(mapped) && mapped >= SCIPvarGetLbGlobal(var) && mapped <= SCIPvarGetUbGlobal(var);
+   }
+   return SCIP_OKAY;
+}
+
 struct Polynomial
 {
    std::map<std::vector<int>,ca::Integer> terms;
@@ -362,15 +380,23 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
          double value = double(exact);
          if( ca::Integer(value) == exact && value >= SCIPvarGetLbOriginal(carrier) && value <= SCIPvarGetUbOriginal(carrier) )
          {
-            SCIP_SOL* sol = nullptr; SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
-            for( int i = 0; i < n; ++i ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],0) );
-            for( int i : certificate.winner ) SCIP_CALL( SCIPsetSolVal(scip,sol,binaries[i],1) );
-            SCIP_CALL( SCIPsetSolVal(scip,sol,carrier,value) );
-            SCIP_Bool feasible = FALSE;
-            SCIP_CALL( SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
-            if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
-            if( feasible ) { attainer = sol; lower = value; completed = true; }
-            else SCIP_CALL( SCIPfreeSol(scip,&sol) );
+            std::vector<double> point(n+1,0);
+            for( int i : certificate.winner ) point[i] = 1;
+            point[n] = value;
+            bool supported = true;
+            for( int i = 0; i <= n && supported; ++i )
+               SCIP_CALL( liveWitnessValue(scip,i<n ? binaries[i] : carrier,point[i],supported) );
+            if( supported )
+            {
+               SCIP_SOL* sol = nullptr; SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
+               for( int i = 0; i <= n; ++i )
+                  SCIP_CALL( SCIPsetSolVal(scip,sol,i<n ? binaries[i] : carrier,point[i]) );
+               SCIP_Bool feasible = FALSE;
+               SCIP_CALL( SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
+               if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
+               if( feasible ) { attainer = sol; lower = value; completed = true; }
+               else SCIP_CALL( SCIPfreeSol(scip,&sol) );
+            }
          }
       }
       if( SCIPgetBestSol(scip) )

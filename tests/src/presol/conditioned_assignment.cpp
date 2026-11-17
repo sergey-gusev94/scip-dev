@@ -166,4 +166,21 @@ Test(onehotfloor, large_objective_late_incumbent_audit)
    assert(BMSgetMemoryUsed()==0);
 }
 
+Test(onehotfloor, fixed_live_witness_values)
+{
+   SCIP* scip=nullptr; SCIP_VAR* x=nullptr;
+   assert(SCIPcreate(&scip)==SCIP_OKAY);
+   assert(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   assert(SCIPcreateProbBasic(scip,"fixed_witness")==SCIP_OKAY);
+   assert(SCIPcreateVarBasic(scip,&x,"x",1,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   assert(SCIPaddVar(scip,x)==SCIP_OKAY);
+   assert(SCIPpresolve(scip)==SCIP_OKAY);
+   bool supported=false;
+   assert(liveWitnessValue(scip,x,1,supported)==SCIP_OKAY && supported);
+   assert(liveWitnessValue(scip,x,0,supported)==SCIP_OKAY && !supported);
+   assert(SCIPreleaseVar(scip,&x)==SCIP_OKAY);
+   assert(SCIPfree(&scip)==SCIP_OKAY);
+   assert(BMSgetMemoryUsed()==0);
+}
+
 #endif
