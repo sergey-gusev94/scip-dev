@@ -143,7 +143,7 @@ static void nativeLayout(int kind)
    for (auto &term : terms)
       check(SCIPreleaseExpr(s, &term) == SCIP_OKAY);
    SCIP_Bool enabled = TRUE;
-   check(SCIPgetBoolParam(s, "presolving/rectanglelayouts/enabled", &enabled) == SCIP_OKAY && !enabled);
+   check(SCIPgetBoolParam(s, "presolving/rectanglelayouts/enabled", &enabled) == SCIP_OKAY && enabled);
    check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", TRUE) == SCIP_OKAY);
    if (kind == 3 || kind == 8)
    {
