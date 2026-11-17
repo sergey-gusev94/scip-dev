@@ -888,7 +888,7 @@ extern "C" SCIP_RETCODE SCIPincludeSepaNeighborhoodtours( SCIP *scip )
    SCIP_CALL( SCIPsetSepaFree( scip, sepa, freeplugin ) );
    SCIP_CALL( SCIPsetSepaExitsol( scip, sepa, exitsol ) );
    SCIP_CALL( SCIPaddBoolParam( scip, "presolving/neighborhoodtours/enabled",
-                                "enable root neighborhood cycle-cover certificates", &data->enabled, FALSE, FALSE,
+                                "enable root neighborhood cycle-cover certificates", &data->enabled, FALSE, TRUE,
                                 nullptr, nullptr ) );
    return SCIP_OKAY;
 }
