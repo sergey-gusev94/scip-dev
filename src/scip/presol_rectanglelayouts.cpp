@@ -830,7 +830,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolRectanglelayouts(SCIP *scip)
                                     SCIP_PRESOLTIMING_FAST, execRectanglelayouts, nullptr));
    SCIP_CALL(SCIPsetPresolCopy(scip, presol, copyRectanglelayouts));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/rectanglelayouts/enabled",
-                              "enable certified fixed-separation layout search", nullptr, FALSE, FALSE,
+                              "enable certified fixed-separation layout search", nullptr, FALSE, TRUE,
                               nullptr, nullptr));
    return SCIP_OKAY;
 }
