@@ -6,8 +6,7 @@
 #include "scip/expr_var.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_message.h"
-#include "scip/presol.h"
-#include "scip/struct_scip.h"
+#include "scip/struct_presol.h"
 #include "scip/struct_cons.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
@@ -19,6 +18,16 @@ ok (SCIP_RETCODE code)
    assert (code == SCIP_OKAY);
 }
 static std::string capturedInfo;
+static SCIP_RETCODE
+invokePreparation (SCIP *scip)
+{
+   // Exercise the actual registered gate after controlled model mutations.
+   // SCIPpresolInitpre is private and not exported by shared-library builds;
+   // the callback has the same model boundary without its statistics wrapper.
+   auto presol = SCIPfindPresol (scip, "locationallocation");
+   assert (presol && presol->presolinitpre);
+   return presol->presolinitpre (scip, presol);
+}
 static SCIP_DECL_MESSAGEINFO (captureInfo)
 {
    if (msg)
@@ -266,7 +275,7 @@ aggregatedRowRefuses ()
    assert (aggregateDone);
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
    // Invoke the publication gate against the actual aggregated working model.
-   ok (SCIPpresolInitpre (SCIPfindPresol (scip, "locationallocation"), scip->set));
+   ok (invokePreparation (scip));
    assert (!SCIPfindCons (scip, "location_allocation_floor"));
    ok (SCIPfree (&scip));
 }
@@ -343,7 +352,7 @@ absoluteCheckRowRefuses ()
    std::swap (halfrow->consdata, flagged->consdata);
    assert (SCIPisCheckabsoluteLinear (scip, halfrow));
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
-   auto code = SCIPpresolInitpre (SCIPfindPresol (scip, "locationallocation"), scip->set);
+   auto code = invokePreparation (scip);
    std::swap (halfrow->consdata, flagged->consdata);
    ok (code);
    assert (capturedInfo.find ("stop=checkabsolute") != std::string::npos);
