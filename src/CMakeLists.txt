@@ -287,6 +287,7 @@ set(scipsources
     scip/sepa_oddcycle.c
     scip/sepa_frustratedcycles.cpp
     scip/sepa_rapidlearning.c
+    scip/sepa_optionzonotopes.cpp
     scip/sepa_rlt.c
     scip/sepa_zerohalf.c
     scip/treemodel.c
@@ -985,6 +986,7 @@ set(scipheaders
     scip/sepa_oddcycle.h
     scip/sepa_frustratedcycles.h
     scip/sepa_rapidlearning.h
+    scip/sepa_optionzonotopes.h
     scip/sepa_rlt.h
     scip/sepastore.h
     scip/sepastoreexact.h

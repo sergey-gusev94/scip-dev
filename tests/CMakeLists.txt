@@ -88,6 +88,13 @@ target_link_libraries(unittest-booleanlowreach-publication PRIVATE libscip)
 target_include_directories(unittest-booleanlowreach-publication PRIVATE
     ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
 add_test(NAME booleanlowreach-publication COMMAND unittest-booleanlowreach-publication)
+# This exact/native certificate test does not require Criterion.
+if(BUILD_TESTING AND NOT SHARED)
+    add_executable(unittest-optionzonotopes optionzonotopes.cpp)
+    target_include_directories(unittest-optionzonotopes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    target_link_libraries(unittest-optionzonotopes libscip)
+    add_test(NAME optionzonotopes COMMAND unittest-optionzonotopes)
+endif()
 
 #
 # this directory contains unit tests for certain units of SCIP
