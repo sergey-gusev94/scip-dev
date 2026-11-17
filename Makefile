@@ -895,7 +895,7 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 
 
 SCIPPLUGINLIBCPPOBJ =	scip/presol_rectanglelayouts.o \
-				scip/presol_trimlosscells.o \
+			scip/presol_trimlosscells.o \
 			scip/presol_partitionpatterns.o \
 			scip/event_dualgap.o \
 			scip/event_packingfloors.o \
