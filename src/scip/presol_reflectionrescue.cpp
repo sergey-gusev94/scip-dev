@@ -185,8 +185,9 @@ void plugins(SCIP* scip)
       "eventhdlr_distributiondiving", "subnlp", "genvbounds", "vbounds", "pseudoobj", "event_shadowtree",
       "symmetry_orbitopal_eventhdlr", "symmetry_orbital", "intobj", "ConflictStore",
       /* Fractional only publishes a node bound. Mixfix changes the transformed
-       * model during initialization, before capture audits its rows and domains. */
-      "fractional-root", "mixfix", nullptr};
+       * model during initialization, before capture audits its rows and domains.
+       * Onehotfloorcheck only audits incumbents and never changes a domain. */
+      "fractional-root", "mixfix", "onehotfloorcheck", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},

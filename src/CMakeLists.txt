@@ -226,6 +226,7 @@ set(scipsources
     scip/presol_gridcounts.c
     scip/presol_integerenergy.cpp
     scip/presol_onehotfloor.c
+    scip/onehot_conditioned.cpp
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
     scip/prop_genvbounds.c
@@ -440,6 +441,9 @@ set(scipsources
     xml/xmlparse.c
     ${amplsrc}
 )
+
+# The conditioned certificate uses C++17 without changing existing source flags.
+set_property(SOURCE scip/onehot_conditioned.cpp APPEND PROPERTY COMPILE_OPTIONS ${CMAKE_CXX17_STANDARD_COMPILE_OPTION})
 
 set(objscipsources
     objscip/objbenders.cpp
