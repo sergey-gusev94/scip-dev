@@ -188,3 +188,24 @@ This will give the PID of the process which can then be attached to a `undodb-gd
 
 After this, execute `continue` twice (or more, until you find the right place) in gdb.
 Use `bt` to see the backtrace.
+
+
+The standalone trim-loss cell regressions use `trimlosscells.cpp` (the private
+adapter, including source and acceptance checks) and
+`trimlosscells_publication.cpp` (public APIs, linked to the pinned baseline).
+Compile each with the corresponding build's source/configuration include paths
+and link objects, replacing the shell's main object; the private driver also
+replaces `presol_trimlosscells.cpp.o`. Then run:
+
+```
+python3 tests/test_trimlosscells.py PROBE BASELINE_PUBLICATION MINLPLIB_NL_DIR SCRATCH_OUTPUT
+```
+
+The command checks the twelve native NL decodings, exact cell objectives,
+288 independent labelled models, refusals, native near-tolerance examples and
+implied-integral continuous images,
+post-presolve binary restrictions through unchecked incumbent adoption, six
+native baseline cutoff closures, and open gaps without objective integrality
+(including an admitted cost perturbation under default objective scaling).
+`PROBE --scan FILE.nl` is the production source recognizer and acceptance
+certificate without discrete search, for an affected-set census.

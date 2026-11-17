@@ -1,0 +1,15 @@
+STATISTICS
+  Problem name     : model
+  Variables        : 3 (3 binary, 0 integer, 0 implicit integer, 0 continuous)
+  Constraints      : 0 initial, 3 maximal
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[1,1]
+  [binary] <y>: obj=-1, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <c1>: <x>[B] +<z>[B] == 1;
+  [linear] <c2>: <y>[B] -<x>[B] <= 0;
+  [nonlinear] <c3>: 10*<y>-9*<x>*<y> <= 5;
+END
