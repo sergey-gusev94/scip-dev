@@ -184,9 +184,16 @@ void plugins(SCIP* scip)
       "eventhdlr_distribution", "estim", "softtimelimit", "solvingphase", "eventhdlrshiftandpropagate", "Nlpdiving",
       "eventhdlr_distributiondiving", "subnlp", "genvbounds", "vbounds", "pseudoobj", "event_shadowtree",
       "symmetry_orbitopal_eventhdlr", "symmetry_orbital", "intobj", "ConflictStore",
-      /* Fractional only publishes a node bound. Mixfix changes the transformed
-       * model during initialization, before capture audits its rows and domains. */
-      "fractional-root", "mixfix", nullptr};
+      /* Fractional only publishes a node bound. Rectangle layouts cannot overlap
+       * this one-original-constraint gate: it needs linear binary partition rows
+       * as well as its nonlinear objective constraint. Its handler has no presolve
+       * action: INITSOL subscribes only with a ready proof; root NODEFOCUSED uses
+       * checked SCIPtrySol and a node dual bound; EXITSOL drops the subscription
+       * and clears the proof. */
+      "fractional-root", "rectanglelayouts",
+      /* Mixfix changes the transformed model during initialization, before
+       * capture audits its rows and domains. */
+      "mixfix", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},

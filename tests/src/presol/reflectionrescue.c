@@ -213,6 +213,18 @@ Test(reflectionrescue, initialization_only_handler_is_admitted)
    free_model(&scip);
 }
 
+Test(reflectionrescue, rectangle_layout_handler_is_admitted)
+{
+   SCIP* scip = NULL;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/rectanglelayouts/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+   cr_assert_not_null(SCIPgetBestSol(scip));
+   free_model(&scip);
+}
+
 Test(reflectionrescue, disabled_after_initialization_is_admitted)
 {
    const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
