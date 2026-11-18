@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Licensed under Apache-2.0. */
 #include "scip/presol_rectanglelayouts.h"
+#include "scip/optimum_publication.h"
 #include "scip/rectangle_layouts.hpp"
 #include "scip/scip_exact.h"
 #include "scip/scipdefplugins.h"
@@ -665,6 +666,9 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
          if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
             throw Refusal();
       }
+      /* The exact-optimum exception, in both objective units: no stored point below the optimum. */
+      if (!scip_optimum::incumbentsCompatible(scip, internal(data->lower)))
+         throw Refusal();
       call(SCIPcreateOrigSol(scip, &sol, nullptr));
       for (size_t i = 0; i < data->point.size(); ++i)
          call(SCIPsetSolVal(scip, sol, data->vars[i], data->point[i]));
@@ -678,11 +682,19 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
       {
          SCIP_Bool stored = FALSE;
          call(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
-         if (!stored)
+         /* An equal point stored before, for example the same witness, is the stored witness. */
+         acted = stored;
+         /* Storing runs native callbacks, which may interrupt the solve or use up the budget. */
+         budget.check();
+         if (SCIPisStopped(scip))
             throw Refusal();
-         acted = true;
          double incumbent = SCIPgetUpperbound(scip);
          if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
+            throw Refusal();
+         /* Publish only together with the certified witness as the best solution, its objective within
+          * the epsilon of the optimum in both units, and no other stored point below the optimum. */
+         SCIP_SOL *best = scip_optimum::bestWithValues(scip, sol);
+         if (!scip_optimum::publicationAllowed(scip, internal(data->lower), best, best != nullptr))
             throw Refusal();
          if (SCIPisGE(scip, bl, SCIPgetCutoffbound(scip)) &&
              precisionGap(Q(bl), std::max(internal(data->value), Q(incumbent)), SCIPepsilon(scip)))
@@ -708,7 +720,7 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
    SCIPinfoMessage(scip, nullptr, "[rectanglelayouts] incumbent_submitted=%d bound_published=%d\n",
                    acted ? 1 : 0, published ? 1 : 0);
    SCIPinfoMessage(scip, nullptr, "[feature] name=rectanglelayouts applicable=1 acted=%d seconds=%.6f\n",
-                   acted ? 1 : 0, seconds);
+                   acted || published ? 1 : 0, seconds);
    return retcode;
 }
 static SCIP_DECL_EVENTINITSOL(startRectanglelayouts)

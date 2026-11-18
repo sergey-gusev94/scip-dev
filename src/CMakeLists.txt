@@ -205,6 +205,7 @@ set(scipsources
     scip/presol_pedigreelift.cpp
     scip/presol_pedigreedeep.cpp
     scip/presol_booleanlowreach.cpp
+    scip/optimum_publication.cpp
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c

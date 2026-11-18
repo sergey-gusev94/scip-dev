@@ -3,7 +3,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_presol.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -36,10 +36,10 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
    if( incumbentDelta > SCIPepsilon(scip) )
    {
       CHECK(incumbentDelta < SCIPfeastol(scip));
-      CHECK(!SCIPbooleanIncumbentsCompatible(scip, -25));
+      CHECK(!SCIPoptimumIncumbentsCompatible(scip, -25));
    }
    else
-      CHECK(SCIPbooleanIncumbentsCompatible(scip, -25));
+      CHECK(SCIPoptimumIncumbentsCompatible(scip, -25));
    if( addWorseWitness )
    {
       SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
@@ -54,7 +54,7 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
       CHECK(stored);
       CHECK(SCIPgetBestSol(scip) == witness);
       CHECK(SCIPgetBestSol(scip) != firstWitness);
-      CHECK(!SCIPbooleanPublicationAllowed(scip, -25, firstWitness, TRUE));
+      CHECK(!SCIPoptimumPublicationAllowed(scip, -25, firstWitness, TRUE));
       publicationChecked = TRUE;
       SCIP_CALL( SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", FALSE) );
    }

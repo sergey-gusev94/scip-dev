@@ -2,7 +2,7 @@
  * changes one native observation; all other calls use the real SCIP library. */
 #include "scip/lowdim/lowdim.cpp"
 #include "scip/presol_lowdim.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
@@ -54,7 +54,7 @@ static SCIP_Bool observedPublication(SCIP* s, SCIP_Real m, SCIP_SOL* p, SCIP_Boo
    // Isolate the earlier redundant gap/storage checks; all other tests use the
    // actual shared publication check, including its best-object identity guard.
    if (fault == "exact-gap" || fault == "stored") return TRUE;
-   return SCIPbooleanPublicationAllowed(s,m,p,stored);
+   return SCIPoptimumPublicationAllowed(s,m,p,stored);
 }
 static int observedMinimize(const LDInput* in, LDOutput* out) {
    if (fault == "rounding" || fault == "exact-gap") {
@@ -72,7 +72,7 @@ static int observedMinimize(const LDInput* in, LDOutput* out) {
 #define SCIPcheckSolOrig observedCheck
 #define SCIPtrySolFree observedTry
 #define SCIPgetCutoffbound observedCutoff
-#define SCIPbooleanPublicationAllowed observedPublication
+#define SCIPoptimumPublicationAllowed observedPublication
 #define ld_minimize observedMinimize
 #define SCIPincludePresolLowdim lowdimTestIncludePresol
 #define SCIPprobeLowdim lowdimTestProbe
@@ -83,7 +83,7 @@ static int observedMinimize(const LDInput* in, LDOutput* out) {
 #undef SCIPcheckSolOrig
 #undef SCIPtrySolFree
 #undef SCIPgetCutoffbound
-#undef SCIPbooleanPublicationAllowed
+#undef SCIPoptimumPublicationAllowed
 #undef ld_minimize
 #undef SCIPincludePresolLowdim
 #undef SCIPprobeLowdim
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
          require(Q(3)*Q(SCIPgetSolVal(s,best,z))>=Q(1),"witness is inward of exact row");
       } else require(result!=SCIP_CUTOFF, test);
       if (SCIPgetBestSol(s))
-         require(!SCIPbooleanPublicationAllowed(s,0,SCIPgetBestSol(s),FALSE),"shared storage guard");
+         require(!SCIPoptimumPublicationAllowed(s,0,SCIPgetBestSol(s),FALSE),"shared storage guard");
       okay(SCIPfree(&s));
       std::cout << "isolated guard passed: " << test << '\n';
    }

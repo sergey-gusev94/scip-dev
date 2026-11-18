@@ -11,6 +11,7 @@
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/optimum_publication.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cmath>
@@ -254,6 +255,41 @@ void requireDefaultRowChecks(SCIP* scip)
    if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
+/** The binary64 point nearest to the box, on the outside integer's side, that SCIP's integrality check
+ *  accepts as that integer. Its rounding can accept a point beyond outside + feastol, so first step toward
+ *  the box while integrality holds, otherwise retreat until it holds. */
+double acceptedNeighbor(SCIP* scip,long long outside,double towardbox)
+{
+   const double middle=static_cast<double>(outside)+towardbox/2;
+   double point=static_cast<double>(outside)+std::copysign(SCIPfeastol(scip),towardbox);
+   if( SCIPisFeasIntegral(scip,point) )
+   {
+      for( int step=0; step<64; ++step )
+      {
+         const double next=std::nextafter(point,towardbox*HUGE_VAL);
+         if( (towardbox>0 ? next>=middle : next<=middle) || !SCIPisFeasIntegral(scip,next) )
+            break;
+         point=next;
+      }
+   }
+   else
+      for( int step=0; step<64 && !SCIPisFeasIntegral(scip,point); ++step )
+         point=std::nextafter(point,-towardbox*HUGE_VAL);
+   return point;
+}
+
+/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|), and the original check keeps declared
+ *  fractional bounds: it can accept points next to the integer outside the searched box. Such points are not
+ *  exactly feasible, so the exact-optimum exception would allow the fixing; refuse anyway, so that the search
+ *  covers every integer neighborhood SCIP accepts. Bound checks are monotone, so the integral-within-
+ *  tolerance point closest to the box decides. */
+void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long long upper)
+{
+   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,acceptedNeighbor(scip,lower-1,1.0),lb))
+      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,acceptedNeighbor(scip,upper+1,-1.0),ub)) )
+      throw Decline();
+}
+
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
@@ -286,6 +322,7 @@ Source source(SCIP* scip, Work& work)
          result.variables.push_back(variable);
          result.lower.push_back(static_cast<long long>(std::ceil(lb)));
          result.upper.push_back(static_cast<long long>(std::floor(ub)));
+         requireSearchedRange(scip,lb,ub,result.lower.back(),result.upper.back());
       }
    }
    int n = static_cast<int>(result.variables.size());
@@ -612,15 +649,17 @@ void replayWitness(SCIP* scip,const std::vector<SCIP_VAR*>& original,
    replayRows(scip,SCIPgetConss(scip),SCIPgetNConss(scip),transformed,point,work);
 }
 
-/** Original optimality alone cannot fix a point excluded by a changed live model. */
-std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work)
+/** Original optimality alone cannot fix a point excluded by a changed live model.
+ *  Returns the transformed variables, carrier last, and the exact witness in fullpoint. */
+std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work,
+   std::vector<Rational>& fullpoint)
 {
    if( input.carrier==nullptr || SCIPgetNConss(scip)>24 || SCIPgetNCliques(scip)!=0 ) throw Decline();
    requireOrdinaryHandlers(scip,work);
    std::vector<SCIP_VAR*> original=input.variables;
    original.push_back(input.carrier);
    std::vector<SCIP_VAR*> transformed(original.size());
-   std::vector<Rational> fullpoint=winner;
+   fullpoint=winner;
    fullpoint.push_back(work.checked((input.carrierrhs-evaluate(input.carrierbody,winner,work))/input.carriercoefficient));
    for( size_t i=0; i<original.size(); ++i )
    {
@@ -641,6 +680,11 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
       // A live expansion of an original box would invalidate the original proof.
       if( lb<SCIPvarGetLbOriginal(original[i]) || ub>SCIPvarGetUbOriginal(original[i]) ) throw Decline();
       double locallb=SCIPvarGetLbLocal(transformed[i]),localub=SCIPvarGetUbLocal(transformed[i]);
+      if( i<input.variables.size() )
+      {
+         requireSearchedRange(scip,lb,ub,input.lower[i],input.upper[i]);
+         requireSearchedRange(scip,locallb,localub,input.lower[i],input.upper[i]);
+      }
       if( (!SCIPisInfinity(scip,-lb) && fullpoint[i]<exact(lb,work))
          || (!SCIPisInfinity(scip,ub) && fullpoint[i]>exact(ub,work))
          || (!SCIPisInfinity(scip,-locallb) && fullpoint[i]<exact(locallb,work))
@@ -685,8 +729,17 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    for( const auto& inequality : input.sourceinequalities )
       if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
    replayWitness(scip,original,transformed,fullpoint,work);
-   transformed.pop_back();
    return transformed;
+}
+
+/** The exact optimum in transformed units without offset: fixed coordinates sit in the offset. */
+Rational transformedMinimum(const std::vector<SCIP_VAR*>& transformed,const std::vector<Rational>& fullpoint,Work& work)
+{
+   Rational minimum=0;
+   for( size_t i=0; i<transformed.size(); ++i )
+      if( SCIPvarGetStatus(transformed[i])!=SCIP_VARSTATUS_FIXED )
+         minimum=work.checked(minimum+exact(SCIPvarGetObj(transformed[i]),work)*fullpoint[i]);
+   return minimum;
 }
 
 static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
@@ -704,14 +757,37 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
    Work work;
    work.scip=scip;
    std::vector<SCIP_VAR*> transformed;
+   std::vector<Rational> fullpoint;
+   Rational minimum;
    try
    {
       input=source(scip,work);
       winner=minimize(input,work);
-      transformed=validateLive(scip,input,winner,work);
+      transformed=validateLive(scip,input,winner,work,fullpoint);
+      minimum=transformedMinimum(transformed,fullpoint,work);
    }
    catch( const Decline& ) { return SCIP_OKAY; }
    if( SCIPisStopped(scip) ) return SCIP_OKAY;
+   // Fixing at the exact winner removes points SCIP accepts within its tolerances. This is the
+   // exact-optimum exception: a natively checked witness, stored as the best solution, within the
+   // objective epsilon of the exact optimum, and no stored solution below it.
+   SCIP_SOL* sol=nullptr;
+   SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
+   for( size_t i=0; i<transformed.size(); ++i )
+      SCIP_CALL_FINALLY( SCIPsetSolVal(scip,sol,transformed[i],fullpoint[i].convert_to<double>()),
+         (void)SCIPfreeSol(scip,&sol) );
+   SCIP_Bool feasible=FALSE;
+   SCIP_CALL_FINALLY( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE),(void)SCIPfreeSol(scip,&sol) );
+   if( !feasible || SCIPisStopped(scip) || !scip_optimum::incumbentsCompatible(scip,minimum) )
+   {
+      SCIP_CALL( SCIPfreeSol(scip,&sol) );
+      return SCIP_OKAY;
+   }
+   SCIP_Bool stored=FALSE;
+   SCIP_CALL_FINALLY( SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored),(void)SCIPfreeSol(scip,&sol) );
+   SCIP_SOL* witness=scip_optimum::bestWithValues(scip,sol);
+   SCIP_CALL( SCIPfreeSol(scip,&sol) );
+   if( SCIPisStopped(scip) || !scip_optimum::publicationAllowed(scip,minimum,witness,witness!=nullptr) ) return SCIP_OKAY;
    for( size_t i=0; i<input.variables.size(); ++i )
    {
       SCIP_Bool infeasible,fixed;
@@ -719,7 +795,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
       if( infeasible ) { *result=SCIP_CUTOFF; return SCIP_OKAY; }
       *nfixedvars+=fixed;
    }
-   *result=SCIP_SUCCESS;
+   // End the solve on the stored witness: no solution better than the cutoff exists. A continuing search
+   // on the carrier could accept another point beyond the objective band.
+   *result=SCIP_CUTOFF;
    SCIPinfoMessage(scip,nullptr,"integerquadratic: exact optimum certified; fixed %u integer coordinates (%u rational operations)\n",
       static_cast<unsigned>(winner.size()),work.operations);
    return SCIP_OKAY;
