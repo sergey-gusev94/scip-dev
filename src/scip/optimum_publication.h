@@ -34,8 +34,9 @@ SCIP_Bool SCIPoptimumIncumbentsCompatible(
  *
  *  Requires that the witness was stored and is SCIP's best solution, that all incumbents are compatible,
  *  that the witness objective and SCIP's own retransform of the binary64 minimum lie within
- *  min(epsilon, 1e-9) of the exact optimum in both units, and that the outward binary64 image of the
- *  minimum passes SCIP's cutoff test, so that SCIP closes on it. The witness pointer is read only if stored.
+ *  min(epsilon, 1e-9) of the exact optimum in both units, that SCIP's upper bound is the witness objective
+ *  (no stricter objective limit), and that the outward binary64 image of the minimum passes SCIP's cutoff
+ *  test, so that SCIP closes on it. The witness pointer is read only if stored.
  */
 SCIP_EXPORT
 SCIP_Bool SCIPoptimumPublicationAllowed(
@@ -173,8 +174,11 @@ inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* wi
 {
    /* SCIPtrySolFree() retains this object only if stored. Compare identity before reading it:
     * acceptance events may have installed a better solution. */
+   /* SCIP reports its upper bound as the primal bound. A stricter objective limit supplies that bound,
+    * and SCIP would then report a value no stored point attains. */
    return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
-      && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false) && closes(scip, minimum);
+      && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false)
+      && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closes(scip, minimum);
 }
 }
 #endif

@@ -31,6 +31,10 @@ static SCIP_DECL_EVENTEXEC(tightenEpsilon)
 {
    return SCIPsetRealParam(scip, "numerics/epsilon", 1e-20);
 }
+static SCIP_DECL_EVENTEXEC(interruptOnBest)
+{
+   return SCIPinterruptSolve(scip);
+}
 static SCIP_DECL_EVENTINITSOL(catchBestSol)
 {
    return SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, nullptr);
@@ -43,7 +47,8 @@ static SCIP_DECL_EVENTEXITSOL(dropBestSol)
  * extra row, objective on a binary, a ranged premise, large-epsilon guard,
  * large-epsilon completion, stored-incumbent-only activity, and an incumbent
  * inside the epsilon band below the optimum that stays best over the witness,
- * and the certified witness already stored before solving. */
+ * the certified witness already stored before solving, and an interruption
+ * while the witness is stored. */
 static void nativeLayout(int kind)
 {
    SCIP *s = nullptr;
@@ -63,6 +68,14 @@ static void nativeLayout(int kind)
       check(SCIPaddOrigObjoffset(s, 13) == SCIP_OKAY);
    if (kind == 8 || kind == 9)
       check(SCIPsetRealParam(s, "numerics/epsilon", 1e-6) == SCIP_OKAY);
+   if (kind == 13)
+   {
+      SCIP_EVENTHDLR *event = nullptr;
+      check(SCIPincludeEventhdlrBasic(s, &event, "interrupt", "test interruption during storage",
+                                     interruptOnBest, nullptr) == SCIP_OKAY);
+      check(SCIPsetEventhdlrInitsol(s, event, catchBestSol) == SCIP_OKAY);
+      check(SCIPsetEventhdlrExitsol(s, event, dropBestSol) == SCIP_OKAY);
+   }
    if (kind == 10)
    {
       SCIP_EVENTHDLR *event = nullptr;
@@ -185,7 +198,7 @@ static void nativeLayout(int kind)
    else
    {
       check(messages.find("bound_published=1") == std::string::npos);
-      if (kind == 10 || kind == 11)
+      if (kind == 10 || kind == 11 || kind == 13)
       {
          check(messages.find("incumbent_submitted=1 bound_published=0") != std::string::npos);
          check(messages.find("applicable=1 acted=1") != std::string::npos);
@@ -197,7 +210,7 @@ static void nativeLayout(int kind)
          check(messages.find("pending_certificate=1") != std::string::npos);
          check(messages.find("incumbent_submitted=0 bound_published=0") != std::string::npos);
       }
-      else if (kind != 10 && kind != 11)
+      else if (kind != 10 && kind != 11 && kind != 13)
          check(messages.find("applicable=0") != std::string::npos);
       if (kind == 3 || kind == 8)
          check(SCIPgetPrimalbound(s) < 22.0 / 3 - 1e-8);
@@ -286,7 +299,7 @@ int main()
    Budget interrupted(5);
    interrupted.stopped = []() { return true; };
    check(!search(cover, interrupted).complete);
-   for (int kind = 0; kind < 13; ++kind)
+   for (int kind = 0; kind < 14; ++kind)
       nativeLayout(kind);
    return 0;
 }

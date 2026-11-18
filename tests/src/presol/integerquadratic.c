@@ -877,6 +877,30 @@ Test(integerquadratic,solve_ends_on_witness)
    solveWithLaterPoint();
    cr_assert_eq(fixings(),1);
 }
+/* With the objective limit -5e-7, SCIP counts the witness 0 as meeting the limit within tolerance but reports
+ * the limit as its primal bound, a value no stored point attains. The guard must refuse. */
+Test(integerquadratic,objective_limit_below_witness_declines)
+{
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/finitefibers/enabled",FALSE) );
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   SCIP_CALL_ABORT( SCIPsetObjlimit(scip,-5e-7) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* With feastol 8590.5 * 2^-33, SCIP's integrality arithmetic accepts the double below 999901 - feastol as
+ * integral, and that point passes the bound check at ub = 999900.0000321843: a point next to 999901 is
+ * accepted although 999901 - feastol itself fails the bound. */
+Test(integerquadratic,integrality_rounding_tie_at_bound_declines)
+{
+   SCIP_CALL_ABORT( SCIPsetRealParam(scip,"numerics/feastol",ldexp(8590.5,-33)) );
+   variable("x",999898,999900.0000321843,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 1999802*<x> - <t> <= -999802009801;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 /* The original check keeps the declared bound 1.5e-6 and accepts x = 9e-7, integral within tolerance, with
  * t = 0; the search covers 1..2 only. */
 Test(integerquadratic,fractional_bound_admits_point_below_box_declines)

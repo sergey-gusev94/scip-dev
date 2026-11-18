@@ -684,6 +684,10 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
          call(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          /* An equal point stored before, for example the same witness, is the stored witness. */
          acted = stored;
+         /* Storing runs native callbacks, which may interrupt the solve or use up the budget. */
+         budget.check();
+         if (SCIPisStopped(scip))
+            throw Refusal();
          double incumbent = SCIPgetUpperbound(scip);
          if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
             throw Refusal();

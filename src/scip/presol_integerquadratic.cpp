@@ -255,12 +255,26 @@ void requireDefaultRowChecks(SCIP* scip)
    if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
-/** The binary64 point nearest to the box from outside that SCIP's integrality check accepts near outside. */
+/** The binary64 point nearest to the box, on the outside integer's side, that SCIP's integrality check
+ *  accepts as that integer. Its rounding can accept a point beyond outside + feastol, so first step toward
+ *  the box while integrality holds, otherwise retreat until it holds. */
 double acceptedNeighbor(SCIP* scip,long long outside,double towardbox)
 {
+   const double middle=static_cast<double>(outside)+towardbox/2;
    double point=static_cast<double>(outside)+std::copysign(SCIPfeastol(scip),towardbox);
-   for( int step=0; step<64 && !SCIPisFeasIntegral(scip,point); ++step )
-      point=std::nextafter(point,-towardbox*HUGE_VAL);
+   if( SCIPisFeasIntegral(scip,point) )
+   {
+      for( int step=0; step<64; ++step )
+      {
+         const double next=std::nextafter(point,towardbox*HUGE_VAL);
+         if( (towardbox>0 ? next>=middle : next<=middle) || !SCIPisFeasIntegral(scip,next) )
+            break;
+         point=next;
+      }
+   }
+   else
+      for( int step=0; step<64 && !SCIPisFeasIntegral(scip,point); ++step )
+         point=std::nextafter(point,-towardbox*HUGE_VAL);
    return point;
 }
 
