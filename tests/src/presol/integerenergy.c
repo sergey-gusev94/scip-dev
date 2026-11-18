@@ -338,3 +338,47 @@ Test(integerenergy, row_implied_box)
    cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1.0, 9),
       SCIP_STATUS_INFEASIBLE);
 }
+
+Test(integerenergy, product_error_bound)
+{
+   /* A (b + 2^-50 x^2) <= 2^37 + 2^11 with A = 2^40 (1 + 2^-27) and
+    * b = 2^-3 (1 + 2^-27): at x = 0 SCIP rounds A b = 2^37 + 2^11 + 2^-17 to
+    * the side and accepts the point, so the exact gap 2^-17 is no proof. The
+    * product's error bound must read both input magnitudes before updating. */
+   SCIP* scip = NULL;
+   SCIP_VAR* x = NULL;
+   SCIP_EXPR* var = NULL;
+   SCIP_EXPR* square = NULL;
+   SCIP_EXPR* sum = NULL;
+   SCIP_EXPR* product = NULL;
+   SCIP_CONS* cons = NULL;
+   SCIP_Real coefficient = ldexp(1.0, -50);
+   SCIP_CALL_ABORT( SCIPcreate(&scip) );
+   SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL_ABORT( SCIPcreateProbBasic(scip, "integerenergy-product") );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL_ABORT( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/integerenergy/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &x, "x", -1.0, 1.0, 0.0, SCIP_VARTYPE_INTEGER) );
+   SCIP_CALL_ABORT( SCIPaddVar(scip, x) );
+   SCIP_CALL_ABORT( SCIPcreateExprVar(scip, &var, x, NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprPow(scip, &square, var, 2.0, NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip, &sum, 1, &square, &coefficient, ldexp(1.0 + ldexp(1.0, -27), -3), NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprProduct(scip, &product, 1, &sum, ldexp(1.0 + ldexp(1.0, -27), 40), NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateConsBasicNonlinear(scip, &cons, "energy", product, -SCIPinfinity(scip),
+      ldexp(1.0, 37) + ldexp(1.0, 11)) );
+   SCIP_CALL_ABORT( SCIPaddCons(scip, cons) );
+   SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &product) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &sum) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &square) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &var) );
+   SCIP_CALL_ABORT( SCIPreleaseVar(scip, &x) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_neq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+   SCIP_CALL_ABORT( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
+}

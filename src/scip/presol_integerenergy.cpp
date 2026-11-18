@@ -525,9 +525,10 @@ struct Enclosure
 
 /** bounds SCIP's evaluation error of the row (expr_sum, expr_product,
  * expr_pow in their evaluation order) over the box |x_v| <= box[v] */
-bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosure& result, int depth = 0)
+bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosure& result, Capture& work, int depth = 0)
 {
-   if( expr == NULL || depth > MAXDEPTH )
+   /* Every visit is charged: shared subexpressions are evaluated per use. */
+   if( expr == NULL || depth > MAXDEPTH || !work.charge(1) )
       return false;
    auto times = [](const Enclosure& a, const Enclosure& b, Enclosure& out) {
       return ceilq(a.magnitude * b.magnitude, out.magnitude)
@@ -561,9 +562,11 @@ bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosu
       {
          Enclosure child;
          Enclosure term;
-         if( !evaluationError(children[i], box, child, depth + 1)
-            || !times({absq(Q(SCIPgetCoefsExprSum(expr)[i])), Q(0)}, child, term) || !plus(value, term, value) )
+         Enclosure next;
+         if( !evaluationError(children[i], box, child, work, depth + 1)
+            || !times({absq(Q(SCIPgetCoefsExprSum(expr)[i])), Q(0)}, child, term) || !plus(value, term, next) )
             return false;
+         value = next;
       }
       result = value;
       return true;
@@ -574,8 +577,10 @@ bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosu
       for( int i = 0; i < nchildren; ++i )
       {
          Enclosure child;
-         if( !evaluationError(children[i], box, child, depth + 1) || !times(value, child, value) )
+         Enclosure next;
+         if( !evaluationError(children[i], box, child, work, depth + 1) || !times(value, child, next) )
             return false;
+         value = next;
       }
       result = value;
       return true;
@@ -584,7 +589,7 @@ bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosu
    {
       /* |pow(b',2) - b^2| <= 2 m e + e^2 + 64u (m + e)^2 + tiny */
       Enclosure child;
-      if( !evaluationError(children[0], box, child, depth + 1) )
+      if( !evaluationError(children[0], box, child, work, depth + 1) )
          return false;
       Q top = child.magnitude + child.error;
       return ceilq(child.magnitude * child.magnitude, result.magnitude)
@@ -600,8 +605,12 @@ bool sqrtUp(const Q& x, Q& result)
    if( x < 0 )
       return false;
    double value = std::sqrt(x.convert_to<double>());
-   while( std::isfinite(value) && Q(value) * Q(value) < x )
+   for( int step = 0; std::isfinite(value) && Q(value) * Q(value) < x; ++step )
+   {
+      if( step == 64 )
+         return false;
       value = std::nextafter(value, INFINITY);
+   }
    if( !std::isfinite(value) )
       return false;
    result = Q(value);
@@ -627,9 +636,9 @@ struct Tree
    int degree = 0;
 };
 
-bool treeModel(SCIP_EXPR* expr, Tree& result, int depth = 0)
+bool treeModel(SCIP_EXPR* expr, Tree& result, Capture& work, int depth = 0)
 {
-   if( expr == NULL || depth > MAXDEPTH )
+   if( expr == NULL || depth > MAXDEPTH || !work.charge(1) )
       return false;
    const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
    int nchildren = SCIPexprGetNChildren(expr);
@@ -651,7 +660,7 @@ bool treeModel(SCIP_EXPR* expr, Tree& result, int depth = 0)
       for( int i = 0; i < nchildren; ++i )
       {
          Tree child;
-         if( !treeModel(children[i], child, depth + 1) )
+         if( !treeModel(children[i], child, work, depth + 1) )
             return false;
          value.roundings += child.roundings + 2;
          value.product *= child.product;
@@ -672,7 +681,7 @@ bool treeModel(SCIP_EXPR* expr, Tree& result, int depth = 0)
    else if( std::strcmp(name, "pow") == 0 && nchildren == 1 && SCIPgetExponentExprPow(expr) == 2.0 )
    {
       Tree child;
-      if( !treeModel(children[0], child, depth + 1) )
+      if( !treeModel(children[0], child, work, depth + 1) )
          return false;
       value.ones = child.ones * child.ones;
       value.product = child.product * child.product;
@@ -717,6 +726,10 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
       bool original = SCIPvarIsOriginal(var);
       double lb = original ? SCIPvarGetLbOriginal(var) : SCIPvarGetLbGlobal(var);
       double ub = original ? SCIPvarGetUbOriginal(var) : SCIPvarGetUbGlobal(var);
+      /* SCIP checks integrality and bounds of active transformed variables
+       * only; an aggregated one gets a reconstructed, unchecked value. */
+      if( !original && !SCIPvarIsActive(var) )
+         return false;
       if( !std::isfinite(lb) || !std::isfinite(ub) || SCIPisInfinity(scip, -lb) || SCIPisInfinity(scip, ub) )
          continue;
       Q low = Q(lb) - threshold * std::max(Q(1), absq(Q(lb))) / (1 - threshold);
@@ -725,7 +738,7 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
          return false;
    }
    Tree tree;
-   if( !treeModel(SCIPgetExprNonlinear(cons), tree) || Q(tree.roundings + 1) * UNIT >= Q(1) / 2 )
+   if( !treeModel(SCIPgetExprNonlinear(cons), tree, capture) || Q(tree.roundings + 1) * UNIT >= Q(1) / 2 )
       return false;
    Q gamma = Q(tree.roundings) * UNIT / (1 - Q(tree.roundings) * UNIT);
    Q K = gamma * tree.ones + Q(tree.roundings + 1) * TINY * tree.product * (1 + gamma);
@@ -747,6 +760,9 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
       Dyadic sidevalue;
       Reduction reduction;
       if( !lowerBound(signedpoly, nvars, bound, &reduction) || !fromDouble(rhs, sidevalue) )
+         continue;
+      Q gap = exactValue(bound) - exactValue(sidevalue);
+      if( gap <= tolerance )
          continue;
       /* A box of every accepted point. Without finite stored bounds, the row
        * itself gives one: accepted points satisfy sum_i ((a_i - K) x_i^2 +
@@ -792,12 +808,11 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
          largest = std::max(largest, box[variable.second]);
       }
       Enclosure evaluation;
-      if( !evaluationError(SCIPgetExprNonlinear(cons), boxmap, evaluation) )
+      if( !evaluationError(SCIPgetExprNonlinear(cons), boxmap, evaluation, capture) )
          return false;
       /* An accepted integer value x satisfies x - floor(x + tau) <= tau in
        * binary64, so its distance to an integer is at most iota. */
       Q iota = tau * (1 + 2 * UNIT) + UNIT * (largest + 1);
-      Q gap = exactValue(bound) - exactValue(sidevalue);
       Q integrality = iota * reduction.slope;
       if( margin != NULL )
       {
@@ -897,6 +912,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
          "integerenergy: margin gap=%.6e allowance=%.6e integrality=%.6e tolerance=%.6e evaluation=%.6e\n",
          margin.gap, margin.integrality + margin.tolerance + margin.evaluation, margin.integrality,
          margin.tolerance, margin.evaluation);
+      /* A message handler may have stored a solution. */
+      if( SCIPgetNSols(scip) > 0 )
+         return SCIP_OKAY;
       *result = SCIP_CUTOFF;
       return SCIP_OKAY;
    }
