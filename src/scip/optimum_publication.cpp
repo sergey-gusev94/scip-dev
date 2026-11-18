@@ -5,26 +5,15 @@
  */
 
 #include "scip/optimum_publication.h"
-#include "scip/scip.h"
 
 extern "C" SCIP_Bool SCIPoptimumIncumbentsCompatible(SCIP* scip, SCIP_Real minimum)
 {
-   return std::isfinite(minimum) && scip_optimum::incumbentsCompatible(scip, minimum);
+   return scip_optimum::incumbentsCompatible(scip, minimum);
 }
 
 extern "C" SCIP_Bool SCIPoptimumPublicationAllowed(SCIP* scip, SCIP_Real minimum, SCIP_SOL* witness, SCIP_Bool stored)
 {
-   using namespace scip_optimum;
-   if( !std::isfinite(minimum) || !publicationAllowed(scip, minimum, witness, stored) )
-      return FALSE;
-   /* A published binary64 bound is reported back through SCIP's own retransform. */
-   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
-   const SCIP_Real transported = int(SCIPgetObjsense(scip)) * SCIPretransformObj(scip, minimum);
-   if( !std::isfinite(transported) )
-      return FALSE;
-   const Rational epsilon = publicationEpsilon(scip);
-   return abs(Rational(transported) - originalMinimum(scip, minimum)) <= epsilon
-      && abs(Rational(origvalue) - Rational(transported)) <= epsilon;
+   return scip_optimum::publicationAllowed(scip, minimum, witness, stored);
 }
 
 extern "C" SCIP_SOL* SCIPoptimumBestWithValues(SCIP* scip, SCIP_SOL* witness)

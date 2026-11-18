@@ -98,11 +98,14 @@ Test(pottspublication, incumbent_below_optimum_refuses)
 Test(pottspublication, incumbent_at_optimum_tightens)
 {
    cr_assert_eq(tighteningsWithIncumbent(TRUE, 1.0), 1);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
 }
 
 Test(pottspublication, without_incumbent_tightens)
 {
    cr_assert_eq(tighteningsWithIncumbent(FALSE, 0), 1);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 33554431.0);
 }
 
 /* With offset 2^32 the reported objective rounds to a multiple of 2^-20 and hides an incumbent at the optimal
@@ -201,4 +204,45 @@ Test(pottspublication, live_type_stronger_than_original_refuses)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "pottselimination")), 0);
    cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
+}
+
+/* After the publication a root callback offers the optimal labels with z lowered by 5e-7, which SCIP accepts.
+ * The solve must end on the stored witness, so no node is processed and the point is never offered. */
+static SCIP_Bool lateroffered;
+static SCIP_DECL_EVENTINITSOL(catchFocus)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropFocus)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC(offerLaterPoint)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   lateroffered = TRUE;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "a0"), 1.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "b0"), 1.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), 33554431.0 - 5e-7) );
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   return SCIP_OKAY;
+}
+
+Test(pottspublication, solve_ends_on_witness)
+{
+   SCIP_EVENTHDLR* hdlr;
+   lateroffered = FALSE;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &hdlr, "later", "offers a later root point", offerLaterPoint, NULL) );
+   SCIP_CALL( SCIPsetEventhdlrInitsol(scip, hdlr, catchFocus) );
+   SCIP_CALL( SCIPsetEventhdlrExitsol(scip, hdlr, dropFocus) );
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 1) );
+   cr_assert_eq(tighteningsWithIncumbent(FALSE, 0), 1);
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_not(lateroffered);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 33554431.0);
 }

@@ -160,7 +160,7 @@ inline SCIP_SOL* bestWithValues(SCIP* scip, SCIP_SOL* witness)
 }
 
 /** SCIP closes on the optimum only if the largest binary64 number at or below it passes SCIP's cutoff test. */
-inline bool closes(SCIP* scip, const Rational& minimum)
+inline bool closesAt(SCIP* scip, const Rational& minimum)
 {
    double lower = minimum.convert_to<double>();
    if( !std::isfinite(lower) )
@@ -178,7 +178,28 @@ inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* wi
     * and SCIP would then report a value no stored point attains. */
    return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
       && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false)
-      && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closes(scip, minimum);
+      && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closesAt(scip, minimum);
+}
+
+/** see SCIPoptimumIncumbentsCompatible() */
+inline bool incumbentsCompatible(SCIP* scip, SCIP_Real minimum)
+{
+   return std::isfinite(minimum) && incumbentsCompatible(scip, Rational(minimum));
+}
+
+/** see SCIPoptimumPublicationAllowed(): a published binary64 bound is also reported back through SCIP's own
+ *  retransform */
+inline bool publicationAllowed(SCIP* scip, SCIP_Real minimum, SCIP_SOL* witness, SCIP_Bool stored)
+{
+   if( !std::isfinite(minimum) || !publicationAllowed(scip, Rational(minimum), witness, stored) )
+      return false;
+   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
+   const SCIP_Real transported = int(SCIPgetObjsense(scip)) * SCIPretransformObj(scip, minimum);
+   if( !std::isfinite(transported) )
+      return false;
+   const Rational epsilon = publicationEpsilon(scip);
+   return abs(Rational(transported) - originalMinimum(scip, Rational(minimum))) <= epsilon
+      && abs(Rational(origvalue) - Rational(transported)) <= epsilon;
 }
 }
 #endif
