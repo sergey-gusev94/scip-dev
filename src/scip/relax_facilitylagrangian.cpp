@@ -1287,7 +1287,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    auto data=SCIPrelaxGetData(relax);
    // Reset even when disabled: the switch may be turned on before the root,
    // and no certificate of an earlier problem may reach this one.
-   data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0;
+   data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0; data->seconds=0;
    if(!data->enabled) return SCIP_OKAY;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
@@ -1486,9 +1486,10 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   // Audit whenever this transform captured a model, the only case in which the
-   // relaxator can publish, even if the switch changes later.
-   if(data->structure!=nullptr) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
+   // Audit whenever this transform captured a model or kept a paid, unclosed
+   // certificate, the only cases in which the relaxator can publish, even if
+   // the switch changes later.
+   if(data->structure!=nullptr || (data->paidok && !data->closed)) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)

@@ -465,23 +465,30 @@ static SCIP_DECL_RELAXEXEC(toggleFacility)
    SCIP_CALL(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",toggleto)); toggled=true;
    return SCIP_OKAY;
 }
-// The switch changes at the root, between the audit's INITSOL and EXITSOL,
-// on a model the relaxator captures when its switch is on at transform.
-// Turned on, EXITSOL must not drop a subscription that was never made.
-// Turned off, EXITSOL must still drop the one that was made.
+// The switch changes between transform, INITSOL and the root, on a model the
+// relaxator captures when its switch is on at transform. The audit follows the
+// capture. Turned on at the root without a capture, EXITSOL must not drop a
+// subscription that was never made; turned off, it must still drop the one
+// that was made.
 static void subscriptionRegression()
 {
-   for(SCIP_Bool start : {FALSE,TRUE})
+   // Switch at transform, at INITSOL, and at the root.
+   const SCIP_Bool cases[3][3]={{FALSE,FALSE,TRUE},{TRUE,TRUE,FALSE},{TRUE,FALSE,TRUE}};
+   for(auto& c : cases)
    {
       ServiceFixture f(false); SCIP* scip=nativeFixture(f);
       check(SCIPsetIntParam(scip,"display/verblevel",0)==SCIP_OKAY);
-      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",start)==SCIP_OKAY);
+      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",c[0])==SCIP_OKAY);
+      // Without presolve and heuristics the root reaches the relaxators.
+      check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
       check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
       SCIP_RELAX* toggle=nullptr;
       check(SCIPincludeRelaxBasic(scip,&toggle,"togglefixture","facility switch change at the root",3,0,toggleFacility,nullptr)==SCIP_OKAY);
-      toggleto=!start; toggled=false; subscribed=false;
+      check(SCIPtransformProb(scip)==SCIP_OKAY);
+      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",c[1])==SCIP_OKAY);
+      toggleto=c[2]; toggled=false; subscribed=false;
       check(SCIPsolve(scip)==SCIP_OKAY);
-      check(toggled && subscribed==(bool)start && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+      check(toggled && subscribed==(bool)c[0] && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
       check(SCIPfreeSolve(scip,FALSE)==SCIP_OKAY);
       // No SOLFOUND subscription of the audit survives the solve.
       SCIP_EVENTHDLR* audit=SCIPfindEventhdlr(scip,"facilitylagrangian");
@@ -523,7 +530,7 @@ static void staleCertificateRegression()
    check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
    check(SCIPsolve(scip)==SCIP_OKAY);
    check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL && SCIPisEQ(scip,SCIPgetPrimalbound(scip),1));
-   check(state->publications==0);
+   check(state->attempted && state->publications==0);
    for(auto& var : vars) check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
