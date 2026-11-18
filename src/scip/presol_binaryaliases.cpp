@@ -14,6 +14,14 @@
  *  and s_i=-sign(q_ij)*s_j if |q_ij|>|H_i|+sum_{k!=j}|q_ik|.
  *  The strict interval tests imply these inequalities for the exact source
  *  coefficients. Substitution repeats them on successively smaller graphs.
+ *
+ *  Accepted points are only near-binary: |x_i - round(x_i)| <= iota, the
+ *  integrality allowance (feastol). An endpoint relation is used only if it
+ *  holds at the rounded binary point of every accepted point: the smallest
+ *  other coefficient exceeds the row's allowance plus iota * sum |a_j|. The
+ *  strict tests are run on fields and couplings widened by the spin magnitudes
+ *  |s_i| in [1-2*iota, 1+2*iota], with a slack for the objective evaluation
+ *  error, so every flip argument holds at every accepted point.
  */
 
 #include "scip/presol_binaryaliases.h"
@@ -75,6 +83,12 @@ Interval scaled(Interval value, double scale)
 {
    return mul(value, point(scale));
 }
+Interval quot(Interval lhs, Interval rhs)
+{
+   Interval result;
+   SCIPintervalDiv(INTERVAL_INFINITY, &result, lhs, rhs);
+   return checked(result);
+}
 double absupper(Interval value)
 {
    return std::max(std::fabs(value.inf), std::fabs(value.sup));
@@ -92,6 +106,23 @@ void charge(int& work, int amount = 1)
    if( amount > MAX_WORK - work )
       throw Refusal();
    work += amount;
+}
+/* Integrality allowance of SCIP's check, padded for its floating-point
+ * comparison. Refuses settings whose acceptance the margins do not cover. */
+Interval integralityAllowance(SCIP* scip)
+{
+   double feastol = SCIPfeastol(scip);
+   SCIP_Bool relmaxabs = TRUE;
+   if( !(feastol >= 0.0 && feastol <= 1e-3)
+      || SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs) != SCIP_OKAY || relmaxabs )
+      throw Refusal();
+   return add(point(feastol), point(std::ldexp(feastol, -30)));
+}
+/* gamma_n = n u / (1 - n u), u = 2^-53, for sums of n terms. */
+Interval gamma(int n)
+{
+   Interval nu = mul(point(static_cast<double>(n)), point(std::ldexp(1.0, -53)));
+   return quot(nu, add(point(1.0), scaled(nu, -1.0)));
 }
 bool fullbinary(SCIP_VAR* var)
 {
@@ -293,6 +324,25 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
          bool zerohigh = rhs == high.inf && targetone.inf == low.inf;
          if( !zerolow && !zerohigh )
             continue;
+         /* Rounding argument: at the rounded binary point of an accepted
+          * point the row misses rhs by at most the row allowance plus
+          * iota * sum |a_j|, while any violated endpoint misses it by at least
+          * the smallest other coefficient. The relative check gives the
+          * allowance tau * max(1,|rhs|) / (1 - tau) plus the activity error
+          * gamma_n * sum |a_j| * (1 + 2 iota). */
+         Interval iota = integralityAllowance(scip);
+         double smallest = INTERVAL_INFINITY;
+         for( const auto& term : coefficients )
+            if( term.first != selector.first && term.second.inf != 0.0 )
+               smallest = std::min(smallest, absupper(term.second));
+         Interval side = point(std::max(1.0, std::fabs(rhs)));
+         Interval allowance = quot(mul(iota, side), add(point(1.0), scaled(iota, -1.0)));
+         Interval box = add(point(1.0), scaled(iota, 2.0));
+         allowance = add(allowance, mul(mul(gamma(nvars), magnitude), box));
+         allowance = add(allowance, point(std::ldexp(1.0, -1000)));
+         Interval slack = add(allowance, mul(iota, magnitude));
+         if( !(smallest > slack.sup) )
+            continue;
          for( const auto& term : coefficients )
          {
             if( term.first == selector.first || term.second.inf == 0.0 )
@@ -331,9 +381,11 @@ Polynomial multiply(const Polynomial& lhs, const Polynomial& rhs, int carrier, i
          {
             if( term[i] == term[i-1] )
             {
-               if( term[i] == carrier )
-                  throw Refusal();
-               term.erase(term.begin() + static_cast<std::ptrdiff_t>(i));
+               /* x^2 = x holds only at exact binaries. At near-binary
+                * accepted points it changes the objective in ways the flip
+                * tests do not pay, so the strict route refuses it. */
+               (void) carrier;
+               throw Refusal();
             }
             else
                ++i;
@@ -492,6 +544,32 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
    }
    for( int i = 0; i < carrier; ++i )
       fields[i] = add(fields[i], point(2.0 * SCIPvarGetObj(binaries[i])));
+   /* In spins s = 2x - 1 an accepted point has |s_i| = m_i in
+    * [1-2*iota, 1+2*iota]. For fixed magnitudes the objective is an exact
+    * Ising objective in the signs, with fields H_i m_i and couplings
+    * q_ij m_i m_j; substitution keeps that form because sign^2 = 1. Widen
+    * every coefficient over all magnitudes, so each strict test, and with it
+    * every relation, holds at the best sign pattern of every accepted point. */
+   Interval iota = integralityAllowance(scip);
+   Interval spin = add(point(1.0), mul(iota, Interval{-2.0, 2.0}));
+   Interval spin2 = mul(spin, spin);
+   /* Each strict test must also beat the error of SCIP's objective
+    * evaluation at both compared points: a flip changes F by at least half
+    * the test's gap. The carrier's objective share is bounded through its row. */
+   Interval magnitude = add(point(std::fabs(equality || upper ? rhs : lhs)), point(1.0));
+   for( const auto& term : polynomial )
+      if( term.first != Monomial{carrier} )
+         magnitude = add(magnitude, mul(point(absupper(term.second)), spin2));
+   magnitude = mul(point(absupper(factor)), magnitude);
+   for( int i = 0; i < carrier; ++i )
+      magnitude = add(magnitude, mul(point(std::fabs(SCIPvarGetObj(binaries[i]))), spin));
+   Interval slack = scaled(mul(gamma(SCIPgetNVars(scip) + 2), magnitude), 4.0);
+   for( int i = 0; i < carrier; ++i )
+   {
+      fields[i] = mul(fields[i], spin);
+      for( auto& edge : edges[i] )
+         edge.second = mul(edge.second, spin2);
+   }
    std::vector<bool> active(carrier, true);
    while( true )
    {
@@ -502,7 +580,7 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
       {
          if( !active[i] )
             continue;
-         Interval total = point(0.0);
+         Interval total = slack;
          for( const auto& edge : edges[i] )
          {
             charge(work);
