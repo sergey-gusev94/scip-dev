@@ -19,9 +19,11 @@
 #include <cstdio>
 #include <limits>
 #if defined(__GLIBC__) && defined(__x86_64__)
+#include <dlfcn.h>
 #include <gnu/libc-version.h>
 #include <xmmintrin.h>
 #endif
+#include <cstring>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -228,10 +230,12 @@ template <class F> lowdim::I certified(F f) {
 // Premises: (1) IEEE binary64 with nearest rounding and gradual underflow, in
 // both the x87/C environment and the SSE control register (MXCSR rounding,
 // FTZ and DAZ bits), which the series enclosures need; (2) SCIP evaluates the
-// source's integer powers with libm pow, and the source allowance assumes
-// that within four ulps: x86-64 glibc 2.34--2.39, whose pow documents a
-// worst-case error of about 0.52 ulp (sysdeps/ieee754/dbl-64/e_pow.c), the
-// same named premise as trim-loss-cells and neighborhood-tours. Elsewhere refuse.
+// source's powers (integer and fractional exponents) with libm pow, and the
+// source allowance assumes that within four ulps: the stock pow of x86-64
+// glibc 2.34--2.39, which documents a worst-case error of 0.54 ulp
+// (sysdeps/ieee754/dbl-64/e_pow.c), the same named premise as trim-loss-cells
+// and neighborhood-tours. The resolved pow must come from glibc's libm, so an
+// interposed pow refuses. Elsewhere refuse.
 void checkPlatform() {
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
   unsigned major = 0, minor = 0;
@@ -243,6 +247,14 @@ void checkPlatform() {
     throw Refuse();
   volatile double tiny = std::numeric_limits<double>::denorm_min();
   if (tiny * 2 == 0 || tiny / tiny != 1)
+    throw Refuse();
+  double (*volatile nativepow)(double, double) = ::pow;
+  Dl_info info;
+  const char *file = nullptr;
+  if (dladdr(reinterpret_cast<void *>(nativepow), &info) == 0 || (file = info.dli_fname) == nullptr)
+    throw Refuse();
+  const char *base = std::strrchr(file, '/');
+  if (std::strcmp(base ? base + 1 : file, "libm.so.6") != 0)
     throw Refuse();
 #else
   throw Refuse();

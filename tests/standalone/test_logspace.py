@@ -4,6 +4,7 @@ Each subprocess goes through the shared machine's bounded solver wrapper.
 """
 
 import os
+import platform
 import re
 import subprocess
 from pathlib import Path
@@ -124,7 +125,9 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-9)
 
 
-@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward", "sse-downward"])
+@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward",
+    pytest.param("sse-downward", marks=pytest.mark.skipif(platform.machine() != "x86_64",
+                                                          reason="MXCSR is x86-64 only"))])
 def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
