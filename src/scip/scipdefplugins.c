@@ -31,6 +31,7 @@
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include "scip/sepa_neighborhoodtours.h"
+#include "scip/presol_onoffhull.h"
 #include "scip/scipdefplugins.h"
 #include "scip/prop_exclusiveregions.h"
 #include "scip/presol_pedigreelift.h"
@@ -133,6 +134,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
    SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
    SCIP_CALL( SCIPincludePresolFinitelog(scip) );
+   SCIP_CALL( SCIPincludePresolOnOffHull(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolNuclear(scip) );
    SCIP_CALL( SCIPincludePresolReflectionrescue(scip) );

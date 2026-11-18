@@ -199,6 +199,7 @@ set(scipsources
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
     scip/presol_rectanglelayouts.cpp
+    scip/presol_onoffhull.cpp
     scip/presol_milp.cpp
     scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
@@ -803,6 +804,7 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_onoffhull.h
     scip/presol_logspace.h
     scip/presol_finitefibers.h
     scip/presol_qpkktref.h
