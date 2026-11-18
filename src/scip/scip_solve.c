@@ -2727,7 +2727,8 @@ SCIP_RETCODE SCIPsolve(
    SCIP_CALL( SCIPinterruptLP(scip, FALSE) );
 
    /* automatic restarting loop */
-   restart = scip->stat->userrestart;
+   /* no restart while certified pump rows are in use; see restartAllowed() in solve.c */
+   restart = scip->stat->userrestart && !SCIPpumpFloorsActive(scip);
 
    do
    {

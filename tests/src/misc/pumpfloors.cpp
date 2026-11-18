@@ -747,5 +747,22 @@ Test(pumpfloors, no_restart_while_rows_are_in_use) {
       cr_assert_geq(SCIPgetNRuns(s), 2); // the same model restarts without the rows
     SCIP_CALL_ABORT(SCIPfree(&s));
   }
+  // A restart requested by the user while the search is interrupted is not
+  // performed when the search resumes either.
+  SCIP *s = fixture();
+  SCIP_CALL_ABORT(SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", TRUE));
+  SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+  SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrestarts", 0));
+  SCIP_CALL_ABORT(SCIPsetLongintParam(s, "limits/nodes", 1));
+  SCIP_CALL_ABORT(SCIPsolve(s));
+  if (SCIPgetStage(s) == SCIP_STAGE_SOLVING) {
+    cr_assert_eq(state(s)->rows.size(), 11);
+    SCIP_CALL_ABORT(SCIPrestartSolve(s));
+    SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrestarts", -1));
+    SCIP_CALL_ABORT(SCIPsetLongintParam(s, "limits/nodes", -1));
+    SCIP_CALL_ABORT(SCIPsolve(s));
+    cr_assert_eq(SCIPgetNRuns(s), 1);
+  }
+  SCIP_CALL_ABORT(SCIPfree(&s));
   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
