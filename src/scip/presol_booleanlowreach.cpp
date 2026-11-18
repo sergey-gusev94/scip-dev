@@ -457,7 +457,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
          "enable exact bounded-reach Boolean objective dynamic programming", &data->enabled, FALSE,
          TRUE, nullptr, nullptr) );
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/booleanlowreach/levels",
-      "enable the exact thin-level extension", &data->levels, FALSE, FALSE, nullptr, nullptr) );
+      "enable the exact thin-level extension", &data->levels, FALSE, TRUE, nullptr, nullptr) );
    SCIP_CALL( SCIPaddRealParam(scip, "presolving/booleanlowreach/levelseconds",
       "cap optional level action time (zero measures detection only)", &data->levelseconds, FALSE, 300.0, 0.0, 300.0, nullptr, nullptr) );
    return SCIP_OKAY;
