@@ -17,10 +17,10 @@
  * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint
  * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement, at
  * a priority below the handlers that can reject a solution. The first registration adds one constraint of this
- * handler to the transformed problem, and removing the last check deletes it; without checks the handler is
- * inactive. While checks are registered, the solve may not raise numerics/feastol, and
- * constraints/linear/checkrelmaxabs is fixed. The constraint turns off symmetry handling, whose reductions are
- * judged by the presolved model alone. A refused solution never closes or
+ * handler to the transformed problem (it stays, and does nothing once no check is registered); before that the
+ * handler is inactive. The constraint turns off symmetry handling, whose reductions are judged by the presolved
+ * model alone. Features check their tolerance premises before installing a bound; a premise changed later is
+ * detected at the next check, which stops the solve with the node open. A refused solution never closes or
  * cuts off its node: SCIP branches on unfixed integer variables; otherwise the handler stops the solve with the
  * node kept open, so its lower bound stays in the reported dual bound and the solve claims no optimality.
  */
@@ -71,14 +71,6 @@ SCIP_RETCODE SCIPincludeConshdlrAdoption(
 SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_SOL*             sol                 /**< solution candidate */
-   );
-
-/** whether numerics/feastol may change to @p feastol: while checks are registered, the solve may not raise it
- *  above its value at the first registration (called by SCIPchgFeastol; the final check after the solve may) */
-SCIP_EXPORT
-SCIP_Bool SCIPadoptionAllowsFeastol(
-   SCIP*                 scip,               /**< SCIP data structure */
-   SCIP_Real             feastol             /**< new feasibility tolerance */
    );
 
 /** whether the acceptance tolerances are those a certificate paid for: numerics/feastol at most @p feastol, and

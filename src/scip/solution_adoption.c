@@ -24,8 +24,9 @@ SCIP_Bool activateEnforcement(
 
    if( conshdlr == NULL )
       return FALSE;
-   if( SCIPconshdlrGetNConss(conshdlr) > 0 )
-      return TRUE;
+   for( int i = 0; i < SCIPconshdlrGetNConss(conshdlr); ++i )
+      if( !SCIPconsIsDeleted(SCIPconshdlrGetConss(conshdlr)[i]) )
+         return TRUE;
    if( SCIPcreateCons(scip, &cons, "adoption", conshdlr, NULL, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE,
          FALSE, FALSE) != SCIP_OKAY )
       return FALSE;
@@ -35,24 +36,6 @@ SCIP_Bool activateEnforcement(
       return FALSE;
    }
    return SCIPreleaseCons(scip, &cons) == SCIP_OKAY;
-}
-
-/** removes the activating constraints when no check is left, so the handler is inactive again */
-static
-void deactivateEnforcement(
-   SCIP*                 scip
-   )
-{
-   SCIP_CONSHDLR* conshdlr = SCIPfindConshdlr(scip, "adoption");
-   SCIP_STAGE stage = SCIPgetStage(scip);
-
-   if( conshdlr == NULL || stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
-      return;
-   while( SCIPconshdlrGetNConss(conshdlr) > 0 )
-   {
-      if( SCIPdelCons(scip, SCIPconshdlrGetConss(conshdlr)[0]) != SCIP_OKAY )
-         return;
-   }
 }
 
 SCIP_Bool SCIPaddAdoptionCheck(
@@ -82,14 +65,6 @@ SCIP_Bool SCIPaddAdoptionCheck(
       SCIPremoveAdoptionCheck(scip, check, data);
       return FALSE;
    }
-   if( set->nadoptionchecks == 1 )
-   {
-      /* hold the acceptance tolerances while a check is registered (see SCIPadoptionAllowsFeastol) */
-      set->adoptionfeastol = SCIPfeastol(scip);
-      set->adoptionfixedrelmaxabs = !SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs");
-      if( set->adoptionfixedrelmaxabs )
-         (void)SCIPfixParam(scip, "constraints/linear/checkrelmaxabs");
-   }
    return TRUE;
 }
 
@@ -113,24 +88,8 @@ void SCIPremoveAdoptionCheck(
          set->adoptiondata[j - 1] = set->adoptiondata[j];
       }
       --set->nadoptionchecks;
-      if( set->nadoptionchecks == 0 )
-      {
-         deactivateEnforcement(scip);
-         if( set->adoptionfixedrelmaxabs )
-            (void)SCIPunfixParam(scip, "constraints/linear/checkrelmaxabs");
-         set->adoptionfixedrelmaxabs = FALSE;
-      }
       return;
    }
-}
-
-SCIP_Bool SCIPadoptionAllowsFeastol(
-   SCIP*                 scip,
-   SCIP_Real             feastol
-   )
-{
-   return scip->set->nadoptionchecks == 0 || SCIPgetStage(scip) != SCIP_STAGE_SOLVING
-      || feastol <= scip->set->adoptionfeastol;
 }
 
 SCIP_Bool SCIPsetAdoptionChecksPass(
@@ -191,7 +150,7 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
       if( !SCIPisStopped(scip) )
          SCIPwarningMessage(scip, "adoption: acceptance tolerances changed after a certificate was registered; "
             "contract failure, stopping the solve\n");
-      if( stage == SCIP_STAGE_SOLVING )
+      if( stage == SCIP_STAGE_SOLVING && !SCIPisStopped(scip) )
          (void)SCIPinterruptSolve(scip);
       return FALSE;
    }

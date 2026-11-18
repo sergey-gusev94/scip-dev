@@ -47,7 +47,6 @@
 #include "scip/pub_misc.h"
 #include "scip/scip_numerics.h"
 #include "scip/presol_onoffhull.h"
-#include "scip/solution_adoption.h"
 #include "scip/set.h"
 #include "scip/struct_lp.h"
 #include "scip/struct_scip.h"
@@ -246,7 +245,7 @@ SCIP_RETCODE SCIPchgFeastol(
 {
    assert(scip != NULL);
 
-   if( !SCIPonoffHullAllowsFeastol(scip, feastol) || !SCIPadoptionAllowsFeastol(scip, feastol) )
+   if( !SCIPonoffHullAllowsFeastol(scip, feastol) )
       return SCIP_PARAMETERWRONGVAL;
 
    /* change the settings */

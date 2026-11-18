@@ -163,15 +163,11 @@ int main(void)
       CHECK(scip->set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS - 1 && scip->set->adoptiondata[0] == &data[1]);
       SCIPremoveAdoptionCheck(scip, refuseLarge, &data[0]);
       CHECK(scip->set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS - 1);
-      /* the tolerance premises are held while checks are registered */
-      CHECK(SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs"));
+      /* one activating constraint, however many checks */
       CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1);
       for (i = 1; i < SCIP_MAXADOPTIONCHECKS; ++i)
          SCIPremoveAdoptionCheck(scip, refuseLarge, &data[i]);
       CHECK(scip->set->nadoptionchecks == 0);
-      /* the last removal makes the handler inactive and releases the premises */
-      CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 0);
-      CHECK(!SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs"));
    }
    CALL(SCIPfree(&scip));
    printf("adoption checks are enforced: passed\n");

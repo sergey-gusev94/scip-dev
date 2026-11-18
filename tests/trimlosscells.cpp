@@ -673,6 +673,8 @@ static SCIP_DECL_RELAXEXEC(adoption_callback)
       for (int i = 0; i < scip->set->nadoptionchecks; ++i)
          registered = registered || scip->set->adoptiondata[i] == d;
       require(d && d->published && registered, "persistent acceptance hook");
+      // The check is also enforced: a refused node solution branches or keeps the node open instead of closing it.
+      require(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1, "enforced acceptance hook");
       {
          trimloss::SolOwner owner(scip);
          require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "unchecked fixture");
