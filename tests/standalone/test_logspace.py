@@ -124,7 +124,7 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-9)
 
 
-@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward"])
+@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward", "sse-downward"])
 def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
@@ -145,7 +145,7 @@ def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     # Unsupported premises refuse; otherwise freeTransform permits a fresh
     # block with the same physical candidate.
     assert result.stdout.count("name=logspace applicable=1 acted=1") == (0 if mode is not None else 2)
-    if mode == "downward":
+    if mode in ("downward", "sse-downward"):
         # The platform check refuses before recognition.
         assert "name=logspace applicable=0 acted=0" in result.stdout
 

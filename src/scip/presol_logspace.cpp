@@ -16,7 +16,12 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <gnu/libc-version.h>
+#include <xmmintrin.h>
+#endif
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -220,15 +225,28 @@ template <class F> lowdim::I certified(F f) {
     throw Refuse();
   }
 }
+// Premises: (1) IEEE binary64 with nearest rounding and gradual underflow, in
+// both the x87/C environment and the SSE control register (MXCSR rounding,
+// FTZ and DAZ bits), which the series enclosures need; (2) SCIP evaluates the
+// source's integer powers with libm pow, and the source allowance assumes
+// that within four ulps: x86-64 glibc 2.34--2.39, whose pow documents a
+// worst-case error of about 0.52 ulp (sysdeps/ieee754/dbl-64/e_pow.c), the
+// same named premise as trim-loss-cells and neighborhood-tours. Elsewhere refuse.
 void checkPlatform() {
-#ifdef __FAST_MATH__
-  throw Refuse();
-#endif
-  if (!std::numeric_limits<double>::is_iec559 || std::fegetround() != FE_TONEAREST)
+#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
+  unsigned major = 0, minor = 0;
+  if (std::sscanf(gnu_get_libc_version(), "%u.%u", &major, &minor) != 2 || major != 2 || minor < 34 ||
+      minor > 39)
+    throw Refuse();
+  if (!std::numeric_limits<double>::is_iec559 || std::numeric_limits<double>::digits != 53 ||
+      FLT_EVAL_METHOD != 0 || std::fegetround() != FE_TONEAREST || (_mm_getcsr() & 0xE040) != 0)
     throw Refuse();
   volatile double tiny = std::numeric_limits<double>::denorm_min();
   if (tiny * 2 == 0 || tiny / tiny != 1)
     throw Refuse();
+#else
+  throw Refuse();
+#endif
 }
 std::pair<double, double> logq(SCIP *, const Q &q) {
   if (q <= 0)
