@@ -89,7 +89,9 @@ static SCIP_DECL_PRESOLEXEC(editModel)
    }
    else
    {
-      SCIP_VAR* z = SCIPfindVar(scip, "z");
+      /* SCIPfindVar returns the original variable; edit only its transformed counterpart. */
+      SCIP_VAR* z = nullptr;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "z"), &z) );
       if( editMode == OBJECTIVE )
          SCIP_CALL( SCIPchgVarObj(scip, z, -SCIPvarGetObj(z)) );
       else
