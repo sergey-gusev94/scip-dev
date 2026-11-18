@@ -308,6 +308,60 @@ Test(gridcounts, integration_and_default_on)
    cr_assert_eq(SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")), 11);
 }
 
+/* Solve the model in a separate instance and return its optimal point, epigraph last. */
+static void optimalPoint(int nrows, int ngroups, const int* a, const int* b, const int* c, SCIP_Real* values)
+{
+   SCIP* other;
+   int i;
+   SCIP_CALL( SCIPcreate(&other) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(other) );
+   SCIP_CALL( SCIPcreateProbBasic(other, "gridcounts-reference") );
+   SCIP_CALL( SCIPsetIntParam(other, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetBoolParam(other, "presolving/gridcounts/enabled", FALSE) );
+   createModel(other, nrows, ngroups, a, b, c, 0);
+   SCIP_CALL( SCIPsolve(other) );
+   cr_assert_eq(SCIPgetStatus(other), SCIP_STATUS_OPTIMAL);
+   for( i = 0; i < SCIPgetNOrigVars(other); ++i )
+      values[i] = SCIPgetSolVal(other, SCIPgetBestSol(other), SCIPgetOrigVars(other)[i]);
+   SCIP_CALL( SCIPfree(&other) );
+}
+
+/* Supply the optimal assignment with the epigraph at m + delta. SCIP accepts delta = -5e-7, since the
+ * epigraph row is violated by less than the feasibility tolerance. */
+static SCIP_Bool fixesWithIncumbent(SCIP_Real delta)
+{
+   const int a[] = {1, 2};
+   const int b[] = {1, 1};
+   const int c[] = {0, 0};
+   SCIP_Real values[11];
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   int i;
+   optimalPoint(5, 2, a, b, c, values);
+   cr_assert_eq(values[10], 3.0);
+   values[10] += delta;
+   createModel(scip, 5, 2, a, b, c, 0);
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   for( i = 0; i < 11; ++i )
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetOrigVars(scip)[i], values[i]) );
+   SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+   cr_assert(stored);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)), delta < 0 ? 3.0 + delta : 3.0);
+   return SCIPpresolGetNFixedVars(SCIPfindPresol(scip, "gridcounts")) > 0;
+}
+
+Test(gridcounts, refuses_supplied_incumbent_below_optimum)
+{
+   cr_assert_not(fixesWithIncumbent(-5e-7));
+}
+
+/* An incumbent above the optimum does not block publication: the stored witness becomes the best solution. */
+Test(gridcounts, incumbent_above_optimum_still_fixes)
+{
+   cr_assert(fixesWithIncumbent(0.5));
+}
+
 Test(gridcounts, refuses_incomplete_column_set)
 {
    const int a[] = {1, 2};

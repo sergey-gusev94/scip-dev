@@ -778,6 +778,34 @@ Test(integerquadratic,relative_violation_beyond_margin_excludes)
    cr_assert_eq(fixings(),1);
    cr_assert_float_eq(SCIPgetPrimalbound(scip),0.390625,1e-6);
 }
+/* min e with 2^27 (x^2 - x) <= e has the exact optimum 0 at x in {0,1}. SCIP accepts x = 2^-21, which is
+ * integral within tolerance, with e = 2^-15 - 64. Fixing x at the exact winner would cut that point off. */
+static void supplyIncumbent(SCIP_Real x)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: 134217728*<x>^2 - 134217728*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPcreateSol(scip,&sol,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"x"),x) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"e"),134217728*(x*x-x)) );
+   SCIP_CALL_ABORT( SCIPaddSolFree(scip,&sol,&stored) );
+   cr_assert(stored);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+}
+Test(integerquadratic,supplied_incumbent_below_optimum_declines)
+{
+   supplyIncumbent(ldexp(1,-21));
+   cr_assert_lt(SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)),-63);
+   cr_assert_eq(fixings(),0);
+}
+/* An incumbent above the optimum is no reason to refuse; the stored witness becomes best. */
+Test(integerquadratic,supplied_incumbent_above_optimum_fixes)
+{
+   supplyIncumbent(2);
+   cr_assert_eq(fixings(),1);
+}
 
 #else
 Test(integerquadratic,unavailable_feature_rejected)
