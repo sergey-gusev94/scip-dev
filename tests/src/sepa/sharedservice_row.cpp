@@ -81,6 +81,15 @@ static SCIP_DECL_SEPAEXECLP(checkStoredRows) {
 int main() {
    SCIP* scip=nullptr;SCIP_CALL( SCIPcreate(&scip) );SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
    SCIP_CALL( SCIPcreateProbBasic(scip,"stored-row-certificate") );
+   // Weak implied-integrality metadata does not activate native integrality
+   // checks. The selector predicate is used again after column mapping.
+   SCIP_VAR* implied=nullptr;SCIP_Bool infeasible=FALSE;
+   SCIP_CALL( SCIPcreateVarBasic(scip,&implied,"implied-selector",0,1,0,SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip,implied) );
+   SCIP_CALL( SCIPchgVarImplType(scip,implied,SCIP_IMPLINTTYPE_WEAK,&infeasible) );
+   require(!infeasible && SCIPvarIsBinary(implied),"implied selector fixture did not exercise the native trap");
+   require(!binary(implied),"continuous implied selector passed the typed guard");
+   SCIP_CALL( SCIPreleaseVar(scip,&implied) );
    const char* names[]={"p","u","v","service","a","b","c"};
    for(int j=0;j<7;++j) {
       SCIP_CALL( SCIPcreateVarBasic(scip,&original[j],names[j],0.0,j<4?SCIPinfinity(scip):1.0,j<4?0.0:1.0,j<4?SCIP_VARTYPE_CONTINUOUS:SCIP_VARTYPE_BINARY) );
