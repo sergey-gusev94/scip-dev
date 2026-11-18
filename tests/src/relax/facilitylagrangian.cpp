@@ -400,6 +400,61 @@ static void incumbentRegressions()
    }
 }
 
+// The carrier enters the epigraph through 50 nested sums 128 + h with
+// A = 2^60: at t = -A every addition rounds back, so SCIP accepts
+// z = y = s = 1, t = -A although the exact optimum is -A + 6401. The paid
+// bound must stay below that accepted objective (reviewer reproducer; the
+// error taken as a difference of two rounded estimates gave -A + 2048).
+static void carrierErrorRegression()
+{
+   using namespace facility;
+   SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetLongintParam(scip,"limits/nodes",1)==SCIP_OKAY);
+   check(SCIPcreateProbBasic(scip,"carrier-error")==SCIP_OKAY);
+   double A=std::ldexp(1.0,60);
+   SCIP_VAR *z,*y,*s,*t;
+   check(SCIPcreateVarBasic(scip,&z,"z",0,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&y,"y",0,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&s,"s",0,2,0,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&t,"t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   for(auto v:{z,y,s,t}) check(SCIPaddVar(scip,v)==SCIP_OKAY);
+   auto linear=[&](std::vector<SCIP_VAR*> vars,std::vector<double> co,double lhs,double rhs) {
+      SCIP_CONS* c=nullptr;
+      check(SCIPcreateConsBasicLinear(scip,&c,"row",(int)vars.size(),vars.data(),co.data(),lhs,rhs)==SCIP_OKAY);
+      check(SCIPaddCons(scip,c)==SCIP_OKAY); check(SCIPreleaseCons(scip,&c)==SCIP_OKAY); };
+   linear({z},{1},1,1); linear({z,y},{1,-1},-SCIPinfinity(scip),0); linear({s,z},{1,-1},0,0);
+   SCIP_EXPR *te=nullptr,*h=nullptr,*se=nullptr,*root=nullptr,*expr=nullptr;
+   check(SCIPcreateExprVar(scip,&te,t,nullptr,nullptr)==SCIP_OKAY);
+   double minus=-1; check(SCIPcreateExprSum(scip,&h,1,&te,&minus,0,nullptr,nullptr)==SCIP_OKAY);
+   for(int i=0;i<50;++i)
+   {
+      SCIP_EXPR* next=nullptr; double one=1;
+      check(SCIPcreateExprSum(scip,&next,1,&h,&one,128,nullptr,nullptr)==SCIP_OKAY);
+      check(SCIPreleaseExpr(scip,&h)==SCIP_OKAY); h=next;
+   }
+   check(SCIPcreateExprVar(scip,&se,s,nullptr,nullptr)==SCIP_OKAY);
+   check(SCIPcreateExprPow(scip,&root,se,0.5,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_EXPR* children[2]={root,h}; double co[2]={1,1};
+   check(SCIPcreateExprSum(scip,&expr,2,children,co,A,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_CONS* c=nullptr; check(SCIPcreateConsBasicNonlinear(scip,&c,"epigraph",expr,-SCIPinfinity(scip),2*A)==SCIP_OKAY);
+   check(SCIPaddCons(scip,c)==SCIP_OKAY); check(SCIPreleaseCons(scip,&c)==SCIP_OKAY);
+   for(auto e:{expr,root,se,h,te}) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
+   // The accepted point is not supplied, so the relaxator publishes first.
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   std::cerr<<"carrier test valid="<<data->valid<<" paidok="<<data->paidok<<" bound="<<down(data->bound)+A<<" paid="<<down(data->paid)+A<<" guardrefusals="<<data->guardrefusals<<std::endl;
+   // SCIP accepts z = y = s = 1, t = -A (objective -A), so no published bound
+   // may exceed -A.
+   check(data->valid && !data->closed && data->publications>0);
+   check(data->paidok && data->paid<=Q(-A) && Q(data->lastpublished)<=Q(-A));
+   check(data->guardrefusals==0 && data->contractfailures==0);
+   for(auto v:{z,y,s,t}) { SCIP_VAR* w=v; check(SCIPreleaseVar(scip,&w)==SCIP_OKAY); }
+   check(SCIPfree(&scip)==SCIP_OKAY);
+}
+
 int main()
 {
    using namespace facility;
@@ -507,6 +562,7 @@ int main()
    cutoffRegression();
    serviceRegressions();
    incumbentRegressions();
+   carrierErrorRegression();
    std::cout << "facility regression checks passed\n";
    return 0;
 }

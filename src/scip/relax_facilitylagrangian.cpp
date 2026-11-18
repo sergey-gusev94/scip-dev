@@ -285,45 +285,62 @@ static std::vector<Q> box(const Data& d,Work& work)
 }
 // Error of SCIP's evaluation of the epigraph expression, propagated node by
 // node in SCIP's evaluation order (expr_sum, expr_product, expr_pow) over the
-// box. Square roots are taken of max(0,.). The carrier enters with magnitude
-// B, and the error is affine in B: E(B) = e0 + kappa B.
-static std::pair<Q,Q> evaluate(SCIP_EXPR* e,const Data& d,const std::vector<Q>& X,const Q& B,Work& work,int depth)
+// box. Square roots are taken of max(0,.). The carrier's magnitude B is not
+// boxed, so every bound is carried as an affine function c + s B, B >= 0,
+// with both coefficients rounded up; the carrier may enter only linearly.
+struct Affine { Q c=0,s=0; };
+struct Bound { Affine m,e; };   // |exact| <= m(B), |computed-exact| <= e(B)
+static Affine add(const Affine& a,const Affine& b) { return {a.c+b.c,a.s+b.s}; }
+static Affine scale(const Q& k,const Affine& a) { return {k*a.c,k*a.s}; }
+static Affine outward(const Affine& a) { return {ceilq(a.c),ceilq(a.s)}; }
+static bool constant(const Bound& a) { return a.m.s==0 && a.e.s==0; }
+static Bound evaluate(SCIP_EXPR* e,const Data& d,const std::vector<Q>& X,Work& work,int depth)
 {
    require(depth<=64); work.charge();
    const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
    int n=SCIPexprGetNChildren(e); auto children=SCIPexprGetChildren(e);
-   // (m,e): |exact| <= m and |computed-exact| <= e.
-   auto times=[&](std::pair<Q,Q> a,std::pair<Q,Q> b) {
-      return std::make_pair(ceilq(a.first*b.first),ceilq(a.first*b.second+b.first*a.second+a.second*b.second
-         +unit*(a.first+a.second)*(b.first+b.second)+tiny)); };
-   auto plus=[&](std::pair<Q,Q> a,std::pair<Q,Q> b) {
-      return std::make_pair(ceilq(a.first+b.first),ceilq(a.second+b.second
-         +unit*(a.first+b.first+a.second+b.second)+tiny)); };
+   // One rounded product of a carrier-free factor a and any factor b:
+   // |fl(a'b')-ab| <= ma eb + mb ea + ea eb + u (ma+ea)(mb+eb) + tiny.
+   auto times=[&](Bound a,Bound b) {
+      if(!constant(a)) std::swap(a,b);
+      require(constant(a));
+      Q ma=a.m.c,ea=a.e.c; Bound r;
+      r.m=outward(scale(ma,b.m));
+      r.e=outward(add(add(scale(ma,b.e),scale(ea,b.m)),add(scale(ea,b.e),
+         add(scale(unit*(ma+ea),add(b.m,b.e)),Affine{tiny,0}))));
+      return r; };
+   auto plus=[&](const Bound& a,const Bound& b) {
+      Bound r; r.m=outward(add(a.m,b.m));
+      r.e=outward(add(add(a.e,b.e),add(scale(unit,add(add(a.m,b.m),add(a.e,b.e))),Affine{tiny,0})));
+      return r; };
+   auto number=[](const Q& v) { Bound r; r.m.c=absq(v); return r; };
    if(strcmp(name,"var")==0)
    {
       auto it=d.index.find(SCIPgetVarExprVar(e)); require(it!=d.index.end());
-      return {it->second==d.carrier ? B:X[it->second],Q(0)};
+      Bound r; if(it->second==d.carrier) r.m.s=1; else r.m.c=X[it->second];
+      return r;
    }
-   if(strcmp(name,"val")==0) return {absq(Q(SCIPgetValueExprValue(e))),Q(0)};
+   if(strcmp(name,"val")==0) return number(Q(SCIPgetValueExprValue(e)));
    if(strcmp(name,"sum")==0)
    {
-      std::pair<Q,Q> value{absq(Q(SCIPgetConstantExprSum(e))),Q(0)};
+      Bound value=number(Q(SCIPgetConstantExprSum(e)));
       for(int i=0;i<n;++i)
-         value=plus(value,times({absq(Q(SCIPgetCoefsExprSum(e)[i])),Q(0)},evaluate(children[i],d,X,B,work,depth+1)));
+         value=plus(value,times(number(Q(SCIPgetCoefsExprSum(e)[i])),evaluate(children[i],d,X,work,depth+1)));
       return value;
    }
    if(strcmp(name,"prod")==0)
    {
-      std::pair<Q,Q> value{absq(Q(SCIPgetCoefExprProduct(e))),Q(0)};
-      for(int i=0;i<n;++i) value=times(value,evaluate(children[i],d,X,B,work,depth+1));
+      Bound value=number(Q(SCIPgetCoefExprProduct(e)));
+      for(int i=0;i<n;++i) value=times(value,evaluate(children[i],d,X,work,depth+1));
       return value;
    }
    if(strcmp(name,"pow")==0 && n==1 && SCIPgetExponentExprPow(e)==0.5)
    {
-      auto a=evaluate(children[0],d,X,B,work,depth+1);
+      auto a=evaluate(children[0],d,X,work,depth+1); require(constant(a));
       // |pow(A',.5)-sqrt(max(0,A))| <= sqrt(|A'-A|) + 64u sqrt(m+e) + tiny.
-      Q m=ceilq(root(a.first).second);
-      return {m,ceilq(root(a.second).second+64*unit*root(a.first+a.second).second+tiny)};
+      Bound r; r.m.c=ceilq(root(a.m.c).second);
+      r.e.c=ceilq(root(a.e.c).second+64*unit*root(a.m.c+a.e.c).second+tiny);
+      return r;
    }
    throw Refuse("epigraph-expression");
 }
@@ -331,9 +348,9 @@ static void epigraphError(SCIP_EXPR* expr,Data& d,Work& work)
 {
    require(expr!=nullptr && powPlatform());
    auto X=box(d,work);
-   auto e0=evaluate(expr,d,X,0,work,0), e1=evaluate(expr,d,X,1,work,0);
-   d.epie0=e0.second; d.epikappa=exact(e1.second-e0.second); d.epirmax=e0.first;
-   require(d.epikappa>=0 && d.epikappa<Q(1)/2);
+   auto b=evaluate(expr,d,X,work,0);
+   d.epie0=b.e.c; d.epikappa=b.e.s; d.epirmax=b.m.c;
+   require(d.epikappa<Q(1)/2);
 }
 static Data capture(SCIP* scip, Work& work)
 {
@@ -1380,8 +1397,12 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                               ++data->duplicatewitnesses;
                            else ++data->rejectedwitnesses;
                         }
-                        // Condition 4: the checked witness is the stored best solution.
-                        witnessbest=SCIPgetBestSol(scip)!=nullptr && SCIPareSolsEqual(scip,sol,SCIPgetBestSol(scip));
+                        // Condition 4: the checked witness is the stored best
+                        // solution, coordinate by coordinate. SCIPareSolsEqual
+                        // compares within epsilon and could admit another point.
+                        witnessbest=SCIPgetBestSol(scip)!=nullptr;
+                        for(int v=0;witnessbest && v<(int)s.d.vars.size();++v)
+                           witnessbest=SCIPgetSolVal(scip,SCIPgetBestSol(scip),s.d.vars[v])==SCIPgetSolVal(scip,sol,s.d.vars[v]);
                         gap=up(finalupper-data->bound);
                      }
                      else ++data->rejectedwitnesses;
@@ -1436,14 +1457,16 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    }
    return SCIP_OKAY;
 }
-// Later incumbents are compared with the published paid bound. A crossing
+// Every later stored solution is compared with the published paid bound, in
+// both objective units. A crossing
 // contradicts the allowance and is reported as a contract failure.
 static SCIP_DECL_EVENTEXEC(eventExecFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* sol=SCIPeventGetSol(event);
    if(data!=nullptr && sol!=nullptr && data->paidok && data->publications>0 && !data->closed
-      && facility::Q(SCIPgetSolOrigObj(scip,sol))<data->paid)
+      && (facility::Q(SCIPgetSolOrigObj(scip,sol))<data->paid
+         || facility::Q(SCIPgetSolTransObj(scip,sol))<facility::Q(data->lastpublished)))
    {
       ++data->contractfailures;
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g\n",SCIPgetSolOrigObj(scip,sol),facility::down(data->paid));
@@ -1453,13 +1476,13 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,nullptr));
+   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,nullptr));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   if(data->enabled) SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,-1));
+   if(data->enabled) SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,-1));
    return SCIP_OKAY;
 }
 extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
