@@ -279,8 +279,6 @@ SCIP_RETCODE SCIPtransformProb(
       return SCIP_PLUGINNOTFOUND;
    }
 
-   SCIP_CALL( SCIPapplyPumpFloors(scip) );
-
    /* remember number of constraints */
    SCIPprobMarkNConss(scip->origprob);
 
@@ -1177,6 +1175,9 @@ SCIP_RETCODE presolve(
    SCIPclockStart(scip->stat->presolvingtime, scip->set);
    SCIPclockStart(scip->stat->presolvingtimeoverall, scip->set);
 
+   /* certified pump rows of an earlier run must not enter presolving; they are certified again afterwards */
+   SCIP_CALL( SCIPresetPumpFloors(scip) );
+
    /* initialize presolving */
    if( scip->set->stage == SCIP_STAGE_TRANSFORMED )
    {
@@ -1399,6 +1400,12 @@ SCIP_RETCODE presolve(
           * induced by the user model)
           */
          SCIPprobResortVars(scip->transprob);
+      }
+
+      /* certify pump rows against the checks of the presolved model and add them */
+      if( !(*infeasible) && !(*unbounded) && !(*vanished) )
+      {
+         SCIP_CALL( SCIPapplyPumpFloors(scip) );
       }
 
       /* determine number of non-zeros */
@@ -1943,6 +1950,9 @@ SCIP_RETCODE freeTransform(
     * installed but the solve was not started.
     */
    reducedfree = (scip->set->stage == SCIP_STAGE_PRESOLVED && scip->set->reopt_enable);
+
+   /* release the references to pump rows of the transformed problem before it is freed */
+   SCIP_CALL( SCIPresetPumpFloors(scip) );
 
    if( !reducedfree )
    {

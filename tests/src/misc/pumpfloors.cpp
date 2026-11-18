@@ -81,19 +81,26 @@ Test(pumpfloors, shared_speed_original_incumbent_and_lifecycle) {
       separators = SCIPgetNSepas(scip);
   SCIP_CALL_ABORT(
       SCIPsetBoolParam(scip, "constraints/nonlinear/pumpfloors", TRUE));
+  // Without presolve reductions the presolved model keeps the fixed speed
+  // column, so the shared-speed structure reaches the recognizer.
+  SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   SCIP_CALL_ABORT(SCIPtransformProb(scip));
   State *s = state(scip);
-  cr_assert_eq(s->rows.size(), 11);
+  cr_assert(s->rows.empty()); // rows are certified only after presolve
   int original = SCIPgetNOrigConss(scip);
+  SCIP_CALL_ABORT(SCIPpresolve(scip));
+  cr_assert_eq(s->rows.size(), 11);
   for (auto *row : s->rows) {
+    cr_assert(SCIPconsIsTransformed(row));
     cr_assert_not(SCIPconsIsChecked(row));
     cr_assert_not(SCIPconsIsEnforced(row));
     cr_assert_not(SCIPconsIsModifiable(row));
     cr_assert_not(SCIPconsIsRemovable(row));
   }
   SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+  cr_assert(s->rows.empty());
   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "numerics/feastol", 1e-7));
-  SCIP_CALL_ABORT(SCIPtransformProb(scip));
+  SCIP_CALL_ABORT(SCIPpresolve(scip));
   cr_assert_eq(s->rows.size(), 11);
   cr_assert_eq(SCIPgetNOrigConss(scip), original);
   cr_assert_eq(SCIPgetNConshdlrs(scip), conshdlrs);
@@ -260,6 +267,7 @@ Test(pumpfloors, duplicate_flow_and_redundant_power_preserve_optimum) {
                    {"P1", .375},
                    {"P2", .375}},
                   repeat ? 3 : 2);
+    SCIP_CALL_ABORT(SCIPresetPumpFloors(s)); // drop the problem-stage rows
     SCIP_CALL_ABORT(SCIPsetRealParam(s, "limits/time", 10));
     SCIP_CALL_ABORT(SCIPsolve(s));
     cr_assert_eq(SCIPgetStatus(s), SCIP_STATUS_OPTIMAL);
@@ -582,4 +590,50 @@ Test(pumpfloors, structural_screen_keeps_lifted_cubics_and_declines_binary_quadr
    storedWitness(s, {{"q", .5}, {"w", std::sqrt(1.25)}, {"z", 1.25}, {"H", 1}, {"D", 1}, {"P", .625}}, 1);
    SCIP_CALL_ABORT(SCIPfree(&s));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+/* A row in use during the search must hold at every point that SCIP accepts
+ * there, which is in the presolved model. Here presolve eliminates the head D
+ * through V - D = 1000 and substitutes it into the big-M link, whose side
+ * becomes about 1004.75; the relative row tolerance then accepts a head about
+ * 1e-3 below D, where the original link accepts only about 1e-5. The point
+ * below is accepted by the checks of the presolved model, including the
+ * original bounds of D, and rejected by those of the original model.
+ */
+Test(pumpfloors, rows_hold_at_points_accepted_by_presolved_checks) {
+  SCIP *s = readfixture("offsethead");
+  SCIP_CALL_ABORT(SCIPpresolve(s));
+  cr_assert_eq(SCIPgetStage(s), SCIP_STAGE_PRESOLVED);
+  SCIP_SOL *sol = nullptr;
+  SCIP_CALL_ABORT(SCIPcreateSol(s, &sol, nullptr));
+  double V = 1002, H = 2 - 9e-4, w = std::sqrt(H - 1);
+  std::map<std::string, double> point{{"y", 1}, {"q", 1}, {"V", V}, {"H", H},
+                                      {"w", w}, {"P", 1 + w * w}};
+  for (const auto &v : point) {
+    SCIP_VAR *orig = nullptr, *trans = nullptr;
+    for (int j = 0; j < SCIPgetNOrigVars(s); ++j)
+      if (v.first == SCIPvarGetName(SCIPgetOrigVars(s)[j]))
+        orig = SCIPgetOrigVars(s)[j];
+    cr_assert_not_null(orig);
+    SCIP_CALL_ABORT(SCIPgetTransformedVar(s, orig, &trans));
+    cr_assert(SCIPvarIsActive(trans), "%s is not active", v.first.c_str());
+    SCIP_CALL_ABORT(SCIPsetSolVal(s, sol, trans, v.second));
+  }
+  SCIP_Bool feasible = FALSE;
+  SCIP_CALL_ABORT(SCIPcheckSol(s, sol, TRUE, TRUE, TRUE, TRUE, TRUE, &feasible));
+  cr_assert(feasible, "the presolved model must accept the point");
+  SCIP_CALL_ABORT(SCIPcheckSolOrig(s, sol, &feasible, FALSE, TRUE));
+  cr_assert_not(feasible, "the original model must reject the point");
+  for (auto *row : state(s)->rows) {
+    Q a = 0;
+    for (int j = 0; j < SCIPgetNVarsLinear(s, row); ++j)
+      a += rational(SCIPgetValsLinear(s, row)[j]) *
+           rational(SCIPgetSolVal(s, sol, SCIPgetVarsLinear(s, row)[j]));
+    cr_assert(a >= rational(SCIPgetLhsLinear(s, row)),
+              "row %s excludes a point accepted in the presolved model",
+              SCIPconsGetName(row));
+  }
+  SCIP_CALL_ABORT(SCIPfreeSol(s, &sol));
+  SCIP_CALL_ABORT(SCIPfree(&s));
+  cr_assert_eq(BMSgetMemoryUsed(), 0);
 }

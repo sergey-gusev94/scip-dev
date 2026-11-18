@@ -2,10 +2,16 @@
  * Exact arithmetic is header-only Boost: scip::Rational is a stub in GMP-off
  * builds. See minlp-bench/report/topics/pump-floors/method.tex for the
  * numerical contract.
+ *
+ * The rows are certified on the presolved model, after each presolve, against
+ * the checks that SCIP applies to candidate solutions during the search, and
+ * they are deleted before any later presolve (restart), so that presolve never
+ * rewrites them or derives reductions from them.
  */
 #include "scip/pump_floors.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/cons_varbound.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -374,8 +380,10 @@ struct Model
       delta = eps / (1 - eps);
       if (eps <= 0 || eps >= Q(1) / 100)
          throw Refusal("tolerance");
-      SCIP_VAR** vv = SCIPgetOrigVars(scip);
-      int n = SCIPgetNOrigVars(scip);
+      // The rows are in use during the search, so their premises are the rows,
+      // bounds and integrality of the presolved model that SCIP checks there.
+      SCIP_VAR** vv = SCIPgetVars(scip);
+      int n = SCIPgetNVars(scip);
       if (n > 100000)
          throw Refusal("capture size");
       for (int i = 0; i < n; ++i)
@@ -383,7 +391,7 @@ struct Model
          budget.pay();
          vars.push_back(vv[i]);
          index[vv[i]] = i;
-         double l = SCIPvarGetLbOriginal(vv[i]), h = SCIPvarGetUbOriginal(vv[i]);
+         double l = SCIPvarGetLbGlobal(vv[i]), h = SCIPvarGetUbGlobal(vv[i]);
          if ((SCIPvarGetType(vv[i]) == SCIP_VARTYPE_BINARY || SCIPvarGetType(vv[i]) == SCIP_VARTYPE_INTEGER) &&
              l == 0.0 && h == 1.0)
             binary.insert(i);
@@ -399,8 +407,8 @@ struct Model
             box.emplace_back(L - eps * maxq(1, absq(L)) / (1 - eps), H + eps * maxq(1, absq(H)) / (1 - eps));
          }
       }
-      int nr = SCIPgetNOrigConss(scip);
-      SCIP_CONS** conss = SCIPgetOrigConss(scip);
+      int nr = SCIPgetNConss(scip);
+      SCIP_CONS** conss = SCIPgetConss(scip);
       if (nr > 100000)
          throw Refusal("row capture");
       for (int j = 0; j < nr; ++j)
@@ -439,6 +447,32 @@ struct Model
                }
                row.nodes.push_back(sum);
             }
+            else if (type == "varbound")
+            {
+               // Checked as lhs <= x + c*y <= rhs with the relative comparison of
+               // linear rows; the sum node bounds the product and the addition.
+               row.linear = true;
+               lhs = SCIPgetLhsVarbound(scip, cons);
+               rhs = SCIPgetRhsVarbound(scip, cons);
+               SCIP_VAR* v[2] = {SCIPgetVarVarbound(scip, cons), SCIPgetVbdvarVarbound(scip, cons)};
+               double a[2] = {1.0, SCIPgetVbdcoefVarbound(scip, cons)};
+               Node sum;
+               sum.kind = Node::SUM;
+               for (int i = 0; i < 2; ++i)
+               {
+                  budget.pay(4);
+                  int k = index.at(v[i]);
+                  if (row.p.count({k}))
+                     throw Refusal("repeated column");
+                  row.p[{k}] = rational(a[i]);
+                  Node var;
+                  var.kind = Node::VAR;
+                  var.var = k;
+                  row.nodes.push_back(var);
+                  sum.children.push_back({row.nodes.size() - 1, rational(a[i])});
+               }
+               row.nodes.push_back(sum);
+            }
             else if (type == "nonlinear")
             {
                lhs = SCIPgetLhsNonlinear(cons);
@@ -451,6 +485,10 @@ struct Model
          catch (const Refusal&)
          {
             continue;
+         }
+         catch (const std::out_of_range&)
+         {
+            continue; // a column outside the presolved model's active columns
          }
          bool lfinite = !SCIPisInfinity(scip, -lhs), rfinite = !SCIPisInfinity(scip, rhs);
          row.eq = lfinite && rfinite && lhs == rhs;
@@ -928,21 +966,21 @@ bool preflight(SCIP* scip, double deadline)
    m.scip = scip;
    m.budget.deadline = deadline;
    m.budget.limit = 16384;
-   int n = SCIPgetNOrigVars(scip), nr = SCIPgetNOrigConss(scip);
+   int n = SCIPgetNVars(scip), nr = SCIPgetNConss(scip);
    if (n > 100000 || nr > 100000)
       return false;
    for (int j = 0; j < n; ++j)
    {
       m.budget.pay();
-      auto* v = SCIPgetOrigVars(scip)[j];
+      auto* v = SCIPgetVars(scip)[j];
       m.vars.push_back(v);
       m.index[v] = j;
-      if (SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbOriginal(v) == 0 && SCIPvarGetUbOriginal(v) == 1)
+      if (SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbGlobal(v) == 0 && SCIPvarGetUbGlobal(v) == 1)
          m.binary.insert(j);
    }
    for (int j = 0; j < nr; ++j)
    {
-      auto* c = SCIPgetOrigConss(scip)[j];
+      auto* c = SCIPgetConss(scip)[j];
       if (!SCIPconsIsChecked(c))
          continue;
       FastRow row;
@@ -963,6 +1001,14 @@ bool preflight(SCIP* scip, double deadline)
             lhs = SCIPgetLhsLinear(scip, c);
             rhs = SCIPgetRhsLinear(scip, c);
          }
+         else if (std::strcmp(type, "varbound") == 0)
+         {
+            m.budget.pay(2);
+            row.p[{m.index.at(SCIPgetVarVarbound(scip, c))}] += 1.0;
+            row.p[{m.index.at(SCIPgetVbdvarVarbound(scip, c))}] += SCIPgetVbdcoefVarbound(scip, c);
+            lhs = SCIPgetLhsVarbound(scip, c);
+            rhs = SCIPgetRhsVarbound(scip, c);
+         }
          else if (std::strcmp(type, "nonlinear") == 0)
          {
             row.p = m.parse(SCIPgetExprNonlinear(c));
@@ -973,6 +1019,10 @@ bool preflight(SCIP* scip, double deadline)
             continue;
       }
       catch (const Refusal&)
+      {
+         continue;
+      }
+      catch (const std::out_of_range&)
       {
          continue;
       }
@@ -1022,14 +1072,14 @@ bool operatingDomains(SCIP* scip)
 {
    int continuous = 0;
    bool speed = false, priced = false;
-   for (int j = 0; j < SCIPgetNOrigVars(scip); ++j)
+   for (int j = 0; j < SCIPgetNVars(scip); ++j)
    {
-      auto* v = SCIPgetOrigVars(scip)[j];
+      auto* v = SCIPgetVars(scip)[j];
       priced |= SCIPvarGetObj(v) > 0;
       if (SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS)
       {
          ++continuous;
-         double lb = SCIPvarGetLbOriginal(v);
+         double lb = SCIPvarGetLbGlobal(v);
          speed |= lb > 0 && !SCIPisInfinity(scip, lb);
       }
    }
@@ -1653,11 +1703,17 @@ State* state(SCIP* scip)
 }
 SCIP_RETCODE clear(SCIP* scip, State* s)
 {
+   // The rows live in the presolved model. Before another presolve they are
+   // deleted, so that presolve never derives reductions from them; when the
+   // transformed problem is freed, only our references are released.
+   SCIP_STAGE stage = SCIPgetStage(scip);
+   bool transformed = stage == SCIP_STAGE_TRANSFORMED || stage == SCIP_STAGE_INITPRESOLVE ||
+                      stage == SCIP_STAGE_PRESOLVING || stage == SCIP_STAGE_EXITPRESOLVE;
    for (auto& cons : s->rows)
    {
-      SCIP_CONS** original = SCIPgetOrigConss(scip);
-      int n = SCIPgetNOrigConss(scip);
-      if (std::find(original, original + n, cons) != original + n)
+      // Rows built by a direct call in the problem stage are original constraints.
+      bool deletable = SCIPconsIsOriginal(cons) ? stage == SCIP_STAGE_PROBLEM : transformed;
+      if (deletable && SCIPconsIsAdded(cons) && !SCIPconsIsDeleted(cons))
          SCIP_CALL(SCIPdelCons(scip, cons));
       SCIP_CALL(SCIPreleaseCons(scip, &cons));
    }
