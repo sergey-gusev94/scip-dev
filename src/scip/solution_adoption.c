@@ -6,8 +6,12 @@
 
 #include "scip/solution_adoption.h"
 #include "scip/scip.h"
+#include "scip/lp.h"
+#include "scip/relax.h"
+#include "scip/set.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
+#include "scip/tree.h"
 
 /** adds the constraint that activates the adoption handler's enforcement in the transformed problem, if needed */
 static
@@ -33,6 +37,24 @@ SCIP_Bool activateEnforcement(
    return SCIPreleaseCons(scip, &cons) == SCIP_OKAY;
 }
 
+/** removes the activating constraints when no check is left, so the handler is inactive again */
+static
+void deactivateEnforcement(
+   SCIP*                 scip
+   )
+{
+   SCIP_CONSHDLR* conshdlr = SCIPfindConshdlr(scip, "adoption");
+   SCIP_STAGE stage = SCIPgetStage(scip);
+
+   if( conshdlr == NULL || stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
+      return;
+   while( SCIPconshdlrGetNConss(conshdlr) > 0 )
+   {
+      if( SCIPdelCons(scip, SCIPconshdlrGetConss(conshdlr)[0]) != SCIP_OKAY )
+         return;
+   }
+}
+
 SCIP_Bool SCIPaddAdoptionCheck(
    SCIP*                 scip,
    SCIP_ADOPTIONCHECK    check,
@@ -45,7 +67,7 @@ SCIP_Bool SCIPaddAdoptionCheck(
 
    assert(check != NULL);
    /* the check must also be enforced, which needs the transformed problem */
-   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING || !activateEnforcement(scip) )
+   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
       return FALSE;
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( set->adoptionchecks[i] == check && set->adoptiondata[i] == data )
@@ -55,6 +77,19 @@ SCIP_Bool SCIPaddAdoptionCheck(
    set->adoptionchecks[set->nadoptionchecks] = check;
    set->adoptiondata[set->nadoptionchecks] = data;
    ++set->nadoptionchecks;
+   if( !activateEnforcement(scip) )
+   {
+      SCIPremoveAdoptionCheck(scip, check, data);
+      return FALSE;
+   }
+   if( set->nadoptionchecks == 1 )
+   {
+      /* hold the acceptance tolerances while a check is registered (see SCIPadoptionAllowsFeastol) */
+      set->adoptionfeastol = SCIPfeastol(scip);
+      set->adoptionfixedrelmaxabs = !SCIPisParamFixed(scip, "constraints/linear/checkrelmaxabs");
+      if( set->adoptionfixedrelmaxabs )
+         (void)SCIPfixParam(scip, "constraints/linear/checkrelmaxabs");
+   }
    return TRUE;
 }
 
@@ -78,8 +113,24 @@ void SCIPremoveAdoptionCheck(
          set->adoptiondata[j - 1] = set->adoptiondata[j];
       }
       --set->nadoptionchecks;
+      if( set->nadoptionchecks == 0 )
+      {
+         deactivateEnforcement(scip);
+         if( set->adoptionfixedrelmaxabs )
+            (void)SCIPunfixParam(scip, "constraints/linear/checkrelmaxabs");
+         set->adoptionfixedrelmaxabs = FALSE;
+      }
       return;
    }
+}
+
+SCIP_Bool SCIPadoptionAllowsFeastol(
+   SCIP*                 scip,
+   SCIP_Real             feastol
+   )
+{
+   return scip->set->nadoptionchecks == 0 || SCIPgetStage(scip) != SCIP_STAGE_SOLVING
+      || feastol <= scip->set->adoptionfeastol;
 }
 
 SCIP_Bool SCIPsetAdoptionChecksPass(
@@ -236,8 +287,12 @@ SCIP_RETCODE enforceAdoption(
    if( scip->set->nadoptionchecks == 0 || solinfeasible )
       return SCIP_OKAY;
    SCIP_CALL( adoptsSolution(scip, sol, pseudo, &accepted) );
-   /* SCIP may store the relaxation solution instead of the enforced one when the node closes */
-   if( accepted && sol == NULL && SCIPisRelaxSolValid(scip) )
+   /* SCIP stores the relaxation solution instead of the enforced one when the node closes under this condition
+    * (solve.c, addCurrentSolution) */
+   if( accepted && sol == NULL && SCIPrelaxationIsSolValid(scip->relaxation)
+      && SCIPrelaxationIsLpIncludedForSol(scip->relaxation) && (!SCIPtreeHasFocusNodeLP(scip->tree)
+         || SCIPsetIsGT(scip->set, SCIPrelaxationGetSolObj(scip->relaxation),
+            SCIPlpGetObjval(scip->lp, scip->set, scip->transprob))) )
    {
       SCIP_SOL* relaxsol;
 
@@ -259,7 +314,11 @@ SCIP_RETCODE enforceAdoption(
    if( data->nunresolved++ == 0 )
       SCIPwarningMessage(scip, "adoption: a solution accepted by the other constraint handlers fails a registered "
          "check and no branching separates it; stopping the solve with the node open\n");
-   SCIP_CALL( SCIPinterruptSolve(scip) );
+   /* keep a limit status if a limit already stops the solve */
+   if( !SCIPisStopped(scip) )
+   {
+      SCIP_CALL( SCIPinterruptSolve(scip) );
+   }
    SCIP_CALL( SCIPcreateChild(scip, &child, 1.0, SCIPgetLocalTransEstimate(scip)) );
    *result = SCIP_BRANCHED;
    return SCIP_OKAY;
@@ -301,11 +360,18 @@ SCIP_DECL_CONSLOCK(consLockAdoption)
    return SCIP_OKAY;
 }
 
-/** sub-SCIPs need no copy: their solutions reach this SCIP through its own storage routes */
+/** the copy in a sub-SCIP is inert (its registry is empty): sub-SCIP solutions reach this SCIP through its own
+ *  storage routes and are checked there; copying keeps the sub-SCIP copy valid */
 static
 SCIP_DECL_CONSCOPY(consCopyAdoption)
 {
-   *cons = NULL;
+   SCIP_CONSHDLR* target = SCIPfindConshdlr(scip, CONSHDLR_NAME);
+
+   *valid = FALSE;
+   if( target == NULL )
+      return SCIP_OKAY;
+   SCIP_CALL( SCIPcreateCons(scip, cons, name != NULL ? name : SCIPconsGetName(sourcecons), target, NULL, FALSE,
+         FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) );
    *valid = TRUE;
    return SCIP_OKAY;
 }

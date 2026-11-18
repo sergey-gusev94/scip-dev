@@ -689,6 +689,8 @@ struct SCIP_Set
    void*                 adoptiondata[SCIP_MAXADOPTIONCHECKS]; /**< data of the adoption checks */
    int                   nadoptionchecks;    /**< number of registered adoption checks */
    SCIP_Longint          nadoptionrefusals;  /**< number of solutions an adoption check refused */
+   SCIP_Real             adoptionfeastol;    /**< feastol held while adoption checks are registered */
+   SCIP_Bool             adoptionfixedrelmaxabs; /**< did the registry fix constraints/linear/checkrelmaxabs? */
    SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
    void*                 trimlosscellsplugin; /**< private step state, reset with transform */
    int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */
