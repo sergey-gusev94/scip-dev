@@ -302,6 +302,46 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       (void)preflight.visit(expr);
       Extractor extractor(scip, indices, auxindex);
       Polynomial polynomial = extractor.expression(expr);
+      /* The exact-optimum exception needs a bound for the original model and a witness that is
+       * exactly feasible for it. Require the live row to be the transformed image of the sole
+       * original row, with identical sides and the identical exact polynomial over identical
+       * Boolean domains; otherwise a rewritten live row would certify a different model. */
+      if( SCIPgetNOrigConss(scip) != 1 )
+         throw Refusal("original constraint count");
+      SCIP_CONS* original = SCIPgetOrigConss(scip)[0];
+      SCIP_CONS* mapped = nullptr;
+      if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(original)), "nonlinear") != 0 )
+         throw Refusal("original constraint handler");
+      SCIP_CALL( SCIPgetTransformedCons(scip, original, &mapped) );
+      if( mapped != cons || SCIPgetLhsNonlinear(original) != SCIPgetLhsNonlinear(cons)
+         || SCIPgetRhsNonlinear(original) != SCIPgetRhsNonlinear(cons) )
+         throw Refusal("original row identity");
+      std::unordered_map<SCIP_VAR*, int> originalindices;
+      for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+      {
+         SCIP_VAR* origvar = SCIPgetOrigVars(scip)[i];
+         SCIP_VAR* transvar = nullptr;
+         SCIP_CALL( SCIPgetTransformedVar(scip, origvar, &transvar) );
+         auto index = transvar == nullptr ? indices.end() : indices.find(transvar);
+         if( index == indices.end() )
+            throw Refusal("original variable mapping");
+         if( index->second == auxindex )
+         {
+            if( SCIPvarGetType(origvar) != SCIP_VARTYPE_CONTINUOUS || SCIPvarGetObj(origvar) == 0.0 )
+               throw Refusal("original objective variable");
+         }
+         else if( (SCIPvarGetType(origvar) != SCIP_VARTYPE_BINARY && SCIPvarGetType(origvar) != SCIP_VARTYPE_INTEGER)
+            || SCIPvarGetLbOriginal(origvar) != 0.0 || SCIPvarGetUbOriginal(origvar) != 1.0
+            || SCIPvarGetObj(origvar) != 0.0 )
+            throw Refusal("original Boolean domain");
+         originalindices[origvar] = index->second;
+      }
+      SCIP_EXPR* originalexpr = SCIPgetExprNonlinear(original);
+      Preflight originalpreflight(scip, originalindices, auxindex);
+      (void)originalpreflight.visit(originalexpr);
+      Extractor originalextractor(scip, originalindices, auxindex);
+      if( originalextractor.expression(originalexpr) != polynomial )
+         throw Refusal("original/current polynomial identity");
       auto auxterm = polynomial.find(bit(auxindex));
       if( auxterm == polynomial.end() || std::abs(auxterm->second) != 1 )
          throw Refusal("unit linear objective variable required");
