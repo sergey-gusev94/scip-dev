@@ -37,7 +37,7 @@ struct DualGapData {
    std::string refusal, submissionRefusal, fixingRefusal, publicationRefusal;
    double external = -INFINITY, scale = 0, offset = 0;
    // Once a bound or fixing is in use, only originally accepted points are stored.
-   bool adopting = false, installed = false, guardFailed = false, timing = false;
+   bool adopting = false, installed = false, guardFailed = false, timing = false, stopped = false;
    int armedRun = -1;
    unsigned checkerErrors = 0;
    // The largest bound ever installed, in both units, for the audit of later
@@ -659,11 +659,23 @@ static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
  *  high does. Acceptance is monotone in the carrier: it occurs only as a
  *  linear term of the epigraph's stored sum, rounding is monotone, and no
  *  other check reads it. Bisection over the ordered binary64 values. */
+/** The solve deadline: the time limit, or a stop SCIP already recorded. */
+static bool pastDeadline(SCIP *scip) {
+   SCIP_Real limit = SCIPinfinity(scip);
+   (void)SCIPgetRealParam(scip, "limits/time", &limit);
+   return SCIPisStopped(scip) || (!SCIPisInfinity(scip, limit) && SCIPgetSolvingTime(scip) >= limit);
+}
 static double smallestAcceptedCarrier(SCIP *scip, DualGapData &state, SCIP_SOL *sol, SCIP_VAR *carrier,
-                                      double low, double high) {
+                                      double low, double high, bool &timeout) {
+   timeout = false;
    SCIP_SOL *trial = nullptr;
    SCIP_CALL_ABORT(SCIPcreateSolCopy(scip, &trial, sol));
+   // Each probe first checks the deadline; a timeout leaves the result unproved.
    auto accepts = [&](double z) {
+      if (timeout || pastDeadline(scip)) {
+         timeout = true;
+         return false;
+      }
       SCIP_CALL_ABORT(SCIPsetSolVal(scip, trial, carrier, z));
       return acceptedOriginally(scip, state, trial);
    };
@@ -685,7 +697,7 @@ static double smallestAcceptedCarrier(SCIP *scip, DualGapData &state, SCIP_SOL *
       uint64_t lo = key(low), hi = key(high); // accepts(value(hi)); value(lo) may or may not
       if (accepts(low))
          hi = lo;
-      while (hi - lo > 1) {
+      while (hi - lo > 1 && !timeout) {
          uint64_t mid = lo + (hi - lo) / 2;
          (accepts(value(mid)) ? hi : lo) = mid;
       }
@@ -711,14 +723,16 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
    *result = SCIP_FEASIBLE;
    if (!state.adopting)
       return SCIP_OKAY;
-   if (state.contractFailures > 0) {
+   if (state.contractFailures > 0 || state.stopped) {
       SCIPerrorMessage("dual-gap-budgets: contract failure recorded; stopping the solve\n");
+      state.stopped = true;
       return SCIP_INVALIDDATA;
    }
    state.timing = false;
    if (!acceptanceUnchanged(scip, state)) {
       contractFailure(scip, state, "acceptance settings changed after installation; node value",
                       SCIPgetLocalLowerbound(scip));
+      state.stopped = true;
       return SCIP_INVALIDDATA;
    }
    double start = now();
@@ -756,6 +770,7 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
          for (auto own : owned)
             SCIP_CALL(SCIPfreeSol(scip, &own));
          state.timing = false;
+         state.stopped = true;
          return SCIP_INVALIDDATA;
       }
    }
@@ -781,6 +796,7 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
          if (integral && mapped) {
             try {
                Work w; // own counted work: the search budget may be spent
+               w.stopped = [scip]() { return pastDeadline(scip); };
                Arithmetic iv{w};
                double f = iv.enc(state.engine->s.objective.evaluate(x, w)).hi;
                // Above f(x) by more than the certified graph error of the
@@ -803,9 +819,14 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             code = SCIP_INVALIDDATA;
          } else {
             unsigned errors = state.checkerErrors;
-            double z = smallestAcceptedCarrier(scip, state, rejected, carrier, low, high);
+            bool timeout = false;
+            double z = smallestAcceptedCarrier(scip, state, rejected, carrier, low, high, timeout);
             *result = SCIP_CUTOFF;
-            if (state.checkerErrors != errors) {
+            if (timeout) {
+               // The node is not closed on an unfinished search.
+               SCIPerrorMessage("dual-gap-budgets: the solve deadline passed while resolving a fixed node\n");
+               code = SCIP_INVALIDDATA;
+            } else if (state.checkerErrors != errors) {
                SCIPerrorMessage("dual-gap-budgets: the original check failed while resolving a fixed node\n");
                code = SCIP_INVALIDDATA;
             } else
@@ -837,6 +858,8 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
       SCIP_CALL(SCIPfreeSol(scip, &sol));
    state.timing = false;
    state.seconds += now() - start;
+   if (code != SCIP_OKAY)
+      state.stopped = true;
    return code;
 }
 /** Called at the end of every solve loop: a recorded contract failure, or
@@ -846,8 +869,9 @@ static SCIP_RETCODE finalCheck(SCIP *scip, void *ptr) {
    if (state.adopting && state.contractFailures == 0 && !acceptanceUnchanged(scip, state))
       contractFailure(scip, state, "acceptance settings changed after installation; primal bound",
                       SCIPgetPrimalbound(scip));
-   if (state.contractFailures > 0) {
-      SCIPerrorMessage("dual-gap-budgets: %u contract failure(s); the solve has no valid result\n",
+   if (state.contractFailures > 0 || state.stopped) {
+      SCIPerrorMessage("dual-gap-budgets: %u contract failure(s) or an unresolved node; the solve has no valid "
+                       "result\n",
                        state.contractFailures);
       return SCIP_INVALIDDATA;
    }

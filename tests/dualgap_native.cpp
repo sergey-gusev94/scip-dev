@@ -313,6 +313,23 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
       state.adopting = true;
       return SCIP_OKAY;
    }
+   if (guardMode == 5) {
+      // With a stop requested, the carrier search reports a timeout instead of
+      // a threshold, so enforcement keeps the node and ends with an error.
+      state.adopting = true;
+      SCIP_CALL(SCIPinterruptSolve(scip));
+      SCIP_SOL *probe = nullptr;
+      SCIP_CALL(SCIPcreateSol(scip, &probe, nullptr));
+      SCIP_CALL(SCIPsetSolVal(scip, probe, state.variables[0], 2));
+      SCIP_CALL(SCIPsetSolVal(scip, probe, state.carrier, 7.5));
+      SCIP_VAR *carrier = nullptr;
+      SCIP_CALL(SCIPgetTransformedVar(scip, state.carrier, &carrier));
+      bool timeout = false;
+      double z = smallestAcceptedCarrier(scip, state, probe, carrier, 7.5, 1000, timeout);
+      require(timeout && !std::isfinite(z), "the carrier search ignored the solve deadline");
+      SCIP_CALL(SCIPfreeSol(scip, &probe));
+      return SCIP_OKAY;
+   }
    if (guardMode == 3) {
       // Put the certificate in use without a bound or an incumbent, as when a
       // later installation is refused, then let the search continue: it must
@@ -496,6 +513,27 @@ static void publicationGuardRegressions() {
            "a node closed on a refused solution lost the original optimum");
    SCIP_CALL_ABORT(SCIPfree(&scip));
    }
+   // A deadline during the carrier search is reported as a timeout.
+   guardMode = 5;
+   guardRan = false;
+   guardOffset = -1;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+   handler = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "deadline regression",
+                                             guardEvent, nullptr));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   require(guardRan, "deadline regression event did not run");
+   SCIP_CALL_ABORT(SCIPfree(&scip));
    // The same with the presolved demand row relaxed instead: fixed tuples
    // x = 0 and x = 1 pass the presolved rows but fail the original demand row
    // for every carrier, so their nodes hold no accepted point and are cut off.
