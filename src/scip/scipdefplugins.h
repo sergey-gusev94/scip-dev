@@ -254,6 +254,7 @@
 #include "scip/sepa_closecuts.h"
 #include "scip/sepa_aggregation.h"
 #include "scip/sepa_sharedservice.h"
+#include "scip/relax_sharedservicemodels.h"
 #include "scip/sepa_convexproj.h"
 #include "scip/sepa_disjunctive.h"
 #include "scip/sepa_flower.h"
@@ -305,3 +306,4 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #endif
 
 #endif
+

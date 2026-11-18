@@ -7,7 +7,7 @@
 
 #include "scip/presol_booleanlowreach.h"
 #include "scip/booleanlevels_native.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include <chrono>
 #include "scip/booleanlowreach_internal.hpp"
 #include "scip/scip.h"
@@ -337,12 +337,12 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       if( feasible && !SCIPisStopped(scip) )
          SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
       if( !feasible || SCIPisStopped(scip)
-         || !SCIPbooleanWitnessCompatible(scip, optimum.value, SCIPgetSolTransObj(scip, sol)) )
+         || !scip_booleanlevels::witnessObjectiveCompatible(scip, optimum.value, SCIPgetSolTransObj(scip, sol)) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;
       }
-      if( !SCIPbooleanIncumbentsCompatible(scip, optimum.value) )
+      if( !SCIPoptimumIncumbentsCompatible(scip, optimum.value) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;
@@ -353,7 +353,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       data->acted = stored;
       /* Submission dispatches solution events synchronously. A callback may
        * revoke dual-reduction permission after the entry check. */
-      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored)
+      if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, optimum.value, witness, stored)
          || !SCIPallowWeakDualReds(scip) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;

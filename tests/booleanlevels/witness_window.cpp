@@ -3,9 +3,9 @@
 #undef NDEBUG
 #endif
 #include "fixture.hpp"
-#include "scip/booleanlowreach_publication.h"
-#include "scip/presol_booleanlowreach.h"
+#include "scip/optimum_publication.h"
 #include "scip/booleanlevels_native.h"
+#include "scip/presol_booleanlowreach.h"
 #include <tuple>
 static LevelFixture *fixture;
 static bool injectCompetitor;
@@ -78,8 +78,8 @@ static void check(bool maximize, bool competitor, const char *refusal = nullptr)
       for (int i = 0; i < SCIPgetNSols(model.scip); ++i)
          retained |= SCIPgetSols(model.scip)[i] == submittedWitness;
       assert(retained && SCIPgetSolTransObj(model.scip, submittedWitness) == -7);
-      assert(SCIPbooleanIncumbentsCompatible(model.scip, -7));
-      assert(!SCIPbooleanPublicationAllowed(model.scip, -7, submittedWitness, TRUE));
+      assert(SCIPoptimumIncumbentsCompatible(model.scip, -7));
+      assert(!SCIPoptimumPublicationAllowed(model.scip, -7, submittedWitness, TRUE));
       assert(SCIPpresolGetNChgBds(adapter) == 0);
       assert(SCIPisInfinity(model.scip, -model.lower) && SCIPisInfinity(model.scip, model.upper));
       assert(SCIPgetStatus(model.scip) != SCIP_STATUS_OPTIMAL);

@@ -5,7 +5,7 @@
 #include "fixture.hpp"
 #include "scip/booleanlevels_internal.hpp"
 #include "scip/booleanlevels_native.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/pub_expr.h"
 #include <tuple>
 // Compile the actual adapter with test-local native call seams. No fault switch
@@ -133,8 +133,8 @@ static void check(Fault f, int low = 0, bool maximize = false)
       for (int i = 0; i < SCIPgetNSols(model.scip); ++i)
          retained |= SCIPgetSols(model.scip)[i] == submittedWitness;
       assert(retained && SCIPgetSolTransObj(model.scip, submittedWitness) == -127);
-      assert(SCIPbooleanIncumbentsCompatible(model.scip, -127));
-      assert(!SCIPbooleanPublicationAllowed(model.scip, -127, submittedWitness, TRUE));
+      assert(SCIPoptimumIncumbentsCompatible(model.scip, -127));
+      assert(!SCIPoptimumPublicationAllowed(model.scip, -127, submittedWitness, TRUE));
       assert(SCIPisInfinity(model.scip, -model.lower) && SCIPisInfinity(model.scip, model.upper));
       assert(SCIPgetStatus(model.scip) != SCIP_STATUS_OPTIMAL);
    }

@@ -2,7 +2,8 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
+#include "scip/booleanlevels_native.h"
 #include "scip/pub_presol.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
@@ -69,9 +70,9 @@ static void check(double r)
    observed = 0;
    CALL(SCIPpresolve(scip));
    assert(SCIPisInfinity(scip, -observed));
-   assert(!SCIPbooleanPublicationAllowed(scip, 0, nullptr, FALSE));
+   assert(!SCIPoptimumPublicationAllowed(scip, 0, nullptr, FALSE));
    if (r != 0)
-      assert(!SCIPbooleanIncumbentsCompatible(scip, 0));
+      assert(!SCIPoptimumIncumbentsCompatible(scip, 0));
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPreleaseVar(scip, &y));
    CALL(SCIPreleaseVar(scip, &carrier));
@@ -124,7 +125,7 @@ int main()
       f.incumbent(-129, true); // exact optimum -128; native checker accepts -129
       f.run();
       assert(!f.tightened());
-      assert(!SCIPbooleanIncumbentsCompatible(f.scip, -128));
+      assert(!SCIPoptimumIncumbentsCompatible(f.scip, -128));
    }
    {
       LevelFixture f;
@@ -132,10 +133,10 @@ int main()
       CALL(SCIPsetRealParam(f.scip, "numerics/epsilon", eps));
       f.incumbent(-127-eps);
       f.run();
-      assert(SCIPbooleanIncumbentsCompatible(f.scip, -127));
-      assert(!SCIPbooleanIncumbentsCompatible(f.scip, std::nextafter(-127.0, INFINITY)));
-      assert(SCIPbooleanWitnessCompatible(f.scip, 0, eps));
-      assert(!SCIPbooleanWitnessCompatible(f.scip, 0, std::nextafter(eps, INFINITY)));
+      assert(SCIPoptimumIncumbentsCompatible(f.scip, -127));
+      assert(!SCIPoptimumIncumbentsCompatible(f.scip, std::nextafter(-127.0, INFINITY)));
+      assert(scip_booleanlevels::witnessObjectiveCompatible(f.scip, 0, eps));
+      assert(!scip_booleanlevels::witnessObjectiveCompatible(f.scip, 0, std::nextafter(eps, INFINITY)));
    }
    std::puts("legacy low incumbent and declined-witness publication guards passed");
 }

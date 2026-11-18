@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Apache-2.0. */
 #include "scip/booleanlevels_internal.hpp"
 #include "scip/booleanlevels_native.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include <boost/multiprecision/cpp_int.hpp>
@@ -473,7 +473,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
          throw Refusal("exact objective representation");
       double z = gamma * value;
       if (z < SCIPvarGetLbGlobal(carrier) || z > SCIPvarGetUbGlobal(carrier) ||
-          !SCIPbooleanIncumbentsCompatible(scip, value))
+          !SCIPoptimumIncumbentsCompatible(scip, value))
          throw Refusal("incumbent or carrier bound");
       std::unordered_map<SCIP_VAR *, Rat> point;
       for (int i = 0; i < n; ++i)
@@ -508,7 +508,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       // binary64-representable and z=gamma*value, so its transported native
       // objective is exactly minimum. Storage retains those same coordinates.
       if (!feasible || actionStopped() ||
-          !SCIPbooleanWitnessCompatible(scip, value, SCIPgetSolTransObj(scip, sol)))
+          !scip_booleanlevels::witnessObjectiveCompatible(scip, value, SCIPgetSolTransObj(scip, sol)))
       {
          SCIP_CALL(SCIPfreeSol(scip, &sol));
          return SCIP_OKAY;
@@ -519,7 +519,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       *acted = stored;
       // Submission dispatches solution events synchronously; permission can
       // change after admission, so recheck it at the tightening boundary.
-      if (!SCIPbooleanPublicationAllowed(scip, value, witness, stored) || actionStopped() ||
+      if (!SCIPoptimumPublicationAllowed(scip, value, witness, stored) || actionStopped() ||
           !SCIPallowWeakDualReds(scip))
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;

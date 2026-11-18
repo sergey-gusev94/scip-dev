@@ -8,13 +8,22 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
-#include "scip/intervalarith.h"
 #include "scip/scipdefplugins.h"
+#include "lowdim/interval.hpp"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
+#include <cfenv>
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdio>
+#include <limits>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <dlfcn.h>
+#include <gnu/libc-version.h>
+#include <xmmintrin.h>
+#endif
+#include <cstring>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -203,29 +212,72 @@ double up(const Q &v) {
     a = std::nextafter(a, INFINITY);
   return a;
 }
-std::pair<double, double> logq(SCIP *scip, const Q &q) {
+// exp and log come from the series of lowdim/interval.hpp, whose explicit
+// tails make them enclosures without any premise on libm accuracy. They need
+// IEEE binary64 with nearest rounding and gradual underflow (checkPlatform).
+template <class F> lowdim::I certified(F f) {
+  try {
+    lowdim::I v = f();
+    if (!v.finite())
+      throw Refuse();
+    return v;
+  } catch (const lowdim::Refused &) {
+    throw Refuse();
+  } catch (const lowdim::Interrupted &) {
+    throw Refuse();
+  }
+}
+// Premises: (1) IEEE binary64 with nearest rounding and gradual underflow, in
+// both the x87/C environment and the SSE control register (MXCSR rounding,
+// FTZ and DAZ bits), which the series enclosures need; (2) SCIP evaluates the
+// source's powers (integer and fractional exponents) with libm pow, and the
+// source allowance assumes that within four ulps: the stock pow of x86-64
+// glibc 2.34--2.39, which documents a worst-case error of 0.54 ulp
+// (sysdeps/ieee754/dbl-64/e_pow.c), the same named premise as trim-loss-cells
+// and neighborhood-tours. The resolved pow must come from glibc's libm, so an
+// interposed pow refuses. Elsewhere refuse.
+void checkPlatform() {
+#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
+  unsigned major = 0, minor = 0;
+  if (std::sscanf(gnu_get_libc_version(), "%u.%u", &major, &minor) != 2 || major != 2 || minor < 34 ||
+      minor > 39)
+    throw Refuse();
+  if (!std::numeric_limits<double>::is_iec559 || std::numeric_limits<double>::digits != 53 ||
+      FLT_EVAL_METHOD != 0 || std::fegetround() != FE_TONEAREST || (_mm_getcsr() & 0xE040) != 0)
+    throw Refuse();
+  volatile double tiny = std::numeric_limits<double>::denorm_min();
+  if (tiny * 2 == 0 || tiny / tiny != 1)
+    throw Refuse();
+  double (*volatile nativepow)(double, double) = ::pow;
+  Dl_info info;
+  const char *file = nullptr;
+  if (dladdr(reinterpret_cast<void *>(nativepow), &info) == 0 || (file = info.dli_fname) == nullptr)
+    throw Refuse();
+  const char *base = std::strrchr(file, '/');
+  if (std::strcmp(base ? base + 1 : file, "libm.so.6") != 0)
+    throw Refuse();
+#else
+  throw Refuse();
+#endif
+}
+std::pair<double, double> logq(SCIP *, const Q &q) {
   if (q <= 0)
     throw Refuse();
-  SCIP_INTERVAL a, b;
-  SCIPintervalSetBounds(&a, down(q), up(q));
-  SCIPintervalLog(SCIPinfinity(scip), &b, a);
-  if (!std::isfinite(b.inf) || !std::isfinite(b.sup))
+  double lo = down(q), hi = up(q);
+  if (!(lo > 0))
     throw Refuse();
-  for (int i = 0; i < 4; ++i) {
-    b.inf = std::nextafter(b.inf, -INFINITY);
-    b.sup = std::nextafter(b.sup, INFINITY);
-  }
-  return {b.inf, b.sup};
+  lowdim::I a = certified([&] { return lowdim::log_point(lo); });
+  lowdim::I b = certified([&] { return lowdim::log_point(hi); });
+  return {a.l, b.h};
 }
-double expdown(SCIP *scip, double x) {
-  SCIP_INTERVAL a, b;
-  SCIPintervalSet(&a, x);
-  SCIPintervalExp(SCIPinfinity(scip), &b, a);
-  if (b.inf <= 0 || !std::isfinite(b.inf))
+double expdown(SCIP *, double x) {
+  double v = certified([&] { return lowdim::exp_point(x); }).l;
+  if (!(v > 0))
     throw Refuse();
-  for (int i = 0; i < 4; ++i)
-    b.inf = std::nextafter(b.inf, 0.0);
-  return b.inf;
+  return v;
+}
+double expup(double x) {
+  return certified([&] { return lowdim::exp_point(x); }).h;
 }
 Q boxlog(Plan &p, const Key &k, Q c) {
   Q v(logq(p.scip, c).first);
@@ -734,8 +786,7 @@ std::vector<RowPlan> prepare(Plan &p) {
                        .second;
       RowPlan rp;
       rp.exponential = pos.size() > 1;
-      rp.rhs = rp.exponential ? up(Q(std::exp(eta)) * (1 + Q(64) * DBL_EPSILON))
-                              : eta;
+      rp.rhs = rp.exponential ? expup(eta) : eta;
       for (auto &t : pos) {
         Key diff = t.first;
         for (auto &e : anchor.first) {
@@ -1028,6 +1079,7 @@ static SCIP_DECL_PRESOLEXEC(exec) {
   double start = SCIPgetSolvingTime(scip);
   bool matched = false, acted = false;
   try {
+    checkPlatform();
     Plan p(scip);
     read(p);
     auto rows = prepare(p);

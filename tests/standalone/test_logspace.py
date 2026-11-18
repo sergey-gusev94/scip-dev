@@ -4,6 +4,7 @@ Each subprocess goes through the shared machine's bounded solver wrapper.
 """
 
 import os
+import platform
 import re
 import subprocess
 from pathlib import Path
@@ -124,7 +125,9 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-9)
 
 
-@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable"])
+@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward",
+    pytest.param("sse-downward", marks=pytest.mark.skipif(platform.machine() != "x86_64",
+                                                          reason="MXCSR is x86-64 only"))])
 def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
@@ -145,6 +148,9 @@ def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     # Unsupported premises refuse; otherwise freeTransform permits a fresh
     # block with the same physical candidate.
     assert result.stdout.count("name=logspace applicable=1 acted=1") == (0 if mode is not None else 2)
+    if mode in ("downward", "sse-downward"):
+        # The platform check refuses before recognition.
+        assert "name=logspace applicable=0 acted=0" in result.stdout
 
 
 def test_accepted_premises_have_containing_log_allowances(tmp_path):
@@ -314,3 +320,35 @@ END
     for output in (off, on):
         assert "optimal solution found" in output
         assert value(output) == pytest.approx(-2e12, rel=1e-9)
+
+
+@pytest.mark.skipif(platform.machine() != "x86_64", reason="glibc x86-64 premise")
+def test_interposed_pow_refuses(tmp_path):
+    """The pow premise names glibc's own libm; a preloaded pow refuses."""
+    harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
+    if not harness:
+        pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
+    source = tmp_path / "pow.c"
+    source.write_text("#include <math.h>\n#include <dlfcn.h>\ndouble pow(double x, double y)\n"
+                      "{ double (*real)(double, double) = dlsym(RTLD_NEXT, \"pow\"); return real(x, y); }\n")
+    library = tmp_path / "libpow.so"
+    try:
+        subprocess.run(["cc", "-shared", "-fPIC", "-O1", str(source), "-o", str(library), "-ldl"],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("no C compiler for the preload library")
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=1, ub=5)
+    y = m.addVar("y", lb=1, ub=5)
+    m.addCons(x * y >= 3.5)
+    m.setObjective(3 * x + 2 * y)
+    path = tmp_path / "continuous.cip"
+    m.writeProblem(str(path))
+    env = {**os.environ, "LD_PRELOAD": str(library)}
+    result = subprocess.run([WRAPPER, "30", harness, str(path)], capture_output=True, text=True,
+                            timeout=35, env=env)
+    # The harness then requires added rows and fails; the refusal is what counts.
+    assert "name=logspace applicable=1 acted=1" not in result.stdout, result.stdout + result.stderr
+    assert "name=logspace applicable=0 acted=0" in result.stdout
+

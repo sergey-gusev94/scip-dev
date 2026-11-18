@@ -199,12 +199,14 @@ set(scipsources
     scip/presol_integerquadratic.cpp
     scip/presol_partitionpatterns.cpp
     scip/presol_rectanglelayouts.cpp
+    scip/presol_onoffhull.cpp
     scip/presol_milp.cpp
     scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
     scip/presol_pedigreedeep.cpp
     scip/presol_booleanlowreach.cpp
     scip/presol_booleanlevels.cpp
+    scip/optimum_publication.cpp
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
@@ -273,6 +275,7 @@ set(scipsources
     scip/sepa_clique.c
     scip/sepa_closecuts.c
     scip/sepa_aggregation.c
+    scip/relax_sharedservicemodels.cpp
     scip/sepa_sharedservice.cpp
     scip/sepa_convexproj.c
     scip/sepa_disjunctive.c
@@ -804,6 +807,7 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_onoffhull.h
     scip/presol_logspace.h
     scip/presol_finitefibers.h
     scip/presol_qpkktref.h
@@ -982,6 +986,9 @@ set(scipheaders
     scip/sepa_clique.h
     scip/sepa_closecuts.h
     scip/sepa_aggregation.h
+    scip/relax_sharedservicemodels.h
+    scip/shared_service_models.hpp
+    scip/shared_service_structure.hpp
     scip/sepa_sharedservice.h
     scip/sepa_convexproj.h
     scip/sepa_disjunctive.h
@@ -1205,7 +1212,9 @@ setLibProperties(librectlu "rectlu")
 
 # The certified box engine is versioned and built with this solver.
 list(APPEND scipsources scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp)
-set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp
+# presol_logspace.cpp instantiates the same lowdim/interval.hpp enclosures; the
+# linker keeps one copy of each inline function, so it needs the same flags.
+set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp scip/presol_logspace.cpp
     PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
 
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})

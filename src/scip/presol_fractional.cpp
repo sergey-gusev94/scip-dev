@@ -9,6 +9,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_exp.h"
 #include "scip/scipdefplugins.h"
+#include "scip/paid_bound_publication.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cfenv>
@@ -944,8 +945,10 @@ Q bound(Packet &p)
 struct Data
 {
    SCIP_Bool enabled = FALSE;
-   bool ready = false, published = false, caught = false, attempted = false, acted = false;
+   bool ready = false, published = false, caught = false, attempted = false, acted = false, audited = false;
    double bound = 0, seconds = 0;
+   Q minimized = 0; // installed bound in original minimized units
+   int failures = 0;
    long visits = 0;
 };
 static SCIP_DECL_PRESOLEXEC(execute)
@@ -1000,27 +1003,71 @@ static SCIP_DECL_PRESOLINITPRE(prepare)
                    applicable ? 1 : 0, d->seconds);
    return SCIP_OKAY;
 }
+// A later incumbent below the installed paid bound contradicts its
+// allowances: report a contract failure. Original units survive restarts.
+static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
+{
+   if (!d->acted || sol == nullptr)
+      return SCIP_OKAY;
+   double value = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sol);
+   bool below = !std::isfinite(value);
+   try
+   {
+      below = below || q(value) < d->minimized;
+   }
+   catch (...)
+   {
+      below = true; // cannot certify the comparison
+   }
+   if (!below)
+      return SCIP_OKAY;
+   ++d->failures;
+   SCIPwarningMessage(scip,
+                      "fractional-homogenization: later incumbent %.17g below published bound %.17g; "
+                      "contract failure\n",
+                      SCIPgetSolOrigObj(scip, sol), d->bound);
+   SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=%d later_incumbent=1\n",
+                   d->failures);
+   d->acted = false;
+   return SCIP_INVALIDDATA;
+}
 static SCIP_DECL_EVENTEXEC(publish)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
+   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_SOLFOUND)
+      return audit(scip, d, SCIPeventGetSol(event));
    if (!d->enabled || !d->ready || d->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
-   bool minimize = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE;
    // NODEFOCUSED precedes SCIP's copy of the domain (pseudo-objective)
    // bound into the node. Compare both, in transformed minimization units.
    double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
-   double incumbent = SCIPgetPrimalbound(scip);
-   bool crossing = SCIPgetBestSol(scip) != nullptr &&
-                   (minimize ? SCIPisGT(scip, d->bound, incumbent) : SCIPisLT(scip, d->bound, incumbent));
-   if (crossing)
-      SCIPinfoMessage(scip, nullptr,
-                      "fractional bound refused: original-unit bound %.17g crosses native incumbent %.17g\n",
-                      d->bound, incumbent);
-   else if (SCIPisGT(scip, SCIPtransformObj(scip, d->bound), current))
+   double internal = 0;
+   bool transported = false, compatible = false;
+   try
    {
-      SCIP_CALL(SCIPupdateLocalDualbound(scip, d->bound));
+      // d->bound is outward in original units, so objsense * d->bound is a
+      // valid exact lower bound in original minimized units.
+      d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
+      transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
+      compatible = transported && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+   }
+   catch (...)
+   {
+      transported = compatible = false; // refuse; nothing was installed
+   }
+   if (!transported)
+      SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
+   else if (!compatible)
+      SCIPinfoMessage(scip, nullptr,
+                      "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
+                      d->bound);
+   else if (SCIPisGT(scip, internal, current))
+   {
+      // Install the outward transformed value; SCIPupdateLocalDualbound
+      // would retransform in floating point and could round inward.
+      SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
       d->acted = true;
    }
    SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
@@ -1033,7 +1080,12 @@ static SCIP_DECL_EVENTEXEC(publish)
 static SCIP_DECL_EVENTINITSOL(startEvents)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
-   if (!d->enabled || !d->ready || d->published)
+   if (!d->enabled || !d->ready)
+      return SCIP_OKAY;
+   // Audit every later incumbent, also after a restart that keeps the bound.
+   d->audited = true;
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
+   if (d->published)
       return SCIP_OKAY;
    d->caught = true;
    SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
@@ -1042,6 +1094,11 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
 static SCIP_DECL_EVENTEXITSOL(stopEvents)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
+   if (d->audited)
+   {
+      d->audited = false;
+      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, -1));
+   }
    if (!d->caught)
       return SCIP_OKAY;
    d->caught = false;

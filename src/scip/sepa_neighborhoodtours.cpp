@@ -50,6 +50,9 @@ struct SCIP_SepaData
    SCIP_SEPA *owner = nullptr;
    int filter = -1, savedrestarts = -1;
    bool restartguard = false;
+   double installed = 0; // published bound, transformed units
+   bool audited = false;
+   int failures = 0;
 };
 namespace
 {
@@ -725,6 +728,15 @@ static void checkPublication( SCIP *scip, double internal )
    if( SCIPgetUpperbound( scip ) < internal )
       throw Refusal( "incumbent below certificate" );
 }
+/** The allowances use feastol with linear rows checked relatively; the optional
+ *  relative-zero acceptance of linear rows is not covered. (LP rows are accepted
+ *  within lp feastol, which SCIP caps at feastol.) */
+static void checkSettings( SCIP *scip )
+{
+   SCIP_Bool relmax = TRUE;
+   if( SCIPgetBoolParam( scip, "constraints/linear/checkrelmaxabs", &relmax ) != SCIP_OKAY || relmax )
+      throw Refusal( "unsupported acceptance settings" );
+}
 /** Publish after root separation and heuristics, then update the created children. */
 static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
 {
@@ -737,6 +749,7 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
    auto started = std::chrono::steady_clock::now();
    try
    {
+      checkSettings( scip );
       Capture capture( scip );
       data->applicable = true;
       SCIP_Real limit;
@@ -767,6 +780,8 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
             data->restartguard = true;
          }
          SCIP_CALL( SCIPupdateLocalDualbound( scip, external ) );
+         data->installed = SCIPtransformObj( scip, external );
+         data->audited = true;
          // Children already exist at NODEBRANCHED. Update them now so the
          // open-node minimum reflects the certificate immediately.
          SCIP_NODE **children = nullptr;
@@ -800,6 +815,25 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
 static SCIP_DECL_EVENTEXEC( rootexit )
 {
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
+   // A later incumbent below the published paid bound contradicts its
+   // allowances: report a contract failure and stop.
+   if( SCIPeventGetType( event ) & SCIP_EVENTTYPE_SOLFOUND )
+   {
+      SCIP_SOL *sol = SCIPeventGetSol( event );
+      if( data->audited && sol != nullptr && !( SCIPgetSolTransObj( scip, sol ) >= data->installed ) )
+      {
+         ++data->failures;
+         SCIPwarningMessage( scip,
+                             "neighborhood-tours: later incumbent %.17g below published bound %.17g; contract "
+                             "failure\n",
+                             SCIPgetSolOrigObj( scip, sol ), SCIPretransformObj( scip, data->installed ) );
+         SCIPinfoMessage( scip, nullptr, "[neighborhoodtours] contract_failures=%d later_incumbent=1\n",
+                          data->failures );
+         data->audited = false;
+         return SCIP_INVALIDDATA;
+      }
+      return SCIP_OKAY;
+   }
    if( data->enabled && SCIPgetDepth( scip ) == 0 && SCIPeventGetType( event ) == SCIP_EVENTTYPE_NODEBRANCHED &&
        SCIPgetLPSolstat( scip ) == SCIP_LPSOLSTAT_OPTIMAL )
    {
@@ -815,7 +849,8 @@ static SCIP_DECL_EVENTINIT( eventinit )
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->enabled )
    {
-      SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED, eventhdlr, nullptr, &data->filter ) );
+      SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
+                                 &data->filter ) );
    }
    return SCIP_OKAY;
 }
@@ -824,7 +859,8 @@ static SCIP_DECL_EVENTEXIT( eventexit )
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->filter >= 0 )
    {
-      SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED, eventhdlr, nullptr, data->filter ) );
+      SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
+                                data->filter ) );
       data->filter = -1;
    }
    return SCIP_OKAY;
@@ -838,6 +874,7 @@ static SCIP_DECL_SEPAINITSOL( initsol )
       data->seconds = 0;
       data->applicable = false;
       data->acted = false;
+      data->audited = false;
       data->marked = false;
       data->refusal = "not visited";
    }
@@ -846,6 +883,7 @@ static SCIP_DECL_SEPAINITSOL( initsol )
 static SCIP_DECL_SEPAEXITSOL( exitsol )
 {
    auto data = SCIPsepaGetData( sepa );
+   data->audited = false;
    if( data->restartguard )
    {
       SCIP_CALL( SCIPsetIntParam( scip, "presolving/maxrestarts", data->savedrestarts ) );

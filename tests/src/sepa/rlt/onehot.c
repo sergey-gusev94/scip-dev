@@ -189,7 +189,10 @@ Test(onehot, accepted_and_errors_keep_outward_rows)
    CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPfree(&scip) );
 }
 
-Test(onehot, complemented_clique_product_formulas)
+/* A clique in SCIP's table can come from native tolerance-based reasoning
+ * without a checked row that certifies its rounded count. Neither its zero
+ * product nor its complemented-literal substitutions are premises. */
+Test(onehot, clique_table_is_not_a_premise)
 {
    int mode;
    for( mode = 0; mode < 4; ++mode )
@@ -203,19 +206,18 @@ Test(onehot, complemented_clique_product_formulas)
       tx = transformed(scip,x); tj = transformed(scip,j); vars[0]=tx; vars[1]=tj; vars[2]=transformed(scip,z);
       values[2]=TRUE; values[0] = mode < 2; values[1] = mode == 0 || mode == 2;
       CALL( SCIPaddClique(scip,vars,values,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
-      cr_assert(ohProduct(tx,tj,&dummy,0,&expr,NULL));
-      if(mode==0) cr_assert(expr.n==0 && expr.constant==0.);
-      if(mode==1) cr_assert(expr.n==1 && expr.vars[0]==tx && expr.constant==0.);
-      if(mode==2) cr_assert(expr.n==1 && expr.vars[0]==tj && expr.constant==0.);
-      if(mode==3) cr_assert(expr.n==2 && expr.constant == -1.);
+      cr_assert(SCIPgetNCliques(scip) > 0); /* the clique is in the table */
+      cr_assert(!ohProduct(tx,tj,&dummy,0,&expr,NULL));
       {
-         OH_SETS sets={0}; OH_EXPR bounded; int work=0;
+         OH_GROUP* groups; int ngroups = -1, groupwork = 0;
+         CALL( ohGroups(scip,&groups,&ngroups,&groupwork,TRUE) );
+         cr_assert_eq(ngroups,0); /* the clique is not a one-hot group */
+         ohFreeGroups(scip,&groups,ngroups);
+      }
+      {
+         OH_SETS sets={0}; int work=0;
          sets.work=&work;
-         cr_assert(ohProduct(tx,tj,&dummy,0,&bounded,&sets));
-         cr_assert_eq(bounded.n,expr.n); cr_assert(bounded.constant==expr.constant);
-         if( bounded.n>0 ) cr_assert(bounded.vars[0]==expr.vars[0]);
-         work=OH_WORK;
-         cr_assert(!ohProduct(tx,tj,&dummy,0,&bounded,&sets) && work>OH_WORK);
+         cr_assert(!ohProduct(tx,tj,&dummy,0,&expr,&sets));
       }
       CALL( SCIPreleaseVar(scip,&z) ); CALL( SCIPreleaseVar(scip,&j) ); CALL( SCIPreleaseVar(scip,&x) ); CALL( SCIPfree(&scip) );
    }
@@ -423,7 +425,7 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    CALL( SCIPsetRealParam(scip,"presolving/clqtablefac",SCIPinfinity(scip)) );
    CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
    vars[0]=transformed(scip,x); vars[1]=transformed(scip,j); vars[2]=transformed(scip,z);
-   CALL( SCIPaddClique(scip,vars,NULL,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
+   (void)infeasible; (void)changes;
    product.a=vars[0]; product.b=vars[1]; product.y=transformed(scip,y);
    candidate.group=-1; candidate.mult=vars[0];
    CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,NULL,FALSE,&row) );
@@ -448,7 +450,7 @@ int main(void)
    test_active_and_then_unproved_native_merge();
    test_varbound_triple_requires_nonnegative_resultant();
    test_accepted_and_errors_keep_outward_rows();
-   test_complemented_clique_product_formulas();
+   test_clique_table_is_not_a_premise();
    test_active_shared_row_zero_without_clique_storage();
    test_unsafe_premise_forms_are_refused();
    test_exact_power_two_scaling_preserves_outward_rhs();
