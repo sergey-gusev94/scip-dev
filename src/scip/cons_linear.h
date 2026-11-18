@@ -383,6 +383,14 @@ SCIP_RETCODE SCIPclassifyConstraintTypesLinear(
    );
 
 
+/** keeps a linear constraint out of the NLP relaxation; it stays checked and enforced, so solutions from NLP-based
+ *  heuristics are still checked against it before they are stored */
+SCIP_EXPORT
+SCIP_RETCODE SCIPexcludeFromNlpLinear(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< linear constraint */
+   );
+
 /** whether a linear constraint uses the absolute feasibility check */
 SCIP_EXPORT
 SCIP_Bool SCIPisCheckabsoluteLinear(

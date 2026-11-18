@@ -443,6 +443,10 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          need (std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count () <= budget,
                "publication deadline");
          SCIP_CALL (SCIPaddCons (scip, cons.value));
+         // The floor bounds the objective from below and adds nothing to the
+         // NLP heuristics' models, where it slowed them down. It stays checked
+         // and enforced, so their solutions are still checked against it.
+         SCIP_CALL (SCIPexcludeFromNlpLinear (scip, cons.value));
          plan.paid = paid;
          plan.acted = true;
          if (candidate.value)

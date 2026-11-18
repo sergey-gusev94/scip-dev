@@ -263,6 +263,7 @@ struct SCIP_ConsData
    unsigned int          hasnonbinvar:1;     /**< does the constraint contain at least one non-binary variable? */
    unsigned int          hasnonbinvalid:1;   /**< is the information stored in hasnonbinvar and hascontvar valid? */
    unsigned int          checkabsolute:1;    /**< should the constraint be checked w.r.t. an absolute feasibilty tolerance? */
+   unsigned int          nonlprow:1;         /**< should the constraint stay out of the NLP relaxation? */
 };
 
 /** event data for bound change event */
@@ -1025,6 +1026,7 @@ SCIP_RETCODE consdataCreate(
    (*consdata)->varsdeleted = FALSE;
    (*consdata)->rangedrowpropagated = 0;
    (*consdata)->checkabsolute = FALSE;
+   (*consdata)->nonlprow = FALSE;
 
    if( SCIPisTransformed(scip) )
    {
@@ -7507,6 +7509,10 @@ SCIP_RETCODE addNlrow(
 
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
+
+   /* a constraint excluded from the NLP is still checked and enforced */
+   if( consdata->nonlprow )
+      return SCIP_OKAY;
 
    if( consdata->nlrow == NULL )
    {
@@ -18319,6 +18325,33 @@ SCIP_RETCODE SCIPdelCoefLinear(
 
    SCIP_CALL( SCIPchgCoefLinear(scip, cons, var, 0.0) );
 
+   return SCIP_OKAY;
+}
+
+/** keeps a linear constraint out of the NLP relaxation; it stays checked and enforced as before, so solutions from
+ *  NLP-based heuristics are still checked against it before they are stored */
+SCIP_RETCODE SCIPexcludeFromNlpLinear(
+   SCIP*                 scip,
+   SCIP_CONS*            cons
+   )
+{
+   SCIP_CONSDATA* consdata;
+
+   assert(scip != NULL);
+   assert(cons != NULL);
+
+   if( strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), CONSHDLR_NAME) != 0 )
+   {
+      SCIPerrorMessage("constraint is not linear\n");
+      return SCIP_INVALIDDATA;
+   }
+   consdata = SCIPconsGetData(cons);
+   assert(consdata != NULL);
+   consdata->nonlprow = TRUE;
+   if( consdata->nlrow != NULL && SCIPnlrowIsInNLP(consdata->nlrow) )
+   {
+      SCIP_CALL( SCIPdelNlRow(scip, consdata->nlrow) );
+   }
    return SCIP_OKAY;
 }
 

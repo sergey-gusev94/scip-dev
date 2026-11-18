@@ -6,6 +6,8 @@
 #include "scip/expr_var.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_message.h"
+#include "scip/pub_nlp.h"
+#include "scip/scip_nlp.h"
 #include "scip/struct_presol.h"
 #include "scip/struct_cons.h"
 #include "scip/scip.h"
@@ -553,6 +555,96 @@ presolvedOnlyPoint ()
    ok (SCIPfreeSol (scip, &sol));
    ok (SCIPfree (&scip));
 }
+// The checked floor row stays out of SCIP's NLP, which the NLP heuristics
+// solve, and is still enforced: a candidate below the floor that passes every
+// other constraint (the point of presolvedOnlyPoint) is refused at storage.
+static bool floorChecked = false;
+static SCIP_DECL_EVENTEXEC (noFloorEvent)
+{
+   return SCIP_OKAY;
+}
+// Constraint handlers add their NLP rows at INITSOL, before event handlers.
+static SCIP_DECL_EVENTINITSOL (checkFloorOutOfNlp)
+{
+   // SCIPfindCons does not search in INITSOLVE; look in the linear handler.
+   SCIP_CONS *floorcons = nullptr;
+   SCIP_CONSHDLR *linear = SCIPfindConshdlr (scip, "linear");
+   for (int i = 0; i < SCIPconshdlrGetNConss (linear); ++i)
+      if (std::strcmp (SCIPconsGetName (SCIPconshdlrGetConss (linear)[i]), "location_allocation_floor") == 0)
+         floorcons = SCIPconshdlrGetConss (linear)[i];
+   assert (floorcons && SCIPconsIsActive (floorcons) && SCIPconsIsChecked (floorcons)
+           && SCIPconsIsEnforced (floorcons));
+   assert (SCIPisNLPConstructed (scip));
+   int linearRows = 0;
+   for (int i = 0; i < SCIPgetNNLPNlRows (scip); ++i)
+      {
+         SCIP_NLROW *row = SCIPgetNLPNlRows (scip)[i];
+         assert (std::strcmp (SCIPnlrowGetName (row), "location_allocation_floor") != 0);
+         if (SCIPnlrowGetExpr (row) == nullptr)
+            ++linearRows;
+      }
+   // The model's other checked linear rows are in the NLP.
+   assert (linearRows > 0);
+   floorChecked = true;
+   return SCIP_OKAY;
+}
+static void
+floorOutOfNlp ()
+{
+   Data d = toy ();
+   objectiveRows.clear ();
+   for (size_t j = 0; j < d.rows.size (); ++j)
+      for (auto &term : d.rows[j].p)
+         if (term.first.size () == 1 && d.objective.count (term.first[0]))
+            objectiveRows.push_back (j);
+   Work work (30);
+   Structure s (d, work);
+   work.stage (50000000);
+   auto a = allowances (s, 1e-6);
+   auto f = floor (s, a.capacity);
+   work.stage (500000000);
+   auto p = partitions (s, f, a.capacity);
+   auto point = witness (s, p);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_PRESOL *helper = nullptr;
+   rescaled = false;
+   ok (SCIPincludePresolBasic (scip, &helper, "test-rescale-rows", "test", 100000000, 1, SCIP_PRESOLTIMING_FAST,
+                               rescaleObjectiveRows, nullptr));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
+   SCIP_EVENTHDLR *handler = nullptr;
+   floorChecked = false;
+   ok (SCIPincludeEventhdlrBasic (scip, &handler, "test-floor-nlp", "test", noFloorEvent, nullptr));
+   ok (SCIPsetEventhdlrInitsol (scip, handler, checkFloorOutOfNlp));
+   ok (SCIPpresolve (scip));
+   assert (rescaled);
+   // Storage: the candidate below the floor, as an NLP heuristic could submit it.
+   SCIP_SOL *sol = nullptr;
+   ok (SCIPcreateSol (scip, &sol, nullptr));
+   for (size_t j = 0; j < vars.size (); ++j)
+      {
+         SCIP_VAR *t = nullptr;
+         ok (SCIPgetTransformedVar (scip, vars[j], &t));
+         double value = point.first[j];
+         if (d.objective.count (j) && value >= 1e-3)
+            value -= 9e-4;
+         ok (SCIPsetSolVal (scip, sol, t, value));
+      }
+   SCIP_RESULT floorresult = SCIP_DIDNOTRUN;
+   ok (SCIPcheckCons (scip, SCIPfindCons (scip, "location_allocation_floor"), sol, TRUE, TRUE, FALSE,
+                      &floorresult));
+   assert (floorresult == SCIP_INFEASIBLE);
+   SCIP_Bool stored = TRUE;
+   ok (SCIPtrySolFree (scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+   assert (!stored);
+   // NLP: built without the floor row.
+   ok (SCIPsolve (scip));
+   assert (floorChecked);
+   ok (SCIPfree (&scip));
+}
 int
 main ()
 {
@@ -560,6 +652,7 @@ main ()
    nearToleranceAndGuard ();
    nearToleranceAndGuard (40, true);
    presolvedOnlyPoint ();
+   floorOutOfNlp ();
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();
