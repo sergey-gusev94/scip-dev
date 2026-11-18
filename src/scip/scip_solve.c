@@ -2854,6 +2854,13 @@ SCIP_RETCODE SCIPsolve(
    }
    while( restart && !SCIPsolveIsStopped(scip->set, scip->stat, TRUE) );
 
+   /* a dual-gap contract failure recorded in a presolve that finished the problem must not end in a conclusive
+    * status either */
+   if( scip->set->dualgapfinal != NULL )
+   {
+      SCIP_CALL( scip->set->dualgapfinal(scip, scip->set->dualgapdata) );
+   }
+
    /* we have to store all unprocessed nodes if reoptimization is enabled */
    if( scip->set->reopt_enable && scip->set->stage != SCIP_STAGE_PRESOLVING
     && SCIPsolveIsStopped(scip->set, scip->stat, TRUE) )

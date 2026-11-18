@@ -709,6 +709,7 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
       SCIPerrorMessage("dual-gap-budgets: contract failure recorded; stopping the solve\n");
       return SCIP_INVALIDDATA;
    }
+   state.timing = false;
    if (!acceptanceUnchanged(scip, state)) {
       contractFailure(scip, state, "acceptance settings changed after installation; node value",
                       SCIPgetLocalLowerbound(scip));
@@ -810,7 +811,8 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
                SCIP_CALL(SCIPsetSolVal(scip, repaired, carrier, kept));
                SCIP_Bool stored = FALSE;
                SCIP_CALL(SCIPtrySolFree(scip, &repaired, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
-               if (stored || (SCIPgetNSols(scip) > 0 && SCIPgetPrimalbound(scip) <= kept))
+               // Internal and original units agree under the objective identity.
+               if (stored || SCIPgetCutoffbound(scip) <= kept)
                   ++state.enforcementStored;
                else {
                   SCIPerrorMessage("dual-gap-budgets: the accepted point of a fixed tuple was not stored\n");

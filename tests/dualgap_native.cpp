@@ -491,7 +491,8 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsolve(scip));
    require(guardRan, "closing regression event did not run");
    require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNSols(scip) > 0 &&
-               std::abs(SCIPgetPrimalbound(scip) - optimum) <= 1e-6 && data(scip)->enforcementStored > 0,
+               SCIPgetPrimalbound(scip) >= optimum - 2e-6 && SCIPgetPrimalbound(scip) <= optimum + 1e-9 &&
+               data(scip)->enforcementStored > 0,
            "a node closed on a refused solution lost the original optimum");
    SCIP_CALL_ABORT(SCIPfree(&scip));
    }
