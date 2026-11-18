@@ -3,10 +3,11 @@
  * builds. See minlp-bench/report/topics/pump-floors/method.tex for the
  * numerical contract.
  *
- * The rows are certified on the presolved model, after each presolve, against
- * the checks that SCIP applies to candidate solutions during the search, and
- * they are deleted before any later presolve (restart), so that presolve never
- * rewrites them or derives reductions from them.
+ * The rows are certified on the presolved model, immediately before the search
+ * starts (also after each restart), against the checks that SCIP applies to
+ * candidate solutions during the search, and they are deleted before any later
+ * presolve, so that presolve never rewrites them or derives reductions from
+ * them.
  */
 #include "scip/pump_floors.h"
 #include "scip/cons_linear.h"
@@ -1846,6 +1847,11 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
    if (!s)
       return SCIP_OKAY;
    if (!s->enabled && s->rows.empty())
+      return SCIP_OKAY;
+   // In the presolved stage rows cannot be deleted. The solve calls this once,
+   // immediately before the search starts, after deleting rows at presolve;
+   // rows that exist here come from an explicit earlier call in this stage.
+   if (SCIPgetStage(scip) == SCIP_STAGE_PRESOLVED && !s->rows.empty())
       return SCIP_OKAY;
    SCIP_CALL(clear(scip, s));
    if (!s->enabled)

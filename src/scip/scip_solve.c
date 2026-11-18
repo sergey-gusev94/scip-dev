@@ -1402,12 +1402,6 @@ SCIP_RETCODE presolve(
          SCIPprobResortVars(scip->transprob);
       }
 
-      /* certify pump rows against the checks of the presolved model and add them */
-      if( !(*infeasible) && !(*unbounded) && !(*vanished) )
-      {
-         SCIP_CALL( SCIPapplyPumpFloors(scip) );
-      }
-
       /* determine number of non-zeros */
       maxnonzeros = (SCIP_Real)SCIPgetNConss(scip) * SCIPgetNVars(scip);
       maxnonzeros = MAX(maxnonzeros, 1.0);
@@ -2803,6 +2797,9 @@ SCIP_RETCODE SCIPsolve(
          {
             SCIP_CALL( prepareReoptimization(scip) );
          }
+
+         /* certify pump rows against the checks of the presolved model, as it stands when the search starts */
+         SCIP_CALL( SCIPapplyPumpFloors(scip) );
 
          /* initialize solving process data structures */
          SCIP_CALL( initSolve(scip, FALSE) );
