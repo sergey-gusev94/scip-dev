@@ -180,14 +180,19 @@ SCIP_RETCODE SCIPsetAdoptionFinal(
    SCIP_SET*             set
    )
 {
+   SCIP_RETCODE first = SCIP_OKAY;
    int i;
 
+   /* every hook runs; the first error is returned */
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( set->adoptionfinal[i] != NULL )
       {
-         SCIP_CALL( set->adoptionfinal[i](set->scip, set->adoptiondata[i]) );
+         SCIP_RETCODE code = set->adoptionfinal[i](set->scip, set->adoptiondata[i]);
+
+         if( first == SCIP_OKAY )
+            first = code;
       }
-   return SCIP_OKAY;
+   return first;
 }
 
 /** number of checks the adoption constraint handler enforces */

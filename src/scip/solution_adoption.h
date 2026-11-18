@@ -114,7 +114,7 @@ SCIP_RETCODE SCIPsetAdoptionEnforce(
    SCIP_RESULT*          result              /**< result of the enforcement */
    );
 
-/** calls the registered final hooks; returns the first error */
+/** calls every registered final hook; returns the first error */
 SCIP_RETCODE SCIPsetAdoptionFinal(
    SCIP_SET*             set                 /**< global SCIP settings */
    );
