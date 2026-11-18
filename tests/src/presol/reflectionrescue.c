@@ -226,18 +226,25 @@ Test(reflectionrescue, rectangle_layout_handler_is_admitted)
 }
 
 /* Facility Lagrangian registers a SOLFOUND audit handler that subscribes only
- * in INITSOL. Its presence alone once refused every reflection source. */
+ * in INITSOL. Its presence alone once refused every reflection source, with the
+ * feature on or off. The full solve also runs its subscription, the relaxator
+ * and the drop. */
 Test(reflectionrescue, facility_lagrangian_audit_handler_is_admitted)
 {
-   SCIP* scip = NULL;
-   create_model(&scip);
-   cr_assert_not_null(SCIPfindEventhdlr(scip, "facilitylagrangian"));
-   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "relaxing/facilitylagrangian/enabled", TRUE));
-   SCIP_CALL_ABORT(SCIPpresolve(scip));
-   cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
-   cr_assert_not_null(SCIPgetBestSol(scip));
-   free_model(&scip);
+   int enabled;
+   for( enabled = 0; enabled <= 1; ++enabled )
+   {
+      SCIP* scip = NULL;
+      create_model(&scip);
+      cr_assert_not_null(SCIPfindEventhdlr(scip, "facilitylagrangian"));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "relaxing/facilitylagrangian/enabled", enabled));
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "enabled=%d", enabled);
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL, "enabled=%d", enabled);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+      cr_assert_float_eq(SCIPgetDualbound(scip), -25, 1e-9);
+      free_model(&scip);
+   }
 }
 
 Test(reflectionrescue, disabled_after_initialization_is_admitted)

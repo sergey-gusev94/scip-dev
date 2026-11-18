@@ -204,7 +204,8 @@ void plugins(SCIP* scip)
        * It checks later incumbents but cannot add a row, bound, or solution. */
       "exclusiveregions",
       /* Facility Lagrangian's audit also subscribes in INITSOL, only to
-       * SOLFOUND, and only counts and reports later incumbents. */
+       * SOLFOUND, and only counts and reports later incumbents that cross
+       * its paid bound. */
       "facilitylagrangian", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
