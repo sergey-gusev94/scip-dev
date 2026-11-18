@@ -80,19 +80,63 @@ inline Rational originalMinimum(SCIP* scip, const Rational& minimum)
       + int(SCIPgetObjsense(scip)) * Rational(SCIPgetOrigObjoffset(scip));
 }
 
+/** Exact objective of a solution's stored values: transformed units without offset over the active
+ *  variables, and original units over the original variables, sense-normalized. SCIP's own binary64 sums
+ *  can round a difference away when several terms are nonzero. */
+inline bool exactObjectives(SCIP* scip, SCIP_SOL* sol, Rational& transformed, Rational& original)
+{
+   transformed = 0;
+   original = Rational(SCIPgetOrigObjoffset(scip));
+   for( int i = 0; i < SCIPgetNVars(scip); ++i )
+   {
+      const SCIP_Real objective = SCIPvarGetObj(SCIPgetVars(scip)[i]);
+      if( objective == 0.0 )
+         continue;
+      const SCIP_Real value = SCIPgetSolVal(scip, sol, SCIPgetVars(scip)[i]);
+      if( !std::isfinite(objective) || !std::isfinite(value) || value == SCIP_INVALID )
+         return false;
+      transformed += Rational(objective) * Rational(value);
+   }
+   for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+   {
+      const SCIP_Real objective = SCIPvarGetObj(SCIPgetOrigVars(scip)[i]);
+      if( objective == 0.0 )
+         continue;
+      const SCIP_Real value = SCIPgetSolVal(scip, sol, SCIPgetOrigVars(scip)[i]);
+      if( !std::isfinite(objective) || !std::isfinite(value) || value == SCIP_INVALID )
+         return false;
+      original += Rational(objective) * Rational(value);
+   }
+   original *= int(SCIPgetObjsense(scip));
+   return true;
+}
+
+/** Both SCIP's reported objectives and the exact objectives of the stored values, in both units. */
+inline bool objectivesWithin(SCIP* scip, SCIP_SOL* sol, const Rational& minimum, const Rational& epsilon,
+   bool below)
+{
+   const Rational original = originalMinimum(scip, minimum);
+   const SCIP_Real transvalue = SCIPgetSolTransObj(scip, sol);
+   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sol);
+   Rational transexact, origexact;
+   if( !std::isfinite(transvalue) || !std::isfinite(origvalue) || !exactObjectives(scip, sol, transexact, origexact) )
+      return false;
+   const Rational values[2][2] = {{Rational(transvalue), transexact}, {Rational(origvalue), origexact}};
+   const Rational targets[2] = {minimum, original};
+   for( int unit = 0; unit < 2; ++unit )
+      for( const Rational& value : values[unit] )
+         if( below ? value < targets[unit] - epsilon : abs(value - targets[unit]) > epsilon )
+            return false;
+   return true;
+}
+
 inline bool incumbentsCompatible(SCIP* scip, const Rational& minimum)
 {
    const Rational epsilon = publicationEpsilon(scip);
-   const Rational original = originalMinimum(scip, minimum);
    SCIP_SOL** sols = SCIPgetSols(scip);
    for( int i = 0; i < SCIPgetNSols(scip); ++i )
-   {
-      const SCIP_Real transvalue = SCIPgetSolTransObj(scip, sols[i]);
-      const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sols[i]);
-      if( !std::isfinite(transvalue) || !std::isfinite(origvalue)
-         || Rational(transvalue) < minimum - epsilon || Rational(origvalue) < original - epsilon )
+      if( !objectivesWithin(scip, sols[i], minimum, epsilon, true) )
          return false;
-   }
    return true;
 }
 
@@ -115,15 +159,8 @@ inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* wi
 {
    /* SCIPtrySolFree() retains this object only if stored. Compare identity before reading it:
     * acceptance events may have installed a better solution. */
-   if( !stored || SCIPgetBestSol(scip) != witness || !incumbentsCompatible(scip, minimum) )
-      return false;
-   const SCIP_Real transvalue = SCIPgetSolTransObj(scip, witness);
-   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
-   if( !std::isfinite(transvalue) || !std::isfinite(origvalue) )
-      return false;
-   const Rational epsilon = publicationEpsilon(scip);
-   return abs(Rational(transvalue) - minimum) <= epsilon
-      && abs(Rational(origvalue) - originalMinimum(scip, minimum)) <= epsilon;
+   return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
+      && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false);
 }
 }
 #endif
