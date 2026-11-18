@@ -246,12 +246,14 @@ struct RunCompactAuditContracts
 } runCompactAuditContracts;
 
 /* An event handler included before the default plugins initializes before
- * mixfix and stores an unchecked solution, as a solution supplied by the user
- * or kept from an earlier solve would be stored when mixfix runs. */
+ * mixfix and stores a solution there. Real candidates, supplied by the user or
+ * kept from an earlier solve, are checked at transformation and would be
+ * dropped on this infeasible model, so the test stores an unchecked one. */
+static bool storeSolution = false;
 static SCIP_DECL_EVENTEXEC(storeSolutionExec) { return SCIP_OKAY; }
 static SCIP_DECL_EVENTINIT(storeSolutionInit)
 {
-   if (SCIPeventhdlrGetData(eventhdlr) == nullptr)
+   if (!storeSolution)
       return SCIP_OKAY;
    SCIP_SOL* sol = nullptr;
    SCIP_Bool stored = FALSE;
@@ -268,8 +270,9 @@ static void storedSolutionRefusal()
       SCIP* s = nullptr;
       SCIP_CALL_ABORT(SCIPcreate(&s));
       SCIP_EVENTHDLR* handler = nullptr;
+      storeSolution = store != 0;
       SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(s, &handler, "storesolution", "stores a solution at init",
-         storeSolutionExec, store ? reinterpret_cast<SCIP_EVENTHDLRDATA*>(s) : nullptr));
+         storeSolutionExec, nullptr));
       SCIP_CALL_ABORT(SCIPsetEventhdlrInit(s, handler, storeSolutionInit));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
       SCIPsetMessagehdlrQuiet(s, TRUE);
@@ -331,10 +334,21 @@ static void storedSolutionRefusal()
          assert(SCIPfindCons(s, "mixfix-certificate") != nullptr);
          assert(integrationMessages.find("[feature] name=mixfix applicable=1 acted=1") != std::string::npos);
       }
+      if (!store)
+      {
+         // With reoptimization enabled the feature does not run.
+         SCIP_CALL_ABORT(SCIPfreeTransform(s));
+         SCIP_CALL_ABORT(SCIPenableReoptimization(s, TRUE));
+         integrationMessages.clear();
+         SCIP_CALL_ABORT(SCIPtransformProb(s));
+         assert(SCIPfindCons(s, "mixfix-certificate") == nullptr);
+         assert(integrationMessages.find("[feature] name=mixfix ") == std::string::npos);
+      }
       for (auto var : {f, stock, x, z, inventory})
          SCIP_CALL_ABORT(SCIPreleaseVar(s, &var));
       SCIP_CALL_ABORT(SCIPfree(&s));
    }
+   storeSolution = false;
    std::cout << "stored-solution refusal checks passed\n";
 }
 struct RunStoredSolutionRefusal

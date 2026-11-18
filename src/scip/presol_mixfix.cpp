@@ -344,7 +344,10 @@ SCIP_DECL_EVENTFREE(freeMixfix) {
 }
 SCIP_DECL_EVENTEXEC(eventMixfix) { return SCIP_OKAY; }
 SCIP_DECL_EVENTINIT(initMixfix) {
-   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip))
+   // Reoptimization initializes plugins again after clearing the solution
+   // store, so the stored-solution guard below cannot see earlier solutions.
+   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip) ||
+       SCIPisReoptEnabled(scip))
       return SCIP_OKAY;
    const auto start = std::chrono::steady_clock::now();
    bool applicable = false, acted = false;
