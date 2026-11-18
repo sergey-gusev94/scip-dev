@@ -526,7 +526,7 @@ int main()
    auto relaxs=SCIPgetRelaxs(scip);
    for(int i=0;i<SCIPgetNRelaxs(scip);++i)
       if(std::string(SCIPrelaxGetName(relaxs[i]))!="facilitylagrangian") old.push_back(SCIPrelaxGetName(relaxs[i]));
-   check(old==std::vector<std::string>{"benders"});
+   check((old==std::vector<std::string>{"sharedservicemodels","benders"}));
    check(SCIPcreateProbBasic(scip,"offset-scale")==SCIP_OKAY);
    SCIP_VAR* x=nullptr;
    check(SCIPcreateVarBasic(scip,&x,"x",2,3,6,SCIP_VARTYPE_INTEGER)==SCIP_OKAY);
