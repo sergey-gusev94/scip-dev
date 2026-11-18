@@ -42,7 +42,8 @@ struct DualGapData {
    // solutions; it stays valid after a restart, so it is never reset.
    Q installedOriginal = 0;
    double installedInternal = -INFINITY;
-   unsigned publicationSkipped = 0, contractFailures = 0, adoptionRefused = 0, enforcementRefused = 0;
+   unsigned publicationSkipped = 0, contractFailures = 0, adoptionRefused = 0, enforcementRefused = 0,
+            enforcementBranched = 0, enforcementStored = 0, enforcementEmpty = 0;
 };
 static double now() {
    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -709,6 +710,8 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
    if (rejected != nullptr) {
       ++state.enforcementRefused;
       *result = SCIP_INFEASIBLE;
+      if (SCIPgetNPseudoBranchCands(scip) > 0)
+         ++state.enforcementBranched;
       if (SCIPgetNPseudoBranchCands(scip) == 0) {
          SCIP_VAR *carrier = nullptr;
          bool integral = true;
@@ -727,8 +730,12 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
                Work w; // own counted work: the search budget may be spent
                Arithmetic iv{w};
                double f = iv.enc(state.engine->s.objective.evaluate(x, w)).hi;
-               // Far above any graph error at x, so a refusal there is not the epigraph's.
-               high = iv.add({f, f}, {1 + std::abs(f), 1 + std::abs(f)}).hi;
+               // Above f(x) by more than the certified graph error of the
+               // objective on the certified box plus the tolerance, so the
+               // epigraph accepts there and a refusal comes from a row, a bound
+               // or integrality, none of which reads the carrier.
+               double margin = iv.enc(w.op('+', state.engine->objectiveerror, Q(1) + absq(Q(f)))).hi;
+               high = iv.add({f, f}, {margin, margin}).hi;
             } catch (const Refuse &) {
                high = NAN;
             }
@@ -742,7 +749,10 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             *result = SCIP_CUTOFF;
             // No accepted carrier, or none within the node's carrier bounds: the
             // node holds no storable accepted point. Otherwise offer z*.
-            if (std::isfinite(z) && z <= SCIPvarGetUbLocal(carrier)) {
+            if (!std::isfinite(z) || z > SCIPvarGetUbLocal(carrier))
+               ++state.enforcementEmpty;
+            else {
+               ++state.enforcementStored;
                SCIP_SOL *repaired = nullptr;
                SCIP_CALL(SCIPcreateSolCopy(scip, &repaired, rejected));
                SCIP_CALL(SCIPsetSolVal(scip, repaired, carrier, std::max(z, SCIPvarGetLbLocal(carrier))));
@@ -806,8 +816,14 @@ static bool storedCompatible(SCIP *scip, DualGapData &state, const Q &original, 
                    (std::isfinite(internal) && SCIPgetSolTransObj(scip, sol) < internal);
       bool covered = (state.adopting && SCIPgetNRuns(scip) == state.armedRun) || acceptedOriginally(scip, state, sol);
       if (below && covered) {
+         // The certificate is refuted: it blocks every reduction. Once a bound
+         // is installed this is a contract failure; before, nothing was used.
          state.guardFailed = true;
-         contractFailure(scip, state, "stored solution below the certified bound:", value);
+         if (state.installed)
+            contractFailure(scip, state, "stored solution below the certified bound:", value);
+         else
+            SCIPwarningMessage(scip, "dual-gap-budgets: stored solution %.17g below the certificate; refused\n",
+                               value);
          return false;
       }
       uncovered |= below || !covered;
@@ -1079,9 +1095,11 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
        state.fixingRefusal.c_str());
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] publication_skipped=%u publication_reason=%s contract_failures=%u "
-                   "adoption_refused=%u enforcement_refused=%u\n",
+                   "adoption_refused=%u enforcement_refused=%u enforcement_branched=%u enforcement_stored=%u "
+                   "enforcement_empty=%u\n",
                    state.publicationSkipped, state.publicationRefusal.c_str(), state.contractFailures,
-                   state.adoptionRefused, state.enforcementRefused);
+                   state.adoptionRefused, state.enforcementRefused, state.enforcementBranched,
+                   state.enforcementStored, state.enforcementEmpty);
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d "
                    "separators=%d\n",

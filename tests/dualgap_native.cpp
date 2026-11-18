@@ -308,6 +308,10 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
            "guard fixture did not complete above the planted solution");
    if (guardMode >= 2 && SCIPgetNSols(scip) > 0)
       require(false, "presolved fixture stored a solution before publication");
+   if (guardMode == 4) {
+      state.adopting = true;
+      return SCIP_OKAY;
+   }
    if (guardMode == 3) {
       // Put the certificate in use without a bound or an incumbent, as when a
       // later installation is refused, then let the search continue: it must
@@ -479,8 +483,36 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsolve(scip));
    require(guardRan, "closing regression event did not run");
    require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNSols(scip) > 0 &&
-               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6,
+               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6 && data(scip)->enforcementStored > 0,
            "a node closed on a refused solution lost the original optimum");
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   // The same with the presolved demand row relaxed instead: fixed tuples
+   // x = 0 and x = 1 pass the presolved rows but fail the original demand row
+   // for every carrier, so their nodes hold no accepted point and are cut off.
+   guardMode = 4;
+   guardRan = false;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
+   handler = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node cutoff regression",
+                                             guardEvent, nullptr));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   SCIP_CONS *relaxedDemand = nullptr;
+   SCIP_CALL_ABORT(SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "demand"), &relaxedDemand));
+   SCIP_CALL_ABORT(SCIPchgLhsLinear(scip, relaxedDemand, 0));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   require(guardRan && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL &&
+               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6 && data(scip)->enforcementEmpty > 0,
+           "fixed tuples failing the original rows were not cut off correctly");
    SCIP_CALL_ABORT(SCIPfree(&scip));
    std::cout << "presolved acceptance: only originally accepted points are stored; refused nodes stay open\n";
 }
