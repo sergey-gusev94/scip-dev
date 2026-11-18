@@ -9,7 +9,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_exp.h"
 #include "scip/scipdefplugins.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/paid_bound_publication.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cfenv>

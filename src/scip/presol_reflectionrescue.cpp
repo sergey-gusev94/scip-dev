@@ -7,7 +7,7 @@
 
 #include "scip/presol_reflectionrescue.h"
 #include "scip/reflectionrescue_internal.hpp"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
@@ -206,8 +206,9 @@ void plugins(SCIP* scip)
       /* Nuclear's audit also subscribes in INITSOL, only after its cap was
        * installed, and only reads later solutions. */
       "nuclear-audit",
-      /* Facility-lagrangian's later-incumbent audit subscribes in INITSOL and
-       * only counts contract failures. */
+      /* Facility Lagrangian's audit also subscribes in INITSOL, only to
+       * SOLFOUND, and only counts and reports later incumbents that cross
+       * its paid bound. */
       "facilitylagrangian", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
@@ -405,13 +406,13 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
-      if( !feasible || stop() || !SCIPbooleanIncumbentsCompatible(scip, optimum.value) ) return SCIP_OKAY;
+      if( !feasible || stop() || !SCIPoptimumIncumbentsCompatible(scip, optimum.value) ) return SCIP_OKAY;
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
       SCIP_Bool stored = FALSE;
       SCIP_SOL* witness = solution;
       SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point submission");
-      if( stop() || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) ) return SCIP_OKAY;
+      if( stop() || !SCIPoptimumPublicationAllowed(scip, optimum.value, witness, stored) ) return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if( source.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );

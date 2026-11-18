@@ -7,7 +7,7 @@
 
 #include "scip/presol_booleanlowreach.h"
 #include "scip/booleanlowreach_internal.hpp"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
@@ -328,7 +328,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible && !SCIPisStopped(scip) )
          SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
-      if( !feasible || SCIPisStopped(scip) || !SCIPbooleanIncumbentsCompatible(scip, optimum.value) )
+      if( !feasible || SCIPisStopped(scip) || !SCIPoptimumIncumbentsCompatible(scip, optimum.value) )
       {
          SCIP_CALL( SCIPfreeSol(scip, &sol) );
          return SCIP_OKAY;
@@ -336,7 +336,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
       SCIP_Bool stored = FALSE;
       SCIP_SOL* witness = sol;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
-      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) )
+      if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, optimum.value, witness, stored) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;

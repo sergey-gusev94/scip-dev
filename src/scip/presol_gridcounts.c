@@ -17,6 +17,7 @@
  */
 
 #include "scip/presol_gridcounts.h"
+#include "scip/optimum_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -574,8 +575,11 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    GRID grid;
    SCIP_VAR* transformed[MAXVARS];
    SCIP_SOL* sol = NULL;
+   SCIP_SOL* witness;
    SCIP_RETCODE retcode = SCIP_OKAY;
    SCIP_Bool feasible;
+   SCIP_Bool stored = FALSE;
+   SCIP_Real minimum;
    int64_t objective;
    int i;
 
@@ -632,8 +636,17 @@ static SCIP_DECL_PRESOLEXEC(presolExecGridcounts)
    SCIP_CALL_TERMINATE( retcode, SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE), CLEANUP );
    if( feasible && !SCIPisStopped(scip) )
       SCIP_CALL_TERMINATE( retcode, SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible), CLEANUP );
-   SCIP_CALL_TERMINATE( retcode, SCIPfreeSol(scip, &sol), CLEANUP );
-   if( !feasible || SCIPisStopped(scip) )
+   /* Fixing every variable publishes the exact optimum without a tolerance allowance. The exact-optimum
+    * exception needs the optimum in transformed units exactly, no stored solution below it minus the
+    * objective epsilon, and the checked witness stored as the best solution. */
+   minimum = SCIPvarGetObj(transformed[grid.epi]) * (SCIP_Real)objective;
+   if( !feasible || SCIPisStopped(scip)
+      || fma(SCIPvarGetObj(transformed[grid.epi]), (SCIP_Real)objective, -minimum) != 0.0
+      || !SCIPoptimumIncumbentsCompatible(scip, minimum) )
+      goto CLEANUP;
+   SCIP_CALL_TERMINATE( retcode, SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored), CLEANUP );
+   witness = SCIPoptimumBestWithValues(scip, sol);
+   if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, minimum, witness, witness != NULL) )
       goto CLEANUP;
    SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
       "gridcounts: certified epigraph optimum %.0f (%d grid positions, %d groups)\n",

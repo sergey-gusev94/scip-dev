@@ -966,6 +966,111 @@ Test(finitefibers, maximization_incumbent_guard_with_original_offset)
    incumbentUlp(TRUE);
 }
 
+/* With epsilon 1e-12, min t s.t. 5y = 1, y + 5e-7 x^2 <= t has the optimum m = 1/5 at x = 0. Its binary64
+ * witness t = 0.2 lies above m. SCIP accepts x = 1, y = 0.2, t = 0.199999999999 (row violation about 5e-7),
+ * which is within epsilon below m, so the incumbent guard passes it, and more than epsilon below the
+ * witness, so SCIP keeps it as best. Fixing x = 0 would cut off SCIP's best solution. */
+static int fixingsWithBandIncumbent(SCIP_Bool incumbent)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   SCIP_CALL( SCIPsetRealParam(scip, "numerics/epsilon", 1e-12) );
+   variable("x", 0, 1, 0, SCIP_VARTYPE_BINARY);
+   variable("y", -SCIPinfinity(scip), SCIPinfinity(scip), 0, SCIP_VARTYPE_CONTINUOUS);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[linear] <lift>: 5<y> == 1;");
+   constraint("[nonlinear] <cost>: <y>+0.0000005*<x>^2-<t> <= 0;");
+   isolateNumericalWitness();
+   if( incumbent )
+   {
+      SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "x"), 1) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "y"), 0.2) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), 0.199999999999) );
+      SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+      cr_assert(stored);
+   }
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   if( incumbent )
+      cr_assert_eq(SCIPgetSolVal(scip, SCIPgetBestSol(scip), SCIPfindVar(scip, "x")), 1.0);
+   return fixings();
+}
+
+Test(finitefibers, witness_behind_band_incumbent_refuses)
+{
+   cr_assert_eq(fixingsWithBandIncumbent(TRUE), 0);
+}
+
+Test(finitefibers, witness_without_band_incumbent_completes)
+{
+   cr_assert_eq(fixingsWithBandIncumbent(FALSE), 1);
+}
+
+/* Storing during presolve retransforms the witness copy and adds 0.1, 0.3 and 0.35 to the offset 3e7 one at a
+ * time: the stored objective exceeds the exact optimum by 3.7e-9, more than epsilon. */
+Test(finitefibers, stored_witness_objective_rounding_refuses)
+{
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 30000000) );
+   variable("x", 0, 1, 0.1, SCIP_VARTYPE_BINARY);
+   variable("y", 0, 1, 0.3, SCIP_VARTYPE_BINARY);
+   variable("z", 0, 1, 0.35, SCIP_VARTYPE_BINARY);
+   constraint("[linear] <cx>: <x> >= 1;");
+   constraint("[linear] <cy>: <y> >= 1;");
+   constraint("[nonlinear] <cz>: <z>^2 >= 1;");
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) );
+   isolateNumericalWitness();
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+}
+
+/* After the publication, a root callback offers x = 0, t = -5e-7, which SCIP accepts (row violated by
+ * 5e-7). The solve must end on the stored witness, so no node is processed and the point is never offered. */
+static SCIP_Bool lateroffered;
+static SCIP_DECL_EVENTINITSOL(catchFocus)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropFocus)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC(offerLaterPoint)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   lateroffered = TRUE;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), -5e-7) );
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   return SCIP_OKAY;
+}
+static void solveWithLaterPoint(void)
+{
+   SCIP_EVENTHDLR* hdlr;
+   lateroffered = FALSE;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &hdlr, "later", "offers a later root point", offerLaterPoint, NULL) );
+   SCIP_CALL( SCIPsetEventhdlrInitsol(scip, hdlr, catchFocus) );
+   SCIP_CALL( SCIPsetEventhdlrExitsol(scip, hdlr, dropFocus) );
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 1) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_not(lateroffered);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 0.0);
+}
+Test(finitefibers, solve_ends_on_witness)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integerquadratic/enabled", FALSE) );
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <cost>: <x>^2-<t> <= 0;");
+   solveWithLaterPoint();
+   cr_assert_eq(fixings(), 1);
+}
+
 Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
 {
    SCIP_SOL* witness;

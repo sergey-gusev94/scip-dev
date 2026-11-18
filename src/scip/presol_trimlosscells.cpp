@@ -3,7 +3,7 @@
  * effective at every incumbent adoption, including after aggregation.
  */
 #include "scip/presol_trimlosscells.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/paid_bound_publication.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/struct_scip.h"

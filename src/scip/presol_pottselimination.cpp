@@ -9,6 +9,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/optimum_publication.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
@@ -299,6 +300,76 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       if( objectivecons == nullptr || groups.size() < 2 || std::find(group.begin(), group.end(), -1) != group.end() )
          throw Refusal("complete one-hot source required");
       Polynomial polynomial = capture.expression(SCIPgetExprNonlinear(objectivecons));
+      // The certificate reads the live rows. It proves the original optimum only if the original model has
+      // the same rows, boxes and objective carrier: an edited live row or box could be stronger.
+      {
+         if( SCIPgetTransObjscale(scip) != 1 || SCIPgetNOrigConss(scip) != SCIPgetNConss(scip) )
+            throw Refusal("live model differs from the original");
+         std::unordered_map<SCIP_VAR*, int> originalindices;
+         for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+         {
+            SCIP_VAR* original = SCIPgetOrigVars(scip)[i];
+            SCIP_VAR* transformed = nullptr;
+            SCIP_CALL( SCIPgetTransformedVar(scip, original, &transformed) );
+            // Labels must be integral in the original model too: the polynomial replay uses x^2 = x.
+            const bool label = transformed != auxiliary;
+            if( (label ? SCIPvarGetType(original) != SCIP_VARTYPE_BINARY && SCIPvarGetType(original) != SCIP_VARTYPE_INTEGER
+                  : SCIPvarGetType(original) != SCIPvarGetType(transformed))
+               || SCIPvarGetLbOriginal(original) != SCIPvarGetLbGlobal(transformed)
+               || SCIPvarGetUbOriginal(original) != SCIPvarGetUbGlobal(transformed)
+               || int(SCIPgetObjsense(scip)) * SCIPvarGetObj(original) != SCIPvarGetObj(transformed) )
+               throw Refusal("live box or objective differs from the original");
+            auto found = indices.find(transformed);
+            if( found == indices.end() ) throw Refusal("unowned original variable reconstruction");
+            originalindices[original] = found->second;
+         }
+         Capture source(scip, originalindices, auxindex);
+         std::set<std::vector<int>> livegroups(groups.begin(), groups.end());
+         std::set<std::vector<int>> originalgroups;
+         int nnonlinear = 0;
+         for( int c = 0; c < SCIPgetNOrigConss(scip); ++c )
+         {
+            source.tick();
+            SCIP_CONS* cons = SCIPgetOrigConss(scip)[c];
+            const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+            SCIP_VAR** vars = nullptr;
+            int nvars = 0;
+            if( std::strcmp(handler, "nonlinear") == 0 )
+            {
+               if( ++nnonlinear > 1 || source.expression(SCIPgetExprNonlinear(cons)) != polynomial
+                  || SCIPgetLhsNonlinear(cons) != SCIPgetLhsNonlinear(objectivecons)
+                  || SCIPgetRhsNonlinear(cons) != SCIPgetRhsNonlinear(objectivecons) )
+                  throw Refusal("live objective row differs from the original");
+               continue;
+            }
+            if( std::strcmp(handler, "linear") == 0 )
+            {
+               nvars = SCIPgetNVarsLinear(scip, cons);
+               vars = SCIPgetVarsLinear(scip, cons);
+               if( SCIPgetLhsLinear(scip, cons) != 1 || SCIPgetRhsLinear(scip, cons) != 1 )
+                  throw Refusal("original exactly-one rows required");
+               for( int i = 0; i < nvars; ++i ) if( SCIPgetValsLinear(scip, cons)[i] != 1 )
+                  throw Refusal("original unit exactly-one coefficients required");
+            }
+            else if( std::strcmp(handler, "setppc") == 0 && SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_PARTITIONING )
+            {
+               nvars = SCIPgetNVarsSetppc(scip, cons);
+               vars = SCIPgetVarsSetppc(scip, cons);
+            }
+            else throw Refusal("unsupported original row");
+            std::vector<int> members;
+            for( int i = 0; i < nvars; ++i )
+            {
+               auto found = originalindices.find(vars[i]);
+               if( found == originalindices.end() ) throw Refusal("unmapped original row variable");
+               members.push_back(found->second);
+            }
+            std::sort(members.begin(), members.end());
+            originalgroups.insert(std::move(members));
+         }
+         if( nnonlinear != 1 || originalgroups != livegroups )
+            throw Refusal("live rows differ from the original");
+      }
       auto carrier = polynomial.find({auxindex});
       if( carrier == polynomial.end() || std::abs(carrier->second) != 1 ) throw Refusal("unit affine carrier required");
       Integer carriercoef = carrier->second;
@@ -400,13 +471,23 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       if( feasible )
          SCIP_CALL_FINALLY( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE),
             solution != nullptr ? (void)SCIPfreeSol(scip, &solution) : (void)0 );
-      if( !feasible ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
+      // The carrier bound is the exact optimum without a tolerance allowance (the exact-optimum
+      // exception). floor is the transformed objective minimum and |floor| < 2^51 is exact.
+      const SCIP_Real minimum = SCIP_Real(floor);
+      if( !feasible || !SCIPoptimumIncumbentsCompatible(scip, minimum) )
+      {
+         SCIP_CALL( SCIPfreeSol(scip, &solution) );
+         return SCIP_OKAY;
+      }
       // Checking and storing are native calls. Do not start a bound mutation after the allowance expired.
       try { capture.finish(); }
       catch( const Refusal& ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
       SCIP_Bool stored = FALSE;
-      SCIP_CALL_FINALLY( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
-         solution != nullptr ? (void)SCIPfreeSol(scip, &solution) : (void)0 );
+      SCIP_CALL_FINALLY( SCIPtrySol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
+         (void)SCIPfreeSol(scip, &solution) );
+      // The stored witness: a copy, or an equal solution stored before (a heuristic may have found it).
+      SCIP_SOL* witness = SCIPoptimumBestWithValues(scip, solution);
+      SCIP_CALL( SCIPfreeSol(scip, &solution) );
       try { capture.finish(); }
       catch( const Refusal& )
       {
@@ -414,12 +495,17 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
             "pottselimination: checked point stored; allowance expired before bound publication\n");
          return SCIP_OKAY;
       }
+      if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, minimum, witness, witness != nullptr) )
+         return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;
       if( objective > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, auxiliary, carrierpoint, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, auxiliary, carrierpoint, TRUE, &infeasible, &tightened) );
       if( infeasible ) { SCIPerrorMessage("Potts bound conflicts with its checked attainer\n"); return SCIP_ERROR; }
-      if( tightened ) { ++*nchgbds; *result = SCIP_SUCCESS; }
+      if( tightened ) ++*nchgbds;
+      // End the solve on the stored witness: no solution better than the cutoff exists. A continuing
+      // search could accept another point beyond the objective band.
+      *result = SCIP_CUTOFF;
       SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, nullptr,
          "pottselimination: exact objective %lld, %d groups, %d labels, %zu transitions, label quotient %u, bound tightened %u\n",
          static_cast<long long>(floor), int(groups.size()), q, optimum.transitions, unsigned(symmetric), tightened);
