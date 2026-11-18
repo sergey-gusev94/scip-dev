@@ -73,6 +73,11 @@ namespace scip_optimum
 {
 using Rational = boost::multiprecision::cpp_rational;
 
+/* Internal linkage: a translation unit may observe these through macros (as the shared-service publication
+ * tests do), and its copies must not be merged with the library's in a static build. */
+namespace
+{
+
 inline Rational publicationEpsilon(SCIP* scip)
 {
    return std::min(Rational(SCIPepsilon(scip)), Rational(1) / 1000000000);
@@ -200,6 +205,7 @@ inline bool publicationAllowed(SCIP* scip, SCIP_Real minimum, SCIP_SOL* witness,
    const Rational epsilon = publicationEpsilon(scip);
    return abs(Rational(transported) - originalMinimum(scip, Rational(minimum))) <= epsilon
       && abs(Rational(origvalue) - Rational(transported)) <= epsilon;
+}
 }
 }
 #endif

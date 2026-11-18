@@ -56,3 +56,36 @@ Test(optimumpublication, rounded_incumbent_objective_is_not_trusted)
    for( i = 0; i < 3; ++i )
       SCIP_CALL( SCIPreleaseVar(scip, &vars[i]) );
 }
+
+/* A stored witness at the optimum 0 of min t. With the objective limit -5e-7 SCIP reports the limit as its
+ * primal bound, which no stored point attains, so the guard refuses; without a limit it accepts. */
+static SCIP_Bool witnessPublishable(SCIP_Real limit)
+{
+   SCIP_VAR* t;
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   SCIP_Bool allowed;
+   SCIP_CALL( SCIPcreateVarBasic(scip, &t, "t", -1.0, 1.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, t) );
+   if( limit != SCIP_INVALID )
+      SCIP_CALL( SCIPsetObjlimit(scip, limit) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, t, 0.0) );
+   SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
+   cr_assert(stored);
+   cr_assert_eq(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)), 0.0);
+   allowed = SCIPoptimumPublicationAllowed(scip, 0.0, SCIPgetBestSol(scip), TRUE);
+   SCIP_CALL( SCIPreleaseVar(scip, &t) );
+   return allowed;
+}
+
+Test(optimumpublication, stricter_objective_limit_refuses)
+{
+   cr_assert_not(witnessPublishable(-5e-7));
+}
+
+Test(optimumpublication, witness_upper_bound_accepts)
+{
+   cr_assert(witnessPublishable(SCIP_INVALID));
+}
