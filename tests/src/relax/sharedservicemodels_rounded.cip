@@ -1,0 +1,20 @@
+STATISTICS
+  Problem name : station-contract
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <s>: obj=1073741824, original bounds=[0,1]
+  [continuous] <t0>: obj=0, original bounds=[0,1]
+  [continuous] <t1>: obj=0, original bounds=[0,1]
+  [binary] <y0>: obj=-107374181.40000001, original bounds=[0,1]
+  [binary] <y1>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <assign>: <z>[B] == 1;
+  [linear] <pack>: <y0>[B]+<y1>[B] <= 1;
+  [linear] <off0>: <t0>[C]-<y0>[B] <= 0;
+  [linear] <off1>: <t1>[C]-<y1>[B] <= 0;
+  [linear] <load>: <z>[B]-11<t0>[C]-8<t1>[C] == 0;
+  [nonlinear] <capacity0>: <s>*<t0>+<t0>-<s> <= 0;
+  [nonlinear] <capacity1>: <s>*<t1>+<t1>-<s> <= 0;
+END

@@ -894,7 +894,8 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_rectanglelayouts.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_onoffhull.o \
+			scip/presol_rectanglelayouts.o \
 			scip/presol_trimlosscells.o \
 			scip/presol_partitionpatterns.o \
 			scip/event_dualgap.o \
