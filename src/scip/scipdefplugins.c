@@ -68,6 +68,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeNlhdlrSoc(scip) );
    /* linear must be before its specializations due to constraint upgrading */
    SCIP_CALL( SCIPincludeConshdlrLinear(scip) );
+   SCIP_CALL( SCIPincludeConshdlrAdoption(scip) );
    SCIP_CALL( SCIPincludeConshdlrExactLinear(scip) );
    SCIP_CALL( SCIPincludeConshdlrExactSol(scip) );
    SCIP_CALL( SCIPincludeConshdlrAnd(scip) );

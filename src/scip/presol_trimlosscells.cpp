@@ -4,6 +4,7 @@
  */
 #include "scip/presol_trimlosscells.h"
 #include "scip/paid_bound_publication.h"
+#include "scip/solution_adoption.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/struct_scip.h"
@@ -1699,10 +1700,14 @@ bool reportBelowFloor(SCIP *scip, SCIP_SOL *sol, Data &d)
    double value = SCIPgetSolOrigObj(scip, sol);
    if (std::isfinite(value) && Q(value) >= d.safe && SCIPgetSolTransObj(scip, sol) >= d.internal)
       return false;
-   ++d.failures;
-   SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
-                            "contract failure\n", value, d.safe.convert_to<double>());
-   SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n", d.failures);
+   // Enforcement and storage both run the adoption check on the same point: report it once.
+   if (d.failures == 0)
+   {
+      ++d.failures;
+      SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
+                               "contract failure\n", value, d.safe.convert_to<double>());
+      SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n", d.failures);
+   }
    // The adoption hook cannot return an error; stop so the run cannot end as optimal.
    if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
       (void)SCIPinterruptSolve(scip);
@@ -1713,13 +1718,8 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
    auto &d = *static_cast<Data *>(ptr);
    if (!d.source || !d.certificate || !platformState())
       return FALSE;
-   SCIP_Bool relativezero = FALSE;
-   if (Q(SCIPfeastol(scip)) > d.certificate->tolerance ||
-       SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relativezero) != SCIP_OKAY ||
-       (relativezero && !d.certificate->relativezero))
-      return FALSE;
-   SCIP_Bool feasible = FALSE;
-   if (SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY || !feasible)
+   if (!SCIPadoptionAcceptedByOriginal(scip, sol, d.certificate->tolerance.convert_to<double>(),
+                                       d.certificate->relativezero))
       return FALSE;
    for (std::size_t i = 0; i < d.source->vars.size(); ++i)
       if (d.source->vars[i].integral)
@@ -2114,8 +2114,8 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
          throw trimloss::Refusal("native objective infinity");
       d.budget->charge();
       d.budget->check();
-      scip->set->trimlosscellsdata = &d;
-      scip->set->trimlosscellscheck = trimloss::adoption;
+      if (!SCIPaddAdoptionCheck(scip, trimloss::adoption, &d))
+         throw trimloss::Refusal("adoption check registry full");
       if (original)
       {
          SCIP_Bool stored = FALSE;
@@ -2156,16 +2156,15 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
                       d.budget->seconds());
       d.search.reset();
       d.reported = true;
-      scip->set->trimlosscellscheck = nullptr;
-      scip->set->trimlosscellsdata = nullptr;
+      SCIPremoveAdoptionCheck(scip, trimloss::adoption, &d);
    }
    return SCIP_OKAY;
 }
 extern "C" void SCIPresetTrimLossCells(SCIP *scip)
 {
    auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
-   scip->set->trimlosscellscheck = nullptr;
-   scip->set->trimlosscellsdata = nullptr;
+   if (d != nullptr)
+      SCIPremoveAdoptionCheck(scip, trimloss::adoption, d);
    if (d != nullptr && d->attempted && !d->reported && d->budget)
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=%d acted=0 seconds=%.9f\n",
                       d->applicable ? 1 : 0, d->budget->seconds());

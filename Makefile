@@ -909,6 +909,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_onoffhull.o \
 			scip/presol_pedigreelift.o \
 			scip/presol_booleanlowreach.o \
 			scip/optimum_publication.o \
+			scip/solution_adoption.o \
 			scip/presol_integerenergy.o \
 			scip/presol_reflectionrescue.o \
 			scip/presol_pottselimination.o \

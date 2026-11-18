@@ -63,6 +63,7 @@
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
 #include "scip/scip_var.h"
+#include "scip/solution_adoption.h"
 
 
 #define CONSHDLR_NAME          "components"
@@ -2146,6 +2147,10 @@ SCIP_DECL_CONSPROP(consPropComponents)
 
    *result = SCIP_DIDNOTRUN;
 
+   /* a solved component is fixed to one point judged by the presolved checks alone (solution_adoption.h) */
+   if( SCIPgetNAdoptionChecks(scip) > 0 )
+      return SCIP_OKAY;
+
    /* do not try to detect independent components if the depth is too high */
    if( SCIPgetDepth(scip) + conshdlrdata->subscipdepth > conshdlrdata->maxdepth
       && SCIPconshdlrGetNActiveConss(conshdlr) == 0 )
@@ -2322,6 +2327,10 @@ SCIP_DECL_CONSPRESOL(consPresolComponents)
    *result = SCIP_DIDNOTRUN;
 
    if( SCIPgetStage(scip) != SCIP_STAGE_PRESOLVING || SCIPinProbing(scip) )
+      return SCIP_OKAY;
+
+   /* a solved component is fixed to one point judged by the presolved checks alone (solution_adoption.h) */
+   if( SCIPgetNAdoptionChecks(scip) > 0 )
       return SCIP_OKAY;
 
    /* do not run, if not all variables are explicitly known */

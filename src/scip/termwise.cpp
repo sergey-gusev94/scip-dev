@@ -114,7 +114,8 @@ struct Bounds
    bool lowerfinite = false, upperfinite = false;
    Rat lower = 0, upper = 0;
 };
-// Use declared source bounds, not presolve implications from exact rows.
+// Declared source bounds and singleton rows cover the original checks; the
+// hull with the presolved global bounds covers the presolved checks.
 // SCIPrelDiff accepts |v-b| <= eps*max(1,|v|,|b|). Solving this
 // inequality gives the outward radius eps*max(1,|b|)/(1-eps).
 Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
@@ -177,6 +178,37 @@ Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
             b.lowerfinite = true;
             b.lower = bound;
          }
+      }
+   }
+   // Presolve may turn a singleton row into a variable bound by any of its
+   // rules (division, integer rounding, snapping to 0, side rounding after
+   // scaling) and delete the row; the presolved bound check can then accept
+   // points outside the box above. Global bounds only tighten during a solve
+   // and across restarts, so the hull with the current global bounds,
+   // widened by their own check allowance, contains every point the
+   // presolved checks accept from now on. An original variable has no
+   // presolved checks.
+   if (SCIPvarIsOriginal(v))
+      return b;
+   double globallo = SCIPvarGetLbGlobal(v), globalhi = SCIPvarGetUbGlobal(v);
+   if (b.lowerfinite)
+   {
+      if (SCIPisInfinity(scip, -globallo))
+         b.lowerfinite = false;
+      else
+      {
+         Rat value = exact(globallo);
+         b.lower = std::min(b.lower, checked(value - eps * std::max(Rat(1), Rat(abs(value))) / (1 - eps)));
+      }
+   }
+   if (b.upperfinite)
+   {
+      if (SCIPisInfinity(scip, globalhi))
+         b.upperfinite = false;
+      else
+      {
+         Rat value = exact(globalhi);
+         b.upper = std::max(b.upper, checked(value + eps * std::max(Rat(1), Rat(abs(value))) / (1 - eps)));
       }
    }
    return b;

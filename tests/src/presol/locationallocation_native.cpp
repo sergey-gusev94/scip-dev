@@ -10,6 +10,7 @@
 #include "scip/struct_cons.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include <algorithm>
 #include <cstring>
 
 static void
@@ -139,8 +140,9 @@ nearToleranceAndGuard (int exponent = 23, bool limitedPool = false)
    ok (SCIPpresolve (scip));
    SCIP_CONS *floorcons = SCIPfindCons (scip, "location_allocation_floor");
    assert (floorcons);
-   assert (!SCIPconsIsChecked (floorcons) && !SCIPconsIsEnforced (floorcons)
-           && !SCIPconsIsPropagated (floorcons));
+   // The floor is a checked row of the model, not a cut on the presolved search.
+   assert (SCIPconsIsChecked (floorcons) && SCIPconsIsEnforced (floorcons)
+           && SCIPconsIsPropagated (floorcons));
    assert (!SCIPconsIsRemovable (floorcons) && !SCIPconsIsModifiable (floorcons)
            && SCIPconsIsInitial (floorcons));
    assert (SCIPgetLhsLinear (scip, floorcons) <= incumbent);
@@ -449,12 +451,115 @@ restartKeepsFloor ()
    assert (SCIPfindCons (scip, "location_allocation_floor") || SCIPgetDualbound (scip) >= .029);
    ok (SCIPfree (&scip));
 }
+// A presolve step after INITPRE rescales each row v - o >= 0 to
+// 1e-3 v - 1e-3 o >= 0, as SCIP's normalization rescales rows: its check
+// then accepts v - o >= -1e-3, where the original row accepts only -1e-6.
+// A point that lowers every positive v by 9e-4 passes every presolved
+// constraint except the floor, fails the original checks, and lies below the
+// floor. The floor is
+// a checked row, so SCIP's acceptance rejects the point; an unchecked floor
+// would let it be stored below the floor.
+static std::vector<int> objectiveRows;
+static bool rescaled = false;
+static SCIP_DECL_PRESOLEXEC (rescaleObjectiveRows)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (rescaled)
+      return SCIP_OKAY;
+   for (int j : objectiveRows)
+      {
+         SCIP_CONS *working = SCIPfindCons (scip, ("r" + std::to_string (j)).c_str ());
+         assert (working && SCIPgetRhsLinear (scip, working) >= SCIPinfinity (scip));
+         std::vector<double> coefficients (SCIPgetValsLinear (scip, working),
+                                           SCIPgetValsLinear (scip, working) + SCIPgetNVarsLinear (scip, working));
+         for (auto &c : coefficients)
+            c *= 1e-3;
+         SCIP_CONS *scaled = nullptr;
+         SCIP_CALL (SCIPcreateConsBasicLinear (scip, &scaled, ("scaled" + std::to_string (j)).c_str (),
+                                               SCIPgetNVarsLinear (scip, working), SCIPgetVarsLinear (scip, working),
+                                               coefficients.data (), 1e-3 * SCIPgetLhsLinear (scip, working),
+                                               SCIPinfinity (scip)));
+         SCIP_CALL (SCIPaddCons (scip, scaled));
+         SCIP_CALL (SCIPreleaseCons (scip, &scaled));
+         SCIP_CALL (SCIPdelCons (scip, working));
+         ++*nchgcoefs;
+      }
+   rescaled = true;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+static void
+presolvedOnlyPoint ()
+{
+   Data d = toy ();
+   objectiveRows.clear ();
+   for (size_t j = 0; j < d.rows.size (); ++j)
+      for (auto &term : d.rows[j].p)
+         if (term.first.size () == 1 && d.objective.count (term.first[0]))
+            objectiveRows.push_back (j);
+   assert (objectiveRows.size () == 6);
+   Work work (30);
+   Structure s (d, work);
+   work.stage (50000000);
+   auto a = allowances (s, 1e-6);
+   auto f = floor (s, a.capacity);
+   work.stage (500000000);
+   auto p = partitions (s, f, a.capacity);
+   auto point = witness (s, p);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_PRESOL *helper = nullptr;
+   rescaled = false;
+   ok (SCIPincludePresolBasic (scip, &helper, "test-rescale-rows", "test", 100000000, 1, SCIP_PRESOLTIMING_FAST,
+                               rescaleObjectiveRows, nullptr));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
+   ok (SCIPpresolve (scip));
+   assert (rescaled);
+   SCIP_CONS *floorcons = SCIPfindCons (scip, "location_allocation_floor");
+   assert (floorcons);
+   double paid = SCIPgetLhsLinear (scip, floorcons);
+   SCIP_SOL *sol = nullptr;
+   ok (SCIPcreateSol (scip, &sol, nullptr));
+   Q activity = 0;
+   for (size_t j = 0; j < vars.size (); ++j)
+      {
+         SCIP_VAR *t = nullptr;
+         ok (SCIPgetTransformedVar (scip, vars[j], &t));
+         assert (SCIPvarIsActive (t));
+         double value = point.first[j];
+         if (d.objective.count (j) && value >= 1e-3)
+            value -= 9e-4;
+         ok (SCIPsetSolVal (scip, sol, t, value));
+         if (d.objective.count (j))
+            activity += Q (SCIPgetSolVal (scip, sol, t));
+      }
+   // Below the floor by more than the floor's own check accepts.
+   std::cerr << "presolved-only point: paid=" << paid << " activity=" << activity.convert_to<double> () << "\n";
+   assert (activity < Q (paid) - Q (1, 10000));
+   for (int i = 0; i < SCIPgetNConss (scip); ++i)
+      {
+         SCIP_CONS *c = SCIPgetConss (scip)[i];
+         SCIP_RESULT result = SCIP_DIDNOTRUN;
+         ok (SCIPcheckCons (scip, c, sol, TRUE, TRUE, FALSE, &result));
+         assert ((result == SCIP_FEASIBLE) == (c != floorcons));
+      }
+   SCIP_Bool presolved = TRUE, original = TRUE;
+   ok (SCIPcheckSol (scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolved));
+   ok (SCIPcheckSolOrig (scip, sol, &original, FALSE, TRUE));
+   assert (!presolved && !original);
+   assert (SCIPconsIsChecked (floorcons) && SCIPconsIsEnforced (floorcons));
+   ok (SCIPfreeSol (scip, &sol));
+   ok (SCIPfree (&scip));
+}
 int
 main ()
 {
    optionalNoiseModeRefuses ();
    nearToleranceAndGuard ();
    nearToleranceAndGuard (40, true);
+   presolvedOnlyPoint ();
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();

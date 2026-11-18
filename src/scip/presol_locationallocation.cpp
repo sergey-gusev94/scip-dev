@@ -401,9 +401,6 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                   }
             }
          need (!SCIPisStopped (scip), "stopped");
-         SCIP_SOL *best = SCIPgetBestSol (scip);
-         if (best)
-            need (Q (SCIPgetSolOrigObj (scip, best)) >= Q (paid), "incumbent below paid floor");
          std::vector<SCIP_VAR *> vs;
          std::vector<double> coefficients;
          for (auto t : source.objective)
@@ -411,10 +408,31 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                vs.push_back (variables[t.first]);
                coefficients.push_back (1.);
             }
+         // Incumbent guard: no stored solution may lie below the floor, by its
+         // exact row activity or its objective value.
+         for (int k = 0; k < SCIPgetNSols (scip); ++k)
+            {
+               SCIP_SOL *sol = SCIPgetSols (scip)[k];
+               Q activity = 0;
+               for (auto v : vs)
+                  {
+                     double x = SCIPgetSolVal (scip, sol, v);
+                     need (std::isfinite (x), "incumbent below paid floor");
+                     activity += Q (x);
+                  }
+               double value = SCIPgetSolOrigObj (scip, sol);
+               need (activity >= Q (paid) && std::isfinite (value) && Q (value) >= Q (paid),
+                     "incumbent below paid floor");
+            }
+         // The floor is a checked row of the model, added while the presolved
+         // rows still equal the original rows (readModel). As a reduction it
+         // removes no point the original checks accept, and SCIP's later
+         // presolve treats it as part of the model. An unchecked row would act
+         // as a cut on the presolved search, whose checks can accept more.
          ConsOwner cons (scip);
          SCIP_CALL (SCIPcreateConsLinear (scip, &cons.value, "location_allocation_floor", vs.size (),
                                           vs.data (), coefficients.data (), paid, SCIPinfinity (scip), TRUE,
-                                          TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE));
+                                          TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE));
          need (SCIPgetLhsLinear (scip, cons.value) == paid
                    && SCIPgetNVarsLinear (scip, cons.value) == (int)vs.size (),
                "stored floor");
