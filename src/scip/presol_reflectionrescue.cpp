@@ -202,7 +202,10 @@ void plugins(SCIP* scip)
       "neighborhoodtours",
       /* This root-bound audit subscribes in INITSOL, after this presolve proof.
        * It checks later incumbents but cannot add a row, bound, or solution. */
-      "exclusiveregions", nullptr};
+      "exclusiveregions",
+      /* Nuclear's audit also subscribes in INITSOL, only after its cap was
+       * installed, and only reads later solutions. */
+      "nuclear-audit", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
