@@ -14,7 +14,7 @@ static SCIP_Real incumbentDelta;
 static SCIP_Bool installIncumbent;
 static SCIP_Bool publicationChecked;
 static SCIP_Bool addWorseWitness;
-enum Edit { NONE, REPLACE, CONSTANT, OBJECTIVE, OFFSET };
+enum Edit { NONE, REPLACE, CONSTANT, OBJECTIVE, OFFSET, CALLBACK };
 static Edit editMode;
 static SCIP_Bool editRan;
 
@@ -65,7 +65,7 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
 static SCIP_DECL_PRESOLEXEC(editModel)
 {
    *result = SCIP_DIDNOTFIND;
-   if( editMode == NONE || SCIPgetNConss(scip) != 1 )
+   if( editMode == NONE || editMode == CALLBACK || SCIPgetNConss(scip) != 1 )
       return SCIP_OKAY;
    SCIP_CONS* live = SCIPgetConss(scip)[0];
    if( editMode == REPLACE )
@@ -99,6 +99,36 @@ static SCIP_DECL_PRESOLEXEC(editModel)
    }
    editRan = TRUE;
    *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+/* CALLBACK: a best-solution callback flips the carrier cost while the route submits its witness,
+ * in the original variable and, if that did not reach it, in the transformed one. The route must
+ * recheck the objective before tightening the carrier. */
+static SCIP_DECL_EVENTINIT(flipInit)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, nullptr) );
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXIT(flipExit)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, -1) );
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXEC(flipExec)
+{
+   if( editMode != CALLBACK || editRan || SCIPgetStage(scip) != SCIP_STAGE_PRESOLVING )
+      return SCIP_OKAY;
+   SCIP_VAR* original = SCIPfindVar(scip, "z");
+   SCIP_VAR* transformed = nullptr;
+   SCIP_CALL( SCIPgetTransformedVar(scip, original, &transformed) );
+   const SCIP_Real before = SCIPvarGetObj(transformed);
+   SCIP_CALL( SCIPchgVarObj(scip, original, -SCIPvarGetObj(original)) );
+   if( SCIPvarGetObj(transformed) == before )
+      SCIP_CALL( SCIPchgVarObj(scip, transformed, -before) );
+   editRan = TRUE;
    return SCIP_OKAY;
 }
 
@@ -168,6 +198,11 @@ static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, b
    SCIP_PRESOL* editor = nullptr;
    CALL(SCIPincludePresolBasic(scip, &editor, "edit", "rewrites the live model", 300000000,
       1, SCIP_PRESOLTIMING_FAST, editModel, nullptr));
+   SCIP_EVENTHDLR* flipper = nullptr;
+   CALL(SCIPincludeEventhdlrBasic(scip, &flipper, "flip", "flips the carrier cost on a new best solution",
+      flipExec, nullptr));
+   CALL(SCIPsetEventhdlrInit(scip, flipper, flipInit));
+   CALL(SCIPsetEventhdlrExit(scip, flipper, flipExit));
    editMode = edit;
    editRan = FALSE;
    incumbentDelta = delta;
@@ -202,6 +237,8 @@ int main(int argc, char** argv)
          run(0, 0, false, false, false, sense, OBJECTIVE, false, 10, "<x>+<y>-2*<x>*<y>-<z>");
       if( selected < 0 || selected == 8 ) run(0, 0, false, false, false, sense, OFFSET); // transformed objective offset added
       if( selected < 0 || selected == 9 ) run(0, 0, false, false, true, sense, NONE, true); // integer [0,1] input path
+      if( selected < 0 || selected == 11 ) // carrier cost flipped by a callback during witness submission
+         run(0, 0, false, false, false, sense, CALLBACK, false, 10, "<x>+<y>-2*<x>*<y>-<z>");
       if( selected < 0 || selected == 10 ) // original carrier bound below the attainer, rounded to zero in the live model
          run(0, 0, false, false, false, sense, NONE, false, -5e-10, "<x>+<y>-2*<x>*<y>-<z>");
    }

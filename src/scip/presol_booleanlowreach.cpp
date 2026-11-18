@@ -340,15 +340,25 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       }
       if( origcarrier == nullptr )
          throw Refusal("original objective variable");
-      /* Original objective = sense * (scale * transformed + transformed offset) + original offset.
+      /* Original objective = sense * scale * (transformed + transformed offset) + original offset.
        * Exact sense * c_orig = scale * c_trans and a zero transformed offset make the transformed
        * carrier bound an exact image of the original objective; the shared guard transports the
-       * original offset. Submission can dispatch callbacks, so this is checked again later. */
-      const auto objectiveIdentity = [scip, auxiliary, origcarrier]()
+       * original offset. Submission can dispatch callbacks, so this is checked again before
+       * tightening, together with the carrier cost the dynamic program used and zero costs on
+       * every other variable in both spaces. */
+      const auto objectiveIdentity = [&binaries, scip, auxiliary, origcarrier, objective]()
       {
          using scip_optimum::Rational;
          const SCIP_Real scale = SCIPgetTransObjscale(scip);
          const int sense = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MAXIMIZE ? -1 : 1;
+         if( SCIPvarGetObj(auxiliary) != SCIP_Real(objective) )
+            return false;
+         for( SCIP_VAR* binary : binaries )
+            if( SCIPvarGetObj(binary) != 0.0 )
+               return false;
+         for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+            if( SCIPgetOrigVars(scip)[i] != origcarrier && SCIPvarGetObj(SCIPgetOrigVars(scip)[i]) != 0.0 )
+               return false;
          return std::isfinite(scale) && scale > 0.0 && SCIPgetTransObjoffset(scip) == 0.0
             && std::isfinite(SCIPvarGetObj(origcarrier))
             && Rational(sense) * Rational(SCIPvarGetObj(origcarrier))
