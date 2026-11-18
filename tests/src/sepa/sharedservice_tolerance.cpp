@@ -93,6 +93,8 @@ int check() {
       SCIP_CALL(SCIPcreateConsBasicLinear(scip,&cons,"demand",2,ts,co,0.53,SCIPinfinity(scip)));SCIP_CALL(SCIPaddCons(scip,cons));SCIP_CALL(SCIPreleaseCons(scip,&cons));
    }
    SCIP_SEPA* sep=nullptr;SCIP_CALL(SCIPincludeSepaBasic(scip,&sep,"toleranceprobe","probe",99999,0,1.0,FALSE,FALSE,probe,nullptr,nullptr));
+   // This regression exercises the available broad mode explicitly.
+   SCIP_CALL(SCIPsetBoolParam(scip,"separating/sharedservice/conditionalonly",FALSE));
    SCIP_CALL(SCIPsetBoolParam(scip,"separating/sharedservice/enabled",TRUE));SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",0));SCIP_CALL(SCIPsetIntParam(scip,"display/verblevel",0));SCIP_CALL(SCIPsetLongintParam(scip,"limits/nodes",1));SCIP_CALL(SCIPsetRealParam(scip,"limits/time",15));SCIP_CALL(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE));
    SCIP_CALL(SCIPsolve(scip));
    if(cancellation!=0) {

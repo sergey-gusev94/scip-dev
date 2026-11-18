@@ -43,9 +43,11 @@ def solve(text,enabled=True,presolve=False,source=None,conditionalonly=False,rep
     with tempfile.TemporaryDirectory(prefix='sharedservice-native-') as directory:
         path=Path(source) if source else Path(directory)/'model.cip'
         if source is None:path.write_text(text)
-        commands=[f'set separating sharedservice enabled {"TRUE" if enabled else "FALSE"}',
-                  'set limits nodes 1','set limits time 15']
-        if conditionalonly:commands.append('set separating sharedservice conditionalonly TRUE')
+        commands=['set limits nodes 1','set limits time 15']
+        if enabled is not None:
+            commands.append(f'set separating sharedservice enabled {"TRUE" if enabled else "FALSE"}')
+        if conditionalonly is not None:
+            commands.append(f'set separating sharedservice conditionalonly {"TRUE" if conditionalonly else "FALSE"}')
         if not presolve:commands.append('set presolving maxrounds 0')
         commands += [f'read {path}','optimize']
         if repeat:commands += [f'read {path}','optimize']

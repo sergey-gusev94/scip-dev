@@ -574,8 +574,8 @@ struct SCIP_SepaData {
    bool replay=false;
    struct Saved {Row row;double side;SCIP_VAR* service;const Group* group;};
    std::vector<Saved> saved;
-   SCIP_Bool enabled=FALSE;
-   SCIP_Bool conditionalonly=FALSE;
+   SCIP_Bool enabled=TRUE;
+   SCIP_Bool conditionalonly=TRUE;
    bool tried=false;
    int rounds=0,rows=0;
    double seconds=0.0;
@@ -717,7 +717,7 @@ SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
    SCIP_CALL( SCIPsetSepaExit(scip,sepa,exitSharedservice) );
    SCIP_CALL( SCIPsetSepaFree(scip,sepa,freeSharedservice) );
    SCIP_CALL( SCIPsetSepaCopy(scip,sepa,copySharedservice) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/conditionalonly","require the source -alpha*s*y monomial in every retained mode",&data->conditionalonly,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/conditionalonly","require the source -alpha*s*y monomial in every retained mode",&data->conditionalonly,FALSE,TRUE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
