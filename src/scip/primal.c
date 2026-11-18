@@ -1505,6 +1505,8 @@ SCIP_Bool solOfInterest(
       {
          if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
             return FALSE;
+         if( set->dualgapcheck != NULL && !set->dualgapcheck(set->scip, sol, set->dualgapdata) )
+            return FALSE;
          return TRUE;
       }
    }
