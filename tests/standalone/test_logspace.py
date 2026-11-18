@@ -145,6 +145,9 @@ def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     # Unsupported premises refuse; otherwise freeTransform permits a fresh
     # block with the same physical candidate.
     assert result.stdout.count("name=logspace applicable=1 acted=1") == (0 if mode is not None else 2)
+    if mode == "downward":
+        # The platform check refuses before recognition.
+        assert "name=logspace applicable=0 acted=0" in result.stdout
 
 
 def test_accepted_premises_have_containing_log_allowances(tmp_path):

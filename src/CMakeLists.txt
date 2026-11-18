@@ -1204,7 +1204,9 @@ setLibProperties(librectlu "rectlu")
 
 # The certified box engine is versioned and built with this solver.
 list(APPEND scipsources scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp)
-set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp
+# presol_logspace.cpp instantiates the same lowdim/interval.hpp enclosures; the
+# linker keeps one copy of each inline function, so it needs the same flags.
+set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp scip/presol_logspace.cpp
     PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
 
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})
