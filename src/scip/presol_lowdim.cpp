@@ -2,7 +2,7 @@
 #include "scip/presol_lowdim.h"
 #include "lowdim/interval.hpp"
 #include "lowdim/lowdim.h"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
@@ -544,7 +544,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
          throw Decline();
       // The exact certificate belongs to this retained object. A different
       // tolerance-feasible best point cannot borrow its objective enclosure.
-      if (SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, transported, witness, stored))
+      if (SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, transported, witness, stored))
          throw Decline();
       // The verified scalar objective certificate closes the cutoff. No
       // variable bound is needed, including when the objective has affine terms.

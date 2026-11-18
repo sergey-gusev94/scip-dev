@@ -778,6 +778,167 @@ Test(integerquadratic,relative_violation_beyond_margin_excludes)
    cr_assert_eq(fixings(),1);
    cr_assert_float_eq(SCIPgetPrimalbound(scip),0.390625,1e-6);
 }
+/* min e with 2^27 (x^2 - x) <= e has the exact optimum 0 at x in {0,1}. SCIP accepts x = 2^-21, which is
+ * integral within tolerance, with e = 2^-15 - 64. Fixing x at the exact winner would cut that point off. */
+static void supplyIncumbent(SCIP_Real x)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: 134217728*<x>^2 - 134217728*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPcreateSol(scip,&sol,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"x"),x) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,sol,SCIPfindVar(scip,"e"),134217728*(x*x-x)) );
+   SCIP_CALL_ABORT( SCIPaddSolFree(scip,&sol,&stored) );
+   cr_assert(stored);
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+}
+Test(integerquadratic,supplied_incumbent_below_optimum_declines)
+{
+   supplyIncumbent(ldexp(1,-21));
+   cr_assert_lt(SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)),-63);
+   cr_assert_eq(fixings(),0);
+}
+/* A stored copy of the witness point is the stored witness. */
+Test(integerquadratic,supplied_incumbent_at_optimum_fixes)
+{
+   supplyIncumbent(1);
+   cr_assert_eq(fixings(),1);
+}
+/* An incumbent above the optimum is no reason to refuse; the stored witness becomes best. */
+Test(integerquadratic,supplied_incumbent_above_optimum_fixes)
+{
+   supplyIncumbent(2);
+   cr_assert_eq(fixings(),1);
+}
+/* min 3t with x^2 - 3t <= -2^28 has the optimum 2^28 at x = 0. The binary64 witness t rounds 2^28/3 down, so
+ * its exact objective lies 1.5e-8 below the optimum, more than epsilon, although SCIP reports 2^28. */
+Test(integerquadratic,witness_objective_off_by_more_than_epsilon_declines)
+{
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),3,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 3*<t> <= -268435456;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* The optimum m = 30000000.029296878/3 lies 6.2e-10 below its binary64 witness, but the largest binary64
+ * number at or below m is one ulp (1.9e-9) below the witness: SCIP's cutoff test would not close on it. */
+Test(integerquadratic,open_cutoff_declines)
+{
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 3*<t> <= -30000000.029296878;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* After the publication, a root callback offers x = 0, t = -5e-7, which SCIP accepts (row violated by
+ * 5e-7). The solve must end on the stored witness, so no node is processed and the point is never offered. */
+static SCIP_Bool lateroffered;
+static SCIP_DECL_EVENTINITSOL(catchFocus)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropFocus)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC(offerLaterPoint)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   lateroffered = TRUE;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), -5e-7) );
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   return SCIP_OKAY;
+}
+static void solveWithLaterPoint(void)
+{
+   SCIP_EVENTHDLR* hdlr;
+   lateroffered = FALSE;
+   SCIP_CALL_ABORT( SCIPincludeEventhdlrBasic(scip, &hdlr, "later", "offers a later root point", offerLaterPoint, NULL) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrInitsol(scip, hdlr, catchFocus) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrExitsol(scip, hdlr, dropFocus) );
+   SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 1) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_not(lateroffered);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 0.0);
+}
+Test(integerquadratic,solve_ends_on_witness)
+{
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/finitefibers/enabled",FALSE) );
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   solveWithLaterPoint();
+   cr_assert_eq(fixings(),1);
+}
+/* With the objective limit -5e-7, SCIP counts the witness 0 as meeting the limit within tolerance but reports
+ * the limit as its primal bound, a value no stored point attains. The guard must refuse. */
+Test(integerquadratic,objective_limit_below_witness_declines)
+{
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/finitefibers/enabled",FALSE) );
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   SCIP_CALL_ABORT( SCIPsetObjlimit(scip,-5e-7) );
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* With feastol 8590.5 * 2^-33, SCIP's integrality arithmetic accepts the double below 999901 - feastol as
+ * integral, and that point passes the bound check at ub = 999900.0000321843: a point next to 999901 is
+ * accepted although 999901 - feastol itself fails the bound. */
+Test(integerquadratic,integrality_rounding_tie_at_bound_declines)
+{
+   SCIP_CALL_ABORT( SCIPsetRealParam(scip,"numerics/feastol",ldexp(8590.5,-33)) );
+   variable("x",999898,999900.0000321843,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 1999802*<x> - <t> <= -999802009801;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* The original check keeps the declared bound 1.5e-6 and accepts x = 9e-7, integral within tolerance, with
+ * t = 0; the search covers 1..2 only. */
+Test(integerquadratic,fractional_bound_admits_point_below_box_declines)
+{
+   variable("x",1.5e-6,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* At lb = -999998 the binary64 point -999999 + 1e-6 is not integral within tolerance, and the next point that is
+ * fails the bound check: no point near -999999 is accepted, and the feature acts. */
+Test(integerquadratic,bound_neighbor_outside_tolerance_fixes)
+{
+   variable("x",-999998,-999996,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + 1999996*<x> - <t> <= -999996000004;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),1);
+}
+/* SCIP's bound check is relative: with ub = 1e6 it accepts x = 1e6 + 1, where (x - 1e6 - 1)^2 is smallest.
+ * The search covers 999998..1e6 only, so fixing x = 1e6 would exclude an accepted better point. */
+Test(integerquadratic,relative_upper_bound_admits_next_integer_declines)
+{
+   variable("x",999998,1000000,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 2000002*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,relative_lower_bound_admits_next_integer_declines)
+{
+   variable("x",-1000000,-999998,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + 2000002*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 
 #else
 Test(integerquadratic,unavailable_feature_rejected)

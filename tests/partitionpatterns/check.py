@@ -298,6 +298,9 @@ if not a.baseline:
         print(
             run([output, "--exec-safety", source.parent / "carrier.cip", mode]), end=""
         )
+    for mode in ["incumbent", "optimal-incumbent", "paid-incumbent"]:
+        print(run([output, "--exec-safety", source.parent / "pair5.cip", mode]), end="")
+        print("publication guard:", mode)
 
 if not a.baseline:
     print(run([output, "--fixed-safety", source.parent / "conditioned.cip"]), end="")
