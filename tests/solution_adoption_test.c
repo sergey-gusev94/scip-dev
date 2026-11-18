@@ -86,6 +86,46 @@ int main(void)
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPfree(&scip));
 
+   /* Original integrality: presolve aggregates x := 2y. At y = 3 + 9e-7 the transformed integrality check and
+    * SCIPcheckSolOrig pass, but x = 6 + 1.8e-6 fails the original integrality check. */
+   {
+      SCIP_VAR *y = NULL, *tx = NULL, *ty = NULL, *pair[2];
+      SCIP_CONS *row = NULL;
+      SCIP_SOL *sol = NULL;
+      SCIP_Bool feasible = FALSE;
+      double coefs[2] = {1, -2};
+      CALL(SCIPcreate(&scip));
+      CALL(SCIPincludeDefaultPlugins(scip));
+      CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
+      CALL(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+      CALL(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+      CALL(SCIPcreateProbBasic(scip, "aggregated integer"));
+      CALL(SCIPcreateVarBasic(scip, &x, "x", 0, 20, 0, SCIP_VARTYPE_INTEGER));
+      CALL(SCIPcreateVarBasic(scip, &y, "y", 0, 10, -1, SCIP_VARTYPE_INTEGER));
+      CALL(SCIPaddVar(scip, x));
+      CALL(SCIPaddVar(scip, y));
+      pair[0] = x;
+      pair[1] = y;
+      CALL(SCIPcreateConsBasicLinear(scip, &row, "double", 2, pair, coefs, 0, 0));
+      CALL(SCIPaddCons(scip, row));
+      CALL(SCIPreleaseCons(scip, &row));
+      CALL(SCIPpresolve(scip));
+      CALL(SCIPgetTransformedVar(scip, x, &tx));
+      CALL(SCIPgetTransformedVar(scip, y, &ty));
+      CHECK(!SCIPvarIsActive(tx) && SCIPvarIsActive(ty));
+      CALL(SCIPcreateSol(scip, &sol, NULL));
+      CALL(SCIPsetSolVal(scip, sol, ty, 3 + 9e-7));
+      CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
+      CHECK(feasible);
+      CHECK(!SCIPadoptionAcceptedByOriginal(scip, sol, SCIPfeastol(scip), FALSE));
+      CALL(SCIPsetSolVal(scip, sol, ty, 3));
+      CHECK(SCIPadoptionAcceptedByOriginal(scip, sol, SCIPfeastol(scip), FALSE));
+      CALL(SCIPfreeSol(scip, &sol));
+      CALL(SCIPreleaseVar(scip, &x));
+      CALL(SCIPreleaseVar(scip, &y));
+      CALL(SCIPfree(&scip));
+   }
+
    /* Registry: a repeated registration is one entry, removal is by check and data, a full registry refuses. */
    CALL(SCIPcreate(&scip));
    {

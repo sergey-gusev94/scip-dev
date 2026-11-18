@@ -68,12 +68,13 @@ SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_SOL*             sol                 /**< solution candidate */
    );
 
-/** the common check of a certificate proved on the original model: the acceptance tolerances are those the
- *  certificate paid for, and the solution passes SCIP's check of the original model (bounds, integrality and
- *  all original constraints)
+/** the common check of a certificate proved on the original model: the solution passes SCIP's check of the
+ *  original model (bounds, constraints, and integrality of every original integer variable, including those
+ *  presolve aggregated), under the acceptance tolerances the certificate paid for
  *
- *  @return FALSE if numerics/feastol exceeds @p feastol, if constraints/linear/checkrelmaxabs is set although the
- *          certificate does not allow it, or if the solution fails the original check
+ *  @return FALSE if the solution fails the original check; also FALSE, with a warning and an interrupt of the
+ *          solve, if numerics/feastol exceeds @p feastol or constraints/linear/checkrelmaxabs is set although the
+ *          certificate does not allow it (a changed premise, not a property of the solution)
  */
 SCIP_EXPORT
 SCIP_Bool SCIPadoptionAcceptedByOriginal(

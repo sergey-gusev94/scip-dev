@@ -1422,6 +1422,19 @@ SCIP_Bool primalExistsOrigSol(
 }
 
 /** check if we are willing to check the solution for feasibility */
+/** whether every registered adoption check accepts the solution (solution_adoption.h) */
+static
+SCIP_Bool primalAdopts(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_SOL*             sol                 /**< solution candidate */
+   )
+{
+   if( SCIPsetAdoptionChecksPass(set, sol) )
+      return TRUE;
+   ++set->nadoptionrefusals;
+   return FALSE;
+}
+
 static
 SCIP_Bool solOfInterest(
    SCIP_PRIMAL*          primal,             /**< primal data */
@@ -1431,8 +1444,9 @@ SCIP_Bool solOfInterest(
    SCIP_PROB*            transprob,          /**< transformed problem after presolve */
    SCIP_SOL*             sol,                /**< primal CIP solution */
    int*                  insertpos,          /**< pointer to store the insert position of that solution */
-   SCIP_Bool*            replace             /**< pointer to store whether the solution at insertpos should be replaced
+   SCIP_Bool*            replace,            /**< pointer to store whether the solution at insertpos should be replaced
                                               *   (e.g., because it lives in the original space) */
+   SCIP_Bool             adoption            /**< run the adoption checks (routes that store without checking)? */
    )
 {
    SCIP_Bool solisacceptable;
@@ -1504,12 +1518,7 @@ SCIP_Bool solOfInterest(
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
       {
-         if( !SCIPsetAdoptionChecksPass(set, sol) )
-         {
-            ++set->nadoptionrefusals;
-            return FALSE;
-         }
-         return TRUE;
+         return !adoption || primalAdopts(set, sol);
       }
    }
 
@@ -1577,7 +1586,7 @@ SCIP_RETCODE SCIPprimalAddSol(
 
    assert(!SCIPsolIsPartial(sol));
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, sol, &insertpos, &replace, TRUE) )
    {
       SCIP_SOL* solcopy;
 #ifdef SCIP_MORE_DEBUG
@@ -1644,7 +1653,7 @@ SCIP_RETCODE SCIPprimalAddSolFree(
 
    insertpos = -1;
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace, TRUE) )
    {
       assert(insertpos >= 0 && insertpos < set->limit_maxsol);
 
@@ -1878,11 +1887,16 @@ SCIP_RETCODE SCIPprimalTrySol(
 
    insertpos = -1;
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, sol, &insertpos, &replace, FALSE) )
    {
       /* check solution for feasibility */
       SCIP_CALL( SCIPsolCheck(sol, set, messagehdlr, blkmem, stat, transprob, printreason, completely, checkbounds,
             checkintegrality, checklprows, &feasible) );
+
+      /* run the adoption checks only on solutions SCIP's own check accepts, so that check keeps its side effects
+       * (such as repaired solutions passed to heuristics) for every candidate */
+      if( feasible && !primalAdopts(set, sol) )
+         feasible = FALSE;
    }
    else
       feasible = FALSE;
@@ -1950,11 +1964,16 @@ SCIP_RETCODE SCIPprimalTrySolFree(
 
    insertpos = -1;
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace, FALSE) )
    {
       /* check solution for feasibility */
       SCIP_CALL( SCIPsolCheck(*sol, set, messagehdlr, blkmem, stat, transprob, printreason, completely, checkbounds,
             checkintegrality, checklprows, &feasible) );
+
+      /* run the adoption checks only on solutions SCIP's own check accepts, so that check keeps its side effects
+       * (such as repaired solutions passed to heuristics) for every candidate */
+      if( feasible && !primalAdopts(set, *sol) )
+         feasible = FALSE;
    }
    else
       feasible = FALSE;
@@ -2435,11 +2454,16 @@ SCIP_RETCODE SCIPprimalTrySolFreeExact(
 
    /* insert solution into solution storage */
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace, FALSE) )
    {
       /* check solution for feasibility */
       SCIP_CALL( SCIPsolCheck(*sol, set, messagehdlr, blkmem, stat, transprob, printreason, completely, checkbounds,
             checkintegrality, checklprows, &feasible) );
+
+      /* run the adoption checks only on solutions SCIP's own check accepts, so that check keeps its side effects
+       * (such as repaired solutions passed to heuristics) for every candidate */
+      if( feasible && !primalAdopts(set, *sol) )
+         feasible = FALSE;
    }
    else
       feasible  = FALSE;
@@ -2503,7 +2527,7 @@ SCIP_RETCODE SCIPprimalAddSolFreeExact(
 
    assert(!SCIPsolIsPartial(*sol));
 
-   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace) )
+   if( solOfInterest(primal, set, stat, origprob, transprob, *sol, &insertpos, &replace, TRUE) )
    {
       assert(insertpos >= 0 && insertpos < set->limit_maxsol);
 

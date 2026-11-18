@@ -74,17 +74,46 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
    SCIP_Bool             allowrelmaxabs
    )
 {
+   SCIP_STAGE stage = SCIPgetStage(scip);
+   SCIP_VAR** vars;
    SCIP_Bool relmaxabs = TRUE;
    SCIP_Bool feasible = FALSE;
+   int nvars;
+   int i;
 
-   if( !(SCIPfeastol(scip) <= feastol) )
+   /* SCIPcheckSolOrig is not available in these stages; no solution is stored in them while a check is
+    * registered */
+   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVED )
       return FALSE;
-   if( SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs) != SCIP_OKAY
-      || (relmaxabs && !allowrelmaxabs) )
+
+   /* The tolerance premises belong to the certificate, not to the solution. If they changed after
+    * registration, refusing solutions one by one could cut off nodes on a false basis: stop instead. */
+   if( !(SCIPfeastol(scip) <= feastol) || SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs)
+      != SCIP_OKAY || (relmaxabs && !allowrelmaxabs) )
+   {
+      SCIPwarningMessage(scip, "adoption: acceptance tolerances changed after a certificate was registered; "
+         "contract failure, stopping the solve\n");
+      if( stage == SCIP_STAGE_SOLVING )
+         (void)SCIPinterruptSolve(scip);
       return FALSE;
-   if( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY )
+   }
+
+   if( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY || !feasible )
       return FALSE;
-   return feasible;
+
+   /* For a transformed solution, the integrality check inside SCIPcheckSolOrig takes the active transformed
+    * variables, so an original integer variable that presolve aggregated is not checked: check it here, as
+    * SCIP's integrality check does. */
+   vars = SCIPgetOrigVars(scip);
+   nvars = SCIPgetNOrigVars(scip);
+   for( i = 0; i < nvars; ++i )
+   {
+      if( SCIPvarGetType(vars[i]) == SCIP_VARTYPE_CONTINUOUS )
+         continue;
+      if( !SCIPisFeasIntegral(scip, SCIPgetSolVal(scip, sol, vars[i])) )
+         return FALSE;
+   }
+   return TRUE;
 }
 
 /*

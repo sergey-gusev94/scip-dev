@@ -59,6 +59,28 @@ int main()
    CHECK(box.upperfinite && box.upper > 1);
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPfree(&scip));
+
+   // With numerics/epsilon = 1e-4, presolve snaps the bound -5e-6 of the row
+   // 10 x <= -5e-5 to 0, and the bound check accepts x up to 1e-6.
+   CALL(SCIPcreate(&scip));
+   CALL(SCIPincludeDefaultPlugins(scip));
+   CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
+   CALL(SCIPsetRealParam(scip, "numerics/epsilon", 1e-4));
+   CALL(SCIPcreateProbBasic(scip, "termwise snap"));
+   CALL(SCIPcreateVarBasic(scip, &x, "x", -1, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(scip, x));
+   CALL(SCIPcreateConsBasicLinear(scip, &row, "snapped", 1, &x, &ten, -SCIPinfinity(scip), -5e-5));
+   CALL(SCIPaddCons(scip, row));
+   CALL(SCIPreleaseCons(scip, &row));
+   CALL(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+   CALL(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+   CALL(SCIPpresolve(scip));
+   CALL(SCIPgetTransformedVar(scip, x, &tx));
+   CHECK(SCIPvarIsActive(tx) && SCIPvarGetUbGlobal(tx) == 0 && SCIPgetNConss(scip) == 0);
+   box = acceptedbox(scip, tx);
+   CHECK(box.upperfinite && box.upper >= Rat(1) / Rat(1000000));
+   CALL(SCIPreleaseVar(scip, &x));
+   CALL(SCIPfree(&scip));
    std::printf("termwise box covers presolved bounds: passed\n");
    return 0;
 }
