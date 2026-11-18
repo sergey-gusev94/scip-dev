@@ -272,6 +272,12 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled, int dropp
       cr_assert_eq(retained, checkfactor);
       cr_assert(!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
    }
+   else if (!implied)
+   {
+      cr_assert(SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
+      SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+      cr_assert(!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
+   }
    SCIP_CALL_ABORT(SCIPfree(&scip));
    cr_assert_eq(BMSgetMemoryUsed(), 0);
 }

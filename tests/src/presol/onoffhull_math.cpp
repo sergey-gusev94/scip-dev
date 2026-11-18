@@ -45,6 +45,24 @@ static std::pair<std::string, size_t> wide_log_sum(int atoms)
 }
 int main()
 {
+#if defined(__x86_64__) && !defined(__FAST_MATH__)
+   {
+      unsigned int csr = _mm_getcsr();
+      int rounding = std::fegetround();
+      _mm_setcsr(csr & ~0x8040u);
+      assert(std::fesetround(FE_TONEAREST) == 0);
+      assert(floatingenvironment());
+      _mm_setcsr(_mm_getcsr() | 0x8000u);
+      assert(!floatingenvironment());
+      _mm_setcsr((_mm_getcsr() & ~0x8000u) | 0x0040u);
+      assert(!floatingenvironment());
+      _mm_setcsr(_mm_getcsr() & ~0x8040u);
+      assert(std::fesetround(FE_UPWARD) == 0);
+      assert(!floatingenvironment());
+      assert(std::fesetround(rounding) == 0);
+      _mm_setcsr(csr);
+   }
+#endif
    // An accumulated Form cannot silently copy its growing log map again.
    static_assert(!std::is_copy_constructible<Form>::value, "Form must be move-only");
    static_assert(!std::is_copy_assignable<Form>::value, "Form must be move-only");

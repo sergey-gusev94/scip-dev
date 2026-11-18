@@ -344,7 +344,7 @@ static bool librarysupported()
    // glibc 2.34/2.39 dbl-64 e_log.c documents <0.521 ulp, e_pow.c
    // documents 0.54 ulp. 2^-48 covers these and arithmetic rounding.
    // Source: https://sourceware.org/git/glibc.git (release tags, dbl-64).
-   if (std::fegetround() != FE_TONEAREST || DBL_MANT_DIG != 53)
+   if (!floatingenvironment())
       return false;
    const char *v = gnu_get_libc_version();
    return !strcmp(v, "2.34") || !strcmp(v, "2.39");

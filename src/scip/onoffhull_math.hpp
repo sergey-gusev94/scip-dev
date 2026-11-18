@@ -7,13 +7,27 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cmath>
 #include <chrono>
+#include <cfenv>
+#include <cfloat>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 namespace onoffhull
 {
+inline bool floatingenvironment()
+{
+#if defined(__x86_64__) && !defined(__FAST_MATH__)
+   return DBL_MANT_DIG == 53 && FLT_EVAL_METHOD == 0 &&
+          std::fegetround() == FE_TONEAREST && (_mm_getcsr() & 0x8040) == 0;
+#else
+   return false;
+#endif
+}
 using Q = boost::multiprecision::cpp_rational;
 using Z = boost::multiprecision::cpp_int;
 using Mon = std::vector<int>;
