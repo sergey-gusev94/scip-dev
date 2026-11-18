@@ -273,6 +273,7 @@ set(scipsources
     scip/sepa_clique.c
     scip/sepa_closecuts.c
     scip/sepa_aggregation.c
+    scip/relax_sharedservicemodels.cpp
     scip/sepa_sharedservice.cpp
     scip/sepa_convexproj.c
     scip/sepa_disjunctive.c
@@ -983,6 +984,9 @@ set(scipheaders
     scip/sepa_clique.h
     scip/sepa_closecuts.h
     scip/sepa_aggregation.h
+    scip/relax_sharedservicemodels.h
+    scip/shared_service_models.hpp
+    scip/shared_service_structure.hpp
     scip/sepa_sharedservice.h
     scip/sepa_convexproj.h
     scip/sepa_disjunctive.h
