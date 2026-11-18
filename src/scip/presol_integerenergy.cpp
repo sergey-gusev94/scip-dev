@@ -617,7 +617,9 @@ bool sqrtUp(const Q& x, Q& result)
    return true;
 }
 
-/** Global evaluation model: for every real x, SCIP's computed row value
+/** Global evaluation model: for every real x at which SCIP's evaluation is
+ * finite (a nonfinite node makes the row invalid, hence violated, in the
+ * standard build), SCIP's computed row value
  * differs from the exact one by at most K (1 + sum_i x_i^2).
  *
  * Expanding the tree without cancellation, every tree monomial passes at most
@@ -710,7 +712,8 @@ struct Margin
 
 /** applies the same exact bound to the row's own expression and sides; the
  * gap must exceed the allowance of every point SCIP accepts */
-bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polynomial& polynomial, Margin* margin = NULL)
+bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polynomial& polynomial, bool live,
+   Margin* margin = NULL)
 {
    Q tau = Q(SCIPfeastol(scip));
    if( !(tau > 0 && tau < Q(1) / 1000) || !powPlatform() )
@@ -727,8 +730,10 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
       double lb = original ? SCIPvarGetLbOriginal(var) : SCIPvarGetLbGlobal(var);
       double ub = original ? SCIPvarGetUbOriginal(var) : SCIPvarGetUbGlobal(var);
       /* SCIP checks integrality and bounds of active transformed variables
-       * only; an aggregated one gets a reconstructed, unchecked value. */
-      if( !original && !SCIPvarIsActive(var) )
+       * only; an aggregated one gets a reconstructed, unchecked value. A live
+       * row must therefore name active transformed variables only, and an
+       * original row original variables only. */
+      if( live ? (original || !SCIPvarIsActive(var)) : !original )
          return false;
       if( !std::isfinite(lb) || !std::isfinite(ub) || SCIPisInfinity(scip, -lb) || SCIPisInfinity(scip, ub) )
          continue;
@@ -844,6 +849,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
    /* An infeasibility proof refuses whenever SCIP holds a solution. */
    if( SCIPgetNSols(scip) > 0 )
       return SCIP_OKAY;
+   double prooftolerance = SCIPfeastol(scip);
 
    /* Original rows avoid coefficient-rounding introduced by presolve rewrites.
     * A single original row is enough for an infeasibility certificate. */
@@ -889,7 +895,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       if( !integral )
          continue;
       Margin margin;
-      bool originalcontradiction = rowContradiction(scip, cons, capture, polynomial, &margin);
+      bool originalcontradiction = rowContradiction(scip, cons, capture, polynomial, false, &margin);
       work = capture.work;
       if( !originalcontradiction )
          continue;
@@ -901,7 +907,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       livecapture.work = work;
       Polynomial livepolynomial;
       bool livecontradiction = livecapture.read(SCIPgetExprNonlinear(transformed), livepolynomial)
-         && rowContradiction(scip, transformed, livecapture, livepolynomial);
+         && rowContradiction(scip, transformed, livecapture, livepolynomial, true);
       work = livecapture.work;
       if( !livecontradiction || SCIPisStopped(scip) || SCIPgetNSols(scip) > 0 )
          continue;
@@ -912,8 +918,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
          "integerenergy: margin gap=%.6e allowance=%.6e integrality=%.6e tolerance=%.6e evaluation=%.6e\n",
          margin.gap, margin.integrality + margin.tolerance + margin.evaluation, margin.integrality,
          margin.tolerance, margin.evaluation);
-      /* A message handler may have stored a solution. */
-      if( SCIPgetNSols(scip) > 0 )
+      /* A message handler may have stored a solution or changed the
+       * tolerance the proof used. */
+      if( SCIPgetNSols(scip) > 0 || SCIPfeastol(scip) != prooftolerance )
          return SCIP_OKAY;
       *result = SCIP_CUTOFF;
       return SCIP_OKAY;
