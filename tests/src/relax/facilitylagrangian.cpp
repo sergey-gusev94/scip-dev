@@ -197,6 +197,18 @@ static void serviceRegressions()
    {
       ServiceFixture f(flow); Work work; work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       Structure s(f.d,work); auto& b=s.blocks[0]; check(b.options.size()==4);
+      check(allowance(s)>0);
+      {
+         // A supplier row stored as 1e-7 (x0 + x1 - y) = 0 is recognized, but
+         // SCIP then accepts x0 = x1 = y = 1, which rounds to two suppliers:
+         // the rounding margin is negative, so the paid bound refuses.
+         auto scaled=f.d;
+         for(auto& r:scaled.rows) if(r.eq && r.a.count(f.suppliers[0]) && r.a.count(f.y))
+            for(auto& p:r.a) p.second/=10000000;
+         Structure tiny(scaled,work); bool paidrefused=false;
+         try { allowance(tiny); } catch(const Refuse&) { paidrefused=true; }
+         check(paidrefused);
+      }
       for(auto& o:b.options)
       {
          std::vector<Q> lam{2,3}; auto value=s.price(b,o,lam).first; Q brute; bool found=false;

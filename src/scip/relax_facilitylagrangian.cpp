@@ -876,12 +876,17 @@ static Q allowance(const Structure& s)
    auto upper=[&](int v) { require(finite(d,d.ub[v])); return relative(d,d.ub[v]); };
    Q bx=0; for(int v:d.binaries) bx=std::max(bx,X[v]);
    Q iota=ceilq(d.tau*(1+2*unit)+unit*(bx+1));
-   // Rounding margins of every all-binary row with integer data.
+   // Rounding margins of every all-binary row (Lemma "rounding"). The
+   // recognized ones (assignment, opening, supplier) may be stored with any
+   // common scale c, so their residuals at 0/1 points lie in c Z.
    for(int i=0;i<(int)d.rows.size();++i)
    {
-      auto& r=d.rows[i]; bool binary=denominator(r.rhs)==1; Q shift=0;
-      for(auto& p:r.a) { if(!d.binaries.count(p.first) || denominator(p.second)!=1) binary=false; shift+=absq(p.second)*iota; }
-      if(binary) require(1-eps[i]-shift>0);
+      auto& r=d.rows[i]; bool binary=!r.a.empty(); Q shift=0;
+      for(auto& p:r.a) { if(!d.binaries.count(p.first)) binary=false; shift+=absq(p.second)*iota; }
+      if(!binary) continue;
+      Q c=absq(r.a.begin()->second);
+      for(auto& p:r.a) require(absq(p.second)==c);
+      require(denominator(Q(r.rhs/c))==1 && c-eps[i]-shift>0);
    }
    Q total=0;
    // Products w = P z: |w - P zhat| <= delta, and P <= M + rowsum.
