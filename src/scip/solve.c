@@ -3839,8 +3839,20 @@ SCIP_RETCODE enforceConstraints(
     */
    if( !(*infeasible) && set->dualgapenforce != NULL )
    {
+      SCIP_RETCODE dualgaprc;
+
       result = SCIP_FEASIBLE;
-      SCIP_CALL( set->dualgapenforce(set->scip, enforcerelaxsol ? relaxsol : NULL, &result, set->dualgapdata) );
+      dualgaprc = set->dualgapenforce(set->scip, enforcerelaxsol ? relaxsol : NULL, &result, set->dualgapdata);
+      if( dualgaprc != SCIP_OKAY )
+      {
+         /* unwind the local enforcement state before reporting the error */
+         if( enforcerelaxsol )
+         {
+            SCIP_CALL( SCIPsolFree(&relaxsol, blkmem, primal) );
+         }
+         SCIPsepastoreEndForceCuts(sepastore);
+         return dualgaprc;
+      }
       switch( result )
       {
       case SCIP_FEASIBLE:

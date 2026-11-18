@@ -39,6 +39,7 @@ struct DualGapData {
    // Once a bound or fixing is in use, only originally accepted points are stored.
    bool adopting = false, installed = false, guardFailed = false, timing = false;
    int armedRun = -1;
+   unsigned checkerErrors = 0;
    // The largest bound ever installed, in both units, for the audit of later
    // solutions; it stays valid after a restart, so it is never reset.
    Q installedOriginal = 0;
@@ -578,7 +579,12 @@ static bool acceptedOriginally(SCIP *scip, const DualGapData &state, SCIP_SOL *s
    if (!state.engine || !acceptanceUnchanged(scip, state))
       return false;
    SCIP_Bool feasible = FALSE;
-   if (SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY || !feasible)
+   if (SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) != SCIP_OKAY) {
+      // An error of the checker is not a refusal; enforcement must not prove from it.
+      ++const_cast<DualGapData &>(state).checkerErrors;
+      return false;
+   }
+   if (!feasible)
       return false;
    try {
       const Q &tau = state.engine->integralityRadius();
@@ -796,8 +802,13 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             SCIPerrorMessage("dual-gap-budgets: a refused node solution with all integers fixed cannot be resolved\n");
             code = SCIP_INVALIDDATA;
          } else {
+            unsigned errors = state.checkerErrors;
             double z = smallestAcceptedCarrier(scip, state, rejected, carrier, low, high);
             *result = SCIP_CUTOFF;
+            if (state.checkerErrors != errors) {
+               SCIPerrorMessage("dual-gap-budgets: the original check failed while resolving a fixed node\n");
+               code = SCIP_INVALIDDATA;
+            } else
             // No accepted carrier, or none within the node's carrier bounds: the
             // node holds no storable accepted point. Otherwise offer z*.
             if (!std::isfinite(z) || z > SCIPvarGetUbLocal(carrier))
