@@ -403,4 +403,6 @@ target_link_libraries(rectanglelayouts_test PRIVATE libscip)
 add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
 
-set_tests_properties(sharedservicemodels-original-objective sharedservicemodels-original-incumbent sharedservicemodels-native-retransport PROPERTIES PASS_REGULAR_EXPRESSION "refusal=publication-contract")
+set_tests_properties(sharedservicemodels-original-objective sharedservicemodels-native-retransport PROPERTIES PASS_REGULAR_EXPRESSION "refusal=publication-contract")
+
+set_tests_properties(sharedservicemodels-original-incumbent PROPERTIES PASS_REGULAR_EXPRESSION "refusal=incumbent-guard")

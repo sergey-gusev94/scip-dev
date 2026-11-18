@@ -28,7 +28,10 @@ SCIP_Real nativeObjective(SCIP* scip,SCIP_SOL* sol) {
 SCIP_Real originalObjective(SCIP* scip,SCIP_SOL* sol) {
    double value=SCIPgetSolOrigObj(scip,sol);
    if(inserted && fault=="original-objective") return value+5e-9;
-   if(inserted && fault=="original-incumbent") return value-5e-8;
+   // Only the pre-existing second-mode point has the conflicting original
+   // objective. The prospective first-mode witness keeps its real objective.
+   if(fault=="original-incumbent" && SCIPgetSolVal(scip,sol,SCIPfindVar(scip,"y1"))>.5)
+      return value-5e-8;
    return value;
 }
 SCIP_Real transportedObjective(SCIP* scip,SCIP_Real value) {
@@ -105,8 +108,19 @@ int main(int argc,char** argv) {
          std::printf("CORRUPT_CERTIFICATE_REFUSED=%s\n",expected);
       }
    } else {
+      if(fault=="original-incumbent") {
+         SCIP_SOL* earlier=nullptr;
+         SCIP_CALL_ABORT(SCIPcreateOrigSol(scip,&earlier,nullptr));
+         for(auto entry:{std::make_pair("s",1./3.+4e-10),std::make_pair("t1",.25),
+                         std::make_pair("y1",1.),std::make_pair("z",1.)})
+            SCIP_CALL_ABORT(SCIPsetSolVal(scip,earlier,SCIPfindVar(scip,entry.first),entry.second));
+         SCIP_Bool kept=FALSE;SCIP_CALL_ABORT(SCIPaddSolFree(scip,&earlier,&kept));
+         if(!kept) std::abort();
+      }
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip,"presolving/sharedservicemodels/enabled",TRUE));
       SCIP_CALL_ABORT(SCIPsolve(scip));
+      // The all-incumbent check must refuse before creating/checking a witness.
+      if(fault=="original-incumbent" && (inserted || originalChecks!=0)) std::abort();
    }
    SCIP_CALL_ABORT(SCIPfree(&scip));
 }
