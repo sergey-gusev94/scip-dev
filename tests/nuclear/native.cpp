@@ -237,6 +237,36 @@ int main(int argc, char **argv)
       CHECK(tr && SCIPvarGetUbGlobal(tr) < 1.3);
       CALL(SCIPfree(&s));
    }
+   // Incumbent guard: a stored solution above the cap refuses the bound,
+   // and a stored solution below it leaves the bound in place.
+   for (double factor : {1 + 0x1p-40, 0.5})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f2.cip");
+      SCIP_PRESOL *stop = nullptr;
+      CALL(SCIPincludePresolBasic(s, &stop, "stop_after_nuclear", "test presolve interruption", 9000000, -1,
+                                  SCIP_PRESOLTIMING_FAST, stopAfterNuclear, nullptr));
+      SCIP_VAR *v = nullptr;
+      double cap = 0;
+      CALL(SCIPnuclearRecognize(s, &v, &cap));
+      CHECK(v != nullptr);
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, v, cap));
+      SCIP_SOL *sol = nullptr;
+      SCIP_Bool stored = FALSE;
+      CALL(SCIPcreateOrigSol(s, &sol, nullptr));
+      CALL(SCIPsetSolVal(s, sol, v, factor * cap));
+      CALL(SCIPaddSolFree(s, &sol, &stored));
+      CHECK(stored && SCIPgetNSols(s) == 1);
+      CALL(SCIPpresolve(s));
+      SCIP_VAR *tr = nullptr;
+      CALL(SCIPgetTransformedVar(s, v, &tr));
+      // Other fast presolvers may tighten lambda in the same round, but not to the cap.
+      if (factor > 1)
+         CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
+      else
+         CHECK(SCIPvarGetUbGlobal(tr) == cap);
+      CALL(SCIPfree(&s));
+   }
    for (const char *file : {"alias-flux", "alias-fuel", "alias-shared", "alias-average", "fresh-only", "fresh-mixed", "edge-eigen", "edge-copy", "edge-copy-refuse"})
    {
       SCIP *s = load(std::string(argv[1]) + "/" + file + ".cip");
