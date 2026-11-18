@@ -187,6 +187,7 @@ struct State
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Real feastol = 0;
+   SCIP_Real epsilon = 0;
    std::vector<SCIP_CONS*> rows;
 };
 struct Model
@@ -392,9 +393,9 @@ struct Model
    }
    /* SCIP deletes a row that it finds redundant on the global box: linear and
     * varbound rows when their activity bounds, maintained in floating point,
-    * reach the sides within epsilon (the slack below charges the feasibility
-    * tolerance relative to the activity magnitude, which covers epsilon and
-    * the drift of the maintained bounds); nonlinear rows when their interval
+    * reach the sides within the absolute numerics/epsilon (the slack below
+    * charges epsilon and, for the drift of the maintained bounds, the
+    * feasibility tolerance relative to the activity magnitude); nonlinear rows when their interval
     * activity lies within the sides relaxed by the feasibility tolerance. An accepted point
     * then only satisfies the bounds within their tolerance. With bt_i that
     * tolerance for column i and L_i a bound on |dp/dx_i| over the widened box,
@@ -437,7 +438,9 @@ struct Model
       if (row.linear)
       {
          Q k = Q(2 * row.p.size() + 2);
-         slack = eps * maxq(maxq(1, absq(row.side)), activity) / (1 - eps) + k * u / (1 - k * u) * activity + k * eta;
+         // The redundancy test compares with the absolute numerics/epsilon.
+         slack = eps * maxq(maxq(1, absq(row.side)), activity) / (1 - eps) + k * u / (1 - k * u) * activity + k * eta +
+                 rational(SCIPepsilon(scip));
       }
       else
          slack = eps;
@@ -573,6 +576,10 @@ struct Model
             continue; // a column outside the presolved model's active columns
          }
          bool lfinite = !SCIPisInfinity(scip, -lhs), rfinite = !SCIPisInfinity(scip, rhs);
+         // Checks clamp activities at SCIP's infinity; a finite side within reach
+         // of the clamp could accept a point far beyond it.
+         if ((lfinite && std::fabs(lhs) >= SCIPinfinity(scip) / 2) || (rfinite && std::fabs(rhs) >= SCIPinfinity(scip) / 2))
+            continue;
          row.eq = lfinite && rfinite && lhs == rhs;
          Q constant = row.p.count({}) ? row.p.at({}) : Q(0);
          row.p.erase(Mon{});
@@ -1914,7 +1921,8 @@ extern "C" SCIP_RETCODE SCIPrefreshPumpFloors(SCIP* scip)
       return SCIP_OKAY;
    SCIP_Bool relative = FALSE;
    SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative));
-   if (!s->enabled || s->feastol != SCIPfeastol(scip) || relative || SCIPisExact(scip))
+   if (!s->enabled || s->feastol != SCIPfeastol(scip) || s->epsilon != SCIPepsilon(scip) || relative ||
+       SCIPisExact(scip))
    {
       // A fresh solve must not use rows certified for different acceptance rules.
       SCIP_STAGE stage = SCIPgetStage(scip);
@@ -1976,6 +1984,7 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
       m.capture();
       auto rows = derive(m, pumps, stations);
       s->feastol = SCIPfeastol(scip);
+      s->epsilon = SCIPepsilon(scip);
       if (!rows.empty())
          refusal = "none";
       for (int j = 0; j < (int)rows.size(); ++j)

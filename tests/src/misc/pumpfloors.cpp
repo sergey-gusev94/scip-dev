@@ -766,3 +766,37 @@ Test(pumpfloors, no_restart_while_rows_are_in_use) {
   SCIP_CALL_ABORT(SCIPfree(&s));
   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+
+/* SCIP deletes a linear row as redundant when its activity bounds reach the
+ * sides within numerics/epsilon, independently of the feasibility tolerance;
+ * the allowance for a deleted row charges it. A premise side within reach of
+ * SCIP's infinity is not used, because checks clamp activities there.
+ */
+Test(pumpfloors, deleted_rows_charge_epsilon_and_near_infinite_sides_refuse) {
+  SCIP *s = nullptr;
+  SCIP_CALL_ABORT(SCIPcreate(&s));
+  SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+  SCIP_CALL_ABORT(SCIPcreateProbBasic(s, "redundancy epsilon"));
+  SCIP_CALL_ABORT(SCIPsetRealParam(s, "numerics/epsilon", 1e-4));
+  SCIP_CALL_ABORT(SCIPsetRealParam(s, "numerics/feastol", 1e-4));
+  variable(s, "x", 0, 1, 0);
+  variable(s, "y", 0, 1, 0, SCIP_VARTYPE_BINARY);
+  variable(s, "z", 0, 1e21, 0);
+  constraint(s, "[linear] <pair>: <x> +<y> <= 1.9995;");
+  constraint(s, "[linear] <huge>: <z> <= 9.999995e19;");
+  Model m(s);
+  m.budget.deadline = Budget::now() + 10;
+  m.capture();
+  int z = m.index.at(SCIPfindVar(s, "z"));
+  bool pair = false;
+  for (const auto &row : m.rows) {
+    cr_assert_not(row.p.count({z}), "a side near infinity was captured");
+    if (row.p.size() == 2) {
+      pair = true;
+      cr_assert(m.deleted(row, -1) >= Q(1) / Q(10000));
+    }
+  }
+  cr_assert(pair);
+  SCIP_CALL_ABORT(SCIPfree(&s));
+  cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
