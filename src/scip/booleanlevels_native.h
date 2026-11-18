@@ -8,7 +8,7 @@ namespace scip_booleanlevels
 {
 /* Optional pre-submission check, retained from the measured routes. Exact
  * optimum publication itself must use SCIPoptimumPublicationAllowed(). */
-inline SCIP_Bool witnessObjectiveCompatible(SCIP* scip, SCIP_Real minimum, SCIP_Real objective)
+static inline SCIP_Bool witnessObjectiveCompatible(SCIP* scip, SCIP_Real minimum, SCIP_Real objective)
 {
    using scip_optimum::Rational;
    return std::isfinite(minimum) && std::isfinite(objective)
