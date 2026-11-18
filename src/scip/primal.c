@@ -1503,9 +1503,10 @@ SCIP_Bool solOfInterest(
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
       {
-         if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
-            return FALSE;
+         /* dual-gap budgets first: its audit must see every candidate */
          if( set->dualgapcheck != NULL && !set->dualgapcheck(set->scip, sol, set->dualgapdata) )
+            return FALSE;
+         if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
             return FALSE;
          return TRUE;
       }

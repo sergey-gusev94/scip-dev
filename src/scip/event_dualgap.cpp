@@ -41,7 +41,7 @@ struct DualGapData {
    // solutions; it stays valid after a restart, so it is never reset.
    Q installedOriginal = 0;
    double installedInternal = -INFINITY;
-   unsigned publicationSkipped = 0, contractFailures = 0, adoptionRefused = 0;
+   unsigned publicationSkipped = 0, contractFailures = 0, adoptionRefused = 0, enforcementRefused = 0;
 };
 static double now() {
    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -566,35 +566,113 @@ static bool acceptedOriginally(SCIP *scip, const DualGapData &state, SCIP_SOL *s
  *  point below an installed bound contradicts the allowances: it is kept, so
  *  the contradiction stays visible, reported, and the solve is interrupted.
  *  Runs synchronously inside storage, never inside an event dispatch. */
+static void contractFailure(SCIP *scip, DualGapData &state, const char *what, double value) {
+   ++state.contractFailures;
+   SCIPwarningMessage(scip, "dual-gap-budgets: %s %.17g, installed bound %.17g; contract failure\n", what, value,
+                      state.installedOriginal.convert_to<double>());
+   SCIPinfoMessage(scip, nullptr, "[dual-gap-budgets] contract_failures=%u\n", state.contractFailures);
+   SCIP_STAGE stage = SCIPgetStage(scip);
+   if (stage >= SCIP_STAGE_INITPRESOLVE && stage <= SCIP_STAGE_SOLVING)
+      (void)SCIPinterruptSolve(scip);
+}
+/** An originally accepted point below an installed paid bound refutes the
+ *  certificate, whether or not storage keeps it: reported and the solve is
+ *  stopped. Original units always; internal units only under the mapping in
+ *  force when the bound was installed. */
+static bool belowInstalled(SCIP *scip, const DualGapData &state, SCIP_SOL *sol) {
+   if (!state.installed)
+      return false;
+   double original = SCIPgetSolOrigObj(scip, sol);
+   if (!std::isfinite(original))
+      return true;
+   if (dyadic(original) < state.installedOriginal)
+      return true;
+   return SCIPgetTransObjscale(scip) == state.scale && SCIPgetTransObjoffset(scip) == state.offset &&
+          SCIPgetSolTransObj(scip, sol) < state.installedInternal;
+}
 static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
    auto &state = *static_cast<DualGapData *>(ptr);
-   if (!state.adopting || !scip->set->dualgap_enabled)
+   // Once armed, the check stays in force for the whole solve, whatever the switch.
+   if (!state.adopting)
       return TRUE;
-   if (!acceptedOriginally(scip, state, sol)) {
+   double start = now();
+   SCIP_Bool keep = TRUE;
+   if (!acceptanceUnchanged(scip, state)) {
+      // The covered acceptance is no longer SCIP's: stop rather than filter.
+      contractFailure(scip, state, "acceptance settings changed after installation; solution", SCIPgetSolOrigObj(scip, sol));
+   } else if (!acceptedOriginally(scip, state, sol)) {
       ++state.adoptionRefused;
-      return FALSE;
-   }
-   if (state.installed) {
-      double original = SCIPgetSolOrigObj(scip, sol), internal = SCIPgetSolTransObj(scip, sol);
-      bool below = !std::isfinite(original) || !std::isfinite(internal) || internal < state.installedInternal;
+      keep = FALSE;
+   } else {
+      bool below = true;
       try {
-         below = below || dyadic(original) < state.installedOriginal;
+         below = belowInstalled(scip, state, sol);
       } catch (const Refuse &) {
-         below = true;
       }
-      if (below) {
-         ++state.contractFailures;
-         SCIPwarningMessage(scip,
-                            "dual-gap-budgets: stored solution %.17g below installed bound %.17g; "
-                            "contract failure\n",
-                            original, state.installedOriginal.convert_to<double>());
-         SCIPinfoMessage(scip, nullptr, "[dual-gap-budgets] contract_failures=%u later_solution=1\n",
-                         state.contractFailures);
-         if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
-            (void)SCIPinterruptSolve(scip);
+      if (below)
+         contractFailure(scip, state, "originally accepted solution", SCIPgetSolOrigObj(scip, sol));
+   }
+   state.seconds += now() - start;
+   return keep;
+}
+/** Enforcement of the adoption check. A node whose solution every
+ *  constraint handler accepts would otherwise be closed as solved although
+ *  storage refuses its solution, losing its other, originally accepted
+ *  points. Unresolved while an integer column is unfixed (SCIP then branches);
+ *  with all integers fixed the node's stored points share one integer tuple:
+ *  if that tuple fails the original rows the node is cut off, otherwise the
+ *  carrier's local lower bound is raised to a lower enclosure of f(x). */
+static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result, void *ptr) {
+   auto &state = *static_cast<DualGapData *>(ptr);
+   *result = SCIP_FEASIBLE;
+   if (!state.adopting || !acceptanceUnchanged(scip, state))
+      return SCIP_OKAY;
+   SCIP_SOL *sol = given;
+   if (sol == nullptr)
+      SCIP_CALL(SCIPcreateCurrentSol(scip, &sol, nullptr));
+   bool accepted = acceptedOriginally(scip, state, sol);
+   if (!accepted) {
+      ++state.enforcementRefused;
+      *result = SCIP_INFEASIBLE;
+      if (SCIPgetNPseudoBranchCands(scip) == 0) {
+         // Every integer column is fixed: the stored points of this node have
+         // the integer tuple x of this solution.
+         *result = SCIP_CUTOFF;
+         SCIP_VAR *carrier = nullptr;
+         std::vector<long long> x;
+         bool integral = true;
+         for (auto var : state.variables) {
+            double v = SCIPgetSolVal(scip, sol, var);
+            integral &= std::isfinite(v) && v == std::round(v) && std::abs(v) < std::ldexp(1., 52);
+            x.push_back(integral ? (long long)v : 0);
+         }
+         if (integral && SCIPgetTransformedVar(scip, state.carrier, &carrier) == SCIP_OKAY && carrier &&
+             (SCIPvarGetStatus(carrier) == SCIP_VARSTATUS_COLUMN ||
+              SCIPvarGetStatus(carrier) == SCIP_VARSTATUS_LOOSE)) {
+            try {
+               // Own counted work: the search budget may be spent.
+               Work w;
+               Arithmetic iv{w};
+               I value = iv.enc(state.engine->s.objective.evaluate(x, w));
+               SCIP_SOL *repaired = nullptr;
+               SCIP_CALL(SCIPcreateSolCopy(scip, &repaired, sol));
+               SCIP_CALL(SCIPsetSolVal(scip, repaired, carrier, value.hi));
+               bool rows = acceptedOriginally(scip, state, repaired);
+               SCIP_CALL(SCIPfreeSol(scip, &repaired));
+               // The tuple passes the original rows: only the carrier fails.
+               if (rows && value.lo > SCIPvarGetLbLocal(carrier)) {
+                  SCIP_CALL(SCIPchgVarLbNode(scip, nullptr, carrier, value.lo));
+                  *result = SCIP_REDUCEDDOM;
+               }
+            } catch (const Refuse &) {
+               *result = SCIP_INFEASIBLE;
+            }
+         }
       }
    }
-   return TRUE;
+   if (given == nullptr)
+      SCIP_CALL(SCIPfreeSol(scip, &sol));
+   return SCIP_OKAY;
 }
 /** Find an external value whose actual rounded native conversion stays below
  *  the exact internal certificate, including a large offset or nonunit scale. */
@@ -617,49 +695,80 @@ static double publicationValue(Engine &engine, Q os, Q ts, Q to) {
    }
    return -INFINITY;
 }
-/** Before an installation: the internal objective must be the carrier alone,
- *  with the unit coefficient that the conversion assumes; every stored
- *  solution must pass the covered route; and none may lie below the bound in
- *  either unit, compared exactly with the value SCIP will install. */
-static bool publishable(SCIP *scip, DualGapData &state, double external, double &internal) {
-   if (!std::isfinite(external))
-      return false;
+/** The internal objective must be the carrier alone with unit coefficient,
+ *  unit scale and zero offsets, so that internal and original prices agree. */
+static bool objectiveIdentity(SCIP *scip, DualGapData &state) {
    SCIP_VAR *carrier = nullptr;
    if (SCIPgetTransformedVar(scip, state.carrier, &carrier) != SCIP_OKAY || !carrier ||
        (SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_LOOSE) ||
-       dyadic(SCIPvarGetObj(carrier)) * dyadic(SCIPgetTransObjscale(scip)) != 1) {
+       SCIPvarGetObj(carrier) != 1 || SCIPgetTransObjscale(scip) != 1 || SCIPgetTransObjoffset(scip) != 0 ||
+       SCIPgetOrigObjoffset(scip) != 0)
+      return false;
+   for (int j = 0; j < SCIPgetNVars(scip); ++j)
+      if (SCIPgetVars(scip)[j] != carrier && SCIPvarGetObj(SCIPgetVars(scip)[j]) != 0)
+         return false;
+   return true;
+}
+/** Stored solutions against an exact original-unit bound: an originally
+ *  accepted one below it refutes the certificate (contract failure, blocks
+ *  every reduction); one not originally accepted is uncovered and refuses
+ *  only the publication. Before the check is armed every stored solution is
+ *  verified; afterwards storage admits only originally accepted ones. */
+static bool storedCompatible(SCIP *scip, DualGapData &state, const Q &original, double internal, bool &uncovered) {
+   uncovered = false;
+   for (int k = 0; k < SCIPgetNSols(scip); ++k) {
+      SCIP_SOL *sol = SCIPgetSols(scip)[k];
+      double value = SCIPgetSolOrigObj(scip, sol);
+      bool below = !std::isfinite(value) || dyadic(value) < original ||
+                   (std::isfinite(internal) && SCIPgetSolTransObj(scip, sol) < internal);
+      bool covered = state.adopting || acceptedOriginally(scip, state, sol);
+      if (below && covered) {
+         state.guardFailed = true;
+         contractFailure(scip, state, "stored solution below the certified bound:", value);
+         return false;
+      }
+      uncovered |= below || !covered;
+   }
+   return true;
+}
+/** Before an installation: the objective identity, then the stored solutions
+ *  compared exactly with the value SCIP will install. */
+static bool publishable(SCIP *scip, DualGapData &state, double external, double &internal) {
+   if (!std::isfinite(external))
+      return false;
+   if (!objectiveIdentity(scip, state)) {
       state.publicationRefusal = "transformed objective";
       ++state.publicationSkipped;
       return false;
    }
-   for (int j = 0; j < SCIPgetNVars(scip); ++j)
-      if (SCIPgetVars(scip)[j] != carrier && SCIPvarGetObj(SCIPgetVars(scip)[j]) != 0) {
-         state.publicationRefusal = "transformed objective";
-         ++state.publicationSkipped;
-         return false;
-      }
    // SCIP installs its own nearest-rounded conversion of the external value.
    internal = SCIPtransformObj(scip, external);
-   if (!SCIPpaidBoundIncumbentsCompatible(scip, internal, dyadic(external))) {
-      state.publicationRefusal = "stored solution below the bound";
-      state.guardFailed = true;
+   if (!std::isfinite(internal) || SCIPisInfinity(scip, std::abs(internal))) {
+      state.publicationRefusal = "transformed objective";
       ++state.publicationSkipped;
       return false;
    }
-   for (int k = 0; k < SCIPgetNSols(scip); ++k)
-      if (!acceptedOriginally(scip, state, SCIPgetSols(scip)[k])) {
-         state.publicationRefusal = "stored solution not originally accepted";
-         ++state.publicationSkipped;
-         return false;
-      }
+   bool uncovered = false;
+   if (!storedCompatible(scip, state, dyadic(external), internal, uncovered)) {
+      state.publicationRefusal = "stored solution below the bound";
+      ++state.publicationSkipped;
+      return false;
+   }
+   if (uncovered) {
+      state.publicationRefusal = "stored solution not originally accepted";
+      ++state.publicationSkipped;
+      return false;
+   }
    return true;
 }
-static void recordInstallation(DualGapData &state, double external, double internal) {
+static void recordInstallation(SCIP *scip, DualGapData &state, double external, double internal) {
    Q original = dyadic(external);
    if (!state.installed || original > state.installedOriginal)
       state.installedOriginal = original;
    state.installedInternal = std::max(state.installedInternal, internal);
    state.installed = state.adopting = true;
+   state.scale = SCIPgetTransObjscale(scip);
+   state.offset = SCIPgetTransObjoffset(scip);
 }
 static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    if (!acceptanceUnchanged(scip, state))
@@ -677,13 +786,12 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
       state.external = -INFINITY;
       double internal = -INFINITY;
       if (publishable(scip, state, external, internal)) {
-         state.adopting = true;
          state.external = external;
          state.scale = SCIPgetTransObjscale(scip);
          state.offset = SCIPgetTransObjoffset(scip);
          if (external > SCIPgetLocalDualbound(scip)) {
             SCIP_CALL(SCIPupdateLocalDualbound(scip, external));
-            recordInstallation(state, external, internal);
+            recordInstallation(scip, state, external, internal);
             ++e.counters.published;
          }
       }
@@ -762,7 +870,15 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
                                                            : "incumbent above cutoff";
       return SCIP_OKAY;
    }
-   state.adopting = true;
+   // The fixing pays the same premises as a bound: the objective identity, and
+   // no stored solution below the certificate or outside the covered route.
+   bool uncovered = false;
+   if (!objectiveIdentity(scip, state) || !storedCompatible(scip, state, e.bound, -INFINITY, uncovered) ||
+       uncovered) {
+      ++state.fixingSkipped;
+      state.fixingRefusal = "objective or stored-solution premise";
+      return SCIP_OKAY;
+   }
    bool needed = false;
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
@@ -787,6 +903,8 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
       state.fixingRefusal = "bounds already fixed";
       return SCIP_OKAY;
    }
+   // From here on only originally accepted points may be stored.
+   state.adopting = true;
    for (size_t j = 0; j < state.variables.size(); ++j) {
       SCIP_VAR *var = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, state.variables[j], &var));
@@ -800,6 +918,7 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
 static SCIP_DECL_EVENTFREE(freeDualgap) {
    if (scip->set->dualgapdata == SCIPeventhdlrGetData(eventhdlr)) {
       scip->set->dualgapcheck = nullptr;
+      scip->set->dualgapenforce = nullptr;
       scip->set->dualgapdata = nullptr;
    }
    delete reinterpret_cast<DualGapData *>(SCIPeventhdlrGetData(eventhdlr));
@@ -810,6 +929,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    auto &state = *data(scip);
    state = DualGapData{};
    scip->set->dualgapcheck = nullptr;
+   scip->set->dualgapenforce = nullptr;
    scip->set->dualgapdata = nullptr;
    if (!scip->set->dualgap_enabled)
       return SCIP_OKAY;
@@ -817,6 +937,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    try {
       capture(scip, state);
       scip->set->dualgapcheck = adoption;
+      scip->set->dualgapenforce = enforcement;
       scip->set->dualgapdata = &state;
       SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
       state.caught = true;
@@ -829,6 +950,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
 static SCIP_DECL_EVENTEXIT(exitDualgap) {
    auto &state = *data(scip);
    scip->set->dualgapcheck = nullptr;
+   scip->set->dualgapenforce = nullptr;
    scip->set->dualgapdata = nullptr;
    if (state.caught) {
       SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
@@ -870,9 +992,9 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
        state.fixingRefusal.c_str());
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] publication_skipped=%u publication_reason=%s contract_failures=%u "
-                   "adoption_refused=%u\n",
+                   "adoption_refused=%u enforcement_refused=%u\n",
                    state.publicationSkipped, state.publicationRefusal.c_str(), state.contractFailures,
-                   state.adoptionRefused);
+                   state.adoptionRefused, state.enforcementRefused);
    SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d "
                    "separators=%d\n",
@@ -932,7 +1054,7 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
          return SCIP_OKAY;
       }
       SCIP_CALL(SCIPupdateLocalDualbound(scip, state.external));
-      recordInstallation(state, state.external, internal);
+      recordInstallation(scip, state, state.external, internal);
       ++state.engine->counters.published;
       state.seconds += now() - start;
    }

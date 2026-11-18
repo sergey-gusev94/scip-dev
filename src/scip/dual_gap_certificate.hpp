@@ -623,7 +623,8 @@ class Engine {
          Q gamma = Q(row.p.operations + 2) / (Z(1) << 53), gain = w.op('*', gamma, ratio);
          if (gain >= Q(1) / 2)
             continue;
-         Q native = row.relative ? w.op('*', boundtol, std::max(Q(1), absq(row.hi))) : tol;
+         Q native = row.relative ? w.op('*', boundtol, std::max(Q(1), absq(row.hi)))
+                                 : w.op('*', tol, Q(1) + Q(1) / (Z(1) << 52));
          Q rhs = w.op('+', w.op('-', row.hi, row.p.coefficient({})), native);
          auto it = row.p.absolute.find({});
          if (it != row.p.absolute.end())

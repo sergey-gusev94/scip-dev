@@ -3833,6 +3833,40 @@ SCIP_RETCODE enforceConstraints(
    assert(resolved == (*branched || *cutoff || *propagateagain || *solvelpagain));
    assert(*cutoff || *solvelpagain || SCIPsepastoreGetNCuts(sepastore) == 0);
 
+   /* A solution that every constraint handler accepts can still be refused at storage by the dual-gap adoption
+    * check. Enforce that check here, so that the node is branched on or resolved instead of being closed as solved
+    * with its solution discarded.
+    */
+   if( !(*infeasible) && set->dualgapenforce != NULL )
+   {
+      result = SCIP_FEASIBLE;
+      SCIP_CALL( set->dualgapenforce(set->scip, enforcerelaxsol ? relaxsol : NULL, &result, set->dualgapdata) );
+      switch( result )
+      {
+      case SCIP_FEASIBLE:
+         break;
+      case SCIP_INFEASIBLE:
+         *infeasible = TRUE;
+         break;
+      case SCIP_CUTOFF:
+         assert(tree->nchildren == 0);
+         *cutoff = TRUE;
+         *infeasible = TRUE;
+         break;
+      case SCIP_REDUCEDDOM:
+         assert(tree->nchildren == 0);
+         *infeasible = TRUE;
+         *propagateagain = TRUE;
+         *solvelpagain = TRUE;
+         *solverelaxagain = TRUE;
+         markRelaxsUnsolved(set, relaxation);
+         break;
+      default:
+         SCIPerrorMessage("invalid result code <%d> from dual-gap enforcement\n", result);
+         return SCIP_INVALIDRESULT;
+      }  /*lint !e788*/
+   }
+
    /* in case the relaxation solution was enforced, free the created solution */
    if( enforcerelaxsol )
    {

@@ -306,8 +306,40 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
    state.engine->run();
    require(state.engine->finished && state.engine->hasbound && state.engine->bound > Q(1) / 10,
            "guard fixture did not complete above the planted solution");
-   if (guardMode == 2 && SCIPgetNSols(scip) > 0)
+   if (guardMode >= 2 && SCIPgetNSols(scip) > 0)
       require(false, "presolved fixture stored a solution before publication");
+   if (guardMode == 3) {
+      // Put the certificate in use without a bound or an incumbent, as when a
+      // later installation is refused, then let the search continue: it must
+      // still find the original optimum x = 2 with value 8.
+      state.adopting = true;
+      {
+         // Replace the presolved epigraph by (x+1)^2 - 1 - z <= 1/2.
+         SCIP_CONS *epigraph = nullptr;
+         SCIP_CALL(SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "epigraph"), &epigraph));
+         require(epigraph != nullptr, "presolved epigraph missing");
+         SCIP_CALL(SCIPdelCons(scip, epigraph));
+         SCIP_VAR *x = nullptr, *z = nullptr;
+         SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "x"), &x));
+         SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "z"), &z));
+         SCIP_EXPR *vx = nullptr, *vz = nullptr, *shift = nullptr, *square = nullptr, *row = nullptr;
+         SCIP_CALL(SCIPcreateExprVar(scip, &vx, x, nullptr, nullptr));
+         SCIP_CALL(SCIPcreateExprVar(scip, &vz, z, nullptr, nullptr));
+         SCIP_Real one = 1;
+         SCIP_CALL(SCIPcreateExprSum(scip, &shift, 1, &vx, &one, 1, nullptr, nullptr));
+         SCIP_CALL(SCIPcreateExprPow(scip, &square, shift, 2, nullptr, nullptr));
+         SCIP_EXPR *children[] = {square, vz};
+         SCIP_Real coefficients[] = {1, -1};
+         SCIP_CALL(SCIPcreateExprSum(scip, &row, 2, children, coefficients, -1, nullptr, nullptr));
+         SCIP_CONS *relaxed = nullptr;
+         SCIP_CALL(SCIPcreateConsBasicNonlinear(scip, &relaxed, "relaxed", row, -SCIPinfinity(scip), 0.5));
+         SCIP_CALL(SCIPaddCons(scip, relaxed));
+         SCIP_CALL(SCIPreleaseCons(scip, &relaxed));
+         for (auto e : {&row, &square, &shift, &vx, &vz})
+            SCIP_CALL(SCIPreleaseExpr(scip, e));
+      }
+      return SCIP_OKAY;
+   }
    SCIP_SOL *sol = nullptr;
    SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
    for (size_t j = 0; j < state.variables.size(); ++j)
@@ -318,19 +350,24 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
       SCIP_CALL(publish(scip, state));
       require(state.engine->counters.published == 1 && state.adopting && state.external > 0.28125,
               "presolved fixture did not publish its original-row bound");
+      // The point passes every presolved check, so only the adoption check can refuse it.
+      SCIP_Bool feasible = FALSE;
+      SCIP_CALL(SCIPcheckSol(scip, sol, FALSE, FALSE, TRUE, TRUE, TRUE, &feasible));
+      require(feasible, "fixture point fails the presolved checks");
+      auto refused = state.adoptionRefused;
       SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+      require(state.adoptionRefused == refused + 1, "the adoption check did not refuse the fixture point");
       require(!stored, "a point accepted only by the presolved checks was stored below the bound");
    } else if (guardMode == 0) {
       SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
       require(stored, "unchecked solution was not stored");
       SCIP_CALL(publish(scip, state));
       require(state.engine->counters.published == 0 && !std::isfinite(state.external) &&
-                  state.publicationRefusal == "stored solution below the bound",
+                  state.publicationRefusal == "stored solution not originally accepted",
               "a bound above a stored solution was published");
-      require(state.engine->counters.fixings == 0 &&
-                  (state.fixingRefusal == "stored solution below the bound" ||
-                   state.engine->counters.fixingattempts == 0),
-              "a fixing used a certificate that a stored solution contradicts");
+      require(state.engine->counters.incumbents == 1 && state.engine->counters.fixings == 0 &&
+                  state.fixingRefusal == "objective or stored-solution premise",
+              "a fixing ignored a stored solution below the certificate");
    } else {
       SCIP_CALL(publish(scip, state));
       require(state.engine->counters.published == 1 && std::isfinite(state.external) && state.adopting,
@@ -417,7 +454,35 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsolve(scip));
    require(guardRan, "presolved regression event did not run");
    SCIP_CALL_ABORT(SCIPfree(&scip));
-   std::cout << "presolved acceptance: only originally accepted points are stored\n";
+   // A node whose LP solution passes the presolved checks but not the original
+   // ones must not be closed as solved. With the integer column fixed, SCIP's
+   // own fallback cannot branch, so the node would lose its originally
+   // accepted points with a larger carrier. Here the presolved epigraph accepts
+   // z = f(x) - 1/2, the original only z >= f(x) within tolerance.
+   guardMode = 3;
+   guardRan = false;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
+   handler = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node closing regression",
+                                             guardEvent, nullptr));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   require(guardRan, "closing regression event did not run");
+   require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNSols(scip) > 0 &&
+               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6,
+           "a node closed on a refused solution lost the original optimum");
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   std::cout << "presolved acceptance: only originally accepted points are stored; refused nodes stay open\n";
 }
 static void integrationRegressions() {
    Work w;

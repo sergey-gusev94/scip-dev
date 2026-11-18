@@ -407,6 +407,7 @@ struct SCIP_Set
    /* NLP settings */
    SCIP_Bool             dualgap_enabled;   /**< original-model quadratic certificate switch */
    SCIP_Bool             (*dualgapcheck)(SCIP*, SCIP_SOL*, void*); /**< original acceptance check at every adoption */
+   SCIP_RETCODE          (*dualgapenforce)(SCIP*, SCIP_SOL*, SCIP_RESULT*, void*); /**< enforcement of the adoption check */
    void*                 dualgapdata;       /**< dual-gap budgets state for its adoption check */
    SCIP_Bool             nlp_disable;        /**< should the NLP be disabled even if a constraint handler enabled it? */
    char*                 nlp_solver;         /**< name of NLP solver to use */
