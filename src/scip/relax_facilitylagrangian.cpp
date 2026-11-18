@@ -13,8 +13,16 @@
 #include "lpi/lpi.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
+#include <cfenv>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <limits>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <gnu/libc-version.h>
+#include <xmmintrin.h>
+#endif
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -54,10 +62,32 @@ static double originalBoundToInternal(SCIP* scip,const Q& bound)
    Q internal=(bound-Q(SCIPgetOrigObjoffset(scip)))/scale-Q(SCIPgetTransObjoffset(scip));
    return std::min(SCIPtransformObj(scip,down(bound)),down(internal));
 }
-static bool storedObjectiveCloses(SCIP* scip,double stored,const Q& bound)
+// The exception's objective tolerance: min(numerics/epsilon, 1e-9).
+static Q objectiveEpsilon(SCIP* scip) { return std::min(Q(SCIPepsilon(scip)),Q(1)/1000000000); }
+/** Exception conditions 3-5 for an unpaid certificate D, checked after the
+ * caller established that the native-checked witness is the best stored
+ * solution. Every comparison is exact, in both objective units, and the root
+ * must close on SCIP's own cutoff test. On success, bound is D mapped
+ * outward into transformed units. */
+static bool exceptionCloses(SCIP* scip,const Q& D,double& bound)
 {
-   return std::isfinite(stored)
-      && Q(stored)<=Q(originalBoundToInternal(scip,bound))+Q(SCIPepsilon(scip));
+   SCIP_SOL* best=SCIPgetBestSol(scip); if(best==nullptr) return false;
+   Q eps=objectiveEpsilon(scip); double m=originalBoundToInternal(scip,D);
+   if(Q(SCIPgetSolTransObj(scip,best))-Q(m)>eps || Q(SCIPgetSolOrigObj(scip,best))-D>eps) return false;
+   SCIP_SOL** sols=SCIPgetSols(scip);
+   for(int i=0;i<SCIPgetNSols(scip);++i)
+      if(Q(SCIPgetSolTransObj(scip,sols[i]))<Q(m)-eps || Q(SCIPgetSolOrigObj(scip,sols[i]))<D-eps) return false;
+   if(!SCIPisGE(scip,m,SCIPgetCutoffbound(scip))) return false;
+   bound=m; return true;
+}
+/** Incumbent guard of a paid bound P (original units) published as bound
+ * (transformed units): refuse if any stored solution lies below it. */
+static bool paidGuard(SCIP* scip,const Q& P,double bound)
+{
+   SCIP_SOL** sols=SCIPgetSols(scip);
+   for(int i=0;i<SCIPgetNSols(scip);++i)
+      if(Q(SCIPgetSolTransObj(scip,sols[i]))<Q(bound) || Q(SCIPgetSolOrigObj(scip,sols[i]))<P) return false;
+   return true;
 }
 
 struct Work
@@ -95,7 +125,9 @@ struct Option
    std::map<int,std::pair<Q,Q>> alpha;
    Coeffs weights;
 };
-struct Flow { int v,x; Coeffs weights; };
+struct Flow { int v,x; Coeffs weights; int system=-1; };
+// Rows of one flow system, kept for the acceptance allowance.
+struct FlowSystem { int balance=-1; Q scale=1; int slack=-1,cap=-1; std::map<int,int> mapping,bigm; Coeffs weights; };
 struct And { int v,x,k; };
 struct Block
 {
@@ -108,6 +140,10 @@ struct Block
    std::vector<And> ands;
    bool closed=false;
    std::pair<Q,Q> closedcost;
+   // Recognized rows and data that the acceptance allowance reads again.
+   int kind=0,aggrow=-1,leadrow=-1,variance=-1;
+   Coeffs sigma,lead;
+   std::vector<FlowSystem> systems;
 };
 struct Data
 {
@@ -120,6 +156,12 @@ struct Data
    std::map<int,std::pair<Q,Q>> roots;
    Q constant=0;
    int carrier=-1;
+   // Inputs of the acceptance allowance. Capture fills them from the stored
+   // model; hand-built test data keeps the defaults (no epigraph error).
+   Q tau=Q(1)/1000000, infinity=Q(1e20), offset=0, epirhs=0;
+   std::vector<std::pair<int,Q>> objective;
+   std::vector<std::pair<Q,Q>> fixedterms;
+   bool epiok=true; std::string epireason; Q epie0=0,epikappa=0,epirmax=0;
 };
 static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& linear,
    std::map<int,std::pair<Q,Q>>& roots, Q& constant, const Data& d, Work& work, bool allowroot)
@@ -164,6 +206,135 @@ static void expression(SCIP* scip, SCIP_EXPR* initialexpr, Q factor, Coeffs& lin
       else throw Refuse("expression");
    }
 }
+// ---------------------------------------------------------------------------
+// Acceptance allowance (numerical-safety section, paid bound).
+// SCIP's original-model checks: linear rows and bounds are relative with
+// threshold tau, the nonlinear epigraph row is absolute, an integer value is
+// accepted within iota of an integer. Every allowance below is an exact
+// rational upper bound derived from these checks over a certified finite box.
+static const Q unit=Q(1)/Q(Z(1)<<53);           // u, binary64 unit roundoff
+static const Q tiny=Q(1)/Q(Z(1)<<1074);         // gradual-underflow term
+static Q gammaN(long long n)
+{
+   Q nu=Q(n)*unit; require(nu<Q(1)/2); return nu/(1-nu);
+}
+static Q absq(const Q& x) { return x<0 ? Q(-x):x; }
+// An upper bound with a binary64 value, which keeps error terms small.
+static Q ceilq(const Q& x) { return Q(up(x)); }
+// glibc 2.34--2.39 dbl-64/e_pow.c states a 0.54-ulp worst-case bound for
+// pow, which SCIP uses for the square roots of the epigraph. The same
+// premise, checked the same way, is used by trim-loss-cells and
+// neighborhood-tours; the error is charged as 64u.
+static bool powPlatform()
+{
+#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
+   unsigned major=0,minor=0;
+   if(std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)!=2 || major!=2 || minor<34 || minor>39) return false;
+   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
+      && FLT_EVAL_METHOD==0 && std::fegetround()==FE_TONEAREST && (_mm_getcsr()&0x8040)==0;
+#else
+   return false;
+#endif
+}
+// Effective threshold of SCIP's computed relative comparison, and the
+// allowance of Lemma "relative" for a side or bound b.
+static Q threshold(const Data& d) { require(d.tau>0 && d.tau<Q(1)/1000); return d.tau*(1+4*unit); }
+static Q relative(const Data& d,const Q& b) { Q t=threshold(d); return t*std::max(Q(1),absq(b))/(1-t); }
+static bool finite(const Data& d,const Q& b) { return absq(b)<d.infinity; }
+// A box containing every accepted point: stored bounds widened by their
+// allowance, and, for an infinite bound, a bound implied by one row whose
+// other variables are already boxed. X[v] bounds |x_v|; the carrier gets 0.
+static std::vector<Q> box(const Data& d,Work& work)
+{
+   int n=(int)d.vars.size(); std::vector<Q> lo(n),hi(n); std::vector<bool> hasLo(n),hasHi(n);
+   for(int v=0;v<n;++v)
+   {
+      if(v==d.carrier) { hasLo[v]=hasHi[v]=true; continue; }
+      hasLo[v]=finite(d,d.lb[v]); hasHi[v]=finite(d,d.ub[v]);
+      if(hasLo[v]) lo[v]=-ceilq(-(d.lb[v]-relative(d,d.lb[v])));
+      if(hasHi[v]) hi[v]=ceilq(d.ub[v]+relative(d,d.ub[v]));
+   }
+   auto magnitude=[&](int v) { return std::max(absq(lo[v]),absq(hi[v])); };
+   for(bool changed=true;changed;)
+   {
+      changed=false;
+      for(auto& r:d.rows) for(int side=0;side<(r.eq ? 2:1);++side)
+      {
+         // side 0: a.x <= rhs; side 1 (equalities): -a.x <= -rhs.
+         work.charge(r.a.size()+1);
+         Q sign=side==0 ? 1:-1, b=sign*r.rhs; int open=-1; bool usable=true; Q K=0;
+         for(auto& p:r.a)
+         {
+            Q a=sign*p.second; bool need=a>0 ? !hasHi[p.first]:!hasLo[p.first];
+            if(!hasLo[p.first] || !hasHi[p.first])
+            { if(open>=0 || !need) usable=false; open=p.first; }
+            else K+=absq(a)*magnitude(p.first);
+         }
+         if(!usable || open<0) continue;
+         // a_v x_v <= b + tau'' + K + gamma_n (|a_v x_v| + K); for x_v >= 0
+         // this gives the bound below, and for x_v < 0 the bound 0 holds.
+         Q a=sign*get(r.a,open), g=gammaN((long long)r.a.size());
+         Q bound=std::max(Q(0),ceilq((b+relative(d,b)+(1+g)*K)/(absq(a)*(1-g))));
+         if(a>0) { hi[open]=bound; hasHi[open]=true; } else { lo[open]=-bound; hasLo[open]=true; }
+         changed=true;
+      }
+   }
+   std::vector<Q> X(n,0);
+   for(int v=0;v<n;++v) if(v!=d.carrier) { require(hasLo[v] && hasHi[v]); X[v]=magnitude(v); }
+   return X;
+}
+// Error of SCIP's evaluation of the epigraph expression, propagated node by
+// node in SCIP's evaluation order (expr_sum, expr_product, expr_pow) over the
+// box. Square roots are taken of max(0,.). The carrier enters with magnitude
+// B, and the error is affine in B: E(B) = e0 + kappa B.
+static std::pair<Q,Q> evaluate(SCIP_EXPR* e,const Data& d,const std::vector<Q>& X,const Q& B,Work& work,int depth)
+{
+   require(depth<=64); work.charge();
+   const char* name=SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
+   int n=SCIPexprGetNChildren(e); auto children=SCIPexprGetChildren(e);
+   // (m,e): |exact| <= m and |computed-exact| <= e.
+   auto times=[&](std::pair<Q,Q> a,std::pair<Q,Q> b) {
+      return std::make_pair(ceilq(a.first*b.first),ceilq(a.first*b.second+b.first*a.second+a.second*b.second
+         +unit*(a.first+a.second)*(b.first+b.second)+tiny)); };
+   auto plus=[&](std::pair<Q,Q> a,std::pair<Q,Q> b) {
+      return std::make_pair(ceilq(a.first+b.first),ceilq(a.second+b.second
+         +unit*(a.first+b.first+a.second+b.second)+tiny)); };
+   if(strcmp(name,"var")==0)
+   {
+      auto it=d.index.find(SCIPgetVarExprVar(e)); require(it!=d.index.end());
+      return {it->second==d.carrier ? B:X[it->second],Q(0)};
+   }
+   if(strcmp(name,"val")==0) return {absq(Q(SCIPgetValueExprValue(e))),Q(0)};
+   if(strcmp(name,"sum")==0)
+   {
+      std::pair<Q,Q> value{absq(Q(SCIPgetConstantExprSum(e))),Q(0)};
+      for(int i=0;i<n;++i)
+         value=plus(value,times({absq(Q(SCIPgetCoefsExprSum(e)[i])),Q(0)},evaluate(children[i],d,X,B,work,depth+1)));
+      return value;
+   }
+   if(strcmp(name,"prod")==0)
+   {
+      std::pair<Q,Q> value{absq(Q(SCIPgetCoefExprProduct(e))),Q(0)};
+      for(int i=0;i<n;++i) value=times(value,evaluate(children[i],d,X,B,work,depth+1));
+      return value;
+   }
+   if(strcmp(name,"pow")==0 && n==1 && SCIPgetExponentExprPow(e)==0.5)
+   {
+      auto a=evaluate(children[0],d,X,B,work,depth+1);
+      // |pow(A',.5)-sqrt(max(0,A))| <= sqrt(|A'-A|) + 64u sqrt(m+e) + tiny.
+      Q m=ceilq(root(a.first).second);
+      return {m,ceilq(root(a.second).second+64*unit*root(a.first+a.second).second+tiny)};
+   }
+   throw Refuse("epigraph-expression");
+}
+static void epigraphError(SCIP_EXPR* expr,Data& d,Work& work)
+{
+   require(expr!=nullptr && powPlatform());
+   auto X=box(d,work);
+   auto e0=evaluate(expr,d,X,0,work,0), e1=evaluate(expr,d,X,1,work,0);
+   d.epie0=e0.second; d.epikappa=exact(e1.second-e0.second); d.epirmax=e0.first;
+   require(d.epikappa>=0 && d.epikappa<Q(1)/2);
+}
 static Data capture(SCIP* scip, Work& work)
 {
    require(SCIPgetObjsense(scip)==SCIP_OBJSENSE_MINIMIZE && SCIPgetOrigObjscale(scip)==1.0);
@@ -185,9 +356,9 @@ static Data capture(SCIP* scip, Work& work)
       d.lb.push_back(Q(lo)); d.ub.push_back(Q(hi));
       if( SCIPvarGetType(vars[i]) != SCIP_VARTYPE_CONTINUOUS )
       { require(lo>=0 && hi<=1); d.binaries.insert(i); }
-      double c=SCIPvarGetObj(vars[i]); if(c!=0) d.linear[i]=Q(c);
+      double c=SCIPvarGetObj(vars[i]); if(c!=0) { d.linear[i]=Q(c); d.objective.push_back({i,Q(c)}); }
    }
-   long long entries=0; bool carrierfound=false;
+   long long entries=0; bool carrierfound=false; SCIP_EXPR* epigraph=nullptr;
    std::vector<int> order;
    for(int pass=0;pass<2;++pass) for(int i=0;i<nc;++i)
       if((strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons[i])),"nonlinear")==0)==(pass==0)) order.push_back(i);
@@ -213,7 +384,7 @@ static Data capture(SCIP* scip, Work& work)
       }
       else if( strcmp(name,"nonlinear")==0 )
       {
-         require(!carrierfound); carrierfound=true;
+         require(!carrierfound); carrierfound=true; epigraph=SCIPgetExprNonlinear(cons[i]);
          Coeffs a; std::map<int,std::pair<Q,Q>> rr; Q c=0;
          expression(scip,SCIPgetExprNonlinear(cons[i]),1,a,rr,c,d,work,true);
          double l=SCIPgetLhsNonlinear(cons[i]), u=SCIPgetRhsNonlinear(cons[i]);
@@ -224,7 +395,7 @@ static Data capture(SCIP* scip, Work& work)
          require(carriers.size()==1 && !rr.empty());
          d.carrier=carriers[0]; a.erase(d.carrier); d.linear.erase(d.carrier);
          for(auto& p:a) { require(!d.linear.count(p.first)); d.linear[p.first]=p.second; }
-         d.roots=rr; d.constant+=c-Q(u);
+         d.roots=rr; d.constant+=c-Q(u); d.epirhs=Q(u);
       }
       else throw Refuse("constraint-handler");
    }
@@ -232,9 +403,18 @@ static Data capture(SCIP* scip, Work& work)
    // The NL reader may materialize a fixed objective constant as a variable.
    for(auto it=d.linear.begin();it!=d.linear.end();)
       if(d.lb[it->first]==d.ub[it->first])
-      { d.constant+=it->second*d.lb[it->first]; it=d.linear.erase(it); }
+      { d.constant+=it->second*d.lb[it->first]; d.fixedterms.push_back({it->second,d.lb[it->first]}); it=d.linear.erase(it); }
       else ++it;
    d.constant+=Q(SCIPgetOrigObjoffset(scip));
+   d.offset=Q(SCIPgetOrigObjoffset(scip)); d.tau=Q(SCIPfeastol(scip)); d.infinity=Q(SCIPinfinity(scip));
+   // The paid bound needs the error of SCIP's evaluation of this row. A
+   // failure here only withholds the paid bound, never the capture.
+   try { epigraphError(epigraph,d,work); }
+   catch(const Refuse& e) { d.epiok=false; d.epireason=e.what(); }
+   // The row allowances assume SCIP's default relative check of linear rows.
+   SCIP_Bool relmax=TRUE;
+   if(SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&relmax)!=SCIP_OKAY || relmax)
+   { d.epiok=false; d.epireason="checkrelmaxabs"; }
    return d;
 }
 struct Structure
@@ -245,7 +425,7 @@ struct Structure
    std::set<int> used,roles;
    Coeffs cost;
    std::vector<Block> blocks;
-   std::vector<int> items;
+   std::vector<int> items,attrrows;
    int K=0;
    long long optionentries=0;
    Structure(Data input, Work& budget) : d(std::move(input)), work(&budget), cost(d.linear)
@@ -355,6 +535,7 @@ struct Structure
          }
       }
       require(items.empty() || (int)items.size()==K);
+      attrrows=attributeRows;
       for(int k=0;k<(int)items.size();++k)
       {
          int v=items[k]; role(v); require(linear(v)==0 && d.lb[v]>=-d.roots.at(v).second);
@@ -427,6 +608,7 @@ struct Structure
          }
          require(matches.size()==1); auto match=matches[0]; b.s=match.s; auto ag=match.a;
          role(b.s); zero(b.s); require(linear(b.s)==0); used.insert(match.ri);
+         b.kind=match.kind; b.aggrow=match.ri;
          Coeffs weights,lead;
          std::map<std::pair<int,int>,Q> transport;
          if(match.kind==0)
@@ -451,7 +633,7 @@ struct Structure
             {
                auto& r=d.rows[i]; work->charge(r.a.size()+b.suppliers.size()+1); bool ok=!r.eq && r.rhs==0 && get(r.a,b.net)==-1 && get(r.a,b.ell)==-1 && r.a.size()==b.suppliers.size()+2;
                for(int x:b.suppliers) if(!r.a.count(x) || get(r.a,x)<0) ok=false;
-               if(ok) { require(lead.empty()); for(int x:b.suppliers) lead[x]=get(r.a,x); used.insert(i); }
+               if(ok) { require(lead.empty()); for(int x:b.suppliers) lead[x]=get(r.a,x); used.insert(i); b.leadrow=i; }
             }
             require(!lead.empty());
             for(int x:b.suppliers) for(auto& p:b.z)
@@ -471,7 +653,7 @@ struct Structure
          else
          {
             for(auto& p:tw) weights[p.first]=get(ag,p.second.convert_to<int>());
-            struct System { std::map<int,int> mapping; Coeffs weights; };
+            struct System { std::map<int,int> mapping; Coeffs weights; FlowSystem rows; };
             std::vector<System> systems;
             int firstz=b.z.begin()->second.convert_to<int>();
             for(int i:incidence[firstz])
@@ -485,7 +667,7 @@ struct Structure
                for(int v:ff) if(get(a,v)!=1) ok=false;
                for(int z:zz) if(get(a,z)>0) ok=false;
                if(!ok) continue;
-               System system; std::vector<int> slack;
+               System system; std::vector<int> slack; system.rows.balance=i; system.rows.scale=scale;
                for(int v:ff)
                {
                   std::vector<std::pair<int,int>> found;
@@ -495,32 +677,36 @@ struct Structure
                      if(!rr.eq && rr.rhs==0 && rr.a.size()==2 && get(rr.a,v)==1 && get(rr.a,x)<0) found.push_back({x,ii});
                   }
                   if(found.empty()) slack.push_back(v);
-                  else { require(found.size()==1 && !system.mapping.count(found[0].first)); system.mapping[found[0].first]=v; used.insert(found[0].second); }
+                  else { require(found.size()==1 && !system.mapping.count(found[0].first)); system.mapping[found[0].first]=v; used.insert(found[0].second); system.rows.bigm[found[0].first]=found[0].second; }
                }
                require(system.mapping.size()==b.suppliers.size() && slack.size()==1);
                int sv=slack[0]; std::vector<int> caps;
                for(int ii:incidence[sv])
                { auto& rr=d.rows[ii]; if(!rr.eq && rr.a.size()==2 && get(rr.a,sv)==1 && get(rr.a,y)==rr.rhs && rr.rhs>=0) caps.push_back(ii); }
                require(caps.size()==1); used.insert(caps[0]); used.insert(i);
+               system.rows.slack=sv; system.rows.cap=caps[0];
                for(auto& p:b.z) system.weights[p.first]=-get(a,p.second.convert_to<int>());
                for(int v:ff) { role(v); zero(v); if(v==sv) require(linear(v)==0); }
                for(auto& p:system.mapping)
                {
-                  int x=p.first,v=p.second; Q c=linear(v); b.flows.push_back({v,x,system.weights});
+                  int x=p.first,v=p.second; Q c=linear(v); b.flows.push_back({v,x,system.weights,(int)systems.size()});
                   for(auto& k:b.z) transport[{x,k.first}]+=c*system.weights[k.first];
                }
-               systems.push_back(system);
+               system.rows.mapping=system.mapping; system.rows.weights=system.weights;
+               b.systems.push_back(system.rows); systems.push_back(system);
             }
             require(systems.size()==2); std::vector<System> variance;
             for(auto& system:systems)
             { bool ok=true; for(auto& p:system.mapping) if(!ag.count(p.second)) ok=false; if(ok) variance.push_back(system); }
             require(variance.size()==1 && variance[0].weights==weights); auto& system=variance[0];
+            for(int v=0;v<(int)systems.size();++v) if(systems[v].mapping==system.mapping) b.variance=v;
             Coeffs expected{{b.s,1}};
             for(auto& p:tw) expected[p.second.convert_to<int>()]=weights[p.first];
             for(auto& p:system.mapping) { lead[p.first]=-get(ag,p.second); require(lead[p.first]>=0); expected[p.second]=-lead[p.first]; }
             require(row(expected,true,0).a==row(ag,true,0).a);
          }
          for(auto& p:weights) require(p.second>=0);
+         b.sigma=weights; b.lead=lead;
          Coeffs effective;
          for(auto& p:b.products)
          {
@@ -645,6 +831,184 @@ struct Structure
       return value;
    }
 };
+// sup over A >= m of sqrt(A) - sqrt(max(0,A-delta)), as an exact upper bound.
+static Q rootLoss(const Q& m,const Q& delta)
+{
+   require(m>=0 && delta>=0);
+   if(delta<=m) return exact(root(m).second-root(m-delta).first);
+   return root(delta).second;
+}
+/** Paid-bound allowance (numerical-safety section, Lemma "rounding").
+ *
+ * Let x be accepted. Rounding its binaries gives an exact 0/1 point: every
+ * all-binary row with integer data keeps a positive rounding margin, so the
+ * assignment, opening and supplier rows hold exactly and the rounded binaries
+ * are a pattern p_j of every block, with one block per item. The prices then
+ * cancel, L(lambda) <= c + sum_j C_j(p_j), for every lambda.
+ *
+ * It remains to bound f(x) >= c + sum_j C_j(p_j) - allowance. Each derived
+ * quantity of a block deviates from its exact completion at the rounded
+ * binaries by at most the deltas computed here, from the row allowances, the
+ * bound allowances and iota: an AND variable from x z, a product w from P z,
+ * a flow from its assigned total, the aggregate from nu(ell) sigma(S), an
+ * item attribute from ell + t. The accepted service time lies within e of
+ * the exact interval [a, ub]; clamping it there costs at most e in each
+ * attribute and e sigma in the aggregate, and on the exact interval the
+ * endpoint lemma applies. Linear costs lose |c| delta, square roots lose
+ * q rootLoss(min argument, delta). The epigraph row and fixed objective
+ * variables add their own allowances. The result is independent of lambda.
+ */
+static Q allowance(const Structure& s)
+{
+   const Data& d=s.d; Work& work=*s.work;
+   if(!d.epiok) throw Refuse("epigraph-"+d.epireason);
+   require(powPlatform());
+   auto X=box(d,work);
+   std::vector<Q> eps(d.rows.size());
+   for(int i=0;i<(int)d.rows.size();++i)
+   {
+      auto& r=d.rows[i]; Q sum=0; work.charge(r.a.size()+1);
+      for(auto& p:r.a) sum+=absq(p.second)*X[p.first];
+      eps[i]=ceilq(relative(d,r.rhs)+gammaN((long long)r.a.size())*sum+Q((long long)r.a.size())*tiny);
+   }
+   auto rowOf=[&](Coeffs a,bool eq,Q rhs) { int i=s.find(a,eq,rhs); require(i>=0); return eps[i]; };
+   auto lower=[&](int v) { require(finite(d,d.lb[v])); return relative(d,d.lb[v]); };
+   auto upper=[&](int v) { require(finite(d,d.ub[v])); return relative(d,d.ub[v]); };
+   Q bx=0; for(int v:d.binaries) bx=std::max(bx,X[v]);
+   Q iota=ceilq(d.tau*(1+2*unit)+unit*(bx+1));
+   // Rounding margins of every all-binary row with integer data.
+   for(int i=0;i<(int)d.rows.size();++i)
+   {
+      auto& r=d.rows[i]; bool binary=denominator(r.rhs)==1; Q shift=0;
+      for(auto& p:r.a) { if(!d.binaries.count(p.first) || denominator(p.second)!=1) binary=false; shift+=absq(p.second)*iota; }
+      if(binary) require(1-eps[i]-shift>0);
+   }
+   Q total=0;
+   // Products w = P z: |w - P zhat| <= delta, and P <= M + rowsum.
+   auto productDelta=[&](const Product& p) {
+      Q e1=rowOf({{p.w,1},{p.z,-p.M}},false,0), e2=rowOf({{p.wp,1},{p.z,p.M}},false,p.M), e3=rowOf({{p.w,1},{p.wp,1},{p.P,-1}},true,0);
+      return std::make_pair(std::max({exact(p.M*iota+e2+e3),exact(lower(p.wp)+e3),exact(p.M*iota+e1),lower(p.w)}),exact(e1+e2+e3));
+   };
+   auto productOf=[&](const Block& b,int P,int z)->const Product& {
+      for(auto& p:b.products) if(p.P==P && p.z==z) return p;
+      throw Refuse("allowance-product");
+   };
+   // Extension e of the exact interval of P's effective upper bound.
+   auto extension=[&](const Block& b,int P) {
+      Q e=finite(d,d.ub[P]) ? upper(P):Q(0);
+      for(auto& p:b.products) if(p.P==P) e=std::max(e,productDelta(p).second);
+      return e;
+   };
+   auto effective=[&](const Block& b,int P) {
+      Q eff=d.ub[P]; for(auto& p:b.products) if(p.P==P) eff=std::min(eff,p.M); return eff;
+   };
+   std::vector<Q> blockExtension(s.blocks.size(),0);
+   for(int j=0;j<(int)s.blocks.size();++j)
+   {
+      auto& b=s.blocks[j]; work.charge(b.z.size()+b.products.size()+b.flows.size()+1);
+      // Binary costs.
+      Q loss=absq(get(d.linear,b.y));
+      for(int x:b.suppliers) if(x>=0) loss+=absq(get(d.linear,x));
+      for(auto& p:b.z) loss+=absq(get(d.linear,p.second.convert_to<int>()));
+      loss*=iota;
+      // AND variables v = x z.
+      for(auto& a:b.ands)
+      {
+         int z=b.z.at(a.k).convert_to<int>();
+         Q e1=rowOf({{a.v,1},{a.x,-1}},false,0), e2=rowOf({{a.v,1},{z,-1}},false,0), e3=rowOf({{a.x,1},{z,1},{a.v,-1}},false,1);
+         Q delta=std::max({exact(2*iota+e3),exact(iota+e1),exact(iota+e2),lower(a.v),upper(a.v)});
+         loss+=absq(get(d.linear,a.v))*delta;
+      }
+      // Flows: one bound per system covers selected and unselected flows.
+      std::vector<Q> systemDelta;
+      for(auto& f:b.systems)
+      {
+         require(f.balance>=0 && f.cap>=0 && f.scale!=0);
+         Q delta=eps[f.balance]/absq(f.scale);
+         for(auto& w:f.weights) delta+=absq(w.second)*iota;
+         for(auto& m:f.mapping)
+         {
+            int v=m.second,i=f.bigm.at(m.first); Q M=-get(d.rows[i].a,m.first); require(M>=0);
+            delta+=std::max(exact(M*iota+eps[i]),lower(v));
+         }
+         Q c=d.rows[f.cap].rhs; require(c>=0);
+         delta+=std::max(exact(c*iota+eps[f.cap]),lower(f.slack));
+         systemDelta.push_back(exact(delta));
+      }
+      for(auto& f:b.flows) loss+=absq(get(d.linear,f.v))*systemDelta.at(f.system);
+      // Service-time extension and aggregate deviation.
+      Q e=0,delta=0,sigma=0; for(auto& p:b.sigma) sigma+=p.second;
+      Q aggregate=eps.at(b.aggrow)/absq(get(d.rows[b.aggrow].a,b.s));
+      if(b.kind==0)
+      {
+         for(auto& p:b.sigma) delta+=p.second*iota;
+         delta+=aggregate;
+      }
+      else if(b.kind==1)
+      {
+         require(b.leadrow>=0 && b.ell>=0 && b.net>=0);
+         Q lead=eps[b.leadrow]; for(auto& p:b.lead) lead+=p.second*iota;
+         Q dn=std::max(lower(b.net),exact(lead));
+         e=std::max(lower(b.ell),exact(extension(b,b.net)+lead));
+         e=std::max(e,extension(b,b.ell));
+         for(auto& p:b.sigma)
+         {
+            auto& u=productOf(b,b.net,b.z.at(p.first).convert_to<int>());
+            delta+=p.second*(e+dn+productDelta(u).first);
+         }
+         delta+=aggregate;
+         // Every available supplier needs a nonempty exact interval [a,ub].
+         for(int x:b.suppliers) if(x>=0 && s.allowed(x,1))
+            require(std::max(d.lb[b.ell],Q(b.lead.at(x)-effective(b,b.net)))<=effective(b,b.ell));
+      }
+      else
+      {
+         require(b.kind==2 && b.ell>=0 && b.variance>=0);
+         e=std::max(lower(b.ell),extension(b,b.ell));
+         auto& v=b.systems.at(b.variance); Q T=0,spread=0;
+         for(auto& p:b.lead) { T=std::max(T,p.second); spread+=p.second*lower(v.mapping.at(p.first)); }
+         delta=T*systemDelta.at(b.variance)+spread+aggregate+e*sigma+lower(b.s);
+         for(auto& p:b.sigma) delta+=p.second*productDelta(productOf(b,b.ell,b.z.at(p.first).convert_to<int>())).first;
+         // A supplier whose lead time lies below the service floor has
+         // zero-variance options only; accepted points need not round there.
+         for(int x:b.suppliers) if(x>=0 && s.allowed(x,1)) require(d.lb[b.ell]<=b.lead.at(x));
+      }
+      blockExtension[j]=e;
+      auto& root=d.roots.at(b.s);
+      loss+=root.first*rootLoss(root.second,exact(delta));
+      total+=exact(loss);
+   }
+   // Item attributes a_k >= ell + t - delta_k.
+   for(int k=0;k<(int)s.items.size();++k)
+   {
+      Q delta=eps.at(s.attrrows.at(k)),e=0,m=-1;
+      auto& root=d.roots.at(s.items[k]);
+      for(int j=0;j<(int)s.blocks.size();++j)
+      {
+         auto& b=s.blocks[j]; if(!b.z.count(k)) continue;
+         int z=b.z.at(k).convert_to<int>();
+         delta+=b.travel.at(k)*iota+productDelta(productOf(b,b.ell,z)).first;
+         e=std::max(e,blockExtension[j]);
+         Q floor=root.second+d.lb[b.ell]+b.travel.at(k);
+         if(m<0 || floor<m) m=floor;
+      }
+      total+=root.first*rootLoss(std::max(Q(0),m),exact(delta+e));
+   }
+   // Fixed objective variables, then the epigraph row (absolute check).
+   for(auto& t:d.fixedterms) total+=absq(t.first)*relative(d,t.second);
+   Q absolute=d.tau/(1-unit), w=d.epirmax+absq(d.epirhs)+absolute+d.epie0;
+   total+=absolute+d.epie0+d.epikappa/(1-d.epikappa)*w;
+   return exact(total);
+}
+/** The paid bound for a certified D: D less the allowance and the error of
+ * SCIP's objective evaluation, gammaN(|P| + 2 sum|c_j| X_j + 2|offset|). */
+static Q paidBound(const Structure& s,const Q& D,const Q& allowed)
+{
+   auto X=box(s.d,*s.work);
+   Q P=D-allowed, MB=0;
+   for(auto& t:s.d.objective) if(t.first!=s.d.carrier) MB+=absq(t.second)*X[t.first];
+   return exact(P-gammaN(4*(long long)s.d.vars.size()+16)*(absq(P)+2*MB+2*absq(s.d.offset)));
+}
 struct Pattern { int block,option; std::vector<int> items; double cost; };
 struct MasterResult
 {
@@ -889,13 +1253,16 @@ struct SCIP_RelaxData
    int witnessrefusals=0, duplicatewitnesses=0, rejectedwitnesses=0;
    double lastpublished=-SCIP_REAL_MAX;
    bool closed=false; int publications=0;
+   // Paid bound in original units, its allowance, and guard counters.
+   bool paidok=false; facility::Q paid=0,allowed=0; std::string paidreason;
+   int guardrefusals=0,contractfailures=0;
 };
 
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
    if(!data->enabled) return SCIP_OKAY;
-   data->attempted=false; data->valid=false; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0;
+   data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
@@ -929,7 +1296,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(!data->attempted)
    {
       data->attempted=true; auto start=std::chrono::steady_clock::now();
-      std::string stop="structure"; bool closing=false,finishattempt=false; double gap=-1,incumbentgap=-1,masterseconds=0;
+      std::string stop="structure"; bool closing=false,finishattempt=false,witnessbest=false; double gap=-1,incumbentgap=-1,masterseconds=0;
       auto masterstart=start; bool masterrunning=false;
       if(data->structure)
       {
@@ -953,6 +1320,10 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             if(m.lower>=data->bound) { data->bound=m.lower; data->prices=m.prices; }
             stop=m.stop;
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s phase_one=%d\n",m.iterations,m.columns,down(data->bound),stop.c_str(),(int)m.phaseoneused);
+            // The paid bound pays every allowance; it may be published to a
+            // continuing search. Without it nothing but the exception closes.
+            try { data->allowed=allowance(s); data->paid=paidBound(s,data->bound,data->allowed); data->paidok=true; }
+            catch(const Refuse& e) { data->paidreason=e.what(); }
             if(!m.witness.empty())
             {
                try
@@ -961,7 +1332,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                   Q certifiedgap=std::max(w.upper,w.submittedupper)-data->bound;
                   gap=up(certifiedgap);
                   Q scale=Q(SCIPgetTransObjscale(scip)); require(scale>0);
-                  if(certifiedgap/scale<=Q(SCIPepsilon(scip)))
+                  if(certifiedgap/scale<=objectiveEpsilon(scip))
                   {
                      finishattempt=true;
                      struct OwnedSol { SCIP* scip; SCIP_SOL* sol=nullptr;
@@ -992,9 +1363,9 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                      Q rounding=operations/(Q(Z(1)<<52)-operations)*magnitude;
                      rounding+=Q(operations)/Q(Z(1)<<1074);
                      bool agrees=Q(native)>=linearvalue-rounding && Q(native)<=linearvalue+rounding
-                        && abs(Q(native)-linearvalue)/scale<=Q(SCIPepsilon(scip));
+                        && abs(Q(native)-linearvalue)/scale<=objectiveEpsilon(scip);
                      Q finalupper=std::max(std::max(w.upper,linearvalue),Q(native));
-                     bool closes=(finalupper-data->bound)/scale<=Q(SCIPepsilon(scip));
+                     bool closes=(finalupper-data->bound)/scale<=objectiveEpsilon(scip);
                      if(orig && current && agrees && closes)
                      {
                         SCIP_CALL(SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
@@ -1004,6 +1375,8 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                               ++data->duplicatewitnesses;
                            else ++data->rejectedwitnesses;
                         }
+                        // Condition 4: the checked witness is the stored best solution.
+                        witnessbest=SCIPgetBestSol(scip)!=nullptr && SCIPareSolsEqual(scip,sol,SCIPgetBestSol(scip));
                         gap=up(finalupper-data->bound);
                      }
                      else ++data->rejectedwitnesses;
@@ -1018,44 +1391,78 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
          catch(const std::exception&) { stop="exception"; }
          catch(...) { stop="exception"; }
       }
+      double closingbound=0;
       if(data->valid)
       {
-         // Any SCIP-accepted incumbent may supply the cutoff. The cutoff is
-         // no larger than this objective, so this single comparison bounds
-         // the published value by the certified D plus SCIP's epsilon.
-         try { if(SCIPgetBestSol(scip)!=nullptr) {
-            double stored=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
-            closing=storedObjectiveCloses(scip,stored,data->bound);
-            if(std::isfinite(stored)) incumbentgap=up(Q(stored)-Q(originalBoundToInternal(scip,data->bound)));
+         try {
+            if(SCIPgetBestSol(scip)!=nullptr)
+               incumbentgap=up(Q(SCIPgetSolTransObj(scip,SCIPgetBestSol(scip)))-Q(originalBoundToInternal(scip,data->bound)));
+            closing=witnessbest && exceptionCloses(scip,data->bound,closingbound);
          }
-         } catch(const std::exception&) { closing=false; stop="objective-map"; }
+         catch(const std::exception&) { closing=false; stop="objective-map"; }
          catch(...) { closing=false; stop="objective-map"; }
          if(finishattempt && !closing) ++data->witnessrefusals;
          SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] prices=");
          for(double p:data->prices) SCIPinfoMessage(scip,nullptr," %.17g",p);
          SCIPinfoMessage(scip,nullptr,"\n");
+         if(data->paidok) SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] paid=%.17g allowance=%.17g\n",down(data->paid),up(data->allowed));
+         else SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] paid=refused reason=%s\n",data->paidreason.c_str());
       }
       if(masterrunning) masterseconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-masterstart).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] master_seconds=%.9f\n",masterseconds);
       data->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
       SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stop=%s gap=%.17g closing=%d witness_objective_refusals=%d duplicate_witnesses=%d rejected_witnesses=%d incumbent_gap=%.17g\n",stop.c_str(),gap,(int)closing,data->witnessrefusals,data->duplicatewitnesses,data->rejectedwitnesses,incumbentgap);
-      SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)data->valid,data->seconds);
-      if(closing) { data->closed=true; ++data->publications; *lowerbound=SCIPgetCutoffbound(scip); data->lastpublished=*lowerbound; *result=SCIP_SUCCESS; return SCIP_OKAY; }
+      SCIPinfoMessage(scip,nullptr,"[feature] name=facility-lagrangian applicable=%d acted=%d seconds=%.9f\n",data->structure!=nullptr,(int)(closing || data->paidok),data->seconds);
+      // Exception: the stored best witness closes the root on SCIP's own
+      // cutoff test, so the unpaid D never reaches a continuing search.
+      if(closing) { data->closed=true; ++data->publications; *lowerbound=closingbound; data->lastpublished=*lowerbound; *result=SCIP_SUCCESS; return SCIP_OKAY; }
    }
-   if(data->valid)
+   if(data->valid && data->paidok && !data->closed)
    {
-      // SCIP's transformation is orig / scale - transoffset.
-      // SCIP's own original-to-transformed map, with outward arithmetic.
+      // SCIP's original-to-transformed map, with outward arithmetic, then
+      // the incumbent guard against every stored solution.
       try {
-         *lowerbound=originalBoundToInternal(scip,data->bound);
-         data->lastpublished=*lowerbound; ++data->publications; *result=SCIP_SUCCESS;
+         double published=originalBoundToInternal(scip,data->paid);
+         if(paidGuard(scip,data->paid,published))
+         { *lowerbound=published; data->lastpublished=published; ++data->publications; *result=SCIP_SUCCESS; }
+         else if(++data->guardrefusals==1)
+            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused paid=%.17g\n",published);
       } catch(const std::exception&) { } catch(...) { }
    }
    return SCIP_OKAY;
 }
+// Later incumbents are compared with the published paid bound. A crossing
+// contradicts the allowance and is reported as a contract failure.
+static SCIP_DECL_EVENTEXEC(eventExecFacility)
+{
+   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   SCIP_SOL* sol=SCIPeventGetSol(event);
+   if(data!=nullptr && sol!=nullptr && data->paidok && data->publications>0 && !data->closed
+      && facility::Q(SCIPgetSolOrigObj(scip,sol))<data->paid)
+   {
+      ++data->contractfailures;
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g\n",SCIPgetSolOrigObj(scip,sol),facility::down(data->paid));
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
+{
+   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)
+{
+   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   if(data->enabled) SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,-1));
+   return SCIP_OKAY;
+}
 extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
 {
-   auto data=new SCIP_RelaxData; SCIP_RELAX* relax=nullptr;
+   auto data=new SCIP_RelaxData; SCIP_RELAX* relax=nullptr; SCIP_EVENTHDLR* eventhdlr=nullptr;
+   SCIP_CALL(SCIPincludeEventhdlrBasic(scip,&eventhdlr,"facilitylagrangian","facility Lagrangian later-incumbent audit",eventExecFacility,reinterpret_cast<SCIP_EVENTHDLRDATA*>(data)));
+   SCIP_CALL(SCIPsetEventhdlrInitsol(scip,eventhdlr,eventInitsolFacility));
+   SCIP_CALL(SCIPsetEventhdlrExitsol(scip,eventhdlr,eventExitsolFacility));
    SCIP_CALL(SCIPincludeRelaxBasic(scip,&relax,"facilitylagrangian","certified concave facility pattern master",2,0,relaxExecFacility,data));
    SCIP_CALL(SCIPsetRelaxInit(scip,relax,relaxInitFacility));
    SCIP_CALL(SCIPsetRelaxExit(scip,relax,relaxExitFacility));

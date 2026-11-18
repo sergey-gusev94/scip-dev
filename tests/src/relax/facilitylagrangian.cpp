@@ -272,12 +272,12 @@ static void serviceRegressions()
    int fixed=0,multi=0;
    for(auto var:f.d.vars) { SCIP_VAR* tr=nullptr; check(SCIPgetTransformedVar(scip,var,&tr)==SCIP_OKAY); if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_FIXED) ++fixed; if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_MULTAGGR) ++multi; }
    check(fixed>0 && multi>0);
-   double trans=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
-   check(storedObjectiveCloses(scip,trans,state->bound));
-   check(!storedObjectiveCloses(scip,trans+0.001,state->bound));
-   double ceiling=down(Q(originalBoundToInternal(scip,state->bound))+Q(SCIPepsilon(scip)));
-   check(storedObjectiveCloses(scip,ceiling,state->bound));
-   check(!storedObjectiveCloses(scip,std::nextafter(ceiling,INFINITY),state->bound));
+   // The exception closed the root at D itself, not at the cutoff value.
+   check(state->lastpublished==originalBoundToInternal(scip,state->bound));
+   // The paid bound is below D. Square roots with zero shift lose up to
+   // sqrt(delta) near zero, about 1e-3 per root at unit scale.
+   check(state->paidok && state->paid<state->bound && state->bound-state->paid<Q(1)/20);
+   check(state->guardrefusals==0 && state->contractfailures==0);
    check(SCIPfree(&scip)==SCIP_OKAY);
    ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
    scip=nativeFixture(capped);
@@ -324,16 +324,25 @@ static SCIP_DECL_RELAXEXEC(restrictWitness)
 static void incumbentRegressions()
 {
    using namespace facility;
-   // All three cases exercise the real relaxator, including current-model
-   // rejection and duplicate storage, rather than only its numeric helper.
-   for(int scenario=0;scenario<3;++scenario)
+   // All cases exercise the real relaxator. Scenario 0 supplies an accepted
+   // incumbent whose carrier lies 2^-21 below the exact witness, scenario 3
+   // one that lowers a large-cost AND variable by its row tolerance; neither
+   // may close on the unpaid D, and the paid bound must stay below both.
+   // Scenario 1 rejects the witness natively, scenario 2 supplies it as a
+   // duplicate; only scenario 2 closes, under the exception.
+   for(int scenario=0;scenario<4;++scenario)
    {
       ServiceFixture f(false); Work work;
+      if(scenario==3) for(auto& term:f.d.linear) if(term.first!=f.y) term.second=1000000;
       work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       Structure structure(f.d,work); auto m=master(structure); auto w=witness(structure,m.witness);
       Q linear=0; for(auto& term:f.d.linear) linear+=term.second*w.point[term.first];
       double carrier=up(w.submittedupper-linear);
       w.point[f.carrier]=Q(carrier);
+      int lowered=-1;
+      if(scenario==3)
+         for(auto& b:structure.blocks) for(auto& a:b.ands) if(w.point[a.v]==1) lowered=a.v;
+      check(scenario!=3 || lowered>=0);
       SCIP* scip=nativeFixture(f);
       check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
       check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
@@ -349,24 +358,31 @@ static void incumbentRegressions()
       SCIP_SOL* sol=nullptr; check(SCIPcreateOrigSol(scip,&sol,nullptr)==SCIP_OKAY);
       for(int v=0;v<(int)f.d.vars.size();++v) {
          double value=down(w.point[v]);
-         if(v==f.carrier) value+=scenario==0 ? -5e-7:(scenario==1 ? 1e-3:0);
+         if(v==f.carrier) value+=scenario==0 ? -std::ldexp(1.0,-21):(scenario==1 ? 1e-3:0);
+         if(v==lowered) value=1-9e-7;
          check(SCIPsetSolVal(scip,sol,f.d.vars[v],value)==SCIP_OKAY);
       }
       SCIP_Bool stored=FALSE;
       check(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
+      double supplied=SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
       check(SCIPsolve(scip)==SCIP_OKAY);
       auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
-      check(data->valid);
-      if(scenario==1) {
-         check(!data->closed && data->witnessrefusals==1);
-         check(data->lastpublished==originalBoundToInternal(scip,data->bound));
-         check(data->rejectedwitnesses==1 && data->duplicatewitnesses==0);
+      check(data->valid && data->paidok && data->guardrefusals==0 && data->contractfailures==0);
+      if(scenario==0) check(Q(supplied)<data->bound-Q(1)/1000000000);
+      if(scenario==3) check(Q(supplied)<data->bound-Q(1)/2);
+      if(scenario!=2) {
+         // Refused closing; the paid bound reached the search instead.
+         check(!data->closed && data->publications>0);
+         check(data->lastpublished==originalBoundToInternal(scip,data->paid));
+         check(data->paid<=Q(supplied));
+         check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+         if(scenario!=1) check(SCIPgetPrimalbound(scip)<=supplied);
+         if(scenario==1) check(data->witnessrefusals==1 && data->rejectedwitnesses==1 && data->duplicatewitnesses==0);
+         else check(data->witnessrefusals==1);
       }
       else {
-         check(data->closed && data->lastpublished==SCIPgetCutoffbound(scip));
-         check(data->witnessrefusals==0);
-         if(scenario==0) check(SCIPgetPrimalbound(scip)<down(data->bound)-1e-7);
-         else check(data->duplicatewitnesses==1);
+         check(data->closed && data->lastpublished==originalBoundToInternal(scip,data->bound));
+         check(data->witnessrefusals==0 && data->duplicatewitnesses==1);
       }
       check(SCIPfree(&scip)==SCIP_OKAY);
    }
