@@ -856,3 +856,29 @@ Test(pumpfloors, presolved_rows_hold_at_tolerance_edge) {
   SCIP_CALL_ABORT(SCIPfree(&s));
   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+
+/* With lp/checkprimfeas off, SCIP accepts the LP solver's own feasibility check
+ * of an LP solution, which the allowances do not cover; the feature refuses,
+ * and switching the check off after the rows exist rebuilds the problem.
+ */
+Test(pumpfloors, refuses_unchecked_lp_primal_feasibility) {
+  SCIP *s = fixture();
+  SCIP_CALL_ABORT(SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", TRUE));
+  SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+  SCIP_CALL_ABORT(SCIPsetBoolParam(s, "lp/checkprimfeas", FALSE));
+  SCIP_CALL_ABORT(SCIPsetLongintParam(s, "limits/nodes", 1));
+  SCIP_CALL_ABORT(SCIPsolve(s));
+  cr_assert(state(s)->rows.empty());
+  SCIP_CALL_ABORT(SCIPfreeTransform(s));
+  SCIP_CALL_ABORT(SCIPsetBoolParam(s, "lp/checkprimfeas", TRUE));
+  SCIP_CALL_ABORT(SCIPsolve(s));
+  cr_assert_eq(state(s)->rows.size(), 11);
+  // The next solve frees the transformed problem, whose rows were certified
+  // with the check, and the new certification refuses.
+  SCIP_CALL_ABORT(SCIPsetBoolParam(s, "lp/checkprimfeas", FALSE));
+  SCIP_CALL_ABORT(SCIPsetLongintParam(s, "limits/nodes", 2));
+  SCIP_CALL_ABORT(SCIPsolve(s));
+  cr_assert(state(s)->rows.empty());
+  SCIP_CALL_ABORT(SCIPfree(&s));
+  cr_assert_eq(BMSgetMemoryUsed(), 0);
+}

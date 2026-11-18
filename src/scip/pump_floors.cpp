@@ -1938,9 +1938,10 @@ extern "C" SCIP_RETCODE SCIPrefreshPumpFloors(SCIP* scip)
    State* s = state(scip);
    if (!s || s->rows.empty())
       return SCIP_OKAY;
-   SCIP_Bool relative = FALSE;
+   SCIP_Bool relative = FALSE, primal = TRUE;
    SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative));
-   if (!s->enabled || s->feastol != SCIPfeastol(scip) || s->epsilon != SCIPepsilon(scip) || relative ||
+   SCIP_CALL(SCIPgetBoolParam(scip, "lp/checkprimfeas", &primal));
+   if (!s->enabled || s->feastol != SCIPfeastol(scip) || s->epsilon != SCIPepsilon(scip) || relative || !primal ||
        SCIPisExact(scip))
    {
       // A fresh solve must not use rows certified for different acceptance rules.
@@ -1981,10 +1982,17 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
    const char* refusal = "no candidate";
    try
    {
-      SCIP_Bool relative = FALSE;
+      // Without SCIP's own primal feasibility check of LP solutions, the LP
+      // solver's check accepts points that the allowances do not cover.
+      SCIP_Bool relative = FALSE, primal = TRUE;
       SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative));
-      if (relative || SCIPisExact(scip))
+      SCIP_CALL(SCIPgetBoolParam(scip, "lp/checkprimfeas", &primal));
+      if (relative || !primal || SCIPisExact(scip))
          throw Refusal("unsupported acceptance mode");
+#ifdef SCIP_USE_LPSOLVER_ACTIVITY
+      // The LP check would then use the LP solver's row activities, not SCIP's sums.
+      throw Refusal("unsupported acceptance mode");
+#endif
 #if defined(__GLIBC__) && defined(__x86_64__)
       if (!coveredLibm(gnu_get_libc_version()))
          throw Refusal("unverified native power evaluation");
