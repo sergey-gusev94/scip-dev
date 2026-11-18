@@ -1285,8 +1285,10 @@ struct SCIP_RelaxData
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
-   if(!data->enabled) return SCIP_OKAY;
+   // Reset even when disabled: the switch may be turned on before the root,
+   // and no certificate of an earlier problem may reach this one.
    data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0;
+   if(!data->enabled) return SCIP_OKAY;
    if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
@@ -1484,18 +1486,19 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
+   // Audit whenever this transform captured a model, the only case in which the
+   // relaxator can publish, even if the switch changes later.
+   if(data->structure!=nullptr) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   // The switch may change during the solve, so the drop follows the stored
-   // subscription rather than its current value.
+   // The drop follows the stored subscription, not the current switch.
    if(data->filterpos>=0)
    {
-      int filterpos=data->filterpos; data->filterpos=-1;
-      SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,filterpos));
+      SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,data->filterpos));
+      data->filterpos=-1;
    }
    return SCIP_OKAY;
 }

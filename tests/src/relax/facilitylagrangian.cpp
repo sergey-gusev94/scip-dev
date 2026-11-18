@@ -456,51 +456,76 @@ static void carrierErrorRegression()
 }
 
 static SCIP_Bool toggleto=FALSE;
-static bool toggled=false;
+static bool toggled=false,subscribed=false;
 static SCIP_DECL_RELAXEXEC(toggleFacility)
 {
    *result=SCIP_DIDNOTRUN;
-   if(!toggled) { SCIP_CALL(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",toggleto)); toggled=true; }
+   if(toggled) return SCIP_OKAY;
+   subscribed=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"))->filterpos>=0;
+   SCIP_CALL(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",toggleto)); toggled=true;
    return SCIP_OKAY;
 }
-// The switch changes at the root, between the audit's INITSOL and EXITSOL.
+// The switch changes at the root, between the audit's INITSOL and EXITSOL,
+// on a model the relaxator captures when its switch is on at transform.
 // Turned on, EXITSOL must not drop a subscription that was never made.
 // Turned off, EXITSOL must still drop the one that was made.
 static void subscriptionRegression()
 {
    for(SCIP_Bool start : {FALSE,TRUE})
    {
-      SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY);
-      check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+      ServiceFixture f(false); SCIP* scip=nativeFixture(f);
       check(SCIPsetIntParam(scip,"display/verblevel",0)==SCIP_OKAY);
       check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",start)==SCIP_OKAY);
-      // Without presolve and heuristics the root reaches the relaxators.
-      check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
       check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
       SCIP_RELAX* toggle=nullptr;
       check(SCIPincludeRelaxBasic(scip,&toggle,"togglefixture","facility switch change at the root",3,0,toggleFacility,nullptr)==SCIP_OKAY);
-      toggleto=!start; toggled=false;
-      check(SCIPcreateProbBasic(scip,"switch-mid-solve")==SCIP_OKAY);
-      SCIP_VAR* vars[2];
-      for(int i=0;i<2;++i)
-      {
-         std::string name="x"+std::to_string(i);
-         check(SCIPcreateVarBasic(scip,&vars[i],name.c_str(),0,1,1,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
-         check(SCIPaddVar(scip,vars[i])==SCIP_OKAY);
-      }
-      double ones[2]={1,1}; SCIP_CONS* cover=nullptr;
-      check(SCIPcreateConsBasicLinear(scip,&cover,"cover",2,vars,ones,1,SCIPinfinity(scip))==SCIP_OKAY);
-      check(SCIPaddCons(scip,cover)==SCIP_OKAY); check(SCIPreleaseCons(scip,&cover)==SCIP_OKAY);
+      toggleto=!start; toggled=false; subscribed=false;
       check(SCIPsolve(scip)==SCIP_OKAY);
-      check(toggled && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+      check(toggled && subscribed==(bool)start && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
       check(SCIPfreeSolve(scip,FALSE)==SCIP_OKAY);
       // No SOLFOUND subscription of the audit survives the solve.
       SCIP_EVENTHDLR* audit=SCIPfindEventhdlr(scip,"facilitylagrangian");
       check(audit!=nullptr);
-      check(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,audit,nullptr,-1)!=SCIP_OKAY);
-      for(auto& var : vars) check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
+      check(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,audit,nullptr,-1)==SCIP_INVALIDDATA);
       check(SCIPfree(&scip)==SCIP_OKAY);
    }
+}
+// A reused SCIP solves a facility model with the switch on, then a cover
+// problem transformed with the switch off and solved with it on. The first
+// model publishes its paid bound without closing; that bound must not reach
+// the second, whose optimum is 1.
+static void staleCertificateRegression()
+{
+   ServiceFixture f(false); f.d.roots[f.aggregate].first=facility::Q(1)/10; f.d.ub[f.aggregate]=5;
+   SCIP* scip=nativeFixture(f);
+   check(SCIPsetIntParam(scip,"display/verblevel",0)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   check(state->valid && state->paidok && !state->closed && state->publications>0);
+   check(SCIPfreeProb(scip)==SCIP_OKAY);
+   check(SCIPcreateProbBasic(scip,"cover")==SCIP_OKAY);
+   SCIP_VAR* vars[2];
+   for(int i=0;i<2;++i)
+   {
+      std::string name="x"+std::to_string(i);
+      check(SCIPcreateVarBasic(scip,&vars[i],name.c_str(),0,1,1,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+      check(SCIPaddVar(scip,vars[i])==SCIP_OKAY);
+   }
+   double ones[2]={1,1}; SCIP_CONS* cover=nullptr;
+   check(SCIPcreateConsBasicLinear(scip,&cover,"cover",2,vars,ones,1,SCIPinfinity(scip))==SCIP_OKAY);
+   check(SCIPaddCons(scip,cover)==SCIP_OKAY); check(SCIPreleaseCons(scip,&cover)==SCIP_OKAY);
+   // Without presolve the root reaches the relaxators.
+   check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",FALSE)==SCIP_OKAY);
+   check(SCIPtransformProb(scip)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL && SCIPisEQ(scip,SCIPgetPrimalbound(scip),1));
+   check(state->publications==0);
+   for(auto& var : vars) check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
+   check(SCIPfree(&scip)==SCIP_OKAY);
 }
 int main()
 {
@@ -611,6 +636,7 @@ int main()
    incumbentRegressions();
    carrierErrorRegression();
    subscriptionRegression();
+   staleCertificateRegression();
    std::cout << "facility regression checks passed\n";
    return 0;
 }
