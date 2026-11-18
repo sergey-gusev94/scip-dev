@@ -85,7 +85,7 @@ static SCIP_DECL_PRESOLEXEC(editModel)
       SCIP_EXPR* root = SCIPgetExprNonlinear(live);
       if( !SCIPisExprSum(scip, root) )
          return SCIP_OKAY;
-      SCIP_CALL( SCIPsetConstantExprSum(root, SCIPgetConstantExprSum(root) + 1) );
+      SCIPsetConstantExprSum(root, SCIPgetConstantExprSum(root) + 1);
    }
    else
    {
@@ -110,7 +110,7 @@ static bool storedValue(SCIP* scip, SCIP_Real zvalue)
 }
 
 static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, bool publish, int sense,
-   Edit edit = NONE, bool integerInput = false, SCIP_Real zupper = 10, const char* row = "-<x>-<y>+2*<x>*<y>-<z>")
+   Edit edit = NONE, bool integerInput = false, SCIP_Real zupper = 10, const char* rowtext = "-<x>-<y>+2*<x>*<y>-<z>")
 {
    SCIP* scip = nullptr;
    CALL(SCIPcreate(&scip));
@@ -153,7 +153,7 @@ static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, b
       }
    SCIP_EXPR* expr = nullptr;
    SCIP_CONS* row = nullptr;
-   CALL(SCIPparseExpr(scip, &expr, row, nullptr, nullptr, nullptr));
+   CALL(SCIPparseExpr(scip, &expr, rowtext, nullptr, nullptr, nullptr));
    CALL(SCIPcreateConsBasicNonlinear(scip, &row, "objective", expr, -SCIPinfinity(scip), 0));
    CALL(SCIPaddCons(scip, row));
    CALL(SCIPreleaseCons(scip, &row));
