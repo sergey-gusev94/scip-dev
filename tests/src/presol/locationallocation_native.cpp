@@ -645,6 +645,79 @@ floorOutOfNlp ()
    assert (floorChecked);
    ok (SCIPfree (&scip));
 }
+// NLP-based heuristics (mpec, nlpdiving) submit candidates with checklprows
+// = FALSE, which skips constraints whose rows are in the LP. The floor is
+// out of their NLP, so it must be checked anyway: a candidate below the floor,
+// submitted that way while the floor row is in the LP, is refused.
+static std::vector<double> lpRowPoint;
+static std::vector<SCIP_VAR *> lpRowVars;
+static bool lpRowChecked = false;
+static SCIP_DECL_HEUREXEC (submitBelowFloor)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (lpRowChecked || SCIPgetDepth (scip) != 0)
+      return SCIP_OKAY;
+   SCIP_CONS *floorcons = nullptr;
+   SCIP_CONSHDLR *linear = SCIPfindConshdlr (scip, "linear");
+   for (int i = 0; i < SCIPconshdlrGetNConss (linear); ++i)
+      if (std::strcmp (SCIPconsGetName (SCIPconshdlrGetConss (linear)[i]), "location_allocation_floor") == 0)
+         floorcons = SCIPconshdlrGetConss (linear)[i];
+   assert (floorcons && SCIPgetRowLinear (scip, floorcons) && SCIProwIsInLP (SCIPgetRowLinear (scip, floorcons)));
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL (SCIPcreateSol (scip, &sol, heur));
+   for (size_t j = 0; j < lpRowVars.size (); ++j)
+      {
+         SCIP_VAR *t = nullptr;
+         SCIP_CALL (SCIPgetTransformedVar (scip, lpRowVars[j], &t));
+         SCIP_CALL (SCIPsetSolVal (scip, sol, t, lpRowPoint[j]));
+      }
+   SCIP_Bool stored = TRUE;
+   SCIP_CALL (SCIPtrySolFree (scip, &sol, FALSE, TRUE, TRUE, TRUE, FALSE, &stored));
+   assert (!stored);
+   lpRowChecked = true;
+   SCIP_CALL (SCIPinterruptSolve (scip));
+   return SCIP_OKAY;
+}
+static void
+floorCheckedAsLpRow ()
+{
+   // The split variant has a floor but no exact certificate that would close
+   // the root before its LP.
+   Data d = toy (false, true);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *plain = nativeModel (d, vars);
+   ok (SCIPsetBoolParam (plain, "presolving/locationallocation/enabled", FALSE));
+   ok (SCIPsolve (plain));
+   assert (SCIPgetStatus (plain) == SCIP_STATUS_OPTIMAL);
+   lpRowPoint.clear ();
+   for (size_t j = 0; j < vars.size (); ++j)
+      {
+         double value = SCIPgetSolVal (plain, SCIPgetBestSol (plain), vars[j]);
+         if (d.objective.count (j) && value >= 1e-3)
+            value -= 9e-4;
+         lpRowPoint.push_back (value);
+      }
+   ok (SCIPfree (&plain));
+   lpRowVars.clear ();
+   SCIP *scip = nativeModel (d, lpRowVars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPsetSeparating (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_HEUR *heur = nullptr;
+   lpRowChecked = false;
+   ok (SCIPincludeHeurBasic (scip, &heur, "test-below-floor", "test", 't', 1000000, 1, 0, -1,
+                             SCIP_HEURTIMING_AFTERLPNODE, FALSE, submitBelowFloor, nullptr));
+   ok (SCIPsolve (scip));
+   assert (lpRowChecked);
+   for (int i = 0; i < SCIPgetNSols (scip); ++i)
+      {
+         SCIP_Bool feasible = FALSE;
+         ok (SCIPcheckSolOrig (scip, SCIPgetSols (scip)[i], &feasible, FALSE, TRUE));
+         assert (feasible);
+      }
+   ok (SCIPfree (&scip));
+}
 int
 main ()
 {
@@ -653,6 +726,7 @@ main ()
    nearToleranceAndGuard (40, true);
    presolvedOnlyPoint ();
    floorOutOfNlp ();
+   floorCheckedAsLpRow ();
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();

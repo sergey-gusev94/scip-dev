@@ -446,7 +446,9 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          // The floor bounds the objective from below and adds nothing to the
          // NLP heuristics' models, where it slowed them down. It stays checked
          // and enforced, so their solutions are still checked against it.
-         SCIP_CALL (SCIPexcludeFromNlpLinear (scip, cons.value));
+         // Benders may use an NLP value as a subproblem bound: keep the row there.
+         if (SCIPgetNActiveBenders (scip) == 0)
+            SCIP_CALL (SCIPexcludeFromNlpLinear (scip, cons.value));
          plan.paid = paid;
          plan.acted = true;
          if (candidate.value)

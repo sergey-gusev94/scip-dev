@@ -7188,7 +7188,9 @@ SCIP_RETCODE checkCons(
 
    if( consdata->row != NULL )
    {
-      if( !checklprows && SCIProwIsInLP(consdata->row) )
+      /* a row kept out of the NLP is checked even if it is in the LP: NLP-based heuristics submit solutions that
+       * need not satisfy it with checklprows = FALSE */
+      if( !checklprows && SCIProwIsInLP(consdata->row) && !consdata->nonlprow )
          return SCIP_OKAY;
       else if( sol == NULL && !SCIPhasCurrentNodeLP(scip) )
          activity = consdataComputePseudoActivity(scip, consdata);
@@ -13232,6 +13234,7 @@ SCIP_RETCODE detectRedundantConstraints(
 
             /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
             SCIP_CALL( SCIPupdateConsFlags(scip, cons0, consdel) );
+            consdata0->nonlprow = consdata0->nonlprow && consdatadel->nonlprow;
 
             /* delete consdel */
             assert( ! consdata0->upgraded || consdatadel->upgraded );
@@ -13657,6 +13660,7 @@ SCIP_RETCODE preprocessConstraintPairs(
 
          /* update flags of constraint which caused the redundancy s.t. nonredundant information doesn't get lost */
          SCIP_CALL( SCIPupdateConsFlags(scip, consstay, consdel) );
+         SCIPconsGetData(consstay)->nonlprow = SCIPconsGetData(consstay)->nonlprow && consdatadel->nonlprow;
 
          assert( !consdatastay->upgraded );
          /* delete consdel */
@@ -18328,8 +18332,9 @@ SCIP_RETCODE SCIPdelCoefLinear(
    return SCIP_OKAY;
 }
 
-/** keeps a linear constraint out of the NLP relaxation; it stays checked and enforced as before, so solutions from
- *  NLP-based heuristics are still checked against it before they are stored */
+/** keeps a linear constraint out of the NLP relaxation; it stays checked and enforced as before, and it is checked
+ *  even when its row is in the LP, so solutions from NLP-based heuristics are still checked against it before they
+ *  are stored */
 SCIP_RETCODE SCIPexcludeFromNlpLinear(
    SCIP*                 scip,
    SCIP_CONS*            cons
@@ -18347,11 +18352,11 @@ SCIP_RETCODE SCIPexcludeFromNlpLinear(
    }
    consdata = SCIPconsGetData(cons);
    assert(consdata != NULL);
-   consdata->nonlprow = TRUE;
    if( consdata->nlrow != NULL && SCIPnlrowIsInNLP(consdata->nlrow) )
    {
       SCIP_CALL( SCIPdelNlRow(scip, consdata->nlrow) );
    }
+   consdata->nonlprow = TRUE;
    return SCIP_OKAY;
 }
 
