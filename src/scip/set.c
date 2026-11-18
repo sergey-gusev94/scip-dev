@@ -1372,6 +1372,7 @@ SCIP_RETCODE SCIPsetCreate(
    (*set)->trimlosscellsdata = NULL;
    (*set)->dualgapcheck = NULL;
    (*set)->dualgapenforce = NULL;
+   (*set)->dualgapfinal = NULL;
    (*set)->dualgapdata = NULL;
    (*set)->nextpluginidx = 0;
    (*set)->stage = SCIP_STAGE_INIT;

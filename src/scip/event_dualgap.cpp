@@ -10,6 +10,7 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_var.h"
 #include "scip/scipdefplugins.h"
+#include "scip/struct_relax.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
 #include <cfenv>
@@ -36,7 +37,7 @@ struct DualGapData {
    std::string refusal, submissionRefusal, fixingRefusal, publicationRefusal;
    double external = -INFINITY, scale = 0, offset = 0;
    // Once a bound or fixing is in use, only originally accepted points are stored.
-   bool adopting = false, installed = false, guardFailed = false;
+   bool adopting = false, installed = false, guardFailed = false, timing = false;
    int armedRun = -1;
    // The largest bound ever installed, in both units, for the audit of later
    // solutions; it stays valid after a restart, so it is never reset.
@@ -150,6 +151,31 @@ static void preflight(SCIP *scip) {
          pending.push_back({SCIPexprGetChildren(p.first)[j], p.second + 1});
    }
 }
+/** Exactly one occurrence of the carrier in the stored expression graph, as a
+ *  direct child of the root sum with coefficient -1. */
+static bool directCarrier(SCIP_EXPR *root, SCIP_VAR *carrier) {
+   if (std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(root)), "sum") != 0)
+      return false;
+   int direct = 0, total = 0;
+   auto children = SCIPexprGetChildren(root);
+   for (int j = 0; j < SCIPexprGetNChildren(root); ++j)
+      if (!std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(children[j])), "var") &&
+          SCIPgetVarExprVar(children[j]) == carrier && SCIPgetCoefsExprSum(root)[j] == -1)
+         ++direct;
+   std::vector<SCIP_EXPR *> stack{root};
+   unsigned visits = 0;
+   while (!stack.empty()) {
+      SCIP_EXPR *e = stack.back();
+      stack.pop_back();
+      if (++visits > 65536)
+         return false;
+      if (!std::strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(e)), "var") && SCIPgetVarExprVar(e) == carrier)
+         ++total;
+      for (int j = 0; j < SCIPexprGetNChildren(e); ++j)
+         stack.push_back(SCIPexprGetChildren(e)[j]);
+   }
+   return direct == 1 && total == 1;
+}
 static void capture(SCIP *scip, DualGapData &state) {
    preflight(scip);
    Work w;
@@ -223,6 +249,10 @@ static void capture(SCIP *scip, DualGapData &state) {
       if (carrierused) {
          if (++uses > 1 || haslo || !hashi || rhs != 0 || p.coefficient({n}) != -1)
             throw Refuse("carrier ownership or orientation");
+         // The carrier must be a single direct child of the stored root sum with
+         // coefficient -1, so the checked activity is monotone in it.
+         if (linear || !directCarrier(SCIPgetExprNonlinear(cons), carrier))
+            throw Refuse("carrier occurrence in the stored graph");
          p.carrierabsolute = p.absolute[{n}];
          p.terms.erase({n});
          p.absolute.erase({n});
@@ -597,7 +627,7 @@ static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
    // Once armed, the check stays in force for the whole solve, whatever the switch.
    if (!state.adopting)
       return TRUE;
-   double start = now();
+   double start = state.timing ? 0 : now();
    SCIP_Bool keep = TRUE;
    if (!acceptanceUnchanged(scip, state)) {
       // The covered acceptance is no longer SCIP's: stop rather than filter.
@@ -614,7 +644,8 @@ static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
       if (below)
          contractFailure(scip, state, "originally accepted solution", SCIPgetSolOrigObj(scip, sol));
    }
-   state.seconds += now() - start;
+   if (!state.timing)
+      state.seconds += now() - start;
    return keep;
 }
 /** Smallest binary64 carrier value at which a copy of sol with every other
@@ -632,24 +663,24 @@ static double smallestAcceptedCarrier(SCIP *scip, DualGapData &state, SCIP_SOL *
    };
    double found = NAN;
    if (accepts(high)) {
-      // Map binary64 values to ordered integers to bisect over all of them.
+      // Map finite binary64 values to unsigned integers in the same order, so
+      // that bisection covers every value and distances cannot overflow.
       auto key = [](double v) {
-         int64_t k;
+         uint64_t k;
          std::memcpy(&k, &v, sizeof k);
-         return k < 0 ? std::numeric_limits<int64_t>::min() - k : k;
+         return (k >> 63) ? ~k : k | (uint64_t(1) << 63);
       };
-      auto value = [](int64_t k) {
-         if (k < 0)
-            k = std::numeric_limits<int64_t>::min() - k;
+      auto value = [](uint64_t k) {
+         k = (k >> 63) ? k & ~(uint64_t(1) << 63) : ~k;
          double v;
          std::memcpy(&v, &k, sizeof v);
          return v;
       };
-      int64_t lo = key(low), hi = key(high); // accepts(value(hi)); value(lo) may or may not
+      uint64_t lo = key(low), hi = key(high); // accepts(value(hi)); value(lo) may or may not
       if (accepts(low))
          hi = lo;
       while (hi - lo > 1) {
-         int64_t mid = lo + (hi - lo) / 2;
+         uint64_t mid = lo + (hi - lo) / 2;
          (accepts(value(mid)) ? hi : lo) = mid;
       }
       found = value(hi);
@@ -684,28 +715,43 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
       return SCIP_INVALIDDATA;
    }
    double start = now();
-   // The candidate storage may take: the enforced one and, without a given
-   // relaxation solution, a valid relaxation solution as well.
+   state.timing = true;
+   // The candidate storage will take, by the rule of the solve loop: a valid
+   // relaxation solution that includes the LP and beats the LP value, else the
+   // current LP or pseudo solution.
    std::vector<SCIP_SOL *> owned, candidates;
    if (given != nullptr)
       candidates.push_back(given);
    else {
       SCIP_SOL *current = nullptr;
-      SCIP_CALL(SCIPcreateCurrentSol(scip, &current, nullptr));
+      const SCIP_RELAXATION *relaxation = scip->relaxation;
+      if (relaxation->relaxsolvalid && relaxation->relaxsolincludeslp &&
+          (!SCIPhasCurrentNodeLP(scip) || SCIPisGT(scip, relaxation->relaxsolobjval, SCIPgetLPObjval(scip))))
+         SCIP_CALL(SCIPcreateRelaxSol(scip, &current, nullptr));
+      else
+         SCIP_CALL(SCIPcreateCurrentSol(scip, &current, nullptr));
       owned.push_back(current);
-      if (SCIPisRelaxSolValid(scip)) {
-         SCIP_SOL *relax = nullptr;
-         SCIP_CALL(SCIPcreateRelaxSol(scip, &relax, nullptr));
-         owned.push_back(relax);
-      }
       candidates = owned;
    }
    SCIP_SOL *rejected = nullptr;
-   for (auto sol : candidates)
+   for (auto sol : candidates) {
       if (!acceptedOriginally(scip, state, sol)) {
          rejected = sol;
          break;
       }
+      bool below = true;
+      try {
+         below = belowInstalled(scip, state, sol);
+      } catch (const Refuse &) {
+      }
+      if (below) {
+         contractFailure(scip, state, "originally accepted node solution", SCIPgetSolOrigObj(scip, sol));
+         for (auto own : owned)
+            SCIP_CALL(SCIPfreeSol(scip, &own));
+         state.timing = false;
+         return SCIP_INVALIDDATA;
+      }
+   }
    SCIP_RETCODE code = SCIP_OKAY;
    if (rejected != nullptr) {
       ++state.enforcementRefused;
@@ -741,7 +787,8 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             }
          }
          double low = SCIPgetSolVal(scip, rejected, carrier ? carrier : state.carrier);
-         if (!std::isfinite(high) || !std::isfinite(low) || low > high) {
+         if (!std::isfinite(high) || !std::isfinite(low) || low > high || SCIPisInfinity(scip, high) ||
+             SCIPisInfinity(scip, -low)) {
             SCIPerrorMessage("dual-gap-budgets: a refused node solution with all integers fixed cannot be resolved\n");
             code = SCIP_INVALIDDATA;
          } else {
@@ -752,20 +799,43 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             if (!std::isfinite(z) || z > SCIPvarGetUbLocal(carrier))
                ++state.enforcementEmpty;
             else {
-               ++state.enforcementStored;
+               // The node's accepted points are (x, z') with z' >= z: once a point
+               // of this objective or better is stored, bounding prunes the node.
+               double kept = std::max(z, SCIPvarGetLbLocal(carrier));
                SCIP_SOL *repaired = nullptr;
                SCIP_CALL(SCIPcreateSolCopy(scip, &repaired, rejected));
-               SCIP_CALL(SCIPsetSolVal(scip, repaired, carrier, std::max(z, SCIPvarGetLbLocal(carrier))));
+               SCIP_CALL(SCIPsetSolVal(scip, repaired, carrier, kept));
                SCIP_Bool stored = FALSE;
                SCIP_CALL(SCIPtrySolFree(scip, &repaired, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
+               if (stored || (SCIPgetNSols(scip) > 0 && SCIPgetPrimalbound(scip) <= kept))
+                  ++state.enforcementStored;
+               else {
+                  SCIPerrorMessage("dual-gap-budgets: the accepted point of a fixed tuple was not stored\n");
+                  code = SCIP_INVALIDDATA;
+               }
             }
          }
       }
    }
    for (auto sol : owned)
       SCIP_CALL(SCIPfreeSol(scip, &sol));
+   state.timing = false;
    state.seconds += now() - start;
    return code;
+}
+/** Called at the end of every solve loop: a recorded contract failure, or
+ *  acceptance settings changed after arming, refuse a conclusive status. */
+static SCIP_RETCODE finalCheck(SCIP *scip, void *ptr) {
+   auto &state = *static_cast<DualGapData *>(ptr);
+   if (state.adopting && state.contractFailures == 0 && !acceptanceUnchanged(scip, state))
+      contractFailure(scip, state, "acceptance settings changed after installation; primal bound",
+                      SCIPgetPrimalbound(scip));
+   if (state.contractFailures > 0) {
+      SCIPerrorMessage("dual-gap-budgets: %u contract failure(s); the solve has no valid result\n",
+                       state.contractFailures);
+      return SCIP_INVALIDDATA;
+   }
+   return SCIP_OKAY;
 }
 /** Find an external value whose actual rounded native conversion stays below
  *  the exact internal certificate, including a large offset or nonunit scale. */
@@ -816,10 +886,11 @@ static bool storedCompatible(SCIP *scip, DualGapData &state, const Q &original, 
                    (std::isfinite(internal) && SCIPgetSolTransObj(scip, sol) < internal);
       bool covered = (state.adopting && SCIPgetNRuns(scip) == state.armedRun) || acceptedOriginally(scip, state, sol);
       if (below && covered) {
-         // The certificate is refuted: it blocks every reduction. Once a bound
-         // is installed this is a contract failure; before, nothing was used.
+         // The certificate is refuted: it blocks every reduction. Below an
+         // installed bound this is a contract failure; otherwise nothing that
+         // was used is contradicted, and the increase is only refused.
          state.guardFailed = true;
-         if (state.installed)
+         if (state.installed && (!std::isfinite(value) || dyadic(value) < state.installedOriginal))
             contractFailure(scip, state, "stored solution below the certified bound:", value);
          else
             SCIPwarningMessage(scip, "dual-gap-budgets: stored solution %.17g below the certificate; refused\n",
@@ -828,6 +899,8 @@ static bool storedCompatible(SCIP *scip, DualGapData &state, const Q &original, 
       }
       uncovered |= below || !covered;
    }
+   if (!uncovered && state.adopting)
+      state.armedRun = SCIPgetNRuns(scip);
    return true;
 }
 /** Before an installation: the objective identity, then the stored solutions
@@ -1022,6 +1095,7 @@ static SCIP_DECL_EVENTFREE(freeDualgap) {
    if (scip->set->dualgapdata == SCIPeventhdlrGetData(eventhdlr)) {
       scip->set->dualgapcheck = nullptr;
       scip->set->dualgapenforce = nullptr;
+      scip->set->dualgapfinal = nullptr;
       scip->set->dualgapdata = nullptr;
    }
    delete reinterpret_cast<DualGapData *>(SCIPeventhdlrGetData(eventhdlr));
@@ -1033,6 +1107,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    state = DualGapData{};
    scip->set->dualgapcheck = nullptr;
    scip->set->dualgapenforce = nullptr;
+   scip->set->dualgapfinal = nullptr;
    scip->set->dualgapdata = nullptr;
    if (!scip->set->dualgap_enabled)
       return SCIP_OKAY;
@@ -1041,6 +1116,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
       capture(scip, state);
       scip->set->dualgapcheck = adoption;
       scip->set->dualgapenforce = enforcement;
+      scip->set->dualgapfinal = finalCheck;
       scip->set->dualgapdata = &state;
       SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
       state.caught = true;
@@ -1054,6 +1130,7 @@ static SCIP_DECL_EVENTEXIT(exitDualgap) {
    auto &state = *data(scip);
    scip->set->dualgapcheck = nullptr;
    scip->set->dualgapenforce = nullptr;
+   scip->set->dualgapfinal = nullptr;
    scip->set->dualgapdata = nullptr;
    if (state.caught) {
       SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));

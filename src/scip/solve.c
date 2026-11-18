@@ -5695,6 +5695,12 @@ SCIP_RETCODE SCIPsolveCIP(
             branchcand, conflict, conflictstore, eventqueue, eventfilter, cliquetable, &cutoff, FALSE, FALSE) );
    }
 
+   /* a recorded dual-gap contract failure must not end in a conclusive status */
+   if( set->dualgapfinal != NULL )
+   {
+      SCIP_CALL( set->dualgapfinal(set->scip, set->dualgapdata) );
+   }
+
    /* check whether we finished solving */
    if( SCIPtreeGetNNodes(tree) == 0 && SCIPtreeGetCurrentNode(tree) == NULL )
    {

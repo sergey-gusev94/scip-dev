@@ -425,7 +425,9 @@ static void publicationGuardRegressions() {
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
       SCIP_RETCODE solved = SCIPsolve(scip);
       require(guardRan, "guard regression event did not run");
-      require(solved == SCIP_OKAY, "guard regression solve failed");
+      // A contract failure must not end in a conclusive status.
+      require(guardMode == 1 ? solved == SCIP_INVALIDDATA : solved == SCIP_OKAY,
+              guardMode == 1 ? "a contract failure ended in a conclusive status" : "guard regression solve failed");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
    std::cout << "incumbent guard: refuses below a stored solution; audits later solutions\n";
