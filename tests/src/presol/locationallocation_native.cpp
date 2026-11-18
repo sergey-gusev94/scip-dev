@@ -671,6 +671,15 @@ static SCIP_DECL_HEUREXEC (submitBelowFloor)
          SCIP_CALL (SCIPgetTransformedVar (scip, lpRowVars[j], &t));
          SCIP_CALL (SCIPsetSolVal (scip, sol, t, lpRowPoint[j]));
       }
+   // The floor is what refuses the point: it violates the floor and passes
+   // every other constraint as checked with checklprows = FALSE.
+   for (int i = 0; i < SCIPgetNConss (scip); ++i)
+      {
+         SCIP_CONS *c = SCIPgetConss (scip)[i];
+         SCIP_RESULT res = SCIP_DIDNOTRUN;
+         SCIP_CALL (SCIPcheckCons (scip, c, sol, TRUE, c == floorcons, FALSE, &res));
+         assert ((res == SCIP_FEASIBLE) == (c != floorcons));
+      }
    SCIP_Bool stored = TRUE;
    SCIP_CALL (SCIPtrySolFree (scip, &sol, FALSE, TRUE, TRUE, TRUE, FALSE, &stored));
    assert (!stored);

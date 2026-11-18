@@ -387,7 +387,8 @@ SCIP_RETCODE SCIPclassifyConstraintTypesLinear(
  *  row is in the LP, so solutions from NLP-based heuristics are still checked against it before they are stored
  *
  *  Use only where the NLP serves as a relaxation or for heuristics, not where an NLP value is used as a bound (for
- *  example a Benders subproblem); not during NLP diving. Sub-SCIP copies do not keep the flag.
+ *  example in a SCIP that serves as a Benders subproblem, which the caller must rule out); not during NLP diving.
+ *  Sub-SCIP copies do not keep the flag.
  */
 SCIP_EXPORT
 SCIP_RETCODE SCIPexcludeFromNlpLinear(

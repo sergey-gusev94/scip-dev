@@ -7188,9 +7188,7 @@ SCIP_RETCODE checkCons(
 
    if( consdata->row != NULL )
    {
-      /* a row kept out of the NLP is checked even if it is in the LP: NLP-based heuristics submit solutions that
-       * need not satisfy it with checklprows = FALSE */
-      if( !checklprows && SCIProwIsInLP(consdata->row) && !consdata->nonlprow )
+      if( !checklprows && SCIProwIsInLP(consdata->row) )
          return SCIP_OKAY;
       else if( sol == NULL && !SCIPhasCurrentNodeLP(scip) )
          activity = consdataComputePseudoActivity(scip, consdata);
@@ -16098,7 +16096,10 @@ SCIP_DECL_CONSCHECK(consCheckLinear)
    for( c = 0; c < nconss && (*result == SCIP_FEASIBLE || completely); ++c )
    {
       SCIP_Bool violated = FALSE;
-      SCIP_CALL( checkCons(scip, conss[c], sol, checklprows, checkrelmaxabs, &violated) );
+      /* a row kept out of the NLP is checked even if it is in the LP: NLP-based heuristics submit candidates that
+       * need not satisfy it with checklprows = FALSE (enforcement keeps skipping LP rows) */
+      SCIP_CALL( checkCons(scip, conss[c], sol, checklprows || SCIPconsGetData(conss[c])->nonlprow, checkrelmaxabs,
+            &violated) );
 
       if( violated )
       {
