@@ -100,6 +100,76 @@ Test(binaryaliases, endpoint_requires_constant_alignment)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(reductions(), 0);
 }
+/* The endpoint row (1+2^-22) x0 = x1 + 2^-22 x2 implies x2 = x0 at exact
+ * binaries, but SCIP accepts x0 = x1 = 0, x2 = 1 (residual 2^-22 < feastol).
+ * The smallest other coefficient does not exceed the row allowance. */
+Test(binaryaliases, endpoint_margin_below_row_allowance_declines)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool accepted = FALSE;
+   addcons("[linear] <link>: 1.0000002384185791015625<x0> -<x1> -0.0000002384185791015625<x2> == 0;");
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[2], 1.0) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &accepted, FALSE, FALSE) );
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   cr_assert(accepted);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+/* F = 1e-7 x0 + x0 x1 passes the exact test |H_0| > |q_01| by 2e-7, but the
+ * accepted point x0 = 1, x1 = -1e-6 has F = -9e-7, below every point with
+ * x0 = 0. The widened test refuses. */
+Test(binaryaliases, field_margin_below_integrality_allowance_declines)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool accepted = FALSE;
+   addcons("[nonlinear] <obj>: 0.0000001*<x0> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[0], 1.0) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[1], -1e-6) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[3], 1e-7 - 1e-6) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &accepted, FALSE, FALSE) );
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   cr_assert(accepted);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+/* Endpoint activity error counts raw entries: 2^53 x3 - 2^53 x3 cancels in the
+ * merged row but makes SCIP accept x0 = 1, x1 = x2 = 0, x3 = 1. */
+Test(binaryaliases, endpoint_error_counts_duplicate_entries)
+{
+   SCIP_CONS* cons;
+   SCIP_VAR* extra;
+   SCIP_VAR* entries[5];
+   SCIP_Real coefficients[5] = {1.0, 1.0, -2.0, 9007199254740992.0, -9007199254740992.0};
+   SCIP_CALL( SCIPcreateVarBasic(scip, &extra, "x3", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
+   SCIP_CALL( SCIPaddVar(scip, extra) );
+   entries[0] = vars[0]; entries[1] = vars[1]; entries[2] = vars[2]; entries[3] = extra; entries[4] = extra;
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "link", 5, entries, coefficients, 0.0, 0.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+   SCIP_CALL( SCIPreleaseVar(scip, &extra) );
+}
+/* SCIP evaluates the stored tree: with K = 2^30 + 0.5 the products near 2^60
+ * round by 256, although the expanded polynomial is x0*x1 + 0.25*x0. */
+Test(binaryaliases, strict_error_follows_the_stored_tree)
+{
+   addcons("[nonlinear] <obj>: -1152921504606846976 + (<x0> + 1073741824.5)*(<x1> + 1073741824.5)"
+      " - 1073741824.5*<x0> - 1073741824.5*<x1> + 0.25*<x0> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+/* x0^2 = x0 holds only at exact binaries; the strict route refuses it. */
+Test(binaryaliases, collapsed_square_declines)
+{
+   addcons("[nonlinear] <obj>: 6*<x0>^2 + <x1> + <x2> + <x0>*<x1> - <w> <= 0;");
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
 Test(binaryaliases, nonlinear_domain_declines_alias)
 {
    addcons("[linear] <link>: <x0> + <x1> -2<x2> == 0;");

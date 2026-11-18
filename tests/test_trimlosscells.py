@@ -36,6 +36,8 @@ while F(expected)>F(cert["safe"]): expected=math.nextafter(expected,-math.inf)
 expected=math.nextafter(expected,-math.inf)
 actual=float(re.search(r"work=\d+ bound=([^\s]+)",published).group(1))
 assert actual==expected and actual<float(F(cert["z"]))
+guard=run("incumbent-guard", [probe, "--publication-incumbent", directory / "tln7.nl"])
+assert "refusal=incumbent below bound" in guard and "incumbent guard test passed" in guard
 scaled=run("default-scaled-publication", [probe, "--publication", directory / "tln7.nl"])
 cert=dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", scaled))
 observed_line=next(line for line in scaled.splitlines() if line.startswith("PUBLICATION "))

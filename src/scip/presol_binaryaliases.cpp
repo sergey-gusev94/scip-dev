@@ -14,6 +14,18 @@
  *  and s_i=-sign(q_ij)*s_j if |q_ij|>|H_i|+sum_{k!=j}|q_ik|.
  *  The strict interval tests imply these inequalities for the exact source
  *  coefficients. Substitution repeats them on successively smaller graphs.
+ *
+ *  Accepted points are only near-binary: |x_i - round(x_i)| <= iota, the
+ *  integrality allowance (feastol). An endpoint relation is used only if it
+ *  holds at the rounded binary point of every accepted point: the smallest
+ *  other coefficient exceeds the row's allowance plus iota * sum |a_j|. The
+ *  strict tests are run on fields and couplings widened by the spin magnitudes
+ *  |s_i| in [1-2*iota, 1+2*iota], with a slack for SCIP's row and objective
+ *  evaluation errors, so at the magnitudes of every accepted point the best
+ *  sign pattern satisfies every relation. Both routes are judged at rounded
+ *  binary coordinates: points whose binaries are not exactly 0 or 1 can still
+ *  be removed, and their objective advantage over the kept points is not
+ *  bounded in general (as for any fixing of an integer variable).
  */
 
 #include "scip/presol_binaryaliases.h"
@@ -75,6 +87,12 @@ Interval scaled(Interval value, double scale)
 {
    return mul(value, point(scale));
 }
+Interval quot(Interval lhs, Interval rhs)
+{
+   Interval result;
+   SCIPintervalDiv(INTERVAL_INFINITY, &result, lhs, rhs);
+   return checked(result);
+}
 double absupper(Interval value)
 {
    return std::max(std::fabs(value.inf), std::fabs(value.sup));
@@ -92,6 +110,25 @@ void charge(int& work, int amount = 1)
    if( amount > MAX_WORK - work )
       throw Refusal();
    work += amount;
+}
+/* Integrality allowance of SCIP's check, padded for its floating-point
+ * comparison. Refuses settings whose acceptance the margins do not cover. */
+Interval integralityAllowance(SCIP* scip, bool linearrows)
+{
+   double feastol = SCIPfeastol(scip);
+   SCIP_Bool relmaxabs = TRUE;
+   if( !(feastol >= 0.0 && feastol <= 1e-3) )
+      throw Refusal();
+   if( linearrows
+      && (SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs) != SCIP_OKAY || relmaxabs) )
+      throw Refusal();
+   return add(point(feastol), point(std::ldexp(feastol, -30)));
+}
+/* gamma_n = n u / (1 - n u), u = 2^-53, for sums of n terms. */
+Interval gamma(int n)
+{
+   Interval nu = mul(point(static_cast<double>(n)), point(std::ldexp(1.0, -53)));
+   return quot(nu, add(point(1.0), scaled(nu, -1.0)));
 }
 bool fullbinary(SCIP_VAR* var)
 {
@@ -235,9 +272,13 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
       double* values = SCIPgetValsLinear(scip, cons);
       std::map<SCIP_VAR*, Interval> coefficients;
       bool eligible = true;
+      /* SCIP sums the raw entries, so its activity error depends on them,
+       * including duplicates that cancel in the merged coefficients. */
+      Interval rawmagnitude = point(0.0);
       for( int i = 0; i < nvars; ++i )
       {
          charge(work);
+         rawmagnitude = add(rawmagnitude, point(std::fabs(values[i])));
          if( !fullbinary(vars[i]) )
          {
             eligible = false;
@@ -293,6 +334,28 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
          bool zerohigh = rhs == high.inf && targetone.inf == low.inf;
          if( !zerolow && !zerohigh )
             continue;
+         /* Rounding argument: at the rounded binary point of an accepted
+          * point the row misses rhs by at most the row allowance plus
+          * iota * sum |a_j|, while any violated endpoint misses it by at least
+          * the smallest other coefficient. The relative check gives the
+          * allowance tau * max(1,|rhs|) / (1 - tau) plus the activity error
+          * gamma_n * sum |a_j| * (1 + 2 iota). */
+         Interval iota = integralityAllowance(scip, true);
+         double smallest = INTERVAL_INFINITY;
+         for( const auto& term : coefficients )
+            if( term.first != selector.first && term.second.inf != 0.0 )
+               smallest = std::min(smallest, absupper(term.second));
+         Interval side = point(std::max(1.0, std::fabs(rhs)));
+         Interval allowance = quot(mul(iota, side), add(point(1.0), scaled(iota, -1.0)));
+         Interval box = add(point(1.0), scaled(iota, 2.0));
+         allowance = add(allowance, mul(mul(gamma(nvars), rawmagnitude), box));
+         allowance = add(allowance, point(std::ldexp(1.0, -1000)));
+         Interval slack = add(allowance, mul(iota, magnitude));
+         /* SCIP clamps a linear activity at its infinity value; stay far below. */
+         if( mul(rawmagnitude, box).sup >= 0.25 * SCIPinfinity(scip) )
+            continue;
+         if( !(smallest > slack.sup) )
+            continue;
          for( const auto& term : coefficients )
          {
             if( term.first == selector.first || term.second.inf == 0.0 )
@@ -331,9 +394,11 @@ Polynomial multiply(const Polynomial& lhs, const Polynomial& rhs, int carrier, i
          {
             if( term[i] == term[i-1] )
             {
-               if( term[i] == carrier )
-                  throw Refusal();
-               term.erase(term.begin() + static_cast<std::ptrdiff_t>(i));
+               /* x^2 = x holds only at exact binaries. At near-binary
+                * accepted points it changes the objective in ways the flip
+                * tests do not pay, so the strict route refuses it. */
+               (void) carrier;
+               throw Refusal();
             }
             else
                ++i;
@@ -395,6 +460,58 @@ Polynomial capture(SCIP_EXPR* expr, const std::map<SCIP_VAR*, int>& indices, int
    else
       throw Refusal();
    return result;
+}
+
+/* Upper bound on |value| of every node of the stored tree, with absolute
+ * coefficients and no cancellation, and the number of floating-point
+ * operations SCIP performs on it. Then |fl(row) - row| <= gamma_ops * bound
+ * (standard forward-error bound for trees of + and *). A pow node is admitted
+ * only where capture admits it: SCIP evaluates it with libm pow, but every
+ * square of a variable term is refused below (x^2 = x collapse), so only
+ * constant powers remain, whose value capture reads exactly. */
+Interval treeMagnitude(SCIP_EXPR* expr, SCIP_VAR* carrier, Interval carriermag, Interval binarymag,
+   long& ops, int& work, int depth)
+{
+   charge(work);
+   if( depth > 128 )
+      throw Refusal();
+   const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+   int nchildren = SCIPexprGetNChildren(expr);
+   SCIP_EXPR** children = SCIPexprGetChildren(expr);
+   if( std::strcmp(name, "var") == 0 )
+      return SCIPgetVarExprVar(expr) == carrier ? carriermag : binarymag;
+   if( std::strcmp(name, "val") == 0 )
+      return point(std::fabs(SCIPgetValueExprValue(expr)));
+   if( std::strcmp(name, "sum") == 0 )
+   {
+      Interval total = point(std::fabs(SCIPgetConstantExprSum(expr)));
+      for( int i = 0; i < nchildren; ++i )
+         total = add(total, mul(point(std::fabs(SCIPgetCoefsExprSum(expr)[i])),
+            treeMagnitude(children[i], carrier, carriermag, binarymag, ops, work, depth + 1)));
+      ops += 2L * nchildren + 1;
+      return total;
+   }
+   if( std::strcmp(name, "prod") == 0 )
+   {
+      Interval total = point(std::fabs(SCIPgetCoefExprProduct(expr)));
+      for( int i = 0; i < nchildren; ++i )
+         total = mul(total, treeMagnitude(children[i], carrier, carriermag, binarymag, ops, work, depth + 1));
+      ops += nchildren + 1;
+      return total;
+   }
+   if( std::strcmp(name, "pow") == 0 && nchildren == 1 )
+   {
+      double exponent = SCIPgetExponentExprPow(expr);
+      if( exponent < 0.0 || exponent > 2.0 || exponent != std::floor(exponent) )
+         throw Refusal();
+      Interval base = treeMagnitude(children[0], carrier, carriermag, binarymag, ops, work, depth + 1);
+      Interval total = point(1.0);
+      for( int i = 0; i < static_cast<int>(exponent); ++i )
+         total = mul(total, base);
+      ops += 2;
+      return total;
+   }
+   throw Refusal();
 }
 
 /* The carrier is free and its only row is an equality or a correctly oriented
@@ -492,6 +609,53 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
    }
    for( int i = 0; i < carrier; ++i )
       fields[i] = add(fields[i], point(2.0 * SCIPvarGetObj(binaries[i])));
+   /* In spins s = 2x - 1 an accepted point has |s_i| = m_i in
+    * [1-2*iota, 1+2*iota]. For fixed magnitudes the objective is an exact
+    * Ising objective in the signs, with fields H_i m_i and couplings
+    * q_ij m_i m_j; substitution keeps that form because sign^2 = 1. Widen
+    * every coefficient over all magnitudes, so each strict test, and with it
+    * every relation, holds at the best sign pattern of every accepted point. */
+   Interval iota = integralityAllowance(scip, false);
+   Interval spin = add(point(1.0), mul(iota, Interval{-2.0, 2.0}));
+   Interval spin2 = mul(spin, spin);
+   /* A flip changes F by at least half the test's gap. The compared kept
+    * point must itself be accepted: give its carrier 2 E_row more exact slack
+    * in the row (E_row bounds SCIP's evaluation error of the stored tree), at
+    * an objective cost of |factor| * 2 E_row, and pay SCIP's objective
+    * evaluation error E_obj at both points. So every test must beat
+    * 4 (|factor| E_row + E_obj). The carrier's magnitude comes from its row. */
+   SCIP_EXPR* root = SCIPgetExprNonlinear(cons);
+   long ops = 0;
+   Interval rowside = point(std::fabs(equality || upper ? rhs : lhs));
+   Interval polymag = treeMagnitude(root, carriervar, point(0.0), spin, ops, work, 0);
+   /* The pad 1 covers the row's acceptance tolerance plus its evaluation
+    * error; both are checked below. */
+   Interval carriermag = quot(add(add(rowside, polymag), point(1.0)), point(std::fabs(a)));
+   ops = 0;
+   Interval rowmag = treeMagnitude(root, carriervar, carriermag, spin, ops, work, 0);
+   if( ops > MAX_WORK )
+      throw Refusal();
+   Interval rowerror = add(mul(gamma(static_cast<int>(ops) + 1), rowmag), point(std::ldexp(1.0, -1000)));
+   if( !(add(rowerror, iota).sup <= 1.0) )
+      throw Refusal();
+   /* The kept point's carrier must be a binary64 value: rounding it costs at
+    * most |obj| * ulp(carrier) in the objective. On an equality row the
+    * carrier must also have a binary64 value inside the accepted window. */
+   Interval carrierulp = mul(carriermag, point(std::ldexp(1.0, -51)));
+   if( equality && !(add(mul(carrierulp, point(std::fabs(a))), scaled(rowerror, 2.0)).sup < iota.inf) )
+      throw Refusal();
+   Interval objmag = mul(point(std::fabs(obj)), carriermag);
+   for( int i = 0; i < carrier; ++i )
+      objmag = add(objmag, mul(point(std::fabs(SCIPvarGetObj(binaries[i]))), spin));
+   Interval objerror = add(mul(gamma(SCIPgetNVars(scip) + 1), objmag), point(std::ldexp(1.0, -1000)));
+   objerror = add(objerror, mul(point(std::fabs(obj)), carrierulp));
+   Interval slack = scaled(add(mul(point(absupper(factor)), rowerror), objerror), 4.0);
+   for( int i = 0; i < carrier; ++i )
+   {
+      fields[i] = mul(fields[i], spin);
+      for( auto& edge : edges[i] )
+         edge.second = mul(edge.second, spin2);
+   }
    std::vector<bool> active(carrier, true);
    while( true )
    {
@@ -502,7 +666,7 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
       {
          if( !active[i] )
             continue;
-         Interval total = point(0.0);
+         Interval total = slack;
          for( const auto& edge : edges[i] )
          {
             charge(work);
