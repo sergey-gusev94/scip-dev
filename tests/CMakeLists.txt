@@ -366,13 +366,16 @@ target_include_directories(rectanglelayouts_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(rectanglelayouts_test PRIVATE libscip)
 add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
+
 add_executable(booleanlevels_core EXCLUDE_FROM_ALL booleanlevels/core.cpp)
 target_include_directories(booleanlevels_core PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME booleanlevels-core COMMAND booleanlevels_core)
+
 foreach(leveltest publication gate source witness witness_window)
   add_executable(booleanlevels_${leveltest} EXCLUDE_FROM_ALL booleanlevels/${leveltest}.cpp)
   target_include_directories(booleanlevels_${leveltest} PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(booleanlevels_${leveltest} libscip)
+endforeach()
 add_test(NAME booleanlevels-publication COMMAND booleanlevels_publication)
 add_test(NAME booleanlevels-source COMMAND booleanlevels_source)
 add_test(NAME booleanlevels-witness COMMAND booleanlevels_witness)
