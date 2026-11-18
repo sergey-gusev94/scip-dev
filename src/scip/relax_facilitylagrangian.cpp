@@ -1361,12 +1361,17 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
                         ~OwnedSol() { if(sol) (void)SCIPfreeSol(scip,&sol); } } owned{scip};
                      SCIP_SOL*& sol=owned.sol;
                      SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
-                     // Set the NL objective epigraph outward at the submitted
-                     // point. Its value excludes original linear coefficients.
-                     Q carrier=w.submittedupper-Q(SCIPgetOrigObjoffset(scip));
+                     // Set the NL objective epigraph outward at both the exact
+                     // and the submitted point, so the one carrier value meets
+                     // the row at each. It excludes original linear coefficients.
+                     Q carrier=w.submittedupper-Q(SCIPgetOrigObjoffset(scip)),exactcarrier=w.upper-Q(SCIPgetOrigObjoffset(scip));
                      for(int v=0;v<(int)s.d.vars.size();++v)
-                        if(v!=s.d.carrier) carrier-=Q(SCIPvarGetObj(s.d.vars[v]))*Q(w.point[v].convert_to<double>());
-                     w.point[s.d.carrier]=Q(up(carrier));
+                        if(v!=s.d.carrier)
+                        {
+                           carrier-=Q(SCIPvarGetObj(s.d.vars[v]))*Q(w.point[v].convert_to<double>());
+                           exactcarrier-=Q(SCIPvarGetObj(s.d.vars[v]))*w.point[v];
+                        }
+                     w.point[s.d.carrier]=Q(up(std::max(carrier,exactcarrier)));
                      for(int v=0;v<(int)s.d.vars.size();++v) SCIP_CALL(SCIPsetSolVal(scip,sol,s.d.vars[v],w.point[v].convert_to<double>()));
                      SCIP_Bool orig=FALSE,current=FALSE,stored=FALSE;
                      SCIP_CALL(SCIPcheckSolOrig(scip,sol,&orig,FALSE,TRUE));
