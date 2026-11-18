@@ -1278,6 +1278,8 @@ struct SCIP_RelaxData
    // Paid bound in original units, its allowance, and guard counters.
    bool paidok=false; facility::Q paid=0,allowed=0; std::string paidreason;
    int guardrefusals=0,contractfailures=0;
+   // SOLFOUND filter position of the audit, or -1 without a subscription.
+   int filterpos=-1;
 };
 
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
@@ -1482,13 +1484,19 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,nullptr));
+   if(data->enabled) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
-   if(data->enabled) SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,-1));
+   // The switch may change during the solve, so the drop follows the stored
+   // subscription rather than its current value.
+   if(data->filterpos>=0)
+   {
+      int filterpos=data->filterpos; data->filterpos=-1;
+      SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,filterpos));
+   }
    return SCIP_OKAY;
 }
 extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
