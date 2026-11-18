@@ -712,8 +712,10 @@ static SCIP_DECL_RELAXEXEC(adoption_callback)
          auto saved = d->safe;
          int before = d->failures;
          d->safe = trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) + 1;
-         require(trimloss::adoption(scip, owner.value, d) && d->failures == before + 1,
+         require(trimloss::reportBelowFloor(scip, owner.value, *d) && d->failures == before + 1,
                  "covered later incumbent below the floor is reported");
+         d->safe = trimloss::Q(SCIPgetSolOrigObj(scip, owner.value));
+         require(!trimloss::reportBelowFloor(scip, owner.value, *d), "incumbent at the floor is not reported");
          d->safe = saved;
       }
       int restartlimit = -1;

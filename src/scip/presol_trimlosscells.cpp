@@ -1689,6 +1689,25 @@ struct Data
    Q safe = 0;          // published floor, original units
    int failures = 0;
 };
+// A covered incumbent below the published floor contradicts the allowances.
+// Keep it, so the contradiction stays visible, report it and stop the solve.
+// Returns whether it reported.
+bool reportBelowFloor(SCIP *scip, SCIP_SOL *sol, Data &d)
+{
+   if (!d.published)
+      return false;
+   double value = SCIPgetSolOrigObj(scip, sol);
+   if (std::isfinite(value) && Q(value) >= d.safe && SCIPgetSolTransObj(scip, sol) >= d.internal)
+      return false;
+   ++d.failures;
+   SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
+                            "contract failure\n", value, d.safe.convert_to<double>());
+   SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n", d.failures);
+   // The adoption hook cannot return an error; stop so the run cannot end as optimal.
+   if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
+      (void)SCIPinterruptSolve(scip);
+   return true;
+}
 SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
    auto &d = *static_cast<Data *>(ptr);
@@ -1720,23 +1739,7 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
           (!SCIPisInfinity(scip, hi) && Q(value) > Q(hi) + d.certificate->boundtau(Q(hi))))
          return FALSE;
    }
-   // A covered incumbent below the published floor contradicts the
-   // allowances. Keep it, so the contradiction stays visible, and report it.
-   if (d.published)
-   {
-      double value = SCIPgetSolOrigObj(scip, sol);
-      if (!std::isfinite(value) || Q(value) < d.safe || SCIPgetSolTransObj(scip, sol) < d.internal)
-      {
-         ++d.failures;
-         SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
-                                  "contract failure\n", value, d.safe.convert_to<double>());
-         SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n",
-                         d.failures);
-         // The hook cannot return an error; stop so the run cannot end as optimal.
-         if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
-            (void)SCIPinterruptSolve(scip);
-      }
-   }
+   (void)reportBelowFloor(scip, sol, d);
    return TRUE;
 }
 // Current affine substitutions are expanded exactly over their stored dyadics.
