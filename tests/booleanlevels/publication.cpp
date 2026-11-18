@@ -112,6 +112,9 @@ int main()
    }
    {
       LevelFixture f(false, " + 0.25*<x0>");
+      // Main's binary-alias presolver transforms this fractional path first.
+      // Isolate the level rational adapter; defaults are covered by activation.
+      CALL(SCIPsetBoolParam(f.scip, "presolving/binaryaliases/enabled", FALSE));
       f.run();
       assert(f.tightened() && f.lower == -127.25);
    }
