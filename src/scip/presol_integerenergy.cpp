@@ -35,6 +35,15 @@
  * integer arithmetic. Unsupported operators, nonintegral variables, large
  * expressions, unrepresentable coefficients and arithmetic overflow decline.
  * No floating-point quadratic decomposition supplies proof authority.
+ *
+ * Infeasibility must hold for every point SCIP accepts, so the gap must
+ * exceed an allowance (numerical-safety section, infeasibility): SCIP accepts
+ * an integer value within iota of an integer, so each reduced univariate
+ * quadratic r_i may fall below its integer minimum by iota |r_i'(n)| at the
+ * nearest integers n; the row is checked absolutely with feastol; and SCIP
+ * evaluates the row in floating point, with an error bounded over the
+ * variable bounds widened by their allowance. The lower bound itself still
+ * ignores the bounds. The feature also refuses whenever SCIP holds a solution.
  */
 
 #include "scip/presol_integerenergy.h"
@@ -45,14 +54,23 @@
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
 
+#include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cassert>
+#include <cfenv>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <utility>
 #include <vector>
+#if defined(__GLIBC__) && defined(__x86_64__)
+#include <gnu/libc-version.h>
+#include <xmmintrin.h>
+#endif
 
 namespace
 {
@@ -356,9 +374,33 @@ struct Capture
    }
 };
 
+using Q = boost::multiprecision::cpp_rational;
+using Z = boost::multiprecision::cpp_int;
+
+Q exactValue(Dyadic d)
+{
+   Q value(d.value);
+   if( d.exponent >= 0 )
+      value *= Q(Z(1) << d.exponent);
+   else
+      value /= Q(Z(1) << -d.exponent);
+   return value;
+}
+
+/** the decomposition q(x) >= constant + sum_i (diagonal_i x_i^2 + linear_i x_i)
+ * for all real x, and slope = sum_i max(|r_i'(f_i)|, |r_i'(f_i+1)|) for the
+ * reduced quadratics r_i and the neighbours f_i, f_i+1 of their minimizers */
+struct Reduction
+{
+   std::vector<Q> diagonal;
+   std::vector<Q> linear;
+   Q constant;
+   Q slope;
+};
+
 /** returns an exact lower bound over all integer points; original variable
  * bounds are deliberately relaxed. */
-bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound)
+bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound, Reduction* reduction = NULL)
 {
    std::vector<Dyadic> diagonal(nvars);
    std::vector<Dyadic> linear(nvars);
@@ -386,6 +428,18 @@ bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound)
             return false;
       }
    }
+   if( reduction != NULL )
+   {
+      reduction->constant = exactValue(bound);
+      reduction->slope = 0;
+      reduction->diagonal.clear();
+      reduction->linear.clear();
+      for( int i = 0; i < nvars; ++i )
+      {
+         reduction->diagonal.push_back(exactValue(diagonal[i]));
+         reduction->linear.push_back(exactValue(linear[i]));
+      }
+   }
    for( int i = 0; i < nvars; ++i )
    {
       Dyadic a = diagonal[i];
@@ -397,6 +451,14 @@ bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound)
       Int floor;
       if( !floorQuotient(Dyadic(-b.value, b.exponent), Dyadic(a.value, a.exponent + 1), floor) )
          return false;
+      if( reduction != NULL )
+      {
+         Q qa = exactValue(a);
+         Q qb = exactValue(b);
+         Q left = 2 * qa * Q(floor) + qb;
+         Q right = left + 2 * qa;
+         reduction->slope += std::max(left < 0 ? Q(-left) : left, right < 0 ? Q(-right) : right);
+      }
       Dyadic best;
       for( Int x = floor; x <= floor + 1; ++x )
       {
@@ -415,9 +477,257 @@ bool lowerBound(const Polynomial& polynomial, int nvars, Dyadic& bound)
    return true;
 }
 
-/** applies the same exact bound to the row's own expression and sides */
-bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polynomial& polynomial)
+const Q UNIT = Q(1) / Q(Z(1) << 53);   /* binary64 unit roundoff */
+const Q TINY = Q(1) / Q(Z(1) << 1074); /* gradual-underflow term */
+
+Q absq(const Q& x)
 {
+   return x < 0 ? Q(-x) : x;
+}
+
+/** smallest binary64 value not below x, as an exact upper bound; false if none */
+bool ceilq(const Q& x, Q& result)
+{
+   double value = x.convert_to<double>();
+   if( !std::isfinite(value) )
+      return false;
+   if( Q(value) < x )
+      value = std::nextafter(value, INFINITY);
+   if( !std::isfinite(value) )
+      return false;
+   result = Q(value);
+   return true;
+}
+
+/** glibc 2.34--2.39 dbl-64/e_pow.c states a 0.54-ulp worst-case bound for
+ * pow, which SCIP uses for squares; the error is charged as 64u. The same
+ * premise and check are used by trim-loss-cells and neighborhood-tours. */
+bool powPlatform()
+{
+#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
+   unsigned major = 0;
+   unsigned minor = 0;
+   if( std::sscanf(gnu_get_libc_version(), "%u.%u", &major, &minor) != 2 || major != 2 || minor < 34 || minor > 39 )
+      return false;
+   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53
+      && FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && (_mm_getcsr() & 0x8040) == 0;
+#else
+   return false;
+#endif
+}
+
+/** (m, e): |exact value| <= m and |computed - exact| <= e */
+struct Enclosure
+{
+   Q magnitude;
+   Q error;
+};
+
+/** bounds SCIP's evaluation error of the row (expr_sum, expr_product,
+ * expr_pow in their evaluation order) over the box |x_v| <= box[v] */
+bool evaluationError(SCIP_EXPR* expr, const std::map<SCIP_VAR*, Q>& box, Enclosure& result, int depth = 0)
+{
+   if( expr == NULL || depth > MAXDEPTH )
+      return false;
+   auto times = [](const Enclosure& a, const Enclosure& b, Enclosure& out) {
+      return ceilq(a.magnitude * b.magnitude, out.magnitude)
+         && ceilq(a.magnitude * b.error + b.magnitude * a.error + a.error * b.error
+            + UNIT * (a.magnitude + a.error) * (b.magnitude + b.error) + TINY, out.error);
+   };
+   auto plus = [](const Enclosure& a, const Enclosure& b, Enclosure& out) {
+      return ceilq(a.magnitude + b.magnitude, out.magnitude)
+         && ceilq(a.error + b.error + UNIT * (a.magnitude + b.magnitude + a.error + b.error) + TINY, out.error);
+   };
+   const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+   int nchildren = SCIPexprGetNChildren(expr);
+   SCIP_EXPR** children = SCIPexprGetChildren(expr);
+   if( std::strcmp(name, "val") == 0 )
+   {
+      result = {absq(Q(SCIPgetValueExprValue(expr))), Q(0)};
+      return true;
+   }
+   if( std::strcmp(name, "var") == 0 )
+   {
+      auto found = box.find(SCIPgetVarExprVar(expr));
+      if( found == box.end() )
+         return false;
+      result = {found->second, Q(0)};
+      return true;
+   }
+   if( std::strcmp(name, "sum") == 0 )
+   {
+      Enclosure value{absq(Q(SCIPgetConstantExprSum(expr))), Q(0)};
+      for( int i = 0; i < nchildren; ++i )
+      {
+         Enclosure child;
+         Enclosure term;
+         if( !evaluationError(children[i], box, child, depth + 1)
+            || !times({absq(Q(SCIPgetCoefsExprSum(expr)[i])), Q(0)}, child, term) || !plus(value, term, value) )
+            return false;
+      }
+      result = value;
+      return true;
+   }
+   if( std::strcmp(name, "prod") == 0 )
+   {
+      Enclosure value{absq(Q(SCIPgetCoefExprProduct(expr))), Q(0)};
+      for( int i = 0; i < nchildren; ++i )
+      {
+         Enclosure child;
+         if( !evaluationError(children[i], box, child, depth + 1) || !times(value, child, value) )
+            return false;
+      }
+      result = value;
+      return true;
+   }
+   if( std::strcmp(name, "pow") == 0 && nchildren == 1 && SCIPgetExponentExprPow(expr) == 2.0 )
+   {
+      /* |pow(b',2) - b^2| <= 2 m e + e^2 + 64u (m + e)^2 + tiny */
+      Enclosure child;
+      if( !evaluationError(children[0], box, child, depth + 1) )
+         return false;
+      Q top = child.magnitude + child.error;
+      return ceilq(child.magnitude * child.magnitude, result.magnitude)
+         && ceilq(2 * child.magnitude * child.error + child.error * child.error + 64 * UNIT * top * top + TINY,
+            result.error);
+   }
+   return false;
+}
+
+/** upper bound on sqrt(x) for x >= 0 */
+bool sqrtUp(const Q& x, Q& result)
+{
+   if( x < 0 )
+      return false;
+   double value = std::sqrt(x.convert_to<double>());
+   while( std::isfinite(value) && Q(value) * Q(value) < x )
+      value = std::nextafter(value, INFINITY);
+   if( !std::isfinite(value) )
+      return false;
+   result = Q(value);
+   return true;
+}
+
+/** Global evaluation model: for every real x, SCIP's computed row value
+ * differs from the exact one by at most K (1 + sum_i x_i^2).
+ *
+ * Expanding the tree without cancellation, every tree monomial passes at most
+ * D roundings (pow counted as 64, the 64u premise), so the rounding part is at
+ * most gamma_D P(|x|), where P evaluates the tree with absolute coefficients.
+ * An underflow error tiny at a node is multiplied by its ancestors' siblings,
+ * at most C (1 + gamma_D) (1 + sum x^2) with C the product of max(1, A_v(1))
+ * over all nodes and coefficients. For tree degree <= 2 every monomial is at
+ * most 1 + sum x_i^2, so P(|x|) <= P(1) (1 + sum x_i^2). */
+struct Tree
+{
+   Q ones = 0;       /* A(1): absolute evaluation at |x_i| = 1 */
+   Q product = 1;    /* C */
+   long long roundings = 0;
+   int degree = 0;
+};
+
+bool treeModel(SCIP_EXPR* expr, Tree& result, int depth = 0)
+{
+   if( expr == NULL || depth > MAXDEPTH )
+      return false;
+   const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+   int nchildren = SCIPexprGetNChildren(expr);
+   SCIP_EXPR** children = SCIPexprGetChildren(expr);
+   auto factor = [](const Q& x) { return std::max(Q(1), x); };
+   Tree value;
+   if( std::strcmp(name, "val") == 0 )
+      value.ones = absq(Q(SCIPgetValueExprValue(expr)));
+   else if( std::strcmp(name, "var") == 0 )
+   {
+      value.ones = 1;
+      value.degree = 1;
+   }
+   else if( std::strcmp(name, "sum") == 0 || std::strcmp(name, "prod") == 0 )
+   {
+      bool sum = std::strcmp(name, "sum") == 0;
+      value.ones = absq(Q(sum ? SCIPgetConstantExprSum(expr) : SCIPgetCoefExprProduct(expr)));
+      value.product = sum ? Q(1) : factor(value.ones);
+      for( int i = 0; i < nchildren; ++i )
+      {
+         Tree child;
+         if( !treeModel(children[i], child, depth + 1) )
+            return false;
+         value.roundings += child.roundings + 2;
+         value.product *= child.product;
+         if( sum )
+         {
+            Q coefficient = absq(Q(SCIPgetCoefsExprSum(expr)[i]));
+            value.ones += coefficient * child.ones;
+            value.product *= factor(coefficient);
+            value.degree = std::max(value.degree, child.degree);
+         }
+         else
+         {
+            value.ones *= child.ones;
+            value.degree += child.degree;
+         }
+      }
+   }
+   else if( std::strcmp(name, "pow") == 0 && nchildren == 1 && SCIPgetExponentExprPow(expr) == 2.0 )
+   {
+      Tree child;
+      if( !treeModel(children[0], child, depth + 1) )
+         return false;
+      value.ones = child.ones * child.ones;
+      value.product = child.product * child.product;
+      value.roundings = 2 * child.roundings + 64;
+      value.degree = 2 * child.degree;
+   }
+   else
+      return false;
+   value.product *= factor(value.ones);
+   if( value.degree > 2 || !ceilq(value.ones, value.ones) || !ceilq(value.product, value.product) )
+      return false;
+   result = value;
+   return true;
+}
+
+/** what an attempt proved: the exact gap and the allowance it must exceed */
+struct Margin
+{
+   double gap = 0;
+   double integrality = 0;
+   double tolerance = 0;
+   double evaluation = 0;
+};
+
+/** applies the same exact bound to the row's own expression and sides; the
+ * gap must exceed the allowance of every point SCIP accepts */
+bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polynomial& polynomial, Margin* margin = NULL)
+{
+   Q tau = Q(SCIPfeastol(scip));
+   if( !(tau > 0 && tau < Q(1) / 1000) || !powPlatform() )
+      return false;
+   /* Stored bounds widened by SCIP's relative bound check. Original rows
+    * read original bounds, live rows the current global bounds. */
+   Q threshold = tau * (1 + 4 * UNIT);
+   int nvars = int(capture.variables.size());
+   std::vector<Q> stored(nvars, Q(-1));
+   for( const auto& variable : capture.variables )
+   {
+      SCIP_VAR* var = variable.first;
+      bool original = SCIPvarIsOriginal(var);
+      double lb = original ? SCIPvarGetLbOriginal(var) : SCIPvarGetLbGlobal(var);
+      double ub = original ? SCIPvarGetUbOriginal(var) : SCIPvarGetUbGlobal(var);
+      if( !std::isfinite(lb) || !std::isfinite(ub) || SCIPisInfinity(scip, -lb) || SCIPisInfinity(scip, ub) )
+         continue;
+      Q low = Q(lb) - threshold * std::max(Q(1), absq(Q(lb))) / (1 - threshold);
+      Q high = Q(ub) + threshold * std::max(Q(1), absq(Q(ub))) / (1 - threshold);
+      if( !ceilq(std::max(absq(low), absq(high)), stored[variable.second]) )
+         return false;
+   }
+   Tree tree;
+   if( !treeModel(SCIPgetExprNonlinear(cons), tree) || Q(tree.roundings + 1) * UNIT >= Q(1) / 2 )
+      return false;
+   Q gamma = Q(tree.roundings) * UNIT / (1 - Q(tree.roundings) * UNIT);
+   Q K = gamma * tree.ones + Q(tree.roundings + 1) * TINY * tree.product * (1 + gamma);
+   /* SCIP rejects the row if fl(activity - side) > feastol (absolute). */
+   Q tolerance = tau / (1 - UNIT);
    for( int side = 0; side < 2; ++side )
    {
       double rhs = side == 0 ? SCIPgetRhsNonlinear(cons) : -SCIPgetLhsNonlinear(cons);
@@ -432,12 +742,68 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
             term.second.value = -term.second.value;
       Dyadic bound;
       Dyadic sidevalue;
-      Dyadic gap;
-      Dyadic tolerance;
-      if( lowerBound(signedpoly, int(capture.variables.size()), bound)
-         && fromDouble(rhs, sidevalue) && fromDouble(SCIPfeastol(scip), tolerance)
-         && add(bound, Dyadic(-sidevalue.value, sidevalue.exponent), gap)
-         && compare(gap, tolerance) > 0 )
+      Reduction reduction;
+      if( !lowerBound(signedpoly, nvars, bound, &reduction) || !fromDouble(rhs, sidevalue) )
+         continue;
+      /* A box of every accepted point. Without finite stored bounds, the row
+       * itself gives one: accepted points satisfy sum_i ((a_i - K) x_i^2 +
+       * d_i x_i) <= rhs + tolerance + K - c. */
+      std::vector<Q> box = stored;
+      bool unbounded = std::any_of(box.begin(), box.end(), [](const Q& x) { return x < 0; });
+      if( unbounded )
+      {
+         Q W = Q(rhs) + tolerance + K - reduction.constant;
+         std::vector<Q> minimum(nvars);
+         Q sum = 0;
+         bool usable = true;
+         for( int i = 0; i < nvars && usable; ++i )
+         {
+            Q A = reduction.diagonal[i] - K;
+            usable = A > 0;
+            if( usable )
+            {
+               minimum[i] = -reduction.linear[i] * reduction.linear[i] / (4 * A);
+               sum += minimum[i];
+            }
+         }
+         if( !usable )
+            continue;
+         for( int i = 0; i < nvars; ++i )
+         {
+            Q A = reduction.diagonal[i] - K;
+            Q d = reduction.linear[i];
+            Q discriminant = d * d + 4 * A * (W - (sum - minimum[i]));
+            Q root;
+            Q radius = 0;
+            if( discriminant > 0 && (!sqrtUp(discriminant, root) || !ceilq((absq(d) + root) / (2 * A), radius)) )
+               return false;
+            if( box[i] < 0 || radius < box[i] )
+               box[i] = radius;
+         }
+      }
+      std::map<SCIP_VAR*, Q> boxmap;
+      Q largest = 0;
+      for( const auto& variable : capture.variables )
+      {
+         boxmap[variable.first] = box[variable.second];
+         largest = std::max(largest, box[variable.second]);
+      }
+      Enclosure evaluation;
+      if( !evaluationError(SCIPgetExprNonlinear(cons), boxmap, evaluation) )
+         return false;
+      /* An accepted integer value x satisfies x - floor(x + tau) <= tau in
+       * binary64, so its distance to an integer is at most iota. */
+      Q iota = tau * (1 + 2 * UNIT) + UNIT * (largest + 1);
+      Q gap = exactValue(bound) - exactValue(sidevalue);
+      Q integrality = iota * reduction.slope;
+      if( margin != NULL )
+      {
+         margin->gap = gap.convert_to<double>();
+         margin->integrality = integrality.convert_to<double>();
+         margin->tolerance = tolerance.convert_to<double>();
+         margin->evaluation = evaluation.error.convert_to<double>();
+      }
+      if( gap > integrality + tolerance + evaluation.error )
          return true;
    }
    return false;
@@ -457,6 +823,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
    if( !enabled || SCIPisStopped(scip) )
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
+   /* An infeasibility proof refuses whenever SCIP holds a solution. */
+   if( SCIPgetNSols(scip) > 0 )
+      return SCIP_OKAY;
 
    /* Original rows avoid coefficient-rounding introduced by presolve rewrites.
     * A single original row is enough for an infeasibility certificate. */
@@ -501,7 +870,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       }
       if( !integral )
          continue;
-      bool originalcontradiction = rowContradiction(scip, cons, capture, polynomial);
+      Margin margin;
+      bool originalcontradiction = rowContradiction(scip, cons, capture, polynomial, &margin);
       work = capture.work;
       if( !originalcontradiction )
          continue;
@@ -515,11 +885,15 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
       bool livecontradiction = livecapture.read(SCIPgetExprNonlinear(transformed), livepolynomial)
          && rowContradiction(scip, transformed, livecapture, livepolynomial);
       work = livecapture.work;
-      if( !livecontradiction || SCIPisStopped(scip) )
+      if( !livecontradiction || SCIPisStopped(scip) || SCIPgetNSols(scip) > 0 )
          continue;
       SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
          "integerenergy: exact graph-square certificate proves original and live row <%s> infeasible\n",
          SCIPconsGetName(cons));
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, NULL,
+         "integerenergy: margin gap=%.6e allowance=%.6e integrality=%.6e tolerance=%.6e evaluation=%.6e\n",
+         margin.gap, margin.integrality + margin.tolerance + margin.evaluation, margin.integrality,
+         margin.tolerance, margin.evaluation);
       *result = SCIP_CUTOFF;
       return SCIP_OKAY;
    }

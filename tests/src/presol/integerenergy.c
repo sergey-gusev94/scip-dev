@@ -192,6 +192,16 @@ static SCIP_STATUS solveRowState(
          SCIPsetConstantExprSum(liveexpr, -1.0);
       }
    }
+   if( rowstate == 8 )
+   {
+      /* A stored solution, here added unchecked at x = y = 0, makes any
+       * infeasibility report refuse. */
+      SCIP_SOL* sol = NULL;
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL_ABORT( SCIPcreateOrigSol(scip, &sol, NULL) );
+      SCIP_CALL_ABORT( SCIPaddSolFree(scip, &sol, &stored) );
+      cr_assert(stored);
+   }
    SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
    SCIP_CALL_ABORT( SCIPreleaseVar(scip, &vars[0]) );
    SCIP_CALL_ABORT( SCIPreleaseVar(scip, &vars[1]) );
@@ -285,4 +295,32 @@ Test(integerenergy, relaxed_live_contracts)
    for( int state = 6; state <= 7; ++state )
       cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, state),
          SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, integrality_allowance)
+{
+   /* 1000[x(x-1)+y(y-1)] <= -2e-6 is exactly infeasible over the integers,
+    * with gap 2e-6 > feastol. SCIP accepts x = 5e-7, y = 0 (within 1e-6 of
+    * an integer, row value about -5e-4), so infeasibility must not be
+    * reported: the integrality allowance is about 2e-3. */
+   cr_assert_neq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 1000.0, -1000.0, 0.0, -1e20, -2e-6),
+      SCIP_STATUS_INFEASIBLE);
+   /* 2^27[x(x-1)+y(y-1)] <= -1: x = 2^-21 is accepted and satisfies the row
+    * by about 63, although the exact integer gap is 1. */
+   cr_assert_neq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1.0),
+      SCIP_STATUS_INFEASIBLE);
+   /* The same row with a gap well above its allowance (about 268) still
+    * acts, as on the ball_mk models. */
+   cr_assert_eq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1000.0),
+      SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, stored_solution_refusal)
+{
+   /* A cutoff with a stored solution would end as "optimal" on it; the
+    * refusal leaves the node-limited search running instead. */
+   SCIP_Real weight = 0.116545517321418;
+   SCIP_STATUS status = solveRowState(TRUE, SCIP_VARTYPE_INTEGER, weight, -weight, 0.0, -1e20, -1e-4, 8);
+   cr_assert_neq(status, SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(status, SCIP_STATUS_OPTIMAL);
 }
