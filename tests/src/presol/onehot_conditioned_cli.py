@@ -165,15 +165,19 @@ def test_supplied_equal_objective_incumbent_finishes_on_exact_witness(tmp_path):
     assert "accepted as candidate" in output, output
     # SCIP may replace the supplied point. A completion must end on the exact
     # witness, never on the original near-binary point with the same objective.
-    if "conditional_bound=" in output:
-        values = dict((name, float(value)) for name, value in re.findall(
-            r"^(a|b|c|d|z)\s+([+-]?[0-9.eE+-]+)\s", output, re.M))
-        assert {name: values.get(name, 0) for name in ("a", "b", "c", "d", "z")} == {
-            "a": 0, "b": 1, "c": 0, "d": 1, "z": 3}, output
-        assert "completed=1" in output
-    else:
-        assert "reason=refused completed=0" in output
-        assert "applicable=1 acted=0" in output
+    assert "conditional_bound=3 completed=1" in output, output
+    values = dict((name, float(value)) for name, value in re.findall(
+        r"^(a|b|c|d|z)\s+([+-]?[0-9.eE+-]+)\s", output, re.M))
+    assert {name: values.get(name, 0) for name in ("a", "b", "c", "d", "z")} == {
+        "a": 0, "b": 1, "c": 0, "d": 1, "z": 3}, output
+
+
+def test_near_binary_duplicate_cannot_authorize_exact_cutoff(tmp_path):
+    output = run(tmp_path, DAG, "a 0\nb 0.9999999999\nc 0\nd 0.9999999999\nz 3\n")
+    assert "accepted as candidate" in output, output
+    assert "reason=refused completed=0" in output
+    assert "applicable=1 acted=0" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
 
 
 def test_stricter_objective_limit_cannot_authorize_exact_cutoff(tmp_path):

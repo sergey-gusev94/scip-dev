@@ -322,6 +322,13 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       auto path = ca::dag(model,work); auto grouping = path ? std::optional<ca::Grid>{} : ca::grid(model,work);
       if( !path && !grouping ) throw ca::Refusal("no grid or DAG");
       applicable = true;
+      // Retain the structural census, but do no objective capture or grid-floor
+      // work for a route whose continuing bound cannot be published safely.
+      if( !path )
+      {
+         SCIPinfoMessage(scip,nullptr,"[onehotfloor] paid_bound_refused=1\n");
+         throw ca::Refusal("continuing paid publication disabled");
+      }
       model.pair.assign(n,std::vector<ca::Cost>(n,0));
       if( !SCIPonehotUnitCarrier(scip,SCIPgetExprNonlinear(objective),carrier) )
          throw ca::Refusal("native carrier path is not unit");
@@ -342,17 +349,12 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
          else if( key.size() == 1 ) model.linear[key[0]] = a;
          else model.pair[key[0]][key[1]] = model.pair[key[1]][key[0]] = a;
       }
-      ca::Certificate certificate;
-      if( path )
-      {
-         deadline = started+std::chrono::duration<double>(remaining/2);
-         certificate = ca::search(model,*path,work);
-      }
-      else certificate = ca::gridFloor(model,*grouping,work);
+      deadline = started+std::chrono::duration<double>(remaining/2);
+      const ca::Certificate certificate = ca::search(model,*path,work);
       nodes = certificate.nodes; omitted = certificate.omitted;
       // Original-row paid certificates do not cover a continuing transformed
       // search. Keep recognition unchanged, but publish only a complete DAG proof.
-      if( !path || !certificate.completed || !certificate.optimum )
+      if( !certificate.completed || !certificate.optimum )
       {
          SCIPinfoMessage(scip,nullptr,"[onehotfloor] paid_bound_refused=1\n");
          throw ca::Refusal("continuing paid publication disabled");
