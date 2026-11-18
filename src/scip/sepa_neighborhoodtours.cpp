@@ -813,7 +813,7 @@ static SCIP_DECL_EVENTEXEC( rootexit )
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
    // A later incumbent below the published paid bound contradicts its
    // allowances: report a contract failure and stop.
-   if( SCIPeventGetType( event ) == SCIP_EVENTTYPE_BESTSOLFOUND )
+   if( SCIPeventGetType( event ) & SCIP_EVENTTYPE_SOLFOUND )
    {
       SCIP_SOL *sol = SCIPeventGetSol( event );
       if( data->audited && sol != nullptr && !( SCIPgetSolTransObj( scip, sol ) >= data->installed ) )
@@ -845,7 +845,7 @@ static SCIP_DECL_EVENTINIT( eventinit )
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->enabled )
    {
-      SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr,
+      SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
                                  &data->filter ) );
    }
    return SCIP_OKAY;
@@ -855,7 +855,7 @@ static SCIP_DECL_EVENTEXIT( eventexit )
    auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->filter >= 0 )
    {
-      SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr,
+      SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
                                 data->filter ) );
       data->filter = -1;
    }

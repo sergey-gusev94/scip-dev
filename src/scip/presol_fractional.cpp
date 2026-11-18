@@ -1022,7 +1022,7 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
 static SCIP_DECL_EVENTEXEC(publish)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
-   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_BESTSOLFOUND)
+   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_SOLFOUND)
       return audit(scip, d, SCIPeventGetSol(event));
    if (!d->enabled || !d->ready || d->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
@@ -1062,7 +1062,7 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
       return SCIP_OKAY;
    // Audit every later incumbent, also after a restart that keeps the bound.
    d->audited = true;
-   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, nullptr));
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
    if (d->published)
       return SCIP_OKAY;
    d->caught = true;
@@ -1075,7 +1075,7 @@ static SCIP_DECL_EVENTEXITSOL(stopEvents)
    if (d->audited)
    {
       d->audited = false;
-      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, -1));
+      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, -1));
    }
    if (!d->caught)
       return SCIP_OKAY;
