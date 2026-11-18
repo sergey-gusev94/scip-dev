@@ -198,7 +198,8 @@ int main(int argc, char** argv)
       if( selected < 0 || selected == 4 ) run(1152921504606846976.0, 0, false, false, false, sense); // loses -1 in transport
       if( selected < 0 || selected == 5 ) run(0, 0, false, false, false, sense, REPLACE); // live row replaced by a tighter copy
       if( selected < 0 || selected == 6 ) run(0, 0, false, false, false, sense, CONSTANT); // mapped live row's constant changed
-      if( selected < 0 || selected == 7 ) run(0, 0, false, false, false, sense, OBJECTIVE); // transformed carrier cost flipped
+      if( selected < 0 || selected == 7 ) // transformed carrier cost flipped; minimum 0, so both objectives vanish at the witness
+         run(0, 0, false, false, false, sense, OBJECTIVE, false, 10, "<x>+<y>-2*<x>*<y>-<z>");
       if( selected < 0 || selected == 8 ) run(0, 0, false, false, false, sense, OFFSET); // transformed objective offset added
       if( selected < 0 || selected == 9 ) run(0, 0, false, false, true, sense, NONE, true); // integer [0,1] input path
       if( selected < 0 || selected == 10 ) // original carrier bound below the attainer, rounded to zero in the live model
