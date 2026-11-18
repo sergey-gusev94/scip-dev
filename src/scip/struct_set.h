@@ -409,10 +409,6 @@ struct SCIP_Set
 
    /* NLP settings */
    SCIP_Bool             dualgap_enabled;   /**< original-model quadratic certificate switch */
-   SCIP_Bool             (*dualgapcheck)(SCIP*, SCIP_SOL*, void*); /**< original acceptance check at every adoption */
-   SCIP_RETCODE          (*dualgapenforce)(SCIP*, SCIP_SOL*, SCIP_RESULT*, void*); /**< enforcement of the adoption check */
-   SCIP_RETCODE          (*dualgapfinal)(SCIP*, void*); /**< refuses a conclusive status after a dual-gap contract failure */
-   void*                 dualgapdata;       /**< dual-gap budgets state for its adoption check */
    SCIP_Bool             nlp_disable;        /**< should the NLP be disabled even if a constraint handler enabled it? */
    char*                 nlp_solver;         /**< name of NLP solver to use */
 
@@ -690,6 +686,8 @@ struct SCIP_Set
                                               *   strongly implied integral vars, -2: remove i.c. from all implied integral
                                               *   vars)" */
    SCIP_Bool             (*adoptionchecks[SCIP_MAXADOPTIONCHECKS])(SCIP*, SCIP_SOL*, void*); /**< checks every stored solution must pass (solution_adoption.h) */
+   SCIP_RETCODE          (*adoptionenforce[SCIP_MAXADOPTIONCHECKS])(SCIP*, SCIP_SOL*, SCIP_RESULT*, void*); /**< a check's own enforcement, or NULL for the adoption handler's */
+   SCIP_RETCODE          (*adoptionfinal[SCIP_MAXADOPTIONCHECKS])(SCIP*, void*); /**< a check's final hook, or NULL */
    void*                 adoptiondata[SCIP_MAXADOPTIONCHECKS]; /**< data of the adoption checks */
    int                   nadoptionchecks;    /**< number of registered adoption checks */
    SCIP_Longint          nadoptionrefusals;  /**< number of solutions an adoption check refused */

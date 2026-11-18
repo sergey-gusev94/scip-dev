@@ -28,6 +28,12 @@ static SCIP_Bool refuseLarge(SCIP *scip, SCIP_SOL *sol, void *data)
    return SCIPgetSolVal(scip, sol, (SCIP_VAR *)data) <= 0.5;
 }
 
+static SCIP_RETCODE ownEnforcement(SCIP *scip, SCIP_SOL *sol, SCIP_RESULT *result, void *data)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
 /* a certificate that paid for feastol 1e-7 while SCIP runs at 1e-6: a changed premise */
 static SCIP_Bool stalePremise(SCIP *scip, SCIP_SOL *sol, void *data)
 {
@@ -163,6 +169,19 @@ int main(void)
       CHECK(scip->set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS - 1 && scip->set->adoptiondata[0] == &data[1]);
       SCIPremoveAdoptionCheck(scip, refuseLarge, &data[0]);
       CHECK(scip->set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS - 1);
+      /* a check with its own enforcement adds no constraint and is not counted as the handler's */
+      {
+         int custom;
+         SCIP_SET *set = scip->set;
+         SCIPremoveAdoptionCheck(scip, refuseLarge, &data[1]);
+         CHECK(SCIPaddAdoptionHooks(scip, refuseLarge, ownEnforcement, NULL, &custom));
+         CHECK(SCIPgetNAdoptionChecks(scip) == SCIP_MAXADOPTIONCHECKS - 2);
+         CHECK(set->adoptionenforce[set->nadoptionchecks - 1] == ownEnforcement);
+         CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1);
+         SCIPremoveAdoptionCheck(scip, refuseLarge, &custom);
+         CHECK(SCIPgetNAdoptionChecks(scip) == SCIP_MAXADOPTIONCHECKS - 2);
+         CHECK(SCIPaddAdoptionCheck(scip, refuseLarge, &data[1]));
+      }
       /* one activating constraint, however many checks */
       CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1);
       for (i = 1; i < SCIP_MAXADOPTIONCHECKS; ++i)

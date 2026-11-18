@@ -10,6 +10,7 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_var.h"
 #include "scip/scipdefplugins.h"
+#include "scip/solution_adoption.h"
 #include "scip/struct_relax.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
@@ -1144,32 +1145,23 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTFREE(freeDualgap) {
-   if (scip->set->dualgapdata == SCIPeventhdlrGetData(eventhdlr)) {
-      scip->set->dualgapcheck = nullptr;
-      scip->set->dualgapenforce = nullptr;
-      scip->set->dualgapfinal = nullptr;
-      scip->set->dualgapdata = nullptr;
-   }
+   SCIPremoveAdoptionCheck(scip, adoption, SCIPeventhdlrGetData(eventhdlr));
    delete reinterpret_cast<DualGapData *>(SCIPeventhdlrGetData(eventhdlr));
    SCIPeventhdlrSetData(eventhdlr, nullptr);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(initDualgap) {
    auto &state = *data(scip);
+   SCIPremoveAdoptionCheck(scip, adoption, &state);
    state = DualGapData{};
-   scip->set->dualgapcheck = nullptr;
-   scip->set->dualgapenforce = nullptr;
-   scip->set->dualgapfinal = nullptr;
-   scip->set->dualgapdata = nullptr;
    if (!scip->set->dualgap_enabled)
       return SCIP_OKAY;
    double start = now();
    try {
       capture(scip, state);
-      scip->set->dualgapcheck = adoption;
-      scip->set->dualgapenforce = enforcement;
-      scip->set->dualgapfinal = finalCheck;
-      scip->set->dualgapdata = &state;
+      // Its own enforcement and final hook; the check audits every candidate (solution_adoption.h).
+      if (!SCIPaddAdoptionHooks(scip, adoption, enforcement, finalCheck, &state))
+         throw Refuse("adoption registry");
       SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
       state.caught = true;
    } catch (const Refuse &e) {
@@ -1180,10 +1172,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
 }
 static SCIP_DECL_EVENTEXIT(exitDualgap) {
    auto &state = *data(scip);
-   scip->set->dualgapcheck = nullptr;
-   scip->set->dualgapenforce = nullptr;
-   scip->set->dualgapfinal = nullptr;
-   scip->set->dualgapdata = nullptr;
+   SCIPremoveAdoptionCheck(scip, adoption, &state);
    if (state.caught) {
       SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
       state.caught = false;

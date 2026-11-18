@@ -108,6 +108,7 @@
 #include "scip/sepastoreexact.h"
 #include "scip/set.h"
 #include "scip/sol.h"
+#include "scip/solution_adoption.h"
 #include "scip/solve.h"
 #include "scip/stat.h"
 #include "scip/struct_event.h"
@@ -2670,7 +2671,7 @@ SCIP_RETCODE SCIPsolve(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
-   SCIP_RETCODE dualgapcode = SCIP_OKAY;
+   SCIP_RETCODE adoptioncode = SCIP_OKAY;
    SCIP_Longint cutpoolncutsfoundbeforerestart = 0;
    SCIP_Longint cutpoolncutsaddedbeforerestart = 0;
    SCIP_Longint cutpoolncallsbeforerestart = 0;
@@ -2827,11 +2828,11 @@ SCIP_RETCODE SCIPsolve(
                scip->pricestore, scip->sepastore, scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict,
                scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart);
 
-            /* a dual-gap stop leaves the solve through the normal cleanup below, without a conclusive status */
-            if( solvecode != SCIP_OKAY && scip->set->dualgapfinal != NULL
-               && scip->set->dualgapfinal(scip, scip->set->dualgapdata) != SCIP_OKAY )
+            /* a contract stop of an adoption check leaves the solve through the normal cleanup below, without a
+             * conclusive status */
+            if( solvecode != SCIP_OKAY && SCIPsetAdoptionFinal(scip->set) != SCIP_OKAY )
             {
-               dualgapcode = solvecode;
+               adoptioncode = solvecode;
                restart = FALSE;
                break;
             }
@@ -2867,10 +2868,10 @@ SCIP_RETCODE SCIPsolve(
    }
    while( restart && !SCIPsolveIsStopped(scip->set, scip->stat, TRUE) );
 
-   /* a dual-gap contract failure recorded in a presolve that finished the problem must not end in a conclusive
-    * status either; the error is returned after the normal cleanup */
-   if( dualgapcode == SCIP_OKAY && scip->set->dualgapfinal != NULL )
-      dualgapcode = scip->set->dualgapfinal(scip, scip->set->dualgapdata);
+   /* a contract failure of an adoption check recorded in a presolve that finished the problem must not end in a
+    * conclusive status either; the error is returned after the normal cleanup */
+   if( adoptioncode == SCIP_OKAY )
+      adoptioncode = SCIPsetAdoptionFinal(scip->set);
 
    /* we have to store all unprocessed nodes if reoptimization is enabled */
    if( scip->set->reopt_enable && scip->set->stage != SCIP_STAGE_PRESOLVING
@@ -2979,8 +2980,9 @@ SCIP_RETCODE SCIPsolve(
       SCIP_CALL( SCIPsetRealParam(scip, "limits/time", timelimit) );
    }
 
-   /* after a dual-gap stop no status is displayed, so that the run reads as an error, not as a limit */
-   if( !statsprinted && dualgapcode == SCIP_OKAY )
+   /* after a contract stop of an adoption check no status is displayed, so that the run reads as an error, not as
+    * a limit */
+   if( !statsprinted && adoptioncode == SCIP_OKAY )
    {
       /* display most relevant statistics */
       SCIP_CALL( displayRelevantStats(scip) );
@@ -2989,7 +2991,7 @@ SCIP_RETCODE SCIPsolve(
    /* we can't call SCIPgetDualbound after exitsolve, so we save the final dual bound here */
    SCIP_CALL( SCIPcertificateSaveFinalbound(scip, SCIPgetCertificate(scip)) );
 
-   return dualgapcode;
+   return adoptioncode;
 }
 
 /** transforms, presolves, and solves problem using the configured concurrent solvers

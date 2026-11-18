@@ -1428,7 +1428,7 @@ SCIP_Bool primalAdopts(
    SCIP_SOL*             sol                 /**< solution candidate */
    )
 {
-   if( SCIPsetAdoptionChecksPass(set, sol) )
+   if( SCIPsetAdoptionChecksPass(set, sol, FALSE) )
       return TRUE;
    ++set->nadoptionrefusals;
    return FALSE;
@@ -1518,8 +1518,8 @@ SCIP_Bool solOfInterest(
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
       {
-         /* dual-gap budgets first: its audit must see every candidate */
-         if( set->dualgapcheck != NULL && !set->dualgapcheck(set->scip, sol, set->dualgapdata) )
+         /* checks with their own enforcement first, on every candidate: their audits must see every candidate */
+         if( !SCIPsetAdoptionChecksPass(set, sol, TRUE) )
             return FALSE;
          return !adoption || primalAdopts(set, sol);
       }

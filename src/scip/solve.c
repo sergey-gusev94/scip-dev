@@ -82,6 +82,7 @@
 #include "scip/struct_scip.h"
 #include "scip/set.h"
 #include "scip/sol.h"
+#include "scip/solution_adoption.h"
 #include "scip/solve.h"
 #include "scip/stat.h"
 #include "scip/struct_cons.h"
@@ -3833,17 +3834,17 @@ SCIP_RETCODE enforceConstraints(
    assert(resolved == (*branched || *cutoff || *propagateagain || *solvelpagain));
    assert(*cutoff || *solvelpagain || SCIPsepastoreGetNCuts(sepastore) == 0);
 
-   /* A solution that every constraint handler accepts can still be refused at storage by the dual-gap adoption
-    * check. Enforce that check here, so that the node is branched on or resolved instead of being closed as solved
-    * with its solution discarded.
+   /* A solution that every constraint handler accepts can still be refused at storage by an adoption check with its
+    * own enforcement (solution_adoption.h). Enforce that check here, so that the node is branched on or resolved
+    * instead of being closed as solved with its solution discarded.
     */
-   if( !(*infeasible) && set->dualgapenforce != NULL )
+   if( !(*infeasible) && SCIPsetHasAdoptionEnforcement(set) )
    {
-      SCIP_RETCODE dualgaprc;
+      SCIP_RETCODE adoptionrc;
 
       result = SCIP_FEASIBLE;
-      dualgaprc = set->dualgapenforce(set->scip, enforcerelaxsol ? relaxsol : NULL, &result, set->dualgapdata);
-      if( dualgaprc != SCIP_OKAY )
+      adoptionrc = SCIPsetAdoptionEnforce(set, enforcerelaxsol ? relaxsol : NULL, &result);
+      if( adoptionrc != SCIP_OKAY )
       {
          /* unwind the local enforcement state before reporting the error */
          if( enforcerelaxsol )
@@ -3851,7 +3852,7 @@ SCIP_RETCODE enforceConstraints(
             SCIP_CALL( SCIPsolFree(&relaxsol, blkmem, primal) );
          }
          SCIPsepastoreEndForceCuts(sepastore);
-         return dualgaprc;
+         return adoptionrc;
       }
       switch( result )
       {
@@ -3874,7 +3875,7 @@ SCIP_RETCODE enforceConstraints(
          markRelaxsUnsolved(set, relaxation);
          break;
       default:
-         SCIPerrorMessage("invalid result code <%d> from dual-gap enforcement\n", result);
+         SCIPerrorMessage("invalid result code <%d> from adoption enforcement\n", result);
          return SCIP_INVALIDRESULT;
       }  /*lint !e788*/
    }
@@ -5707,11 +5708,8 @@ SCIP_RETCODE SCIPsolveCIP(
             branchcand, conflict, conflictstore, eventqueue, eventfilter, cliquetable, &cutoff, FALSE, FALSE) );
    }
 
-   /* a recorded dual-gap contract failure must not end in a conclusive status */
-   if( set->dualgapfinal != NULL )
-   {
-      SCIP_CALL( set->dualgapfinal(set->scip, set->dualgapdata) );
-   }
+   /* a contract failure recorded by an adoption check must not end in a conclusive status */
+   SCIP_CALL( SCIPsetAdoptionFinal(set) );
 
    /* check whether we finished solving */
    if( SCIPtreeGetNNodes(tree) == 0 && SCIPtreeGetCurrentNode(tree) == NULL )

@@ -28,6 +28,7 @@
 #define SCIP_SOLUTION_ADOPTION_H
 
 #include "scip/def.h"
+#include "scip/type_result.h"
 #include "scip/type_retcode.h"
 #include "scip/type_scip.h"
 #include "scip/type_set.h"
@@ -40,6 +41,15 @@ extern "C" {
 /** a check a solution must pass before it is stored; must not store solutions itself */
 typedef SCIP_Bool (*SCIP_ADOPTIONCHECK)(SCIP* scip, SCIP_SOL* sol, void* data);
 
+/** a feature's own enforcement of its check, called when every constraint handler accepted the node's solution
+ *  (@p sol is the relaxation solution if it is enforced, otherwise NULL for the LP or pseudo solution); the result
+ *  is SCIP_FEASIBLE, SCIP_INFEASIBLE, SCIP_CUTOFF or SCIP_REDUCEDDOM */
+typedef SCIP_RETCODE (*SCIP_ADOPTIONENFORCE)(SCIP* scip, SCIP_SOL* sol, SCIP_RESULT* result, void* data);
+
+/** a feature's final hook, called when the solving loop ends or fails; an error return prevents a conclusive
+ *  status (the solve then returns that error after its normal cleanup) */
+typedef SCIP_RETCODE (*SCIP_ADOPTIONFINAL)(SCIP* scip, void* data);
+
 /** registers a check, in the stages from TRANSFORMED to SOLVING; registering the same check and data again has no
  *  effect
  *
@@ -51,6 +61,23 @@ SCIP_Bool SCIPaddAdoptionCheck(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_ADOPTIONCHECK    check,              /**< check to register */
    void*                 data                /**< data passed to the check */
+   );
+
+/** registers a check with the feature's own enforcement and optional final hook, in any stage
+ *
+ *  The check runs on every solution candidate, before SCIP's own feasibility check, so a feature can audit every
+ *  candidate; SCIP calls @p enforce in node processing after every constraint handler accepted the solution, and
+ *  @p final when the solving loop ends or fails. The adoption constraint handler does not enforce such a check.
+ *
+ *  @return FALSE if the registry is full
+ */
+SCIP_EXPORT
+SCIP_Bool SCIPaddAdoptionHooks(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_ADOPTIONCHECK    check,              /**< check to register */
+   SCIP_ADOPTIONENFORCE  enforce,            /**< the feature's enforcement of the check */
+   SCIP_ADOPTIONFINAL    final,              /**< final hook, or NULL */
+   void*                 data                /**< data passed to the callbacks */
    );
 
 /** removes a check registered with the same data; does nothing if it is not registered */
@@ -67,10 +94,28 @@ SCIP_RETCODE SCIPincludeConshdlrAdoption(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
-/** whether every registered check accepts the solution; called by SCIP before it stores a solution */
+/** whether every registered check of one kind accepts the solution; called by SCIP before it stores a solution */
 SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_SET*             set,                /**< global SCIP settings */
-   SCIP_SOL*             sol                 /**< solution candidate */
+   SCIP_SOL*             sol,                /**< solution candidate */
+   SCIP_Bool             ownenforcement      /**< checks with their own enforcement (TRUE) or the handler's (FALSE)? */
+   );
+
+/** whether a registered check has its own enforcement */
+SCIP_Bool SCIPsetHasAdoptionEnforcement(
+   SCIP_SET*             set                 /**< global SCIP settings */
+   );
+
+/** calls the registered checks' own enforcement until one reports a result other than SCIP_FEASIBLE */
+SCIP_RETCODE SCIPsetAdoptionEnforce(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_SOL*             sol,                /**< enforced relaxation solution, or NULL */
+   SCIP_RESULT*          result              /**< result of the enforcement */
+   );
+
+/** calls the registered final hooks; returns the first error */
+SCIP_RETCODE SCIPsetAdoptionFinal(
+   SCIP_SET*             set                 /**< global SCIP settings */
    );
 
 /** whether the acceptance tolerances are those a certificate paid for: numerics/feastol at most @p feastol, and
@@ -82,7 +127,7 @@ SCIP_Bool SCIPadoptionPremisesHold(
    SCIP_Bool             allowrelmaxabs      /**< does the certificate allow constraints/linear/checkrelmaxabs? */
    );
 
-/** number of registered checks; reductions that keep one point judged by the presolved checks alone (such as
+/** number of registered checks the adoption handler enforces; reductions that keep one point judged by the presolved checks alone (such as
  *  solving independent components) must not run while it is positive */
 SCIP_EXPORT
 int SCIPgetNAdoptionChecks(

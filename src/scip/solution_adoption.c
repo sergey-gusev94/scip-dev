@@ -38,34 +38,63 @@ SCIP_Bool activateEnforcement(
    return SCIPreleaseCons(scip, &cons) == SCIP_OKAY;
 }
 
-SCIP_Bool SCIPaddAdoptionCheck(
-   SCIP*                 scip,
+/** inserts an entry; registering the same check and data again has no effect */
+static
+SCIP_Bool insertEntry(
+   SCIP_SET*             set,
    SCIP_ADOPTIONCHECK    check,
+   SCIP_ADOPTIONENFORCE  enforce,
+   SCIP_ADOPTIONFINAL    final,
    void*                 data
    )
 {
-   SCIP_SET* set = scip->set;
-   SCIP_STAGE stage = SCIPgetStage(scip);
    int i;
 
-   assert(check != NULL);
-   /* the check must also be enforced, which needs the transformed problem */
-   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
-      return FALSE;
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( set->adoptionchecks[i] == check && set->adoptiondata[i] == data )
          return TRUE;
    if( set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS )
       return FALSE;
    set->adoptionchecks[set->nadoptionchecks] = check;
+   set->adoptionenforce[set->nadoptionchecks] = enforce;
+   set->adoptionfinal[set->nadoptionchecks] = final;
    set->adoptiondata[set->nadoptionchecks] = data;
    ++set->nadoptionchecks;
+   return TRUE;
+}
+
+SCIP_Bool SCIPaddAdoptionCheck(
+   SCIP*                 scip,
+   SCIP_ADOPTIONCHECK    check,
+   void*                 data
+   )
+{
+   SCIP_STAGE stage = SCIPgetStage(scip);
+
+   assert(check != NULL);
+   /* the check must also be enforced, which needs the transformed problem */
+   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
+      return FALSE;
+   if( !insertEntry(scip->set, check, NULL, NULL, data) )
+      return FALSE;
    if( !activateEnforcement(scip) )
    {
       SCIPremoveAdoptionCheck(scip, check, data);
       return FALSE;
    }
    return TRUE;
+}
+
+SCIP_Bool SCIPaddAdoptionHooks(
+   SCIP*                 scip,
+   SCIP_ADOPTIONCHECK    check,
+   SCIP_ADOPTIONENFORCE  enforce,
+   SCIP_ADOPTIONFINAL    final,
+   void*                 data
+   )
+{
+   assert(check != NULL && enforce != NULL);
+   return insertEntry(scip->set, check, enforce, final, data);
 }
 
 void SCIPremoveAdoptionCheck(
@@ -85,6 +114,8 @@ void SCIPremoveAdoptionCheck(
       for( j = i + 1; j < set->nadoptionchecks; ++j )
       {
          set->adoptionchecks[j - 1] = set->adoptionchecks[j];
+         set->adoptionenforce[j - 1] = set->adoptionenforce[j];
+         set->adoptionfinal[j - 1] = set->adoptionfinal[j];
          set->adoptiondata[j - 1] = set->adoptiondata[j];
       }
       --set->nadoptionchecks;
@@ -94,15 +125,75 @@ void SCIPremoveAdoptionCheck(
 
 SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_SET*             set,
-   SCIP_SOL*             sol
+   SCIP_SOL*             sol,
+   SCIP_Bool             ownenforcement
    )
 {
    int i;
 
    for( i = 0; i < set->nadoptionchecks; ++i )
-      if( !set->adoptionchecks[i](set->scip, sol, set->adoptiondata[i]) )
+      if( (set->adoptionenforce[i] != NULL) == ownenforcement
+         && !set->adoptionchecks[i](set->scip, sol, set->adoptiondata[i]) )
          return FALSE;
    return TRUE;
+}
+
+SCIP_Bool SCIPsetHasAdoptionEnforcement(
+   SCIP_SET*             set
+   )
+{
+   int i;
+
+   for( i = 0; i < set->nadoptionchecks; ++i )
+      if( set->adoptionenforce[i] != NULL )
+         return TRUE;
+   return FALSE;
+}
+
+SCIP_RETCODE SCIPsetAdoptionEnforce(
+   SCIP_SET*             set,
+   SCIP_SOL*             sol,
+   SCIP_RESULT*          result
+   )
+{
+   int i;
+
+   *result = SCIP_FEASIBLE;
+   for( i = 0; i < set->nadoptionchecks && *result == SCIP_FEASIBLE; ++i )
+      if( set->adoptionenforce[i] != NULL )
+      {
+         SCIP_CALL( set->adoptionenforce[i](set->scip, sol, result, set->adoptiondata[i]) );
+      }
+   return SCIP_OKAY;
+}
+
+SCIP_RETCODE SCIPsetAdoptionFinal(
+   SCIP_SET*             set
+   )
+{
+   int i;
+
+   for( i = 0; i < set->nadoptionchecks; ++i )
+      if( set->adoptionfinal[i] != NULL )
+      {
+         SCIP_CALL( set->adoptionfinal[i](set->scip, set->adoptiondata[i]) );
+      }
+   return SCIP_OKAY;
+}
+
+/** number of checks the adoption constraint handler enforces */
+static
+int nHandlerChecks(
+   SCIP_SET*             set
+   )
+{
+   int n = 0;
+   int i;
+
+   for( i = 0; i < set->nadoptionchecks; ++i )
+      if( set->adoptionenforce[i] == NULL )
+         ++n;
+   return n;
 }
 
 SCIP_Bool SCIPadoptionPremisesHold(
@@ -122,7 +213,7 @@ int SCIPgetNAdoptionChecks(
    SCIP*                 scip
    )
 {
-   return scip->set->nadoptionchecks;
+   return nHandlerChecks(scip->set);
 }
 
 SCIP_Bool SCIPadoptionAcceptedByOriginal(
@@ -212,7 +303,7 @@ SCIP_RETCODE adoptsSolution(
          SCIP_CALL( SCIPcreateLPSol(scip, &current, NULL) );
       }
    }
-   *accepted = SCIPsetAdoptionChecksPass(scip->set, current);
+   *accepted = SCIPsetAdoptionChecksPass(scip->set, current, FALSE);
    if( sol == NULL )
    {
       SCIP_CALL( SCIPfreeSol(scip, &current) );
@@ -243,7 +334,7 @@ SCIP_RETCODE enforceAdoption(
    SCIP_Bool accepted;
 
    *result = SCIP_FEASIBLE;
-   if( scip->set->nadoptionchecks == 0 || solinfeasible )
+   if( nHandlerChecks(scip->set) == 0 || solinfeasible )
       return SCIP_OKAY;
    SCIP_CALL( adoptsSolution(scip, sol, pseudo, &accepted) );
    /* SCIP stores the relaxation solution instead of the enforced one when the node closes under this condition
@@ -256,7 +347,7 @@ SCIP_RETCODE enforceAdoption(
       SCIP_SOL* relaxsol;
 
       SCIP_CALL( SCIPcreateRelaxSol(scip, &relaxsol, NULL) );
-      accepted = SCIPsetAdoptionChecksPass(scip->set, relaxsol);
+      accepted = SCIPsetAdoptionChecksPass(scip->set, relaxsol, FALSE);
       SCIP_CALL( SCIPfreeSol(scip, &relaxsol) );
    }
    if( accepted )
@@ -358,7 +449,7 @@ SCIP_DECL_CONSINIT(consInitAdoption)
 static
 SCIP_DECL_CONSINITSOL(consInitsolAdoption)
 {
-   if( scip->set->nadoptionchecks > 0 && !activateEnforcement(scip) )
+   if( nHandlerChecks(scip->set) > 0 && !activateEnforcement(scip) )
    {
       SCIPerrorMessage("adoption: cannot activate enforcement of the registered checks\n");
       return SCIP_ERROR;
@@ -371,10 +462,10 @@ SCIP_DECL_CONSEXITSOL(consExitsolAdoption)
 {
    SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
 
-   if( scip->set->nadoptionchecks > 0 || scip->set->nadoptionrefusals > 0 || data->nenforefusals > 0 )
+   if( nHandlerChecks(scip->set) > 0 || scip->set->nadoptionrefusals > 0 || data->nenforefusals > 0 )
       SCIPinfoMessage(scip, NULL, "[adoption] checks=%d storage_refusals=%" SCIP_LONGINT_FORMAT
          " enforcement_refusals=%" SCIP_LONGINT_FORMAT " unresolved=%" SCIP_LONGINT_FORMAT "\n",
-         scip->set->nadoptionchecks, scip->set->nadoptionrefusals, data->nenforefusals, data->nunresolved);
+         nHandlerChecks(scip->set), scip->set->nadoptionrefusals, data->nenforefusals, data->nunresolved);
    return SCIP_OKAY;
 }
 
