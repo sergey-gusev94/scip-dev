@@ -83,6 +83,7 @@
 #include "scip/set.h"
 #include "scip/sol.h"
 #include "scip/solve.h"
+#include "scip/pump_floors.h"
 #include "scip/stat.h"
 #include "scip/struct_cons.h"
 #include "scip/struct_event.h"
@@ -4354,12 +4355,12 @@ SCIP_Bool restartAllowed(
    /**@todo enable certification for restarts */
    return set->nactivepricers == 0 && !set->reopt_enable
       && ( set->presol_maxrestarts == -1 || stat->nruns <= set->presol_maxrestarts )
-      && !(set->exact_enable);
+      && !(set->exact_enable) && !SCIPpumpFloorsActive(set->scip);
 }
 #else
 #define restartAllowed(set,stat)             ((set)->nactivepricers == 0 && !set->reopt_enable \
                                                 && ((set)->presol_maxrestarts == -1 || (stat)->nruns <= (set)->presol_maxrestarts)) \
-                                                && (!set->exact_enable)
+                                                && (!set->exact_enable) && !SCIPpumpFloorsActive((set)->scip)
 #endif
 
 /** solves the focus node */

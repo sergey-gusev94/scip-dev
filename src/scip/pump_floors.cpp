@@ -2,10 +2,18 @@
  * Exact arithmetic is header-only Boost: scip::Rational is a stub in GMP-off
  * builds. See minlp-bench/report/topics/pump-floors/method.tex for the
  * numerical contract.
+ *
+ * The rows are certified on the presolved model, immediately before the search
+ * starts (also after each restart), against the checks that SCIP applies to
+ * candidate solutions during the search. While they are in use SCIP does not
+ * restart, because a restart presolves the model again and would keep cuts and
+ * conflicts derived from rows certified for the previous presolved model. The
+ * rows are deleted before any later presolve.
  */
 #include "scip/pump_floors.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/cons_varbound.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
@@ -179,6 +187,8 @@ struct State
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Real feastol = 0;
+   SCIP_Real epsilon = 0;
+   bool installing = false;
    std::vector<SCIP_CONS*> rows;
 };
 struct Model
@@ -354,9 +364,97 @@ struct Model
       }
       Aff error = values.back().second;
       error[0] += row.linear ? eps * maxq(1, absq(row.side)) / (1 - eps) : eps;
+      if (row.linear)
+      {
+         // In the LP, SCIP checks a linear or varbound row through its LP row,
+         // whose coefficients within epsilon of an integer are rounded and whose
+         // terms are summed in another order. Charge the coefficient change and
+         // an order-independent rounding bound for that evaluation.
+         Aff terms = zero;
+         std::size_t n = 0;
+         for (const auto& t : row.p)
+         {
+            budget.pay();
+            // The row may be the negated copy of a stored side, and the
+            // integrality test is not symmetric at its boundary: charge the
+            // change if either sign would be rounded.
+            double a = t.second.convert_to<double>();
+            Q shift = 0;
+            if (SCIPisIntegral(scip, a))
+               shift = absq(rational(SCIPround(scip, a)) - t.second);
+            if (SCIPisIntegral(scip, -a))
+               shift = maxq(shift, absq(rational(SCIPround(scip, -a)) + t.second));
+            Aff mag = t.first[0] == unknown ? Aff{{0, 1}} : Aff{{box[t.first[0]].mag(), 0}};
+            error = plus(error, scale(mag, shift));
+            terms = plus(terms, scale(mag, absq(t.second) + shift));
+            ++n;
+         }
+         Q k = Q(2 * n + 2);
+         Q gamma = k * u / (1 - k * u);
+         error = plus(error, plus(scale(terms, gamma), Aff{{k * eta, 0}}));
+      }
+      error[0] = maxq(error[0], deleted(row, unknown));
       budget.check(error[0]);
       budget.check(error[1]);
       return {error[0], error[1]};
+   }
+   /* SCIP deletes a row that it finds redundant on the global box: linear and
+    * varbound rows when their activity bounds, maintained in floating point,
+    * reach the sides within the absolute numerics/epsilon (the slack below
+    * charges epsilon and, for the drift of the maintained bounds, the
+    * feasibility tolerance relative to the activity magnitude); nonlinear rows when their interval
+    * activity lies within the sides relaxed by the feasibility tolerance. An accepted point
+    * then only satisfies the bounds within their tolerance. With bt_i that
+    * tolerance for column i and L_i a bound on |dp/dx_i| over the widened box,
+    * such a point violates the row by at most slack + sum_i L_i bt_i. A row
+    * with a column without finite bounds, or with the free lift, is never found
+    * redundant.
+    */
+   Q deleted(const Row& row, int unknown)
+   {
+      std::map<int, Q> lipschitz;
+      Q activity = 0;
+      for (const auto& t : row.p)
+      {
+         budget.pay(t.first.size());
+         std::map<int, int> exponent;
+         for (int v : t.first)
+         {
+            if (v == unknown || !box[v].finite)
+               return 0;
+            ++exponent[v];
+         }
+         Q all = absq(t.second);
+         for (const auto& e : exponent)
+            for (int i = 0; i < e.second; ++i)
+               all *= box[e.first].mag();
+         activity += all;
+         for (const auto& e : exponent)
+         {
+            Q partial = absq(t.second) * e.second;
+            for (const auto& f : exponent)
+               for (int i = 0; i < f.second - (f.first == e.first ? 1 : 0); ++i)
+                  partial *= box[f.first].mag();
+            lipschitz[e.first] += partial;
+            budget.check(lipschitz[e.first]);
+         }
+         budget.check(activity);
+      }
+      const Q u = Q(1) / (Z(1) << 53), eta = Q(1) / (Z(1) << 1074);
+      Q slack;
+      if (row.linear)
+      {
+         Q k = Q(2 * row.p.size() + 2);
+         // The redundancy test compares with the absolute numerics/epsilon.
+         slack = eps * maxq(maxq(1, absq(row.side)), activity) / (1 - eps) + k * u / (1 - k * u) * activity + k * eta +
+                 rational(SCIPepsilon(scip));
+      }
+      else
+         slack = eps;
+      for (const auto& l : lipschitz)
+         slack += l.second * eps * maxq(1, box[l.first].mag()) / (1 - eps);
+      budget.check(slack);
+      return slack;
    }
 
    Q residual(int r)
@@ -374,8 +472,10 @@ struct Model
       delta = eps / (1 - eps);
       if (eps <= 0 || eps >= Q(1) / 100)
          throw Refusal("tolerance");
-      SCIP_VAR** vv = SCIPgetOrigVars(scip);
-      int n = SCIPgetNOrigVars(scip);
+      // The rows are in use during the search, so their premises are the rows,
+      // bounds and integrality of the presolved model that SCIP checks there.
+      SCIP_VAR** vv = SCIPgetVars(scip);
+      int n = SCIPgetNVars(scip);
       if (n > 100000)
          throw Refusal("capture size");
       for (int i = 0; i < n; ++i)
@@ -383,7 +483,7 @@ struct Model
          budget.pay();
          vars.push_back(vv[i]);
          index[vv[i]] = i;
-         double l = SCIPvarGetLbOriginal(vv[i]), h = SCIPvarGetUbOriginal(vv[i]);
+         double l = SCIPvarGetLbGlobal(vv[i]), h = SCIPvarGetUbGlobal(vv[i]);
          if ((SCIPvarGetType(vv[i]) == SCIP_VARTYPE_BINARY || SCIPvarGetType(vv[i]) == SCIP_VARTYPE_INTEGER) &&
              l == 0.0 && h == 1.0)
             binary.insert(i);
@@ -399,8 +499,8 @@ struct Model
             box.emplace_back(L - eps * maxq(1, absq(L)) / (1 - eps), H + eps * maxq(1, absq(H)) / (1 - eps));
          }
       }
-      int nr = SCIPgetNOrigConss(scip);
-      SCIP_CONS** conss = SCIPgetOrigConss(scip);
+      int nr = SCIPgetNConss(scip);
+      SCIP_CONS** conss = SCIPgetConss(scip);
       if (nr > 100000)
          throw Refusal("row capture");
       for (int j = 0; j < nr; ++j)
@@ -439,6 +539,32 @@ struct Model
                }
                row.nodes.push_back(sum);
             }
+            else if (type == "varbound")
+            {
+               // Checked as lhs <= x + c*y <= rhs with the relative comparison of
+               // linear rows; the sum node bounds the product and the addition.
+               row.linear = true;
+               lhs = SCIPgetLhsVarbound(scip, cons);
+               rhs = SCIPgetRhsVarbound(scip, cons);
+               SCIP_VAR* v[2] = {SCIPgetVarVarbound(scip, cons), SCIPgetVbdvarVarbound(scip, cons)};
+               double a[2] = {1.0, SCIPgetVbdcoefVarbound(scip, cons)};
+               Node sum;
+               sum.kind = Node::SUM;
+               for (int i = 0; i < 2; ++i)
+               {
+                  budget.pay(4);
+                  int k = index.at(v[i]);
+                  if (row.p.count({k}))
+                     throw Refusal("repeated column");
+                  row.p[{k}] = rational(a[i]);
+                  Node var;
+                  var.kind = Node::VAR;
+                  var.var = k;
+                  row.nodes.push_back(var);
+                  sum.children.push_back({row.nodes.size() - 1, rational(a[i])});
+               }
+               row.nodes.push_back(sum);
+            }
             else if (type == "nonlinear")
             {
                lhs = SCIPgetLhsNonlinear(cons);
@@ -452,7 +578,15 @@ struct Model
          {
             continue;
          }
+         catch (const std::out_of_range&)
+         {
+            continue; // a column outside the presolved model's active columns
+         }
          bool lfinite = !SCIPisInfinity(scip, -lhs), rfinite = !SCIPisInfinity(scip, rhs);
+         // Checks clamp activities at SCIP's infinity; a finite side within reach
+         // of the clamp could accept a point far beyond it.
+         if ((lfinite && std::fabs(lhs) >= SCIPinfinity(scip) / 2) || (rfinite && std::fabs(rhs) >= SCIPinfinity(scip) / 2))
+            continue;
          row.eq = lfinite && rfinite && lhs == rhs;
          Q constant = row.p.count({}) ? row.p.at({}) : Q(0);
          row.p.erase(Mon{});
@@ -928,21 +1062,21 @@ bool preflight(SCIP* scip, double deadline)
    m.scip = scip;
    m.budget.deadline = deadline;
    m.budget.limit = 16384;
-   int n = SCIPgetNOrigVars(scip), nr = SCIPgetNOrigConss(scip);
+   int n = SCIPgetNVars(scip), nr = SCIPgetNConss(scip);
    if (n > 100000 || nr > 100000)
       return false;
    for (int j = 0; j < n; ++j)
    {
       m.budget.pay();
-      auto* v = SCIPgetOrigVars(scip)[j];
+      auto* v = SCIPgetVars(scip)[j];
       m.vars.push_back(v);
       m.index[v] = j;
-      if (SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbOriginal(v) == 0 && SCIPvarGetUbOriginal(v) == 1)
+      if (SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbGlobal(v) == 0 && SCIPvarGetUbGlobal(v) == 1)
          m.binary.insert(j);
    }
    for (int j = 0; j < nr; ++j)
    {
-      auto* c = SCIPgetOrigConss(scip)[j];
+      auto* c = SCIPgetConss(scip)[j];
       if (!SCIPconsIsChecked(c))
          continue;
       FastRow row;
@@ -963,6 +1097,14 @@ bool preflight(SCIP* scip, double deadline)
             lhs = SCIPgetLhsLinear(scip, c);
             rhs = SCIPgetRhsLinear(scip, c);
          }
+         else if (std::strcmp(type, "varbound") == 0)
+         {
+            m.budget.pay(2);
+            row.p[{m.index.at(SCIPgetVarVarbound(scip, c))}] += 1.0;
+            row.p[{m.index.at(SCIPgetVbdvarVarbound(scip, c))}] += SCIPgetVbdcoefVarbound(scip, c);
+            lhs = SCIPgetLhsVarbound(scip, c);
+            rhs = SCIPgetRhsVarbound(scip, c);
+         }
          else if (std::strcmp(type, "nonlinear") == 0)
          {
             row.p = m.parse(SCIPgetExprNonlinear(c));
@@ -973,6 +1115,10 @@ bool preflight(SCIP* scip, double deadline)
             continue;
       }
       catch (const Refusal&)
+      {
+         continue;
+      }
+      catch (const std::out_of_range&)
       {
          continue;
       }
@@ -1022,14 +1168,14 @@ bool operatingDomains(SCIP* scip)
 {
    int continuous = 0;
    bool speed = false, priced = false;
-   for (int j = 0; j < SCIPgetNOrigVars(scip); ++j)
+   for (int j = 0; j < SCIPgetNVars(scip); ++j)
    {
-      auto* v = SCIPgetOrigVars(scip)[j];
+      auto* v = SCIPgetVars(scip)[j];
       priced |= SCIPvarGetObj(v) > 0;
       if (SCIPvarGetType(v) == SCIP_VARTYPE_CONTINUOUS)
       {
          ++continuous;
-         double lb = SCIPvarGetLbOriginal(v);
+         double lb = SCIPvarGetLbGlobal(v);
          speed |= lb > 0 && !SCIPisInfinity(scip, lb);
       }
    }
@@ -1653,11 +1799,17 @@ State* state(SCIP* scip)
 }
 SCIP_RETCODE clear(SCIP* scip, State* s)
 {
+   // The rows live in the presolved model. Before another presolve they are
+   // deleted, so that presolve never derives reductions from them; when the
+   // transformed problem is freed, only our references are released.
+   SCIP_STAGE stage = SCIPgetStage(scip);
+   bool transformed = stage == SCIP_STAGE_TRANSFORMED || stage == SCIP_STAGE_INITPRESOLVE ||
+                      stage == SCIP_STAGE_PRESOLVING || stage == SCIP_STAGE_EXITPRESOLVE;
    for (auto& cons : s->rows)
    {
-      SCIP_CONS** original = SCIPgetOrigConss(scip);
-      int n = SCIPgetNOrigConss(scip);
-      if (std::find(original, original + n, cons) != original + n)
+      // Rows built by a direct call in the problem stage are original constraints.
+      bool deletable = SCIPconsIsOriginal(cons) ? stage == SCIP_STAGE_PROBLEM : transformed;
+      if (deletable && SCIPconsIsAdded(cons) && !SCIPconsIsDeleted(cons))
          SCIP_CALL(SCIPdelCons(scip, cons));
       SCIP_CALL(SCIPreleaseCons(scip, &cons));
    }
@@ -1682,6 +1834,8 @@ SCIP_RETCODE publish(SCIP* scip, State* s, Model& m, const Output& output, int n
       double v = a.convert_to<double>();
       if (!std::isfinite(v) || (a != 0 && v == 0))
          return SCIP_OKAY;
+      // Store what the LP row will use, so that the read-back charges it.
+      v = SCIPisIntegral(scip, v) ? SCIPround(scip, v) : v;
       vals.push_back(v);
       target[t.first] = a;
    }
@@ -1751,6 +1905,23 @@ extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data)
       *data = s;
    return code;
 }
+extern "C" SCIP_RETCODE SCIPinstallPumpFloors(SCIP* scip)
+{
+   State* s = state(scip);
+   // Rows from an earlier run were deleted when presolve started again; rows
+   // that exist here were installed for this presolved model already.
+   if (!s || SCIPgetStage(scip) != SCIP_STAGE_PRESOLVED || !s->rows.empty())
+      return SCIP_OKAY;
+   s->installing = true;
+   SCIP_RETCODE code = SCIPapplyPumpFloors(scip);
+   s->installing = false;
+   return code;
+}
+extern "C" SCIP_Bool SCIPpumpFloorsActive(SCIP* scip)
+{
+   State* s = state(scip);
+   return s != nullptr && !s->rows.empty();
+}
 extern "C" SCIP_RETCODE SCIPfreePumpFloors(SCIP* scip, void** data)
 {
    State* s = static_cast<State*>(*data);
@@ -1769,7 +1940,8 @@ extern "C" SCIP_RETCODE SCIPrefreshPumpFloors(SCIP* scip)
       return SCIP_OKAY;
    SCIP_Bool relative = FALSE;
    SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative));
-   if (!s->enabled || s->feastol != SCIPfeastol(scip) || relative || SCIPisExact(scip))
+   if (!s->enabled || s->feastol != SCIPfeastol(scip) || s->epsilon != SCIPepsilon(scip) || relative ||
+       SCIPisExact(scip))
    {
       // A fresh solve must not use rows certified for different acceptance rules.
       SCIP_STAGE stage = SCIPgetStage(scip);
@@ -1790,6 +1962,11 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
    if (!s)
       return SCIP_OKAY;
    if (!s->enabled && s->rows.empty())
+      return SCIP_OKAY;
+   // In the presolved stage the rows are installed only by the solve, through
+   // SCIPinstallPumpFloors, immediately before the search starts; rows cannot
+   // be deleted there, so a direct call in that stage does nothing.
+   if (SCIPgetStage(scip) == SCIP_STAGE_PRESOLVED && !s->installing)
       return SCIP_OKAY;
    SCIP_CALL(clear(scip, s));
    if (!s->enabled)
@@ -1826,6 +2003,7 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
       m.capture();
       auto rows = derive(m, pumps, stations);
       s->feastol = SCIPfeastol(scip);
+      s->epsilon = SCIPepsilon(scip);
       if (!rows.empty())
          refusal = "none";
       for (int j = 0; j < (int)rows.size(); ++j)
