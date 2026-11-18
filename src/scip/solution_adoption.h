@@ -18,8 +18,8 @@
  * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement, at
  * a priority below the handlers that can reject a solution. The first registration adds one constraint of this
  * handler to the transformed problem (it stays, and does nothing once no check is registered); before that the
- * handler is inactive. The constraint turns off symmetry handling, whose reductions are judged by the presolved
- * model alone. Features check their tolerance premises before installing a bound; a premise changed later is
+ * handler is inactive. Symmetry handling is installed at the end of presolve, before any registration; the
+ * constraint turns it off only in sub-SCIP copies and in a presolve after a restart (a speed cost only). Features check their tolerance premises before installing a bound; a premise changed later is
  * detected at the next check, which stops the solve with the node open. A refused solution never closes or
  * cuts off its node: SCIP branches on unfixed integer variables; otherwise the handler stops the solve with the
  * node kept open, so its lower bound stays in the reported dual bound and the solve claims no optimality.
