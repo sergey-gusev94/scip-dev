@@ -1068,7 +1068,20 @@ struct SCIP_PresolData
    SCIP_VAR *orig;
    SCIP_VAR *trans;
    double cap;
+   // Audit of later solutions against an installed cap. A solution checked
+   // in original space is not checked against the tightened transformed bound.
+   SCIP_VAR *audit;
+   double auditcap;
+   bool caught;
 };
+static SCIP_RETCODE releaseAudit(SCIP *scip, SCIP_PRESOLDATA *d)
+{
+   if (d->audit)
+   {
+      SCIP_CALL(SCIPreleaseVar(scip, &d->audit));
+   }
+   return SCIP_OKAY;
+}
 static SCIP_RETCODE releaseNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
 {
    if (d->trans)
@@ -1173,11 +1186,13 @@ SCIP_Bool SCIPnuclearEnabled(SCIP *scip)
 }
 static SCIP_DECL_PRESOLEXIT(exitNuclear)
 {
+   SCIP_CALL(releaseAudit(scip, SCIPpresolGetData(presol)));
    return releaseNuclear(scip, SCIPpresolGetData(presol));
 }
 static SCIP_DECL_PRESOLFREE(freeNuclear)
 {
    auto *d = SCIPpresolGetData(presol);
+   SCIP_CALL(releaseAudit(scip, d));
    SCIP_CALL(releaseNuclear(scip, d));
    SCIPfreeBlockMemory(scip, &d);
    SCIPpresolSetData(presol, nullptr);
@@ -1205,8 +1220,20 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
       {
          *result = SCIP_DIDNOTFIND;
          SCIP_Bool infeasible = FALSE, tightened = FALSE;
+         // Incumbent guard: the cap holds for every accepted point, so a
+         // stored solution above it contradicts the allowances. Compare
+         // exactly and refuse; never cap the bound at the incumbent.
+         bool compatible = true;
+         for (int i = 0; i < SCIPgetNSols(scip) && compatible; ++i)
+         {
+            double value = SCIPgetSolVal(scip, SCIPgetSols(scip)[i], d->trans);
+            compatible = std::isfinite(value) && value <= d->cap;
+         }
+         if (!compatible)
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr,
+                            "nuclear bound REFUSE: stored solution above cap %.17g\n", d->cap);
          // Do not infer a cutoff across another bound's acceptance band.
-         if (d->cap >= SCIPvarGetLbGlobal(d->trans))
+         else if (d->cap >= SCIPvarGetLbGlobal(d->trans))
          {
             if (d->cap < SCIPvarGetUbGlobal(d->trans))
             {
@@ -1218,6 +1245,10 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
                {
                   ++*nchgbds;
                   *result = SCIP_SUCCESS;
+                  SCIP_CALL(releaseAudit(scip, d));
+                  SCIP_CALL(SCIPcaptureVar(scip, d->trans));
+                  d->audit = d->trans;
+                  d->auditcap = d->cap;
                }
             }
          }
@@ -1227,6 +1258,50 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
                    acted ? 1 : 0, std::max(0., SCIPgetSolvingTime(scip) - start));
    return releaseNuclear(scip, d);
 }
+// A later solution above the installed cap contradicts its allowances:
+// report a contract failure and stop.
+static SCIP_DECL_EVENTEXEC(auditNuclear)
+{
+   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
+   SCIP_SOL *sol = SCIPeventGetSol(event);
+   if (!d->audit || !sol)
+      return SCIP_OKAY;
+   // SCIP's relative bound check accepts the tightened bound within
+   // feastol * max(1, |cap|) / (1 - feastol); only a value beyond that band
+   // comes from a route that skipped the bound, which the cap's derivation
+   // says cannot hold an accepted point.
+   // An original-space solution is never checked against the tightened
+   // transformed bound, so it is compared exactly, as before installation.
+   double value = SCIPgetSolVal(scip, sol, d->audit), tau = SCIPfeastol(scip);
+   double band = SCIPsolIsOriginal(sol) ? 0.0 : 2 * tau * std::max(1.0, std::fabs(d->auditcap)) / (1 - tau);
+   if (value <= d->auditcap + band)
+      return SCIP_OKAY;
+   SCIPwarningMessage(scip, "nuclear-root-bounds: later solution with carrier %.17g above published cap %.17g; "
+                            "contract failure\n", value, d->auditcap);
+   SCIPinfoMessage(scip, nullptr, "[nuclear] contract_failures=1 later_incumbent=1\n");
+   SCIP_CALL(releaseAudit(scip, d));
+   return SCIP_INVALIDDATA;
+}
+static SCIP_DECL_EVENTINITSOL(auditStart)
+{
+   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
+   if (d->audit)
+   {
+      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
+      d->caught = true;
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(auditStop)
+{
+   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
+   if (d->caught)
+   {
+      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, -1));
+      d->caught = false;
+   }
+   return SCIP_OKAY;
+}
 SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
 {
    if (SCIPgetStage(scip) != SCIP_STAGE_INIT && SCIPgetStage(scip) != SCIP_STAGE_PROBLEM)
@@ -1235,8 +1310,9 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    SCIP_PRESOLDATA *d = nullptr;
    SCIP_CALL(SCIPallocBlockMemory(scip, &d));
    d->enabled = TRUE;
-   d->orig = d->trans = nullptr;
-   d->cap = 0;
+   d->orig = d->trans = d->audit = nullptr;
+   d->cap = d->auditcap = 0;
+   d->caught = false;
    SCIP_RETCODE rc = SCIPincludePresolBasic(scip, &p, "nuclear", "containing nuclear reload peaking cap",
                                             10000000, -1, SCIP_PRESOLTIMING_FAST, execNuclear, d);
    if (rc != SCIP_OKAY)
@@ -1247,6 +1323,11 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    SCIP_CALL(SCIPsetPresolFree(scip, p, freeNuclear));
    SCIP_CALL(SCIPsetPresolCopy(scip, p, copyNuclear));
    SCIP_CALL(SCIPsetPresolExit(scip, p, exitNuclear));
+   SCIP_EVENTHDLR *h = nullptr;
+   SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &h, "nuclear-audit", "audit later solutions against the cap",
+                                       auditNuclear, reinterpret_cast<SCIP_EVENTHDLRDATA *>(d)));
+   SCIP_CALL(SCIPsetEventhdlrInitsol(scip, h, auditStart));
+   SCIP_CALL(SCIPsetEventhdlrExitsol(scip, h, auditStop));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/nuclear/enabled",
                               "enable containing original nuclear reload peaking bound", &d->enabled, FALSE,
                               TRUE, nullptr, nullptr));

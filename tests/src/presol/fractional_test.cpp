@@ -202,6 +202,7 @@ static double sent;
 static bool checkscale;
 static bool restartcheck = false;
 static bool weakcheck = false, crosscheck = false, pseudocheck = false;
+static double crossdelta = 1;
 static double nativebound;
 static SCIP_DECL_EVENTEXEC(seedNativeBound)
 {
@@ -273,7 +274,17 @@ static SCIP_DECL_EVENTEXEC(observe)
       require(SCIPtransformObj(scip, sent) >= SCIPgetCutoffbound(scip) - 1e-8,
               "cutoff publication closes the current root");
    else
+   {
       require(std::abs(SCIPgetLocalDualbound(scip) - sent) < 1e-7, "original units after publication");
+      // The installed transformed bound is the largest binary64 at most the
+      // exact transport of the original-unit bound.
+      int sense = int(SCIPgetObjsense(scip));
+      Q exact = (sense * q(sent) - sense * q(SCIPgetOrigObjoffset(scip))) / q(SCIPgetTransObjscale(scip)) -
+                q(SCIPgetTransObjoffset(scip));
+      double installed = SCIPgetLocalLowerbound(scip);
+      require(q(installed) <= exact && q(std::nextafter(installed, INFINITY)) > exact,
+              "installed transformed bound is outward and tight");
+   }
    if (checkscale)
    {
       require(SCIPgetTransObjoffset(scip) != 0, "presolve offset exercised");
@@ -357,7 +368,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
       sent = maximize ? 510 : 490;
    else
       sent = cutoff ? (maximize ? 501 : 502) : (maximize ? 4004 : 1004);
-   d->bound = sent + (cross ? (maximize ? -1 : 1) : 0);
+   d->bound = sent + (cross ? (maximize ? -crossdelta : crossdelta) : 0);
    weakcheck = weak;
    crosscheck = cross;
    pseudocheck = pseudo;
@@ -391,6 +402,62 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    if (cutoff)
       require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL || SCIPgetStatus(s) == SCIP_STATUS_INFEASIBLE,
               "at/beyond cutoff closes through SCIP");
+   ok(SCIPfree(&s));
+}
+// Offer the true optimum at the root, after the bound was installed.
+static SCIP_DECL_HEUREXEC(offerOptimum)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (SCIPgetDepth(scip) != 0)
+      return SCIP_OKAY;
+   bool maximize = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MAXIMIZE;
+   SCIP_SOL *sol;
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
+   for (int j = 0; j < (maximize ? 1 : 2); ++j)
+      SCIP_CALL(SCIPsetSolVal(scip, sol, SCIPfindVar(scip, ("b" + std::to_string(j)).c_str()), 1));
+   SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
+   *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+// A bound installed with no incumbent, later contradicted by an incumbent,
+// is reported as a contract failure and stops the solve.
+static void laterIncumbent(bool maximize)
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "later incumbent"));
+   ok(SCIPsetObjsense(s, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE));
+   ok(SCIPaddOrigObjoffset(s, 500));
+   ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetIntParam(s, "display/verblevel", 0));
+   std::vector<SCIP_VAR *> vs;
+   std::vector<double> a(3, 1);
+   for (int j = 0; j < 3; ++j)
+   {
+      std::string name = "b" + std::to_string(j);
+      addvar(s, name.c_str(), 0, 1, 1, SCIP_VARTYPE_BINARY);
+      vs.push_back(SCIPfindVar(s, name.c_str()));
+   }
+   SCIP_CONS *c;
+   ok(SCIPcreateConsBasicLinear(s, &c, "a", 3, vs.data(), a.data(), maximize ? -SCIPinfinity(s) : 1.5,
+                                maximize ? 1.5 : SCIPinfinity(s)));
+   ok(SCIPaddCons(s, c));
+   ok(SCIPreleaseCons(s, &c));
+   auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
+   d->enabled = TRUE;
+   d->ready = true;
+   d->attempted = true;
+   d->bound = maximize ? 500.5 : 503; // beyond the optimum 501 (max) or 502 (min)
+   ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
+   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
+   SCIP_HEUR *heur;
+   ok(SCIPincludeHeurBasic(s, &heur, "offer-optimum", "test incumbent after publication", 'o', 1000000, 1, 0, -1,
+                           SCIP_HEURTIMING_BEFORENODE, FALSE, offerOptimum, nullptr));
+   SCIPsetMessagehdlrQuiet(s, TRUE);
+   require(SCIPsolve(s) == SCIP_INVALIDDATA && d->published && d->failures == 1,
+           "later incumbent below bound is a contract failure");
    ok(SCIPfree(&s));
 }
 static void resetBetweenProblems()
@@ -478,6 +545,13 @@ int main()
       publication(true, 0, false, false, false, true);
       publication(false, 1, false, false, true);
       publication(true, 1, false, false, true);
+      // A crossing below SCIP's epsilon is still refused: exact comparison.
+      crossdelta = 0x1p-32;
+      publication(false, 1, false, false, true);
+      publication(true, 1, false, false, true);
+      crossdelta = 1;
+      laterIncumbent(false);
+      laterIncumbent(true);
       publication(false, 0, true);
       publication(true, 0, true);
       resetBetweenProblems();

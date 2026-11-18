@@ -518,6 +518,12 @@ SCIPgetLocationallocationRootCertificate (SCIP *scip, SCIP_Real *external,
          need (incumbent >= Q (p.unpaid) - epsilon, "incumbent below certificate");
          need (precision (transported, upper, epsilon, &incumbent), "transported objective enclosure");
          need (SCIPisEQ (scip, native, lower), "native comparison");
+         // Condition 4: SCIP's own pruning test (SCIPsetIsGE against the
+         // cutoff bound) must close the root on the seeded bound, so the unpaid
+         // bound never reaches a continuing search. SCIPisEQ alone does not
+         // imply it at the epsilon boundary. Solve-init callbacks run after
+         // this seed but cannot store solutions (SCIP stage INITSOLVE).
+         need (SCIPisGE (scip, lower, SCIPgetCutoffbound (scip)), "native closure");
          need (p.seconds + std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count ()
                    <= p.budget, "publication deadline");
          *external = p.unpaid;

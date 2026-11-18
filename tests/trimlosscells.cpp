@@ -700,6 +700,24 @@ static SCIP_DECL_RELAXEXEC(adoption_callback)
          require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
                  "unchecked adoption is guarded");
       }
+      {
+         // A covered later incumbent below the published floor is reported
+         // as a contract failure (and the solve is interrupted).
+         trimloss::SolOwner owner(scip);
+         require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "later fixture");
+         for (std::size_t i = 0; i < d->point.size(); ++i)
+            require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var,
+                                  d->point[i].convert_to<double>()) == SCIP_OKAY,
+                    "later witness");
+         auto saved = d->safe;
+         int before = d->failures;
+         d->safe = trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) + 1;
+         require(trimloss::reportBelowFloor(scip, owner.value, *d) && d->failures == before + 1,
+                 "covered later incumbent below the floor is reported");
+         d->safe = trimloss::Q(SCIPgetSolOrigObj(scip, owner.value));
+         require(!trimloss::reportBelowFloor(scip, owner.value, *d), "incumbent at the floor is not reported");
+         d->safe = saved;
+      }
       int restartlimit = -1;
       require(SCIPgetIntParam(scip, "presolving/maxrestarts", &restartlimit) == SCIP_OKAY &&
                   restartlimit == 0,
@@ -795,6 +813,30 @@ int main(int argc, char **argv)
          require(SCIPsolve(scip)==SCIP_OKAY && publication_seen,"default-scaling publication observed");
          observe_publication=false;
          require(SCIPfree(&scip)==SCIP_OKAY,"free publication fixture");
+         return 0;
+      }
+      if (std::string(argv[1]) == "--publication-incumbent")
+      {
+         // A stored incumbent below the floor refuses publication. Store the
+         // exact witness, then raise the proved bound above its value.
+         SCIPsetMessagehdlrQuiet(scip,FALSE);
+         require(SCIPsetBoolParam(scip,"presolving/trimlosscells/enabled",TRUE)==SCIP_OKAY,"enable guard");
+         require(SCIPsetRealParam(scip,"limits/time",60)==SCIP_OKAY,"guard time");
+         require(SCIPpresolve(scip)==SCIP_OKAY,"guard presolve");
+         auto *data=static_cast<trimloss::Data*>(scip->set->trimlosscellsplugin);
+         require(data && data->search && !data->point.empty(),"guard certificate");
+         SCIP_SOL *sol=nullptr; SCIP_Bool stored=FALSE;
+         require(SCIPcreateOrigSol(scip,&sol,nullptr)==SCIP_OKAY,"guard witness");
+         for (std::size_t i=0;i<data->point.size();++i)
+            require(SCIPsetSolVal(scip,sol,data->source->vars[i].var,data->point[i].convert_to<double>())==SCIP_OKAY,"guard point");
+         require(SCIPtrySolFree(scip,&sol,FALSE,FALSE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY && stored,"guard incumbent stored");
+         data->point.clear();
+         data->search->bound+=1000;
+         observe_publication=true;
+         require(SCIPsolve(scip)==SCIP_OKAY && !publication_seen,"incumbent below the floor refuses publication");
+         observe_publication=false;
+         require(SCIPfree(&scip)==SCIP_OKAY,"free guard fixture");
+         std::cout << "incumbent guard test passed\n";
          return 0;
       }
       if (std::string(argv[1]) == "--adoption")

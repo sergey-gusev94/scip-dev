@@ -203,6 +203,9 @@ void plugins(SCIP* scip)
       /* This root-bound audit subscribes in INITSOL, after this presolve proof.
        * It checks later incumbents but cannot add a row, bound, or solution. */
       "exclusiveregions",
+      /* Nuclear's audit also subscribes in INITSOL, only after its cap was
+       * installed, and only reads later solutions. */
+      "nuclear-audit",
       /* Facility Lagrangian's audit also subscribes in INITSOL, only to
        * SOLFOUND, and only counts and reports later incumbents that cross
        * its paid bound. */

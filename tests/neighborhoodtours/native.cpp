@@ -1,6 +1,7 @@
 /* Native acceptance tests; include the adapter to test its private gate. */
 #include "scip/sepa_neighborhoodtours.cpp"
 #include "scip/scipdefplugins.h"
+#include "scip/struct_event.h"
 #include "scip/pub_heur.h"
 #include "scip/pub_tree.h"
 #include "scip/pub_presol.h"
@@ -383,8 +384,42 @@ int main( int argc, char **argv )
       rejected = std::string( e.what() ) == "incumbent below certificate";
    }
    CHECK( rejected );
+   // A later incumbent below the published bound is a contract failure; one
+   // at the bound is not.
+   {
+      auto *data = SCIPsepaGetData( SCIPfindSepa( s, "neighborhoodtours" ) );
+      SCIP_EVENTHDLR *handler = SCIPfindEventhdlr( s, "neighborhoodtours" );
+      SCIP_EVENT event;
+      event.eventtype = SCIP_EVENTTYPE_BESTSOLFOUND;
+      event.data.sol = sol;
+      SCIPsetMessagehdlrQuiet( s, TRUE );
+      data->audited = true;
+      data->installed = SCIPgetSolTransObj( s, sol ) + 1;
+      CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_INVALIDDATA && !data->audited );
+      data->audited = true;
+      data->installed = SCIPgetSolTransObj( s, sol );
+      CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_OKAY && data->audited );
+      data->audited = false;
+   }
    call( SCIPfreeSol( s, &sol ) );
    call( SCIPfree( &s ) );
+   // Acceptance settings wider than the derived allowances refuse.
+   {
+      s = model();
+      call( SCIPsetBoolParam( s, "constraints/linear/checkrelmaxabs", TRUE ) );
+      call( SCIPtransformProb( s ) );
+      rejected = false;
+      try
+      {
+         checkSettings( s );
+      }
+      catch( const Refusal &e )
+      {
+         rejected = std::string( e.what() ) == "unsupported acceptance settings";
+      }
+      CHECK( rejected );
+      call( SCIPfree( &s ) );
+   }
    // More stored entries than the gate allows must refuse before allocating
    // or converting a coefficient vector, even when columns repeat.
    s = model();
