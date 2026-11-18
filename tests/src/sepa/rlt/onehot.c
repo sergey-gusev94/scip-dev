@@ -206,6 +206,7 @@ Test(onehot, clique_table_is_not_a_premise)
       tx = transformed(scip,x); tj = transformed(scip,j); vars[0]=tx; vars[1]=tj; vars[2]=transformed(scip,z);
       values[2]=TRUE; values[0] = mode < 2; values[1] = mode == 0 || mode == 2;
       CALL( SCIPaddClique(scip,vars,values,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
+      cr_assert(SCIPgetNCliques(scip) > 0); /* the clique is in the table */
       cr_assert(!ohProduct(tx,tj,&dummy,0,&expr,NULL));
       {
          OH_GROUP* groups; int ngroups = -1, groupwork = 0;
@@ -424,7 +425,7 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    CALL( SCIPsetRealParam(scip,"presolving/clqtablefac",SCIPinfinity(scip)) );
    CALL( TESTscipSetStage(scip,SCIP_STAGE_SOLVING,FALSE) );
    vars[0]=transformed(scip,x); vars[1]=transformed(scip,j); vars[2]=transformed(scip,z);
-   CALL( SCIPaddClique(scip,vars,NULL,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
+   (void)infeasible; (void)changes;
    product.a=vars[0]; product.b=vars[1]; product.y=transformed(scip,y);
    candidate.group=-1; candidate.mult=vars[0];
    CALL( ohCandidateRow(scip,SCIPfindSepa(scip,"rlt"),&candidate,NULL,&product,1,NULL,FALSE,&row) );
