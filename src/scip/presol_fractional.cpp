@@ -948,6 +948,7 @@ struct Data
    bool ready = false, published = false, caught = false, attempted = false, acted = false, audited = false;
    double bound = 0, seconds = 0;
    Q minimized = 0; // installed bound in original minimized units
+   int failures = 0;
    long visits = 0;
 };
 static SCIP_DECL_PRESOLEXEC(execute)
@@ -1009,13 +1010,24 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
    if (!d->acted || sol == nullptr)
       return SCIP_OKAY;
    double value = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sol);
-   if (std::isfinite(value) && q(value) >= d->minimized)
+   bool below = !std::isfinite(value);
+   try
+   {
+      below = below || q(value) < d->minimized;
+   }
+   catch (...)
+   {
+      below = true; // cannot certify the comparison
+   }
+   if (!below)
       return SCIP_OKAY;
+   ++d->failures;
    SCIPwarningMessage(scip,
                       "fractional-homogenization: later incumbent %.17g below published bound %.17g; "
                       "contract failure\n",
                       SCIPgetSolOrigObj(scip, sol), d->bound);
-   SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=1 later_incumbent=1\n");
+   SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=%d later_incumbent=1\n",
+                   d->failures);
    d->acted = false;
    return SCIP_INVALIDDATA;
 }
@@ -1028,16 +1040,26 @@ static SCIP_DECL_EVENTEXEC(publish)
       return SCIP_OKAY;
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
-   // d->bound is outward in original units, so objsense * d->bound is a
-   // valid exact lower bound in original minimized units.
-   d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
    // NODEFOCUSED precedes SCIP's copy of the domain (pseudo-objective)
    // bound into the node. Compare both, in transformed minimization units.
    double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
    double internal = 0;
-   if (!SCIPpaidBoundTransport(scip, d->minimized, &internal))
+   bool transported = false, compatible = false;
+   try
+   {
+      // d->bound is outward in original units, so objsense * d->bound is a
+      // valid exact lower bound in original minimized units.
+      d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
+      transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
+      compatible = transported && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+   }
+   catch (...)
+   {
+      transported = compatible = false; // refuse; nothing was installed
+   }
+   if (!transported)
       SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
-   else if (!SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized))
+   else if (!compatible)
       SCIPinfoMessage(scip, nullptr,
                       "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
                       d->bound);

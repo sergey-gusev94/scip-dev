@@ -456,7 +456,8 @@ static void laterIncumbent(bool maximize)
    ok(SCIPincludeHeurBasic(s, &heur, "offer-optimum", "test incumbent after publication", 'o', 1000000, 1, 0, -1,
                            SCIP_HEURTIMING_BEFORENODE, FALSE, offerOptimum, nullptr));
    SCIPsetMessagehdlrQuiet(s, TRUE);
-   require(SCIPsolve(s) == SCIP_INVALIDDATA && d->published, "later incumbent below bound is a contract failure");
+   require(SCIPsolve(s) == SCIP_INVALIDDATA && d->published && d->failures == 1,
+           "later incumbent below bound is a contract failure");
    ok(SCIPfree(&s));
 }
 static void resetBetweenProblems()

@@ -1732,6 +1732,9 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
                                   "contract failure\n", value, d.safe.convert_to<double>());
          SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n",
                          d.failures);
+         // The hook cannot return an error; stop so the run cannot end as optimal.
+         if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
+            (void)SCIPinterruptSolve(scip);
       }
    }
    return TRUE;

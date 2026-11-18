@@ -411,7 +411,7 @@ int main( int argc, char **argv )
       rejected = false;
       try
       {
-         checkPublication( s, 0.0 );
+         checkSettings( s );
       }
       catch( const Refusal &e )
       {

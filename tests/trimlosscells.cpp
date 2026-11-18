@@ -700,6 +700,22 @@ static SCIP_DECL_RELAXEXEC(adoption_callback)
          require(SCIPaddSol(scip, owner.value, &stored) == SCIP_OKAY && !stored,
                  "unchecked adoption is guarded");
       }
+      {
+         // A covered later incumbent below the published floor is reported
+         // as a contract failure (and the solve is interrupted).
+         trimloss::SolOwner owner(scip);
+         require(SCIPcreateOrigSol(scip, &owner.value, nullptr) == SCIP_OKAY, "later fixture");
+         for (std::size_t i = 0; i < d->point.size(); ++i)
+            require(SCIPsetSolVal(scip, owner.value, d->source->vars[i].var,
+                                  d->point[i].convert_to<double>()) == SCIP_OKAY,
+                    "later witness");
+         auto saved = d->safe;
+         int before = d->failures;
+         d->safe = trimloss::Q(SCIPgetSolOrigObj(scip, owner.value)) + 1;
+         require(trimloss::adoption(scip, owner.value, d) && d->failures == before + 1,
+                 "covered later incumbent below the floor is reported");
+         d->safe = saved;
+      }
       int restartlimit = -1;
       require(SCIPgetIntParam(scip, "presolving/maxrestarts", &restartlimit) == SCIP_OKAY &&
                   restartlimit == 0,

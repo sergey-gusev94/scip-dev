@@ -727,9 +727,12 @@ static void checkPublication( SCIP *scip, double internal )
       throw Refusal( "objective bound range" );
    if( SCIPgetUpperbound( scip ) < internal )
       throw Refusal( "incumbent below certificate" );
-   // The allowances use feastol with linear rows checked relatively; the
-   // optional relative-zero acceptance of linear rows is not covered. (LP
-   // rows are accepted within lp feastol, which SCIP caps at feastol.)
+}
+/** The allowances use feastol with linear rows checked relatively; the optional
+ *  relative-zero acceptance of linear rows is not covered. (LP rows are accepted
+ *  within lp feastol, which SCIP caps at feastol.) */
+static void checkSettings( SCIP *scip )
+{
    SCIP_Bool relmax = TRUE;
    if( SCIPgetBoolParam( scip, "constraints/linear/checkrelmaxabs", &relmax ) != SCIP_OKAY || relmax )
       throw Refusal( "unsupported acceptance settings" );
@@ -746,6 +749,7 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
    auto started = std::chrono::steady_clock::now();
    try
    {
+      checkSettings( scip );
       Capture capture( scip );
       data->applicable = true;
       SCIP_Real limit;
@@ -879,6 +883,7 @@ static SCIP_DECL_SEPAINITSOL( initsol )
 static SCIP_DECL_SEPAEXITSOL( exitsol )
 {
    auto data = SCIPsepaGetData( sepa );
+   data->audited = false;
    if( data->restartguard )
    {
       SCIP_CALL( SCIPsetIntParam( scip, "presolving/maxrestarts", data->savedrestarts ) );
