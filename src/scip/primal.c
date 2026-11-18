@@ -1504,7 +1504,12 @@ SCIP_Bool solOfInterest(
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
       {
-         return SCIPsetAdoptionChecksPass(set, sol);
+         if( !SCIPsetAdoptionChecksPass(set, sol) )
+         {
+            ++set->nadoptionrefusals;
+            return FALSE;
+         }
+         return TRUE;
       }
    }
 

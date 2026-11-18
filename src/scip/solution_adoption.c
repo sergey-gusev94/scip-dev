@@ -86,3 +86,168 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
       return FALSE;
    return feasible;
 }
+
+/*
+ * constraint handler enforcing the registered checks
+ */
+
+#define CONSHDLR_NAME          "adoption"
+#define CONSHDLR_DESC          "enforces the checks of features whose bounds cover only the original model's acceptance"
+#define CONSHDLR_ENFOPRIORITY  -9999999 /**< after every other handler accepted the solution */
+#define CONSHDLR_CHECKPRIORITY -9999999
+#define CONSHDLR_EAGERFREQ     -1
+#define CONSHDLR_NEEDSCONS     FALSE
+
+struct SCIP_ConshdlrData
+{
+   SCIP_Longint          nenforefusals;      /**< refused solutions in enforcement */
+   SCIP_Longint          nunresolved;        /**< refusals no branching could separate */
+};
+
+/** runs the registered checks on the solution to enforce (NULL: the LP or pseudo solution) */
+static
+SCIP_RETCODE enforceAdoption(
+   SCIP*                 scip,
+   SCIP_CONSHDLR*        conshdlr,
+   SCIP_SOL*             sol,
+   SCIP_Bool             pseudo,
+   SCIP_Bool             solinfeasible,
+   SCIP_RESULT*          result
+   )
+{
+   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
+   SCIP_SOL* current = sol;
+   SCIP_Bool accepted;
+
+   *result = SCIP_FEASIBLE;
+   if( scip->set->nadoptionchecks == 0 || solinfeasible )
+      return SCIP_OKAY;
+   if( current == NULL )
+   {
+      if( pseudo )
+      {
+         SCIP_CALL( SCIPcreatePseudoSol(scip, &current, NULL) );
+      }
+      else
+      {
+         SCIP_CALL( SCIPcreateLPSol(scip, &current, NULL) );
+      }
+   }
+   accepted = SCIPsetAdoptionChecksPass(scip->set, current);
+   if( sol == NULL )
+   {
+      SCIP_CALL( SCIPfreeSol(scip, &current) );
+   }
+   if( accepted )
+      return SCIP_OKAY;
+
+   ++data->nenforefusals;
+   *result = SCIP_INFEASIBLE;
+   if( SCIPgetNPseudoBranchCands(scip) == 0 && SCIPgetNContVars(scip) > 0 )
+   {
+      /* no branching separates the solution: stop with the node open */
+      if( data->nunresolved++ == 0 )
+         SCIPwarningMessage(scip, "adoption: a solution accepted by every other constraint handler fails a registered "
+            "check and only continuous variables are unfixed; stopping the solve with the node open\n");
+      SCIP_CALL( SCIPinterruptSolve(scip) );
+   }
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSENFOLP(consEnfolpAdoption)
+{
+   SCIP_CALL( enforceAdoption(scip, conshdlr, NULL, FALSE, solinfeasible, result) );
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSENFOPS(consEnfopsAdoption)
+{
+   SCIP_CALL( enforceAdoption(scip, conshdlr, NULL, TRUE, solinfeasible, result) );
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSENFORELAX(consEnforelaxAdoption)
+{
+   SCIP_CALL( enforceAdoption(scip, conshdlr, sol, FALSE, solinfeasible, result) );
+   return SCIP_OKAY;
+}
+
+/** feasibility checks accept: storage is guarded in primal.c, and a check here would recurse through
+ *  SCIPcheckSolOrig, which calls this handler on the original problem */
+static
+SCIP_DECL_CONSCHECK(consCheckAdoption)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSLOCK(consLockAdoption)
+{
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSHDLRCOPY(conshdlrCopyAdoption)
+{
+   SCIP_CALL( SCIPincludeConshdlrAdoption(scip) );
+   *valid = TRUE;
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSINIT(consInitAdoption)
+{
+   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
+
+   data->nenforefusals = 0;
+   data->nunresolved = 0;
+   scip->set->nadoptionrefusals = 0;
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSEXITSOL(consExitsolAdoption)
+{
+   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
+
+   if( scip->set->nadoptionchecks > 0 || scip->set->nadoptionrefusals > 0 || data->nenforefusals > 0 )
+      SCIPinfoMessage(scip, NULL, "[adoption] checks=%d storage_refusals=%" SCIP_LONGINT_FORMAT
+         " enforcement_refusals=%" SCIP_LONGINT_FORMAT " unresolved=%" SCIP_LONGINT_FORMAT "\n",
+         scip->set->nadoptionchecks, scip->set->nadoptionrefusals, data->nenforefusals, data->nunresolved);
+   return SCIP_OKAY;
+}
+
+static
+SCIP_DECL_CONSFREE(consFreeAdoption)
+{
+   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
+
+   SCIPfreeBlockMemory(scip, &data);
+   SCIPconshdlrSetData(conshdlr, NULL);
+   return SCIP_OKAY;
+}
+
+SCIP_RETCODE SCIPincludeConshdlrAdoption(
+   SCIP*                 scip
+   )
+{
+   SCIP_CONSHDLRDATA* data;
+   SCIP_CONSHDLR* conshdlr = NULL;
+
+   SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   data->nenforefusals = 0;
+   data->nunresolved = 0;
+   SCIP_CALL( SCIPincludeConshdlrBasic(scip, &conshdlr, CONSHDLR_NAME, CONSHDLR_DESC, CONSHDLR_ENFOPRIORITY,
+         CONSHDLR_CHECKPRIORITY, CONSHDLR_EAGERFREQ, CONSHDLR_NEEDSCONS, consEnfolpAdoption, consEnfopsAdoption,
+         consCheckAdoption, consLockAdoption, data) );
+   SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxAdoption) );
+   SCIP_CALL( SCIPsetConshdlrCopy(scip, conshdlr, conshdlrCopyAdoption, NULL) );
+   SCIP_CALL( SCIPsetConshdlrInit(scip, conshdlr, consInitAdoption) );
+   SCIP_CALL( SCIPsetConshdlrExitsol(scip, conshdlr, consExitsolAdoption) );
+   SCIP_CALL( SCIPsetConshdlrFree(scip, conshdlr, consFreeAdoption) );
+   return SCIP_OKAY;
+}

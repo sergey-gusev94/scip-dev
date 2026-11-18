@@ -12,11 +12,20 @@
  *
  * A check is registered before the feature's incumbent guard compares the bound with the stored solutions, and
  * stays registered until the transformed problem is freed.
+ *
+ * Refusing to store a solution is not enough on its own: when enforcement accepts a node's solution, SCIP closes
+ * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint
+ * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement,
+ * after every other handler accepted the solution. A refused solution is infeasible: SCIP branches on the unfixed
+ * integer variables, or cuts the node off if every variable is a fixed integer. If only continuous variables are
+ * unfixed, no branching can separate the solution; the handler then stops the solve with the node still open, so
+ * its lower bound stays in the reported dual bound and the solve claims no optimality.
  */
 #ifndef SCIP_SOLUTION_ADOPTION_H
 #define SCIP_SOLUTION_ADOPTION_H
 
 #include "scip/def.h"
+#include "scip/type_retcode.h"
 #include "scip/type_scip.h"
 #include "scip/type_set.h"
 #include "scip/type_sol.h"
@@ -45,6 +54,12 @@ void SCIPremoveAdoptionCheck(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_ADOPTIONCHECK    check,              /**< registered check */
    void*                 data                /**< data it was registered with */
+   );
+
+/** includes the constraint handler that enforces the registered checks */
+SCIP_EXPORT
+SCIP_RETCODE SCIPincludeConshdlrAdoption(
+   SCIP*                 scip                /**< SCIP data structure */
    );
 
 /** whether every registered check accepts the solution; called by SCIP before it stores a solution */

@@ -688,6 +688,7 @@ struct SCIP_Set
    SCIP_Bool             (*adoptionchecks[SCIP_MAXADOPTIONCHECKS])(SCIP*, SCIP_SOL*, void*); /**< checks every stored solution must pass (solution_adoption.h) */
    void*                 adoptiondata[SCIP_MAXADOPTIONCHECKS]; /**< data of the adoption checks */
    int                   nadoptionchecks;    /**< number of registered adoption checks */
+   SCIP_Longint          nadoptionrefusals;  /**< number of solutions an adoption check refused */
    SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
    void*                 trimlosscellsplugin; /**< private step state, reset with transform */
    int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */

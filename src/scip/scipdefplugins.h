@@ -74,6 +74,7 @@
 #include "scip/cons_linking.h"
 #include "scip/cons_logicor.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/solution_adoption.h"
 #include "scip/cons_or.h"
 #include "scip/cons_orbisack.h"
 #include "scip/cons_orbitope.h"
