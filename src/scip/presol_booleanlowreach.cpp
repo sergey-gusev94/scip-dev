@@ -16,6 +16,7 @@
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
 
+#include <cmath>
 #include <cstring>
 #include <new>
 #include <unordered_map>
@@ -297,15 +298,11 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
          throw Refusal("missing objective variable");
       const int auxindex = int(binaries.size());
       indices[auxiliary] = auxindex;
-      SCIP_EXPR* expr = SCIPgetExprNonlinear(cons);
-      Preflight preflight(scip, indices, auxindex);
-      (void)preflight.visit(expr);
-      Extractor extractor(scip, indices, auxindex);
-      Polynomial polynomial = extractor.expression(expr);
       /* The exact-optimum exception needs a bound for the original model and a witness that is
        * exactly feasible for it. Require the live row to be the transformed image of the sole
-       * original row, with identical sides and the identical exact polynomial over identical
-       * Boolean domains; otherwise a rewritten live row would certify a different model. */
+       * original row, with identical sides, the identical exact polynomial over identical Boolean
+       * domains and an exact affine identity between the original and transformed objectives;
+       * otherwise a rewritten live row or objective would certify a different model. */
       if( SCIPgetNOrigConss(scip) != 1 )
          throw Refusal("original constraint count");
       SCIP_CONS* original = SCIPgetOrigConss(scip)[0];
@@ -317,6 +314,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
          || SCIPgetRhsNonlinear(original) != SCIPgetRhsNonlinear(cons) )
          throw Refusal("original row identity");
       std::unordered_map<SCIP_VAR*, int> originalindices;
+      SCIP_VAR* origcarrier = nullptr;
       for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
       {
          SCIP_VAR* origvar = SCIPgetOrigVars(scip)[i];
@@ -329,6 +327,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
          {
             if( SCIPvarGetType(origvar) != SCIP_VARTYPE_CONTINUOUS || SCIPvarGetObj(origvar) == 0.0 )
                throw Refusal("original objective variable");
+            origcarrier = origvar;
          }
          else if( (SCIPvarGetType(origvar) != SCIP_VARTYPE_BINARY && SCIPvarGetType(origvar) != SCIP_VARTYPE_INTEGER)
             || SCIPvarGetLbOriginal(origvar) != 0.0 || SCIPvarGetUbOriginal(origvar) != 1.0
@@ -336,12 +335,40 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
             throw Refusal("original Boolean domain");
          originalindices[origvar] = index->second;
       }
-      SCIP_EXPR* originalexpr = SCIPgetExprNonlinear(original);
-      Preflight originalpreflight(scip, originalindices, auxindex);
-      (void)originalpreflight.visit(originalexpr);
-      Extractor originalextractor(scip, originalindices, auxindex);
-      if( originalextractor.expression(originalexpr) != polynomial )
-         throw Refusal("original/current polynomial identity");
+      if( origcarrier == nullptr )
+         throw Refusal("original objective variable");
+      /* Original objective = sense * (scale * transformed + transformed offset) + original offset.
+       * Exact sense * c_orig = scale * c_trans and a zero transformed offset make the transformed
+       * carrier bound an exact image of the original objective; the shared guard transports the
+       * original offset. Submission can dispatch callbacks, so this is checked again later. */
+      const auto objectiveIdentity = [scip, auxiliary, origcarrier]()
+      {
+         using scip_optimum::Rational;
+         const SCIP_Real scale = SCIPgetTransObjscale(scip);
+         const int sense = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MAXIMIZE ? -1 : 1;
+         return std::isfinite(scale) && scale > 0.0 && SCIPgetTransObjoffset(scip) == 0.0
+            && std::isfinite(SCIPvarGetObj(origcarrier))
+            && Rational(sense) * Rational(SCIPvarGetObj(origcarrier))
+               == Rational(scale) * Rational(SCIPvarGetObj(auxiliary));
+      };
+      if( !objectiveIdentity() )
+         throw Refusal("original objective identity");
+      SCIP_EXPR* expr = SCIPgetExprNonlinear(cons);
+      Polynomial polynomial;
+      {
+         Preflight preflight(scip, indices, auxindex);
+         (void)preflight.visit(expr);
+         Extractor extractor(scip, indices, auxindex);
+         polynomial = extractor.expression(expr);
+      }
+      {
+         SCIP_EXPR* originalexpr = SCIPgetExprNonlinear(original);
+         Preflight originalpreflight(scip, originalindices, auxindex);
+         (void)originalpreflight.visit(originalexpr);
+         Extractor originalextractor(scip, originalindices, auxindex);
+         if( originalextractor.expression(originalexpr) != polynomial )
+            throw Refusal("original/current polynomial identity");
+      }
       auto auxterm = polynomial.find(bit(auxindex));
       if( auxterm == polynomial.end() || std::abs(auxterm->second) != 1 )
          throw Refusal("unit linear objective variable required");
@@ -362,7 +389,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       data->applicable = TRUE;
       ExactResult optimum = minimize(polynomial, int(binaries.size()), [scip]() { return SCIPisStopped(scip); });
       const SCIP_Real auxvalue = SCIP_Real(objective * optimum.value);
-      if( auxvalue < SCIPvarGetLbGlobal(auxiliary) || auxvalue > SCIPvarGetUbGlobal(auxiliary) )
+      if( auxvalue < SCIPvarGetLbGlobal(auxiliary) || auxvalue > SCIPvarGetUbGlobal(auxiliary)
+         || auxvalue < SCIPvarGetLbOriginal(origcarrier) || auxvalue > SCIPvarGetUbOriginal(origcarrier) )
          throw Refusal("attainer violates objective variable bounds");
       if( SCIPisStopped(scip) )
          return SCIP_OKAY;
@@ -394,7 +422,7 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       /* Submission dispatches solution events synchronously. A callback may
        * revoke dual-reduction permission after the entry check. */
       if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, optimum.value, witness, stored)
-         || !SCIPallowWeakDualReds(scip) )
+         || !SCIPallowWeakDualReds(scip) || !objectiveIdentity() )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;
