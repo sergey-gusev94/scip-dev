@@ -68,7 +68,7 @@ static SCIP_DECL_EVENTFREE(freeAudit)
 }
 /* A transformed solution setter cannot assign a fixed variable another value,
  * even temporarily. Check the live representative before constructing a point;
- * unsupported multi-aggregations keep the paid certificate only. */
+ * unsupported multi-aggregations refuse publication. */
 static SCIP_RETCODE liveWitnessValue(SCIP* scip, SCIP_VAR* var, double value, bool& supported)
 {
    double scalar = 1, constant = 0;

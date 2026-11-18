@@ -183,4 +183,31 @@ Test(onehotfloor, fixed_live_witness_values)
    assert(BMSgetMemoryUsed()==0);
 }
 
+Test(onehotfloor, supplied_equal_objective_point_is_not_a_witness)
+{
+   SCIP* scip=nullptr; SCIP_VAR* x=nullptr; SCIP_VAR* z=nullptr;
+   assert(SCIPcreate(&scip)==SCIP_OKAY);
+   assert(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   assert(SCIPcreateProbBasic(scip,"supplied_witness")==SCIP_OKAY);
+   assert(SCIPcreateVarBasic(scip,&x,"x",0,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   assert(SCIPcreateVarBasic(scip,&z,"z",0,10,1,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   assert(SCIPaddVar(scip,x)==SCIP_OKAY && SCIPaddVar(scip,z)==SCIP_OKAY);
+   SCIP_SOL* supplied=nullptr; SCIP_SOL* exact=nullptr;
+   assert(SCIPcreateOrigSol(scip,&supplied,nullptr)==SCIP_OKAY);
+   assert(SCIPsetSolVal(scip,supplied,x,0.9999995)==SCIP_OKAY);
+   assert(SCIPsetSolVal(scip,supplied,z,3)==SCIP_OKAY);
+   SCIP_Bool feasible=FALSE, stored=FALSE;
+   assert(SCIPcheckSolOrig(scip,supplied,&feasible,FALSE,TRUE)==SCIP_OKAY && feasible);
+   assert(SCIPaddSolFree(scip,&supplied,&stored)==SCIP_OKAY && stored);
+   assert(SCIPcreateOrigSol(scip,&exact,nullptr)==SCIP_OKAY);
+   assert(SCIPsetSolVal(scip,exact,x,1)==SCIP_OKAY);
+   assert(SCIPsetSolVal(scip,exact,z,3)==SCIP_OKAY);
+   assert(SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip))==SCIPgetSolOrigObj(scip,exact));
+   assert(SCIPoptimumBestWithValues(scip,exact)==nullptr);
+   assert(SCIPfreeSol(scip,&exact)==SCIP_OKAY);
+   assert(SCIPreleaseVar(scip,&x)==SCIP_OKAY && SCIPreleaseVar(scip,&z)==SCIP_OKAY);
+   assert(SCIPfree(&scip)==SCIP_OKAY);
+   assert(BMSgetMemoryUsed()==0);
+}
+
 #endif

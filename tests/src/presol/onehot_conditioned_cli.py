@@ -19,12 +19,12 @@ def run(tmp_path, body, solution=None, extra=()):
     model.write_text(body)
     commands = [f"read {model}", "set presolving onehotfloor enabled TRUE",
                 "set limits nodes 0", "set limits time 30",
-                "set presolving partitionpatterns enabled FALSE", "set heuristics off", *extra]
+                "set presolving partitionpatterns enabled FALSE", "set heuristics emphasis off", *extra]
     if solution:
         point = tmp_path/"point.sol"
         point.write_text(solution)
         commands.append(f"read {point}")
-    commands += ["optimize", "display statistics", "quit"]
+    commands += ["optimize", "display solution", "display statistics", "quit"]
     command = [WRAPPER, "45", BINARY]
     for text in commands:
         command += ["-c", text]
@@ -160,11 +160,20 @@ def test_admitted_scaled_grid_publishes_no_paid_bound(tmp_path, capacity):
     assert "conditional_bound=" not in output
 
 
-def test_same_objective_near_binary_incumbent_is_not_the_witness(tmp_path):
+def test_supplied_equal_objective_incumbent_finishes_on_exact_witness(tmp_path):
     output = run(tmp_path, DAG, "a 0\nb 0.9999995\nc 0\nd 0.9999995\nz 3\n")
-    assert "reason=refused completed=0" in output, output
-    assert "applicable=1 acted=0" in output
-    assert "conditional_bound=" not in output and "attainer_stored=" not in output
+    assert "accepted as candidate" in output, output
+    # SCIP may replace the supplied point. A completion must end on the exact
+    # witness, never on the original near-binary point with the same objective.
+    if "conditional_bound=" in output:
+        values = dict((name, float(value)) for name, value in re.findall(
+            r"^(a|b|c|d|z)\s+([+-]?[0-9.eE+-]+)\s", output, re.M))
+        assert {name: values.get(name, 0) for name in ("a", "b", "c", "d", "z")} == {
+            "a": 0, "b": 1, "c": 0, "d": 1, "z": 3}, output
+        assert "completed=1" in output
+    else:
+        assert "reason=refused completed=0" in output
+        assert "applicable=1 acted=0" in output
 
 
 def test_stricter_objective_limit_cannot_authorize_exact_cutoff(tmp_path):
