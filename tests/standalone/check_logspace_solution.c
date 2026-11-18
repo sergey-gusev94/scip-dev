@@ -1,4 +1,8 @@
 /* Exercise transformed solutions with omitted auxiliary columns. */
+#include <fenv.h>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include "scip/scip.h"
@@ -65,6 +69,30 @@ int main(int argc, char** argv)
       CALL( SCIPaddCons(scip, cons) );
       CALL( SCIPreleaseCons(scip, &cons) );
       CALL( SCIPpresolve(scip) );
+      CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
+   if( argc == 3 && (strcmp(argv[2], "downward") == 0 || strcmp(argv[2], "sse-downward") == 0) )
+   {
+      /* The certified exp/log enclosures assume nearest rounding, also in the
+       * SSE control register that fegetround() may not report. */
+      int sse = strcmp(argv[2], "sse-downward") == 0;
+#if defined(__x86_64__)
+      unsigned int csr = _mm_getcsr();
+      if( sse )
+         _mm_setcsr((csr & ~0x6000u) | 0x2000u);
+#else
+      if( sse )
+         return 0;
+#endif
+      if( !sse )
+         CHECK(fesetround(FE_DOWNWARD) == 0);
+      CALL( SCIPpresolve(scip) );
+#if defined(__x86_64__)
+      _mm_setcsr(csr);
+#endif
+      CHECK(fesetround(FE_TONEAREST) == 0);
       CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
       CALL( SCIPfree(&scip) );
       return 0;
