@@ -697,3 +697,55 @@ Test(pumpfloors, rows_follow_premises_changed_after_presolve) {
   SCIP_CALL_ABORT(SCIPfree(&s));
   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
+
+/* In the LP SCIP checks a linear row through its LP row, which rounds a
+ * coefficient within epsilon of an integer. The band of x - 1.0000000005 y
+ * must charge the change, 5e-10 per unit of |y|.
+ */
+Test(pumpfloors, band_charges_lp_row_coefficient_rounding) {
+  SCIP *s = nullptr;
+  SCIP_CALL_ABORT(SCIPcreate(&s));
+  SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+  SCIP_CALL_ABORT(SCIPcreateProbBasic(s, "lp row rounding"));
+  variable(s, "x", 0, 10000, 0);
+  variable(s, "y", 0, 10000, 0);
+  variable(s, "z", 0, 10000, 0);
+  constraint(s, "[linear] <near>: <x> -1.0000000005<y> >= 0;");
+  constraint(s, "[linear] <far>: <x> -1.5<z> >= 0;");
+  Model m(s);
+  m.budget.deadline = Budget::now() + 10;
+  m.capture();
+  int y = m.index.at(SCIPfindVar(s, "y")), z = m.index.at(SCIPfindVar(s, "z"));
+  Q near = -1, far = -1;
+  for (const auto &row : m.rows) {
+    if (row.p.count({y}))
+      near = m.band(row, y).second;
+    if (row.p.count({z}))
+      far = m.band(row, z).second;
+  }
+  cr_assert(near >= Q(1) / Q(2000000000), "rounding of the y coefficient is not charged");
+  cr_assert(far >= 0 && far < Q(1) / Q(1000000000000LL));
+  SCIP_CALL_ABORT(SCIPfree(&s));
+  cr_assert_eq(BMSgetMemoryUsed(), 0);
+}
+
+/* A restart presolves the model again and keeps cuts and conflicts derived
+ * from rows certified for the previous presolved model, so SCIP does not
+ * restart while the rows are in use.
+ */
+Test(pumpfloors, no_restart_while_rows_are_in_use) {
+  for (int on = 0; on < 2; ++on) {
+    SCIP *s = fixture();
+    SCIP_CALL_ABORT(SCIPsetBoolParam(s, "constraints/nonlinear/pumpfloors", on));
+    SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+    SCIP_CALL_ABORT(SCIPsetRealParam(s, "limits/time", 10));
+    SCIP_CALL_ABORT(SCIPsolve(s));
+    if (on) {
+      cr_assert_eq(state(s)->rows.size(), 11);
+      cr_assert_eq(SCIPgetNRuns(s), 1);
+    } else
+      cr_assert_geq(SCIPgetNRuns(s), 2); // the same model restarts without the rows
+    SCIP_CALL_ABORT(SCIPfree(&s));
+  }
+  cr_assert_eq(BMSgetMemoryUsed(), 0);
+}

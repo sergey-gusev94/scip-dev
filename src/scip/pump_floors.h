@@ -11,6 +11,8 @@ extern "C"
    SCIP_RETCODE SCIPapplyPumpFloors(SCIP *scip);
    SCIP_RETCODE SCIPresetPumpFloors(SCIP *scip);
    SCIP_RETCODE SCIPrefreshPumpFloors(SCIP *scip);
+   /** whether certified pump rows are in use; SCIP does not restart then */
+   SCIP_Bool SCIPpumpFloorsActive(SCIP *scip);
    SCIP_RETCODE SCIPfreePumpFloors(SCIP *scip, void **data);
 #ifdef __cplusplus
 }

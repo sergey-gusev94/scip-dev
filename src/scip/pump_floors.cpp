@@ -5,9 +5,10 @@
  *
  * The rows are certified on the presolved model, immediately before the search
  * starts (also after each restart), against the checks that SCIP applies to
- * candidate solutions during the search, and they are deleted before any later
- * presolve, so that presolve never rewrites them or derives reductions from
- * them.
+ * candidate solutions during the search. While they are in use SCIP does not
+ * restart, because a restart presolves the model again and would keep cuts and
+ * conflicts derived from rows certified for the previous presolved model. The
+ * rows are deleted before any later presolve.
  */
 #include "scip/pump_floors.h"
 #include "scip/cons_linear.h"
@@ -361,9 +362,89 @@ struct Model
       }
       Aff error = values.back().second;
       error[0] += row.linear ? eps * maxq(1, absq(row.side)) / (1 - eps) : eps;
+      if (row.linear)
+      {
+         // In the LP, SCIP checks a linear or varbound row through its LP row,
+         // whose coefficients within epsilon of an integer are rounded and whose
+         // terms are summed in another order. Charge the coefficient change and
+         // an order-independent rounding bound for that evaluation.
+         Aff terms = zero;
+         std::size_t n = 0;
+         for (const auto& t : row.p)
+         {
+            budget.pay();
+            double a = t.second.convert_to<double>();
+            double lp = SCIPisIntegral(scip, a) ? SCIPround(scip, a) : a;
+            Q shift = absq(rational(lp) - t.second);
+            Aff mag = t.first[0] == unknown ? Aff{{0, 1}} : Aff{{box[t.first[0]].mag(), 0}};
+            error = plus(error, scale(mag, shift));
+            terms = plus(terms, scale(mag, absq(t.second) + shift));
+            ++n;
+         }
+         Q k = Q(2 * n + 2);
+         Q gamma = k * u / (1 - k * u);
+         error = plus(error, plus(scale(terms, gamma), Aff{{k * eta, 0}}));
+      }
+      error[0] = maxq(error[0], deleted(row, unknown));
       budget.check(error[0]);
       budget.check(error[1]);
       return {error[0], error[1]};
+   }
+   /* SCIP deletes a row that it finds redundant on the global box: linear and
+    * varbound rows when their activity bounds, maintained in floating point,
+    * reach the sides within epsilon (the slack below charges the feasibility
+    * tolerance relative to the activity magnitude, which covers epsilon and
+    * the drift of the maintained bounds); nonlinear rows when their interval
+    * activity lies within the sides relaxed by the feasibility tolerance. An accepted point
+    * then only satisfies the bounds within their tolerance. With bt_i that
+    * tolerance for column i and L_i a bound on |dp/dx_i| over the widened box,
+    * such a point violates the row by at most slack + sum_i L_i bt_i. A row
+    * with a column without finite bounds, or with the free lift, is never found
+    * redundant.
+    */
+   Q deleted(const Row& row, int unknown)
+   {
+      std::map<int, Q> lipschitz;
+      Q activity = 0;
+      for (const auto& t : row.p)
+      {
+         budget.pay(t.first.size());
+         std::map<int, int> exponent;
+         for (int v : t.first)
+         {
+            if (v == unknown || !box[v].finite)
+               return 0;
+            ++exponent[v];
+         }
+         Q all = absq(t.second);
+         for (const auto& e : exponent)
+            for (int i = 0; i < e.second; ++i)
+               all *= box[e.first].mag();
+         activity += all;
+         for (const auto& e : exponent)
+         {
+            Q partial = absq(t.second) * e.second;
+            for (const auto& f : exponent)
+               for (int i = 0; i < f.second - (f.first == e.first ? 1 : 0); ++i)
+                  partial *= box[f.first].mag();
+            lipschitz[e.first] += partial;
+            budget.check(lipschitz[e.first]);
+         }
+         budget.check(activity);
+      }
+      const Q u = Q(1) / (Z(1) << 53), eta = Q(1) / (Z(1) << 1074);
+      Q slack;
+      if (row.linear)
+      {
+         Q k = Q(2 * row.p.size() + 2);
+         slack = eps * maxq(maxq(1, absq(row.side)), activity) / (1 - eps) + k * u / (1 - k * u) * activity + k * eta;
+      }
+      else
+         slack = eps;
+      for (const auto& l : lipschitz)
+         slack += l.second * eps * maxq(1, box[l.first].mag()) / (1 - eps);
+      budget.check(slack);
+      return slack;
    }
 
    Q residual(int r)
@@ -1739,6 +1820,8 @@ SCIP_RETCODE publish(SCIP* scip, State* s, Model& m, const Output& output, int n
       double v = a.convert_to<double>();
       if (!std::isfinite(v) || (a != 0 && v == 0))
          return SCIP_OKAY;
+      // Store what the LP row will use, so that the read-back charges it.
+      v = SCIPisIntegral(scip, v) ? SCIPround(scip, v) : v;
       vals.push_back(v);
       target[t.first] = a;
    }
@@ -1807,6 +1890,11 @@ extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data)
    else
       *data = s;
    return code;
+}
+extern "C" SCIP_Bool SCIPpumpFloorsActive(SCIP* scip)
+{
+   State* s = state(scip);
+   return s != nullptr && !s->rows.empty();
 }
 extern "C" SCIP_RETCODE SCIPfreePumpFloors(SCIP* scip, void** data)
 {
