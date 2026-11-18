@@ -159,27 +159,9 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
       }
       (*groups)[*ngroups].n = n; (*groups)[*ngroups].eq = eq; ++*ngroups;
    }
-   if( live )
-   {
-      SCIP_CLIQUE** cliques = SCIPgetCliques(scip);
-      int q;
-      for( q = 0; q < SCIPgetNCliques(scip) && *work <= OH_WORK; ++q )
-      {
-         SCIP_VAR** vars = SCIPcliqueGetVars(cliques[q]);
-         SCIP_Bool* values = SCIPcliqueGetValues(cliques[q]);
-         int n = SCIPcliqueGetNVars(cliques[q]), i;
-         ++*work;
-         if( n < 2 || n > 512 ) continue;
-         *work += n;
-         if( *ngroups == OH_CANDIDATES || *work > OH_WORK ) { *work = OH_WORK + 1; break; }
-         for( i = 0; i < n; ++i ) if( !values[i] || !ohBinary(vars[i]) || !SCIPvarIsActive(vars[i]) ) break;
-         if( i != n ) continue;
-         SCIP_CALL( SCIPduplicateBufferArray(scip, &(*groups)[*ngroups].vars, vars, n) );
-         qsort((*groups)[*ngroups].vars, (size_t)n, sizeof(*vars), ohVarCmp);
-         (*groups)[*ngroups].n = n; (*groups)[*ngroups].eq = SCIPcliqueIsEquation(cliques[q]);
-         ++*ngroups;
-      }
-   }
+   /* SCIP's clique table is not used: a clique can come from native
+    * reasoning with tolerances (probing, implications, knapsack rows) whose
+    * acceptance margin no checked row certifies. */
    /* Deduplicate equal supports; a current partition dominates a packing. */
    {
       int i = 0;
@@ -689,37 +671,11 @@ static SCIP_RETCODE ohProducts(SCIP* scip, OH_PRODUCT** products, int* np, int* 
    qsort(*products, (size_t)*np, sizeof(**products), ohProductCmp);
    return SCIP_OKAY;
 }
-/* The native common-clique query may scan arbitrarily long incidence lists.
- * Walk the same sorted global lists with an explicit work charge instead. */
-static SCIP_Bool ohClique(SCIP_VAR* a, SCIP_Bool avalue, SCIP_VAR* b, SCIP_Bool bvalue, OH_SETS* sets)
-{
-   SCIP_CLIQUE** ac;
-   SCIP_CLIQUE** bc;
-   int na, nb, i=0, j=0;
-   if( sets == NULL ) return SCIPvarsHaveCommonClique(a,avalue,b,bvalue,FALSE);
-   if( ++*sets->work > OH_WORK ) return FALSE;
-   na=SCIPvarGetNCliques(a,avalue); nb=SCIPvarGetNCliques(b,bvalue);
-   if( na==0 || nb==0 ) return FALSE;
-   ac=SCIPvarGetCliques(a,avalue); bc=SCIPvarGetCliques(b,bvalue);
-   if( SCIPcliqueGetId(ac[na-1]) < SCIPcliqueGetId(bc[0])
-      || SCIPcliqueGetId(bc[nb-1]) < SCIPcliqueGetId(ac[0]) ) return FALSE;
-   while( i<na && j<nb )
-   {
-      unsigned int ai, bi;
-      if( ++*sets->work > OH_WORK ) return FALSE;
-      ai=SCIPcliqueGetId(ac[i]); bi=SCIPcliqueGetId(bc[j]);
-      if( ai==bi ) return TRUE;
-      if( ai<bi ) ++i; else ++j;
-   }
-   return FALSE;
-}
-
-/* A current checked set row remains a zero-product proof even if SCIP did
- * not put its clique into the table (for example, at the clique-table budget). */
+/* Only a current checked set row, with its certified rounded-count margin,
+ * proves a zero product. */
 static SCIP_Bool ohIncompatible(SCIP_VAR* a, SCIP_VAR* b, OH_SETS* sets)
 {
    int t;
-   if( ohClique(a,TRUE,b,TRUE,sets) ) return TRUE;
    if( sets == NULL || sets->groups == NULL ) return FALSE;
    for( t = sets->head[SCIPvarGetIndex(a)]; t >= 0; t = sets->next[t] )
    {
@@ -740,15 +696,9 @@ static SCIP_Bool ohProduct(SCIP_VAR* a, SCIP_VAR* b, OH_PRODUCT* products, int n
    hit = bsearch(&key, products, (size_t)np, sizeof(*products), ohProductCmp);
    if( hit != NULL )
    { expr->vars[0] = hit->y; expr->vals[0] = 1.0; expr->n = 1; return TRUE; }
-   /* Keep existing product columns coupled by the targeted rows. Fill a
-    * missing product with a current clique expression when available. */
-   if( ohClique(a,TRUE,b,FALSE,sets) )
-   { expr->vars[0] = a; expr->vals[0] = 1.0; expr->n = 1; return TRUE; }
-   if( ohClique(a,FALSE,b,TRUE,sets) )
-   { expr->vars[0] = b; expr->vals[0] = 1.0; expr->n = 1; return TRUE; }
-   if( ohClique(a,FALSE,b,FALSE,sets) )
-   { expr->vars[0] = a; expr->vars[1] = b; expr->vals[0] = expr->vals[1] = 1.0;
-     expr->constant = -1.0; expr->n = 2; return TRUE; }
+   /* Keep existing product columns coupled by the targeted rows. A missing
+    * product is not filled from clique-table substitutions, which have no
+    * certified premise. */
    return FALSE;
 }
 
