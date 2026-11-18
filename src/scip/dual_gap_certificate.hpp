@@ -512,7 +512,12 @@ class Engine {
    }
    Q allowance(const Row &row, const std::vector<Q> &magnitudes, const std::vector<Q> &rounded, Q tol,
                Q tau) {
-      Q error = row.p.error(magnitudes, w), shift = 0, native = tol;
+      // An absolute check compares the binary64 difference of activity and
+      // side with the tolerance. A difference d > 0 with fl(d) <= tol has
+      // d <= tol / (1 - 2^-53) <= tol * (1 + 2^-52); underflow cannot matter
+      // because tol exceeds the smallest normal number.
+      Q error = row.p.error(magnitudes, w), shift = 0,
+        native = w.op('*', tol, Q(1) + Q(1) / (Z(1) << 52));
       if (row.relative) {
          Q size = 1;
          if (row.haslo)
@@ -618,7 +623,8 @@ class Engine {
          Q gamma = Q(row.p.operations + 2) / (Z(1) << 53), gain = w.op('*', gamma, ratio);
          if (gain >= Q(1) / 2)
             continue;
-         Q native = row.relative ? w.op('*', boundtol, std::max(Q(1), absq(row.hi))) : tol;
+         Q native = row.relative ? w.op('*', boundtol, std::max(Q(1), absq(row.hi)))
+                                 : w.op('*', tol, Q(1) + Q(1) / (Z(1) << 52));
          Q rhs = w.op('+', w.op('-', row.hi, row.p.coefficient({})), native);
          auto it = row.p.absolute.find({});
          if (it != row.p.absolute.end())
@@ -889,7 +895,13 @@ class Engine {
       Q newT = finalT;
       I newradius = radius;
       if (shrink) {
+         // The outward enclosure of the leaf value can lie above the current
+         // cutoff. Never raise it: prefixes pruned under the current cutoff
+         // stay pruned, so a larger final cutoff would claim uncovered points.
          newT = w.from(iv.enc(value).hi);
+         w.charge(newT, finalT);
+         if (newT > finalT)
+            newT = finalT;
          newradius = iv.enc(w.op('-', w.op('+', newT, delta), phi));
       }
       // Reserve 32 MiB for retained leaves, including vector capacity and
