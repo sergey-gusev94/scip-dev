@@ -43,6 +43,7 @@
 #include "scip/prob.h"
 #include "scip/sol.h"
 #include "scip/primal.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/tree.h"
 #include "scip/reopt.h"
 #include "scip/disp.h"
@@ -1441,6 +1442,10 @@ SCIP_Bool solOfInterest(
    if( !SCIPsolIsExact(sol) )
       SCIPsolRecomputeObj(sol, set, stat, SCIPsolIsOriginal(sol) ? origprob : transprob);
 
+   /* Retain the cycle adapter's acceptance certificate after the baseline repricing. */
+   if( !SCIPfrustratedcyclesRefreshPrice(set->scip, sol) )
+      return FALSE;
+
    /* in exact solving mode, we need to compare the exact objective value with the exact cutoff bound */
    if( set->exact_enable )
    {
@@ -1497,7 +1502,11 @@ SCIP_Bool solOfInterest(
        */
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
+      {
+         if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
+            return FALSE;
          return TRUE;
+      }
    }
 
    return FALSE;

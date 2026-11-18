@@ -1,0 +1,389 @@
+/* Copyright (c) 2002-2026 Zuse Institute Berlin (ZIB)
+ * Licensed under the Apache License, Version 2.0; see LICENSE. */
+
+/**@file presol_booleanlowreach.cpp
+ * @brief exact complement-quotient dynamic programming for bounded-reach Boolean objectives
+ */
+
+#include "scip/presol_booleanlowreach.h"
+#include "scip/booleanlowreach_internal.hpp"
+#include "scip/booleanlowreach_publication.h"
+#include "scip/scip.h"
+#include "scip/cons_nonlinear.h"
+#include "scip/pub_expr.h"
+#include "scip/pub_presol.h"
+#include "scip/pub_var.h"
+
+#include <cstring>
+#include <new>
+#include <unordered_map>
+
+namespace
+{
+using namespace scip_booleanlowreach;
+
+struct PresolData
+{
+   SCIP_Bool enabled;
+   SCIP_Bool copied;
+};
+
+/** Polynomial source recognition. Every subtree is visited, including zero terms:
+ * dropping an unsupported log/division domain is not an algebraic simplification.
+ */
+class Extractor
+{
+   SCIP* scip;
+   const std::unordered_map<SCIP_VAR*, int>& indices;
+   int auxiliary;
+   size_t operations = 0;
+   size_t cachedterms = 0;
+   size_t nextstopcheck = 64;
+   std::unordered_map<SCIP_EXPR*, Polynomial> cache;
+
+   void tick(size_t count = 1)
+   {
+      if( count > 200000 - operations )
+         throw Refusal("polynomial work limit");
+      operations += count;
+      if( operations >= nextstopcheck )
+      {
+         nextstopcheck = operations + 64;
+         if( SCIPisStopped(scip) )
+            throw Refusal("solve stopped");
+      }
+   }
+
+   Polynomial product(const Polynomial& left, const Polynomial& right)
+   {
+      Polynomial result;
+      for( const auto& a : left )
+         for( const auto& b : right )
+         {
+            tick();
+            Mask mask = unite(a.first, b.first);
+            if( degree(mask) > 4 || (contains(mask, auxiliary) && a.first != EMPTY && b.first != EMPTY) )
+               throw Refusal("degree limit or nonlinear objective variable");
+            accumulate(result, mask, multiply(a.second, b.second));
+         }
+      return result;
+   }
+
+public:
+   Extractor(SCIP* scip_, const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
+      : scip(scip_), indices(indices_), auxiliary(auxiliary_) {}
+
+   Polynomial expression(SCIP_EXPR* expr, int depth = 0)
+   {
+      tick();
+      if( depth > 128 )
+         throw Refusal("expression depth limit");
+      auto found = cache.find(expr);
+      if( found != cache.end() )
+      {
+         tick(found->second.size()); /* returning a cached polynomial copies its terms */
+         return found->second;
+      }
+      const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+      SCIP_EXPR** children = SCIPexprGetChildren(expr);
+      int nchildren = SCIPexprGetNChildren(expr);
+      Polynomial result;
+      if( std::strcmp(name, "var") == 0 )
+      {
+         auto index = indices.find(SCIPgetVarExprVar(expr));
+         if( index == indices.end() )
+            throw Refusal("unmapped expression variable");
+         accumulate(result, bit(index->second), 1);
+      }
+      else if( std::strcmp(name, "val") == 0 )
+         accumulate(result, EMPTY, integer(SCIPgetValueExprValue(expr)));
+      else if( std::strcmp(name, "sum") == 0 )
+      {
+         accumulate(result, EMPTY, integer(SCIPgetConstantExprSum(expr)));
+         for( int i = 0; i < nchildren; ++i )
+         {
+            Integer coefficient = integer(SCIPgetCoefsExprSum(expr)[i]);
+            Polynomial child = expression(children[i], depth + 1);
+            for( const auto& term : child )
+            {
+               tick();
+               accumulate(result, term.first, multiply(coefficient, term.second));
+            }
+         }
+      }
+      else if( std::strcmp(name, "prod") == 0 )
+      {
+         accumulate(result, EMPTY, integer(SCIPgetCoefExprProduct(expr)));
+         for( int i = 0; i < nchildren; ++i )
+         {
+            Polynomial child = expression(children[i], depth + 1);
+            result = product(result, child);
+         }
+      }
+      else if( std::strcmp(name, "pow") == 0 )
+      {
+         Integer exponent = integer(SCIPgetExponentExprPow(expr));
+         if( nchildren != 1 || exponent < 0 || exponent > 4 )
+            throw Refusal("unsupported power");
+         Polynomial child = expression(children[0], depth + 1);
+         accumulate(result, EMPTY, 1);
+         for( int i = 0; i < exponent; ++i )
+            result = product(result, child);
+      }
+      else
+         throw Refusal("unsupported expression operator");
+      cachedterms += result.size();
+      if( cachedterms > 100000 )
+         throw Refusal("polynomial storage limit");
+      cache.emplace(expr, result);
+      return result;
+   }
+};
+
+/** A conservative DAG scan rejects broad products before polynomial expansion.
+ * A sum keeps its union for its parent's product, but its own monomials retain
+ * their children's reach; powers >=2 and products may couple the whole union.
+ */
+struct Reach
+{
+   int first;
+   int last;
+};
+
+class Preflight
+{
+   SCIP* scip;
+   const std::unordered_map<SCIP_VAR*, int>& indices;
+   int auxiliary;
+   std::unordered_map<SCIP_EXPR*, Reach> cache;
+   size_t visits = 0;
+
+public:
+   Preflight(SCIP* scip_, const std::unordered_map<SCIP_VAR*, int>& indices_, int auxiliary_)
+      : scip(scip_), indices(indices_), auxiliary(auxiliary_) {}
+
+   Reach visit(SCIP_EXPR* expr, int depth = 0)
+   {
+      if( depth > 128 || ++visits > 100000 || cache.size() >= 50000 )
+         throw Refusal("expression scan limit");
+      if( (visits & 63u) == 1 && SCIPisStopped(scip) )
+         throw Refusal("solve stopped");
+      auto found = cache.find(expr);
+      if( found != cache.end() )
+         return found->second;
+      Reach reach = {128, -1};
+      const char* name = SCIPexprhdlrGetName(SCIPexprGetHdlr(expr));
+      int nchildren = SCIPexprGetNChildren(expr);
+      if( std::strcmp(name, "var") == 0 )
+      {
+         auto index = indices.find(SCIPgetVarExprVar(expr));
+         if( index == indices.end() )
+            throw Refusal("unmapped expression variable");
+         if( index->second != auxiliary )
+            reach = {index->second, index->second};
+      }
+      else if( std::strcmp(name, "val") == 0 )
+         (void)integer(SCIPgetValueExprValue(expr));
+      else if( std::strcmp(name, "sum") == 0 || std::strcmp(name, "prod") == 0
+         || std::strcmp(name, "pow") == 0 )
+      {
+         for( int i = 0; i < nchildren; ++i )
+         {
+            Reach child = visit(SCIPexprGetChildren(expr)[i], depth + 1);
+            reach.first = std::min(reach.first, child.first);
+            reach.last = std::max(reach.last, child.last);
+         }
+         bool couples = std::strcmp(name, "prod") == 0;
+         if( std::strcmp(name, "pow") == 0 )
+         {
+            Integer exponent = integer(SCIPgetExponentExprPow(expr));
+            if( nchildren != 1 || exponent < 0 || exponent > 4 )
+               throw Refusal("unsupported power");
+            couples = exponent >= 2;
+         }
+         if( couples && reach.last - reach.first + 1 > 16 )
+            throw Refusal("intermediate expression reach limit");
+      }
+      else
+         throw Refusal("unsupported expression operator");
+      cache.emplace(expr, reach);
+      return reach;
+   }
+};
+
+static SCIP_DECL_PRESOLCOPY(presolCopyBooleanlowreach)
+{
+   SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
+   auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(SCIPfindPresol(scip, "booleanlowreach")));
+   data->copied = TRUE;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLFREE(presolFreeBooleanlowreach)
+{
+   auto* data = reinterpret_cast<PresolData*>(SCIPpresolGetData(presol));
+   SCIPfreeBlockMemory(scip, &data);
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLEXEC(presolExecBooleanlowreach)
+{
+   *result = SCIP_DIDNOTRUN;
+   const auto* data = reinterpret_cast<const PresolData*>(SCIPpresolGetData(presol));
+   if( !data->enabled )
+      return SCIP_OKAY;
+   /* No source construction, allocation, parameter changes, or random draws while disabled. */
+   /* Bound optional optimization to the main instance. Parameter copying must not re-enable it in a copy. */
+   if( data->copied || SCIPgetSubscipDepth(scip) > 0 )
+      return SCIP_OKAY;
+   *result = SCIP_DIDNOTFIND;
+   if( SCIPgetNConss(scip) != 1 || SCIPgetNVars(scip) < 3 || SCIPgetNVars(scip) > 121
+      || SCIPgetNVars(scip) != SCIPgetNOrigVars(scip) || SCIPgetNFixedVars(scip) != 0
+      || SCIPgetNCliques(scip) != 0 || SCIPgetNActivePricers(scip) != 0
+      || SCIPgetNActiveBenders(scip) != 0 || SCIPisStopped(scip) )
+      return SCIP_OKAY;
+   SCIP_CONS* cons = SCIPgetConss(scip)[0];
+   if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)), "nonlinear") != 0
+      || SCIPconsIsLocal(cons) || SCIPconsIsModifiable(cons) || SCIPconsIsDeleted(cons)
+      || !SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons)
+      || !SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) )
+      return SCIP_OKAY;
+
+   try
+   {
+      std::unordered_map<SCIP_VAR*, int> indices;
+      std::vector<SCIP_VAR*> binaries;
+      SCIP_VAR* auxiliary = nullptr;
+      Integer objective = 0;
+      SCIP_VAR** vars = SCIPgetVars(scip);
+      /* SCIPcheckSol() does not inspect these native restriction stores.
+       * This bounded source recognizer admits only a complete uncoupled box. */
+      for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+         if( SCIPvarGetHolelistOriginal(SCIPgetOrigVars(scip)[i]) != nullptr )
+            throw Refusal("original domain holes");
+      for( int i = 0; i < SCIPgetNVars(scip); ++i )
+      {
+         SCIP_VAR* var = vars[i];
+         if( SCIPvarGetNVlbs(var) != 0 || SCIPvarGetNVubs(var) != 0
+            || SCIPvarGetNImpls(var, FALSE) != 0 || SCIPvarGetNImpls(var, TRUE) != 0
+            || SCIPvarGetHolelistGlobal(var) != nullptr || SCIPvarGetHolelistLocal(var) != nullptr )
+            throw Refusal("native variable restrictions");
+         SCIP_Real coefficient = SCIPvarGetObj(var);
+         if( coefficient != 0.0 )
+         {
+            if( auxiliary != nullptr || std::abs(coefficient) != 1.0
+               || SCIPvarGetType(var) != SCIP_VARTYPE_CONTINUOUS )
+               throw Refusal("objective variable scope");
+            auxiliary = var;
+            objective = Integer(coefficient); /* transformed objective is already minimized */
+         }
+         else
+         {
+            if( SCIPvarGetType(var) != SCIP_VARTYPE_BINARY || SCIPvarGetLbGlobal(var) != 0.0
+               || SCIPvarGetUbGlobal(var) != 1.0 )
+               throw Refusal("full independent binary domain required");
+            indices[var] = int(binaries.size());
+            binaries.push_back(var);
+         }
+      }
+      if( auxiliary == nullptr || binaries.size() < 2 )
+         throw Refusal("missing objective variable");
+      const int auxindex = int(binaries.size());
+      indices[auxiliary] = auxindex;
+      SCIP_EXPR* expr = SCIPgetExprNonlinear(cons);
+      Preflight preflight(scip, indices, auxindex);
+      (void)preflight.visit(expr);
+      Extractor extractor(scip, indices, auxindex);
+      Polynomial polynomial = extractor.expression(expr);
+      auto auxterm = polynomial.find(bit(auxindex));
+      if( auxterm == polynomial.end() || std::abs(auxterm->second) != 1 )
+         throw Refusal("unit linear objective variable required");
+      const Integer rowcoefficient = auxterm->second;
+      polynomial.erase(auxterm);
+      SCIP_Real lhs = SCIPgetLhsNonlinear(cons);
+      SCIP_Real rhs = SCIPgetRhsNonlinear(cons);
+      SCIP_Real side = objective * rowcoefficient < 0 ? rhs : lhs;
+      if( lhs > rhs || SCIPisInfinity(scip, std::abs(side)) )
+         throw Refusal("row orientation or side scope");
+      for( auto& term : polynomial )
+      {
+         if( contains(term.first, auxindex) )
+            throw Refusal("nonlinear objective variable");
+         term.second = multiply(-objective * rowcoefficient, term.second);
+      }
+      accumulate(polynomial, EMPTY, multiply(objective * rowcoefficient, integer(side)));
+      ExactResult optimum = minimize(polynomial, int(binaries.size()), [scip]() { return SCIPisStopped(scip); });
+      const SCIP_Real auxvalue = SCIP_Real(objective * optimum.value);
+      if( auxvalue < SCIPvarGetLbGlobal(auxiliary) || auxvalue > SCIPvarGetUbGlobal(auxiliary) )
+         throw Refusal("attainer violates objective variable bounds");
+      if( SCIPisStopped(scip) )
+         return SCIP_OKAY;
+
+      SCIP_SOL* sol = nullptr;
+      SCIP_CALL( SCIPcreateSol(scip, &sol, nullptr) );
+      for( size_t i = 0; i < binaries.size(); ++i )
+         SCIP_CALL( SCIPsetSolVal(scip, sol, binaries[i], optimum.assignment[i]) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, auxiliary, auxvalue) );
+      SCIP_Bool feasible = FALSE;
+      SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      if( feasible && !SCIPisStopped(scip) )
+         SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+      if( !feasible || SCIPisStopped(scip) || !SCIPbooleanIncumbentsCompatible(scip, optimum.value) )
+      {
+         SCIP_CALL( SCIPfreeSol(scip, &sol) );
+         return SCIP_OKAY;
+      }
+      SCIP_Bool stored = FALSE;
+      SCIP_SOL* witness = sol;
+      SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) )
+         return SCIP_OKAY;
+      SCIP_Bool infeasible = FALSE;
+      SCIP_Bool tightened = FALSE;
+      if( objective > 0 )
+         SCIP_CALL( SCIPtightenVarLb(scip, auxiliary, auxvalue, TRUE, &infeasible, &tightened) );
+      else
+         SCIP_CALL( SCIPtightenVarUb(scip, auxiliary, auxvalue, TRUE, &infeasible, &tightened) );
+      if( infeasible )
+      {
+         SCIPerrorMessage("Boolean low-reach bound conflicts with its checked attainer\n");
+         return SCIP_ERROR;
+      }
+      if( tightened )
+      {
+         ++*nchgbds;
+         *result = SCIP_SUCCESS;
+      }
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, nullptr,
+         "booleanlowreach: exact objective %lld, %d binaries, %d gauges, width %d, bound tightened %u\n",
+         static_cast<long long>(optimum.value), int(binaries.size()), optimum.gauges, optimum.width, tightened);
+   }
+   catch( const Refusal& )
+   {
+      /* Bounded recognition/optimization is optional; refusal leaves the model unchanged. */
+   }
+   catch( const std::bad_alloc& )
+   {
+      return SCIP_NOMEMORY;
+   }
+   return SCIP_OKAY;
+}
+}
+
+SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
+{
+   PresolData* data = nullptr;
+   SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   data->enabled = FALSE;
+   data->copied = FALSE;
+   SCIP_PRESOL* presol = nullptr;
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "booleanlowreach",
+         "exact bounded-reach Boolean objective dynamic program", 100000000, 1, SCIP_PRESOLTIMING_FAST,
+         presolExecBooleanlowreach, reinterpret_cast<SCIP_PRESOLDATA*>(data)) );
+   SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyBooleanlowreach) );
+   SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeBooleanlowreach) );
+   SCIP_CALL( SCIPaddBoolParam(scip, "presolving/booleanlowreach/enabled",
+         "enable exact bounded-reach Boolean objective dynamic programming", &data->enabled, FALSE,
+         TRUE, nullptr, nullptr) );
+   return SCIP_OKAY;
+}

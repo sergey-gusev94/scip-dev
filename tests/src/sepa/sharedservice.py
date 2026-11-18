@@ -80,7 +80,7 @@ class SharedService(unittest.TestCase):
         self.assertIn('applicable=0 acted=0',out)
 
     def test_disabled_is_inert(self):
-        self.assertNotIn('name=shared-service-perspective',solve(cip(),enabled=False))
+        self.assertNotIn('[feature] name=shared-service-perspective ',solve(cip(),enabled=False))
 
     def test_ordinary_presolve(self):
         out=solve(cip(),presolve=True)

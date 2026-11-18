@@ -1,0 +1,13 @@
+STATISTICS
+  Problem name : switched_block
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+  [binary] <y>: obj=-1, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <link>: <x> +<z> == 1;
+  [linear] <switch>: <y> -<x> <= 0;
+  [linear] <cap>: 10<y> -9<x> <= 5;
+END
