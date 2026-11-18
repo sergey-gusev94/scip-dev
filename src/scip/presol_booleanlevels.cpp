@@ -517,7 +517,10 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       SCIP_SOL* witness = sol;
       SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
       *acted = stored;
-      if (!SCIPbooleanPublicationAllowed(scip, value, witness, stored) || actionStopped())
+      // Submission dispatches solution events synchronously; permission can
+      // change after admission, so recheck it at the tightening boundary.
+      if (!SCIPbooleanPublicationAllowed(scip, value, witness, stored) || actionStopped() ||
+          !SCIPallowWeakDualReds(scip))
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if (gamma > 0)

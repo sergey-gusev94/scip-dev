@@ -351,7 +351,10 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
       SCIP_SOL* witness = sol;
       SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       data->acted = stored;
-      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) )
+      /* Submission dispatches solution events synchronously. A callback may
+       * revoke dual-reduction permission after the entry check. */
+      if( SCIPisStopped(scip) || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored)
+         || !SCIPallowWeakDualReds(scip) )
          return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;
