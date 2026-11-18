@@ -65,4 +65,49 @@ static inline SCIP_Bool SCIPbooleanPublicationAllowed(SCIP* scip, SCIP_Real mini
       && abs(ObjectiveRational(transported) - original) <= epsilon
       && abs(ObjectiveRational(origvalue) - ObjectiveRational(transported)) <= epsilon;
 }
+
+/* Paid bounds (not the exact-optimum exception). `original` is an exact lower
+ * bound in original minimized units, objsense * (original objective). The
+ * transport inverts SCIPprobInternObjval exactly and rounds down, so the
+ * installed transformed bound never exceeds the proved one. */
+static inline SCIP_Bool SCIPpaidBoundTransport(SCIP* scip,
+   const scip_booleanlowreach::ObjectiveRational& original, SCIP_Real* transformed)
+{
+   using namespace scip_booleanlowreach;
+   const SCIP_Real scale = SCIPgetTransObjscale(scip);
+   if( !(scale > 0.0) || !std::isfinite(scale) )
+      return FALSE;
+   const ObjectiveRational exact = (original
+      - int(SCIPgetObjsense(scip)) * ObjectiveRational(SCIPgetOrigObjoffset(scip))) / ObjectiveRational(scale)
+      - ObjectiveRational(SCIPgetTransObjoffset(scip));
+   SCIP_Real value = exact.convert_to<SCIP_Real>();
+   for( int i = 0; std::isfinite(value) && ObjectiveRational(value) > exact; ++i )
+   {
+      if( i == 16 )
+         return FALSE;
+      value = std::nextafter(value, -INFINITY);
+   }
+   if( !std::isfinite(value) || SCIPisInfinity(scip, std::fabs(value)) )
+      return FALSE;
+   *transformed = value;
+   return TRUE;
+}
+
+/* Incumbent guard of a paid bound: every stored solution must lie on or above
+ * the bound in both units, compared exactly (no epsilon). */
+static inline SCIP_Bool SCIPpaidBoundIncumbentsCompatible(SCIP* scip, SCIP_Real transformed,
+   const scip_booleanlowreach::ObjectiveRational& original)
+{
+   using namespace scip_booleanlowreach;
+   SCIP_SOL** sols = SCIPgetSols(scip);
+   for( int i = 0; i < SCIPgetNSols(scip); ++i )
+   {
+      const SCIP_Real transvalue = SCIPgetSolTransObj(scip, sols[i]);
+      const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sols[i]);
+      if( !std::isfinite(transvalue) || !std::isfinite(origvalue) || transvalue < transformed
+         || ObjectiveRational(origvalue) < original )
+         return FALSE;
+   }
+   return TRUE;
+}
 #endif

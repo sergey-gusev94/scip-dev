@@ -3,6 +3,7 @@
  * effective at every incumbent adoption, including after aggregation.
  */
 #include "scip/presol_trimlosscells.h"
+#include "scip/booleanlowreach_publication.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/struct_scip.h"
@@ -1684,6 +1685,9 @@ struct Data
    std::unique_ptr<Certificate> certificate;
    std::unique_ptr<Search> search;
    std::vector<Q> point;
+   double internal = 0; // published floor, transformed units
+   Q safe = 0;          // published floor, original units
+   int failures = 0;
 };
 SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
@@ -1715,6 +1719,20 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
       if ((!SCIPisInfinity(scip, -lo) && Q(value) < Q(lo) - d.certificate->boundtau(Q(lo))) ||
           (!SCIPisInfinity(scip, hi) && Q(value) > Q(hi) + d.certificate->boundtau(Q(hi))))
          return FALSE;
+   }
+   // A covered incumbent below the published floor contradicts the
+   // allowances. Keep it, so the contradiction stays visible, and report it.
+   if (d.published)
+   {
+      double value = SCIPgetSolOrigObj(scip, sol);
+      if (!std::isfinite(value) || Q(value) < d.safe || SCIPgetSolTransObj(scip, sol) < d.internal)
+      {
+         ++d.failures;
+         SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
+                                  "contract failure\n", value, d.safe.convert_to<double>());
+         SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n",
+                         d.failures);
+      }
    }
    return TRUE;
 }
@@ -2100,6 +2118,12 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
          if (!stored && SCIPgetNSols(scip) == 0)
             throw trimloss::Refusal("incumbent adoption");
       }
+      // Incumbent guard, immediately before installation and after the
+      // witness was offered: no stored solution may lie below the floor.
+      if (!SCIPpaidBoundIncumbentsCompatible(scip, internal, safe))
+         throw trimloss::Refusal("incumbent below bound");
+      d.internal = internal;
+      d.safe = safe;
       // Aggregations are legal only during presolving. Keep this certified
       // transformed map for the lifetime of the published bound; a restart
       // would run another presolve with a different floating objective map.

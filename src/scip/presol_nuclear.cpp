@@ -1205,8 +1205,20 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
       {
          *result = SCIP_DIDNOTFIND;
          SCIP_Bool infeasible = FALSE, tightened = FALSE;
+         // Incumbent guard: the cap holds for every accepted point, so a
+         // stored solution above it contradicts the allowances. Compare
+         // exactly and refuse; never cap the bound at the incumbent.
+         bool compatible = true;
+         for (int i = 0; i < SCIPgetNSols(scip) && compatible; ++i)
+         {
+            double value = SCIPgetSolVal(scip, SCIPgetSols(scip)[i], d->trans);
+            compatible = std::isfinite(value) && value <= d->cap;
+         }
+         if (!compatible)
+            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr,
+                            "nuclear bound REFUSE: stored solution above cap %.17g\n", d->cap);
          // Do not infer a cutoff across another bound's acceptance band.
-         if (d->cap >= SCIPvarGetLbGlobal(d->trans))
+         else if (d->cap >= SCIPvarGetLbGlobal(d->trans))
          {
             if (d->cap < SCIPvarGetUbGlobal(d->trans))
             {
