@@ -7,7 +7,7 @@
 
 #include "scip/presol_reflectionrescue.h"
 #include "scip/reflectionrescue_internal.hpp"
-#include "scip/booleanlowreach_publication.h"
+#include "scip/optimum_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_cons.h"
@@ -184,10 +184,31 @@ void plugins(SCIP* scip)
       "eventhdlr_distribution", "estim", "softtimelimit", "solvingphase", "eventhdlrshiftandpropagate", "Nlpdiving",
       "eventhdlr_distributiondiving", "subnlp", "genvbounds", "vbounds", "pseudoobj", "event_shadowtree",
       "symmetry_orbitopal_eventhdlr", "symmetry_orbital", "intobj", "ConflictStore",
-      /* Fractional only publishes a node bound. Mixfix changes the transformed
-       * model during initialization, before capture audits its rows and domains.
-       * Onehotfloorcheck only audits incumbents and never changes a domain. */
-      "fractional-root", "mixfix", "onehotfloorcheck", nullptr};
+      /* Fractional only publishes a node bound. Rectangle layouts cannot overlap
+       * this one-original-constraint gate: it needs linear binary partition rows
+       * as well as its nonlinear objective constraint. Its handler has no presolve
+       * action: INITSOL subscribes only with a ready proof; root NODEFOCUSED uses
+       * checked SCIPtrySol and a node dual bound; EXITSOL drops the subscription
+       * and clears the proof. */
+      "fractional-root", "rectanglelayouts",
+      /* Mixfix changes the transformed model during initialization, before
+       * capture audits its rows and domains. */
+      "mixfix",
+      /* Neighborhood tours is inert during this presolve proof: its only
+       * subscription is NODEBRANCHED, emitted in SOLVING. Its restart guard
+       * starts only on publication there and is restored in EXITSOL. Its gate
+       * also needs private continuous regions and degree rows, absent from
+       * this single-row binary/free-carrier reflection source. */
+      "neighborhoodtours",
+      /* This root-bound audit subscribes in INITSOL, after this presolve proof.
+       * It checks later incumbents but cannot add a row, bound, or solution. */
+      "exclusiveregions",
+      /* Facility Lagrangian's audit also subscribes in INITSOL, only to
+       * SOLFOUND, and only counts and reports later incumbents that cross
+       * its paid bound. */
+      "facilitylagrangian",
+      /* Onehotfloorcheck only audits incumbents and never changes a domain. */
+      "onehotfloorcheck", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
@@ -384,13 +405,13 @@ static SCIP_DECL_PRESOLEXEC(executePresol)
       SCIP_Bool feasible = FALSE;
       SCIP_CALL( SCIPcheckSol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
       if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE) );
-      if( !feasible || stop() || !SCIPbooleanIncumbentsCompatible(scip, optimum.value) ) return SCIP_OKAY;
+      if( !feasible || stop() || !SCIPoptimumIncumbentsCompatible(scip, optimum.value) ) return SCIP_OKAY;
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point validation");
       SCIP_Bool stored = FALSE;
       SCIP_SOL* witness = solution;
       SCIP_CALL( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
       if( !(capture(scip, stop) == source) ) throw Refusal("source changed in point submission");
-      if( stop() || !SCIPbooleanPublicationAllowed(scip, optimum.value, witness, stored) ) return SCIP_OKAY;
+      if( stop() || !SCIPoptimumPublicationAllowed(scip, optimum.value, witness, stored) ) return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE, tightened = FALSE;
       if( source.direction > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, source.livecarrier, value, TRUE, &infeasible, &tightened) );

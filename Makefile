@@ -895,7 +895,9 @@ SCIPPLUGINLIBOBJ=	scip/benders_default.o \
 			scip/table_default.o
 
 
-SCIPPLUGINLIBCPPOBJ =	scip/presol_trimlosscells.o \
+SCIPPLUGINLIBCPPOBJ =	scip/presol_onoffhull.o \
+			scip/presol_rectanglelayouts.o \
+			scip/presol_trimlosscells.o \
 			scip/presol_partitionpatterns.o \
 			scip/event_dualgap.o \
 			scip/event_packingfloors.o \
@@ -906,6 +908,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_trimlosscells.o \
 			scip/presol_mixfix.o \
 			scip/presol_pedigreelift.o \
 			scip/presol_booleanlowreach.o \
+			scip/optimum_publication.o \
 			scip/presol_integerenergy.o \
 			scip/presol_reflectionrescue.o \
 			scip/presol_pottselimination.o \

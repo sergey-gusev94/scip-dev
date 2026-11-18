@@ -180,6 +180,7 @@
 #include "scip/nodesel_restartdfs.h"
 #include "scip/presol_mixfix.h"
 #include "scip/presol_binaryaliases.h"
+#include "scip/presol_rectanglelayouts.h"
 #include "scip/presol_boundshift.h"
 #include "scip/presol_booleanlowreach.h"
 #include "scip/presol_convertinttobin.h"
@@ -197,6 +198,7 @@
 #include "scip/presol_finitefibers.h"
 #include "scip/presol_pottselimination.h"
 #include "scip/presol_milp.h"
+#include "scip/presol_locationallocation.h"
 #include "scip/presol_onehotfloor.h"
 #include "scip/presol_redvub.h"
 #include "scip/presol_integerquadratic.h"
@@ -214,6 +216,7 @@
 #include "scip/prop_nlobbt.h"
 #include "scip/prop_obbt.h"
 #include "scip/prop_probing.h"
+#include "scip/prop_exclusiveregions.h"
 #include "scip/prop_pseudoobj.h"
 #include "scip/prop_redcost.h"
 #include "scip/prop_rootredcost.h"
@@ -251,6 +254,7 @@
 #include "scip/sepa_closecuts.h"
 #include "scip/sepa_aggregation.h"
 #include "scip/sepa_sharedservice.h"
+#include "scip/relax_sharedservicemodels.h"
 #include "scip/sepa_convexproj.h"
 #include "scip/sepa_disjunctive.h"
 #include "scip/sepa_flower.h"
@@ -267,6 +271,7 @@
 #include "scip/sepa_oddcycle.h"
 #include "scip/sepa_rapidlearning.h"
 #include "scip/sepa_rlt.h"
+#include "scip/sepa_optionzonotopes.h"
 #include "scip/sepa_zerohalf.h"
 #include "scip/scipshell.h"
 #include "scip/symmetry.h"
@@ -301,3 +306,4 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
 #endif
 
 #endif
+

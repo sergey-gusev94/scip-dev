@@ -30,11 +30,16 @@
 
 /*--+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#include "scip/sepa_neighborhoodtours.h"
+#include "scip/presol_onoffhull.h"
 #include "scip/scipdefplugins.h"
+#include "scip/prop_exclusiveregions.h"
 #include "scip/presol_pedigreelift.h"
+#include "scip/presol_pedigreedeep.h"
 #include "scip/presol_partitionpatterns.h"
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
+#include "scip/presol_lowdim.h"
 #include "scip/debug.h"
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/presol_trimlosscells.h"
@@ -120,19 +125,23 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeReaderPbm(scip) );
    SCIP_CALL( SCIPincludeReaderCcg(scip) );
    SCIP_CALL( SCIPincludePresolPottselimination(scip) );
+   SCIP_CALL( SCIPincludePresolRectanglelayouts(scip) );
 #ifdef SCIP_WITH_PAPILO
    SCIP_CALL( SCIPincludePresolMILP(scip) );
 #endif
+   SCIP_CALL( SCIPincludePresolLocationallocation(scip) );
    SCIP_CALL( SCIPincludePresolBooleanlowreach(scip) );
    SCIP_CALL( SCIPincludePresolBinaryaliases(scip) );
    SCIP_CALL( SCIPincludePresolIntegerquadratic(scip) );
    SCIP_CALL( SCIPincludePresolFinitelog(scip) );
+   SCIP_CALL( SCIPincludePresolOnOffHull(scip) );
    SCIP_CALL( SCIPincludePresolTrivial(scip) );
    SCIP_CALL( SCIPincludePresolNuclear(scip) );
    SCIP_CALL( SCIPincludePresolReflectionrescue(scip) );
    SCIP_CALL( SCIPincludePresolGridcounts(scip) );
    SCIP_CALL( SCIPincludePresolIntegerenergy(scip) );
    SCIP_CALL( SCIPincludePresolOnehotfloor(scip) );
+   SCIP_CALL( SCIPincludePresolLowdim(scip) );
    SCIP_CALL( SCIPincludePresolBoundshift(scip) );
    SCIP_CALL( SCIPincludePresolLogspace(scip) );
    SCIP_CALL( SCIPincludePresolInttobinary(scip) );
@@ -154,6 +163,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePresolRedvub(scip) );
    SCIP_CALL( SCIPincludePresolMixfix(scip) );
    SCIP_CALL( SCIPincludePresolPedigreelift(scip) );
+   SCIP_CALL( SCIPincludePresolPedigreedeep(scip) );
    SCIP_CALL( SCIPincludeNodeselEstimate(scip) );
    SCIP_CALL( SCIPincludeNodeselBfs(scip) );
    SCIP_CALL( SCIPincludeNodeselHybridestim(scip) );
@@ -249,6 +259,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludePropGenvbounds(scip) );
    SCIP_CALL( SCIPincludePropVbounds(scip) );
    SCIP_CALL( SCIPincludePropPseudoobj(scip) );
+   SCIP_CALL( SCIPincludePropExclusiveRegions(scip) );
    /* Preserve both legacy tie orders: symmetry before obbt, and obbt before redcost. */
    SCIP_CALL( SCIPincludePropSymmetry(scip) );
    SCIP_CALL( SCIPincludePropObbt(scip) );
@@ -258,6 +269,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaClosecuts(scip) );
    SCIP_CALL( SCIPincludeSepaFlower(scip) );
    SCIP_CALL( SCIPincludeSepaRlt(scip) );
+   SCIP_CALL( SCIPincludeSepaOptionzonotopes(scip) );
    SCIP_CALL( SCIPincludeSepaDisjunctive(scip) );
    SCIP_CALL( SCIPincludeSepaPolarpair(scip) );
    SCIP_CALL( SCIPincludeSepaGauge(scip) );
@@ -265,6 +277,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaSharedscalar(scip) );
    SCIP_CALL( SCIPincludeSepaMinor(scip) );
    SCIP_CALL( SCIPincludeSepaSharedservice(scip) );
+   SCIP_CALL( SCIPincludeRelaxSharedservicemodels(scip) );
    SCIP_CALL( SCIPincludeSepaConvexproj(scip) );
    SCIP_CALL( SCIPincludeSepaMixing(scip) );
    SCIP_CALL( SCIPincludeSepaImpliedbounds(scip) );
@@ -276,6 +289,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeSepaClique(scip) );
    SCIP_CALL( SCIPincludeSepaZerohalf(scip) );
    SCIP_CALL( SCIPincludeSepaLagromory(scip) );
+   SCIP_CALL( SCIPincludeSepaNeighborhoodtours(scip) );
    SCIP_CALL( SCIPincludeSepaMcf(scip) );
    SCIP_CALL( SCIPincludeSepaEccuts(scip) );
    SCIP_CALL( SCIPincludeSepaOddcycle(scip) );

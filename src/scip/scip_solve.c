@@ -62,6 +62,7 @@
 #include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
+#include "scip/presol_locationallocation.h"
 #include "scip/presol_trimlosscells.h"
 #include "scip/presol_finitelog.h"
 #include "scip/pricestore.h"
@@ -1588,12 +1589,23 @@ SCIP_RETCODE initSolve(
       SCIP_CALL( transformSols(scip) );
    }
 
+   /* Certify this feature's bound in the final objective map. The returned
+    * internal value is outward rounded; do not convert it again in binary64. */
+   SCIP_Real locationexternal = SCIP_INVALID;
+   SCIP_Real locationinternal = -SCIPinfinity(scip);
+   SCIP_Bool locationvalid = FALSE;
+   SCIP_CALL( SCIPgetLocationallocationRootCertificate(scip, &locationexternal, &locationinternal, &locationvalid) );
+   if( locationvalid )
+      SCIPprobUpdateDualbound(scip->transprob, locationexternal);
+
    /* restore lower bound of the root node if a valid dual bound is at hand */
    if( scip->transprob->dualbound != SCIP_INVALID ) /*lint !e777*/
    {
       SCIP_EVENT event;
 
-      scip->tree->root->lowerbound = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
+      scip->tree->root->lowerbound = locationvalid && scip->transprob->dualbound == locationexternal
+         ? locationinternal
+         : SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
       scip->tree->root->estimate = scip->tree->root->lowerbound;
       scip->stat->rootlowerbound = scip->tree->root->lowerbound;
       if( scip->set->exact_enable )

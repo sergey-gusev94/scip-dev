@@ -126,8 +126,11 @@ static SCIP_STATUS solveRowState(
    SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/integerenergy/maxrounds", 1) );
    SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/integerenergy/enabled", enabled) );
    SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 0) );
-   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[0], "x", -10.0, 10.0, 0.0, type) );
-   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[1], "y", -10.0, 10.0, 0.0, type) );
+   /* rowstate 9: upper bounds infinite, as on the ball_mk4 models */
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[0], "x", rowstate == 9 ? -100.0 : -10.0,
+      rowstate == 9 ? SCIPinfinity(scip) : 10.0, 0.0, type) );
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[1], "y", rowstate == 9 ? -100.0 : -10.0,
+      rowstate == 9 ? SCIPinfinity(scip) : 10.0, 0.0, type) );
    SCIP_CALL_ABORT( SCIPaddVar(scip, vars[0]) );
    SCIP_CALL_ABORT( SCIPaddVar(scip, vars[1]) );
    SCIP_CALL_ABORT( SCIPcreateExprVar(scip, &varexprs[0], vars[0], NULL, NULL) );
@@ -191,6 +194,16 @@ static SCIP_STATUS solveRowState(
          cr_assert_str_eq(SCIPexprhdlrGetName(SCIPexprGetHdlr(liveexpr)), "sum");
          SCIPsetConstantExprSum(liveexpr, -1.0);
       }
+   }
+   if( rowstate == 8 )
+   {
+      /* A stored solution, here added unchecked at x = y = 0, makes any
+       * infeasibility report refuse. */
+      SCIP_SOL* sol = NULL;
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL_ABORT( SCIPcreateOrigSol(scip, &sol, NULL) );
+      SCIP_CALL_ABORT( SCIPaddSolFree(scip, &sol, &stored) );
+      cr_assert(stored);
    }
    SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
    SCIP_CALL_ABORT( SCIPreleaseVar(scip, &vars[0]) );
@@ -285,4 +298,87 @@ Test(integerenergy, relaxed_live_contracts)
    for( int state = 6; state <= 7; ++state )
       cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 1.0, -1.0, 0.0, -1e20, -0.25, state),
          SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, integrality_allowance)
+{
+   /* 1000[x(x-1)+y(y-1)] <= -2e-6 is exactly infeasible over the integers,
+    * with gap 2e-6 > feastol. SCIP accepts x = 5e-7, y = 0 (within 1e-6 of
+    * an integer, row value about -5e-4), so infeasibility must not be
+    * reported: the integrality allowance is about 2e-3. */
+   cr_assert_neq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 1000.0, -1000.0, 0.0, -1e20, -2e-6),
+      SCIP_STATUS_INFEASIBLE);
+   /* 2^27[x(x-1)+y(y-1)] <= -1: x = 2^-21 is accepted and satisfies the row
+    * by about 63, although the exact integer gap is 1. */
+   cr_assert_neq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1.0),
+      SCIP_STATUS_INFEASIBLE);
+   /* The same row with a gap well above its allowance (about 268) still
+    * acts, as on the ball_mk models. */
+   cr_assert_eq(solveRow(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1000.0),
+      SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, stored_solution_refusal)
+{
+   /* A cutoff with a stored solution would end as "optimal" on it; the
+    * refusal leaves the node-limited search running instead. */
+   SCIP_Real weight = 0.116545517321418;
+   SCIP_STATUS status = solveRowState(TRUE, SCIP_VARTYPE_INTEGER, weight, -weight, 0.0, -1e20, -1e-4, 8);
+   cr_assert_neq(status, SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(status, SCIP_STATUS_OPTIMAL);
+}
+
+Test(integerenergy, row_implied_box)
+{
+   /* With infinite upper bounds the evaluation error is bounded over the box
+    * the row itself implies: 98[x(x-1)+y(y-1)] + 2(x-y)^2 <= -1 still acts,
+    * and the 2^27 counterexample still refuses. */
+   cr_assert_eq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 100.0, -98.0, -4.0, -1e20, -1.0, 9),
+      SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1.0, 9),
+      SCIP_STATUS_INFEASIBLE);
+}
+
+Test(integerenergy, product_error_bound)
+{
+   /* A (b + 2^-50 x^2) <= 2^37 + 2^11 with A = 2^40 (1 + 2^-27) and
+    * b = 2^-3 (1 + 2^-27): at x = 0 SCIP rounds A b = 2^37 + 2^11 + 2^-17 to
+    * the side and accepts the point, so the exact gap 2^-17 is no proof. The
+    * product's error bound must read both input magnitudes before updating. */
+   SCIP* scip = NULL;
+   SCIP_VAR* x = NULL;
+   SCIP_EXPR* var = NULL;
+   SCIP_EXPR* square = NULL;
+   SCIP_EXPR* sum = NULL;
+   SCIP_EXPR* product = NULL;
+   SCIP_CONS* cons = NULL;
+   SCIP_Real coefficient = ldexp(1.0, -50);
+   SCIP_CALL_ABORT( SCIPcreate(&scip) );
+   SCIP_CALL_ABORT( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL_ABORT( SCIPcreateProbBasic(scip, "integerenergy-product") );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL_ABORT( SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL_ABORT( SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/integerenergy/maxrounds", 1) );
+   SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 0) );
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &x, "x", -1.0, 1.0, 0.0, SCIP_VARTYPE_INTEGER) );
+   SCIP_CALL_ABORT( SCIPaddVar(scip, x) );
+   SCIP_CALL_ABORT( SCIPcreateExprVar(scip, &var, x, NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprPow(scip, &square, var, 2.0, NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip, &sum, 1, &square, &coefficient, ldexp(1.0 + ldexp(1.0, -27), -3), NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprProduct(scip, &product, 1, &sum, ldexp(1.0 + ldexp(1.0, -27), 40), NULL, NULL) );
+   SCIP_CALL_ABORT( SCIPcreateConsBasicNonlinear(scip, &cons, "energy", product, -SCIPinfinity(scip),
+      ldexp(1.0, 37) + ldexp(1.0, 11)) );
+   SCIP_CALL_ABORT( SCIPaddCons(scip, cons) );
+   SCIP_CALL_ABORT( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &product) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &sum) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &square) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip, &var) );
+   SCIP_CALL_ABORT( SCIPreleaseVar(scip, &x) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_neq(SCIPgetStatus(scip), SCIP_STATUS_INFEASIBLE);
+   SCIP_CALL_ABORT( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
