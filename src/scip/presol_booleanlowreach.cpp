@@ -302,7 +302,10 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
        * exactly feasible for it. Require the live row to be the transformed image of the sole
        * original row, with identical sides, the identical exact polynomial over identical Boolean
        * domains and an exact affine identity between the original and transformed objectives;
-       * otherwise a rewritten live row or objective would certify a different model. */
+       * otherwise a rewritten live row or objective would certify a different model. The exact
+       * identity relies on this presolver running in the first round before constraint-handler
+       * presolving (priority 100000000, one round), where the transformed row is a plain copy of
+       * the original; equivalent rewrites such as a negated row with swapped sides are refused. */
       if( SCIPgetNOrigConss(scip) != 1 )
          throw Refusal("original constraint count");
       SCIP_CONS* original = SCIPgetOrigConss(scip)[0];
