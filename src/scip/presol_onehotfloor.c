@@ -4,17 +4,20 @@
 #include "scip/scip.h"
 
 #define PRESOL_NAME "onehotfloor"
-#define PRESOL_DESC "disabled unsafe one-hot span publisher"
+#define PRESOL_DESC "checked exact DAG path completions"
 #define PRESOL_PRIORITY 11000000
 #define PRESOL_MAXROUNDS 1
 #define PRESOL_TIMING SCIP_PRESOLTIMING_FAST
-#define DEFAULT_ENABLED FALSE
+#define DEFAULT_ENABLED TRUE
 
 struct SCIP_PresolData
 {
    SCIP_Bool enabled;
    SCIP_Bool done;
 };
+
+extern SCIP_RETCODE SCIPtryConditionedOnehot(SCIP*, SCIP_Bool*, SCIP_Bool*, SCIP_Bool*);
+extern SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP*);
 
 static
 SCIP_DECL_PRESOLFREE(presolFreeOnehotfloor)
@@ -33,6 +36,7 @@ SCIP_DECL_PRESOLINIT(presolInitOnehotfloor)
    return SCIP_OKAY;
 }
 
+
 static
 SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
 {
@@ -41,11 +45,15 @@ SCIP_DECL_PRESOLEXEC(presolExecOnehotfloor)
    if( !data->enabled || data->done )
       return SCIP_OKAY;
    data->done = TRUE;
-   /* The former span publisher used merged coefficients for its error
-    * allowance and ignored acceptance branches. Even explicit opt-in must
-    * refuse until an audited replacement is available. */
-   SCIPinfoMessage(scip, NULL, "[onehotfloor] unsafe_span_disabled=1\n");
-   SCIPinfoMessage(scip, NULL, "[feature] name=onehotfloor applicable=0 acted=0 seconds=0\n");
+   {
+      SCIP_Bool solved = FALSE, admitted = FALSE, submitted = FALSE;
+      SCIP_Real started = SCIPgetSolvingTime(scip);
+      *result = SCIP_DIDNOTFIND;
+      SCIP_CALL( SCIPtryConditionedOnehot(scip, &solved, &admitted, &submitted) );
+      if( solved ) *result = SCIP_CUTOFF;
+      SCIPinfoMessage(scip, NULL, "[feature] name=onehotfloor applicable=%d acted=%d seconds=%.9f\n",
+         (int)admitted, (int)submitted, MAX(0.0, SCIPgetSolvingTime(scip) - started));
+   }
    return SCIP_OKAY;
 }
 
@@ -61,6 +69,7 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP_PRESOL* presol;
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &data) );
+   SCIP_CALL( SCIPincludeOnehotConditionedAudit(scip) );
    data->enabled = DEFAULT_ENABLED;
    data->done = FALSE;
 
@@ -70,7 +79,7 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP_CALL( SCIPsetPresolInit(scip, presol, presolInitOnehotfloor) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/" PRESOL_NAME "/enabled",
-         "enable disabled unsafe one-hot span publisher",
+         "enable checked exact DAG path completions",
          &data->enabled, FALSE, DEFAULT_ENABLED, NULL, NULL) );
 
    return SCIP_OKAY;

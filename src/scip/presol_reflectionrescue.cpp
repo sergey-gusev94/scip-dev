@@ -209,7 +209,9 @@ void plugins(SCIP* scip)
       /* Facility Lagrangian's audit also subscribes in INITSOL, only to
        * SOLFOUND, and only counts and reports later incumbents that cross
        * its paid bound. */
-      "facilitylagrangian", nullptr};
+      "facilitylagrangian",
+      /* Onehotfloorcheck only audits incumbents and never changes a domain. */
+      "onehotfloorcheck", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
