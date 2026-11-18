@@ -1,4 +1,5 @@
 /* Exercise transformed solutions with omitted auxiliary columns. */
+#include <fenv.h>
 #include <stdio.h>
 #include <string.h>
 #include "scip/scip.h"
@@ -65,6 +66,16 @@ int main(int argc, char** argv)
       CALL( SCIPaddCons(scip, cons) );
       CALL( SCIPreleaseCons(scip, &cons) );
       CALL( SCIPpresolve(scip) );
+      CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
+   if( argc == 3 && strcmp(argv[2], "downward") == 0 )
+   {
+      /* The certified exp/log enclosures assume nearest rounding. */
+      CHECK(fesetround(FE_DOWNWARD) == 0);
+      CALL( SCIPpresolve(scip) );
+      CHECK(fesetround(FE_TONEAREST) == 0);
       CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
       CALL( SCIPfree(&scip) );
       return 0;

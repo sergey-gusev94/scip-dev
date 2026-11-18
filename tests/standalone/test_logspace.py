@@ -124,7 +124,7 @@ def test_large_count_coefficients_preserve_the_optimum(tmp_path):
     assert value(on) == pytest.approx(value(off), rel=1e-9)
 
 
-@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable"])
+@pytest.mark.parametrize("mode", [None, "repeated", "unchecked", "modifiable", "downward"])
 def test_transformed_candidate_auxiliary_completion(tmp_path, mode):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:
