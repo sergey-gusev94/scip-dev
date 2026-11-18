@@ -11,6 +11,7 @@
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/optimum_publication.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cmath>
@@ -612,15 +613,17 @@ void replayWitness(SCIP* scip,const std::vector<SCIP_VAR*>& original,
    replayRows(scip,SCIPgetConss(scip),SCIPgetNConss(scip),transformed,point,work);
 }
 
-/** Original optimality alone cannot fix a point excluded by a changed live model. */
-std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work)
+/** Original optimality alone cannot fix a point excluded by a changed live model.
+ *  Returns the transformed variables, carrier last, and the exact witness in fullpoint. */
+std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::vector<Rational>& winner,Work& work,
+   std::vector<Rational>& fullpoint)
 {
    if( input.carrier==nullptr || SCIPgetNConss(scip)>24 || SCIPgetNCliques(scip)!=0 ) throw Decline();
    requireOrdinaryHandlers(scip,work);
    std::vector<SCIP_VAR*> original=input.variables;
    original.push_back(input.carrier);
    std::vector<SCIP_VAR*> transformed(original.size());
-   std::vector<Rational> fullpoint=winner;
+   fullpoint=winner;
    fullpoint.push_back(work.checked((input.carrierrhs-evaluate(input.carrierbody,winner,work))/input.carriercoefficient));
    for( size_t i=0; i<original.size(); ++i )
    {
@@ -685,8 +688,17 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
    for( const auto& inequality : input.sourceinequalities )
       if( std::find(liveinequalities.begin(),liveinequalities.end(),inequality)==liveinequalities.end() ) throw Decline();
    replayWitness(scip,original,transformed,fullpoint,work);
-   transformed.pop_back();
    return transformed;
+}
+
+/** The exact optimum in transformed units without offset: fixed coordinates sit in the offset. */
+Rational transformedMinimum(const std::vector<SCIP_VAR*>& transformed,const std::vector<Rational>& fullpoint,Work& work)
+{
+   Rational minimum=0;
+   for( size_t i=0; i<transformed.size(); ++i )
+      if( SCIPvarGetStatus(transformed[i])!=SCIP_VARSTATUS_FIXED )
+         minimum=work.checked(minimum+exact(SCIPvarGetObj(transformed[i]),work)*fullpoint[i]);
+   return minimum;
 }
 
 static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
@@ -704,14 +716,37 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
    Work work;
    work.scip=scip;
    std::vector<SCIP_VAR*> transformed;
+   std::vector<Rational> fullpoint;
+   Rational minimum;
    try
    {
       input=source(scip,work);
       winner=minimize(input,work);
-      transformed=validateLive(scip,input,winner,work);
+      transformed=validateLive(scip,input,winner,work,fullpoint);
+      minimum=transformedMinimum(transformed,fullpoint,work);
    }
    catch( const Decline& ) { return SCIP_OKAY; }
    if( SCIPisStopped(scip) ) return SCIP_OKAY;
+   // Fixing at the exact winner removes points SCIP accepts within its tolerances. This is the
+   // exact-optimum exception: a natively checked witness, stored as the best solution, within the
+   // objective epsilon of the exact optimum, and no stored solution below it.
+   SCIP_SOL* sol=nullptr;
+   SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
+   for( size_t i=0; i<transformed.size(); ++i )
+      SCIP_CALL_FINALLY( SCIPsetSolVal(scip,sol,transformed[i],fullpoint[i].convert_to<double>()),
+         (void)SCIPfreeSol(scip,&sol) );
+   SCIP_Bool feasible=FALSE;
+   SCIP_CALL_FINALLY( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE),(void)SCIPfreeSol(scip,&sol) );
+   if( !feasible || SCIPisStopped(scip) || !scip_optimum::incumbentsCompatible(scip,minimum) )
+   {
+      SCIP_CALL( SCIPfreeSol(scip,&sol) );
+      return SCIP_OKAY;
+   }
+   SCIP_Bool stored=FALSE;
+   SCIP_CALL_FINALLY( SCIPtrySol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored),(void)SCIPfreeSol(scip,&sol) );
+   SCIP_SOL* witness=scip_optimum::bestWithValues(scip,sol);
+   SCIP_CALL( SCIPfreeSol(scip,&sol) );
+   if( SCIPisStopped(scip) || !scip_optimum::publicationAllowed(scip,minimum,witness,witness!=nullptr) ) return SCIP_OKAY;
    for( size_t i=0; i<input.variables.size(); ++i )
    {
       SCIP_Bool infeasible,fixed;

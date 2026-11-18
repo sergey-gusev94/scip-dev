@@ -24,6 +24,7 @@
  * by more than the winner's lead over another candidate.
  */
 #include "scip/presol_finitefibers.h"
+#include "scip/optimum_publication.h"
 #include "scip/scipdefplugins.h"
 #include "scip/scip_exact.h"
 #include <boost/multiprecision/cpp_int.hpp>
@@ -1198,6 +1199,9 @@ SCIP_RETCODE checkNumericalWitness(
             checkLive(scip, model, answer, budget);
             checkObjectivePublication(scip, model, answer, values, solution);
             if( SCIPisStopped(scip) || !SCIPallowStrongDualReds(scip) ) throw Refusal();
+            /* The exception publishes only together with the stored witness as the best solution:
+             * another stored point within the objective band must not be best. */
+            if( scip_optimum::bestWithValues(scip, solution) == nullptr ) throw Refusal();
          }
       }
       catch( const Refusal& ) { *feasible = FALSE; }

@@ -9,6 +9,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/optimum_publication.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
@@ -400,13 +401,23 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       if( feasible )
          SCIP_CALL_FINALLY( SCIPcheckSolOrig(scip, solution, &feasible, FALSE, TRUE),
             solution != nullptr ? (void)SCIPfreeSol(scip, &solution) : (void)0 );
-      if( !feasible ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
+      // The carrier bound is the exact optimum without a tolerance allowance (the exact-optimum
+      // exception). floor is the transformed objective minimum and |floor| < 2^51 is exact.
+      const SCIP_Real minimum = SCIP_Real(floor);
+      if( !feasible || !SCIPoptimumIncumbentsCompatible(scip, minimum) )
+      {
+         SCIP_CALL( SCIPfreeSol(scip, &solution) );
+         return SCIP_OKAY;
+      }
       // Checking and storing are native calls. Do not start a bound mutation after the allowance expired.
       try { capture.finish(); }
       catch( const Refusal& ) { SCIP_CALL( SCIPfreeSol(scip, &solution) ); return SCIP_OKAY; }
       SCIP_Bool stored = FALSE;
-      SCIP_CALL_FINALLY( SCIPtrySolFree(scip, &solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
-         solution != nullptr ? (void)SCIPfreeSol(scip, &solution) : (void)0 );
+      SCIP_CALL_FINALLY( SCIPtrySol(scip, solution, FALSE, TRUE, TRUE, TRUE, TRUE, &stored),
+         (void)SCIPfreeSol(scip, &solution) );
+      // The stored witness: a copy, or an equal solution stored before (a heuristic may have found it).
+      SCIP_SOL* witness = SCIPoptimumBestWithValues(scip, solution);
+      SCIP_CALL( SCIPfreeSol(scip, &solution) );
       try { capture.finish(); }
       catch( const Refusal& )
       {
@@ -414,6 +425,8 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
             "pottselimination: checked point stored; allowance expired before bound publication\n");
          return SCIP_OKAY;
       }
+      if( SCIPisStopped(scip) || !SCIPoptimumPublicationAllowed(scip, minimum, witness, witness != nullptr) )
+         return SCIP_OKAY;
       SCIP_Bool infeasible = FALSE;
       SCIP_Bool tightened = FALSE;
       if( objective > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, auxiliary, carrierpoint, TRUE, &infeasible, &tightened) );
