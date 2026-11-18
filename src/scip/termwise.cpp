@@ -145,6 +145,11 @@ Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
    }
    // Certify the singleton rows as SCIP actually stores them. Relative
    // feasibility is in row units, so a scaled row also needs 1/|a| here.
+   // Presolve may turn the row into a variable bound c and delete it. The
+   // original row accepts c within eps*max(1/|a|,|b/a|)/(1-eps) of b/a, and
+   // an integer variable's bound is rounded within eps, so c lies within the
+   // radius eps*max(1,1/|a|,|b/a|)/(1-eps). The presolved bound check then
+   // accepts a further eps*max(1,|c|)/(1-eps) beyond c.
    SCIP_CONS **constraints = SCIPgetOrigConss(scip);
    for (int k = 0; k < SCIPgetNOrigConss(scip); ++k)
    {
@@ -164,9 +169,11 @@ Bounds acceptedbox(SCIP *scip, SCIP_VAR *v, Work *work = nullptr)
          if (SCIPisInfinity(scip, std::fabs(sides[side])))
             continue;
          Rat cut = checked(exact(sides[side]) / coefficient);
-         Rat radius = checked(eps * std::max(Rat(1) / Rat(abs(coefficient)), Rat(abs(cut))) / (1 - eps));
+         Rat radius = checked(eps * std::max({Rat(1), Rat(1) / Rat(abs(coefficient)), Rat(abs(cut))}) / (1 - eps));
          bool upper = (side == 1) == (coefficient > 0);
-         Rat bound = checked(cut + (upper ? radius : -radius));
+         Rat stored = checked(cut + (upper ? radius : -radius));
+         Rat allowance = checked(eps * std::max(Rat(1), Rat(abs(stored))) / (1 - eps));
+         Rat bound = checked(stored + (upper ? allowance : -allowance));
          if (upper && (!b.upperfinite || bound < b.upper))
          {
             b.upperfinite = true;

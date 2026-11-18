@@ -361,6 +361,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
    d->enabled = TRUE;
    d->ready = true;
+   d->feastol = SCIPfeastol(s);
    d->attempted = true;
    d->visits = initialvisits = 17;
    restartcheck = restart;
@@ -448,6 +449,7 @@ static void laterIncumbent(bool maximize)
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
    d->enabled = TRUE;
    d->ready = true;
+   d->feastol = SCIPfeastol(s);
    d->attempted = true;
    d->bound = maximize ? 500.5 : 503; // beyond the optimum 501 (max) or 502 (min)
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
@@ -458,6 +460,113 @@ static void laterIncumbent(bool maximize)
    SCIPsetMessagehdlrQuiet(s, TRUE);
    require(SCIPsolve(s) == SCIP_INVALIDDATA && d->published && d->failures == 1,
            "later incumbent below bound is a contract failure");
+   ok(SCIPfree(&s));
+}
+// The row 2u - 2v <= 0 is presolved to u - v <= 0, whose check accepts
+// u - v <= 1e-6, while the original check accepts only 5e-7. The objective
+// 500 + b0 + b1 + b2 + 1000 (v - u) is at least 502 - 5e-4 on every point the
+// original checks accept, so the bound 502 - 6e-4 stands for a paid bound on
+// the original model. The point b0 = b1 = 1, u = 9e-7, v = 0 passes the
+// presolved checks with objective 502 - 9e-4. Offered after the bound is
+// installed, it must not be stored; stored, it would be a contract failure.
+static bool presolvedoffered = false;
+static SCIP_Bool presolvedaccepted = FALSE, originalaccepted = TRUE, presolvedstored = TRUE;
+static SCIP_DECL_HEUREXEC(offerPresolvedOnly)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (SCIPgetDepth(scip) != 0 || presolvedoffered)
+      return SCIP_OKAY;
+   presolvedoffered = true;
+   SCIP_VAR *u, *v;
+   SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "u"), &u));
+   SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "v"), &v));
+   require(SCIPvarIsActive(u) && SCIPvarIsActive(v), "row variables stay active");
+   // Premise: presolve divided the stored row by 2.
+   int normalized = 0;
+   for (int i = 0; i < SCIPgetNConss(scip); ++i)
+   {
+      SCIP_CONS *c = SCIPgetConss(scip)[i];
+      if (std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(c))) != "linear" || SCIPgetNVarsLinear(scip, c) != 2)
+         continue;
+      SCIP_VAR **vars = SCIPgetVarsLinear(scip, c);
+      if ((vars[0] == u && vars[1] == v) || (vars[0] == v && vars[1] == u))
+      {
+         require(std::fabs(SCIPgetValsLinear(scip, c)[0]) == 1 && std::fabs(SCIPgetValsLinear(scip, c)[1]) == 1 &&
+                     SCIPgetRhsLinear(scip, c) == 0,
+                 "row divided by 2");
+         ++normalized;
+      }
+   }
+   require(normalized == 1, "presolved row found");
+   SCIP_SOL *sol;
+   SCIP_CALL(SCIPcreateSol(scip, &sol, heur));
+   for (int j = 0; j < 2; ++j)
+   {
+      SCIP_VAR *b;
+      SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, ("b" + std::to_string(j)).c_str()), &b));
+      SCIP_CALL(SCIPsetSolVal(scip, sol, b, 1));
+   }
+   SCIP_CALL(SCIPsetSolVal(scip, sol, u, 9e-7));
+   SCIP_CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolvedaccepted));
+   SCIP_CALL(SCIPcheckSolOrig(scip, sol, &originalaccepted, FALSE, TRUE));
+   SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolvedstored));
+   *result = presolvedstored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+static void presolvedOnlyPoint()
+{
+   SCIP *s = fresh();
+   ok(SCIPcreateProbBasic(s, "presolved only"));
+   ok(SCIPaddOrigObjoffset(s, 500));
+   ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
+   // Only the linear handler presolves, without aggregation or dual
+   // reductions, so the row is normalized and its variables stay active.
+   ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   ok(SCIPsetIntParam(s, "presolving/maxrounds", 1));
+   ok(SCIPsetIntParam(s, "constraints/linear/maxprerounds", 1));
+   ok(SCIPsetBoolParam(s, "constraints/linear/aggregatevariables", FALSE));
+   ok(SCIPsetBoolParam(s, "constraints/linear/dualpresolving", FALSE));
+   ok(SCIPsetBoolParam(s, "misc/allowstrongdualreds", FALSE));
+   ok(SCIPsetBoolParam(s, "misc/allowweakdualreds", FALSE));
+   ok(SCIPsetBoolParam(s, "presolving/donotaggr", TRUE));
+   ok(SCIPsetBoolParam(s, "presolving/donotmultaggr", TRUE));
+   std::vector<SCIP_VAR *> vs;
+   std::vector<double> a(3, 1);
+   for (int j = 0; j < 3; ++j)
+   {
+      std::string name = "b" + std::to_string(j);
+      addvar(s, name.c_str(), 0, 1, 1, SCIP_VARTYPE_BINARY);
+      vs.push_back(SCIPfindVar(s, name.c_str()));
+   }
+   addvar(s, "u", 0, 1, -1000, SCIP_VARTYPE_CONTINUOUS);
+   addvar(s, "v", 0, 1, 1000, SCIP_VARTYPE_CONTINUOUS);
+   SCIP_CONS *c;
+   ok(SCIPcreateConsBasicLinear(s, &c, "a", 3, vs.data(), a.data(), 1.5, SCIPinfinity(s)));
+   ok(SCIPaddCons(s, c));
+   ok(SCIPreleaseCons(s, &c));
+   SCIP_VAR *uv[2] = {SCIPfindVar(s, "u"), SCIPfindVar(s, "v")};
+   double twice[2] = {2, -2};
+   ok(SCIPcreateConsBasicLinear(s, &c, "scaled", 2, uv, twice, -SCIPinfinity(s), 0));
+   ok(SCIPaddCons(s, c));
+   ok(SCIPreleaseCons(s, &c));
+   auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
+   d->enabled = TRUE;
+   d->ready = true;
+   d->feastol = SCIPfeastol(s);
+   d->attempted = true;
+   d->bound = 502 - 6e-4;
+   ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
+   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
+   SCIP_HEUR *heur;
+   ok(SCIPincludeHeurBasic(s, &heur, "presolved-only", "presolved-only point after publication", 'p', 1000000, 1, 0,
+                           -1, SCIP_HEURTIMING_BEFORENODE, FALSE, offerPresolvedOnly, nullptr));
+   SCIPsetMessagehdlrQuiet(s, TRUE);
+   ok(SCIPsolve(s));
+   require(d->published && d->acted && d->failures == 0, "bound installed, no contract failure");
+   require(presolvedoffered && presolvedaccepted && !originalaccepted && !presolvedstored,
+           "presolved-only point refused after publication");
+   require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && SCIPgetPrimalbound(s) >= d->bound, "optimal above the bound");
    ok(SCIPfree(&s));
 }
 static void resetBetweenProblems()
@@ -479,6 +588,7 @@ static void resetBetweenProblems()
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
    // Simulate a previous problem that prepared but never published its bound.
    d->ready = true;
+   d->feastol = SCIPfeastol(s);
    d->attempted = true;
    d->bound = 9999;
    ok(SCIPpresolve(s));
@@ -552,6 +662,7 @@ int main()
       crossdelta = 1;
       laterIncumbent(false);
       laterIncumbent(true);
+      presolvedOnlyPoint();
       publication(false, 0, true);
       publication(true, 0, true);
       resetBetweenProblems();

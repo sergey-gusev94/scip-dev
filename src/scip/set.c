@@ -1368,8 +1368,7 @@ SCIP_RETCODE SCIPsetCreate(
 
    (*set)->trimlosscells_enabled = FALSE;
    (*set)->trimlosscellsplugin = NULL;
-   (*set)->trimlosscellscheck = NULL;
-   (*set)->trimlosscellsdata = NULL;
+   (*set)->nadoptionchecks = 0;
    (*set)->nextpluginidx = 0;
    (*set)->stage = SCIP_STAGE_INIT;
    (*set)->scip = scip;

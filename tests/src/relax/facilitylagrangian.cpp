@@ -534,6 +534,109 @@ static void staleCertificateRegression()
    for(auto& var : vars) check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
+
+// The aggregate row is stored with coefficients doubled and presolved
+// divided by 2, so the presolved check accepts a residual of 1e-6 where the
+// original check accepts only 5e-7. After the paid bound is published, a
+// solution whose unit-coefficient term in that row is raised by 8e-7 passes
+// the presolved checks but not the original ones the allowance pays for, so
+// it must not be stored.
+static std::vector<facility::Q> scaledpoint;
+static ServiceFixture* scaledfixture=nullptr;
+static int scaledvar=-1;
+static bool scaledoffered=false;
+static SCIP_Bool scaledpresolved=FALSE,scaledoriginal=TRUE,scaledstored=TRUE;
+static SCIP_DECL_RELAXEXEC(offerPresolvedOnly)
+{
+   using namespace facility;
+   *result=SCIP_DIDNOTRUN;
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   if(scaledoffered || state->publications==0) return SCIP_OKAY;
+   scaledoffered=true;
+   auto& f=*scaledfixture;
+   SCIP_VAR* ta=nullptr,*tv=nullptr;
+   SCIP_CALL(SCIPgetTransformedVar(scip,f.d.vars[f.aggregate],&ta));
+   SCIP_CALL(SCIPgetTransformedVar(scip,f.d.vars[scaledvar],&tv));
+   check(SCIPvarIsActive(ta) && SCIPvarIsActive(tv));
+   // Premise: presolve divided the stored row by 2.
+   int normalized=0;
+   for(int i=0;i<SCIPgetNConss(scip);++i)
+   {
+      SCIP_CONS* c=SCIPgetConss(scip)[i];
+      if(strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)),"linear")!=0) continue;
+      for(int j=0;j<SCIPgetNVarsLinear(scip,c);++j)
+         if(SCIPgetVarsLinear(scip,c)[j]==ta)
+         {
+            check(std::fabs(SCIPgetValsLinear(scip,c)[j])==1 && SCIPgetLhsLinear(scip,c)==0 && SCIPgetRhsLinear(scip,c)==0);
+            ++normalized;
+         }
+   }
+   check(normalized==1);
+   SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateSol(scip,&sol,nullptr));
+   for(int v=0;v<(int)f.d.vars.size();++v)
+   {
+      SCIP_VAR* tv=nullptr; SCIP_CALL(SCIPgetTransformedVar(scip,f.d.vars[v],&tv));
+      if(SCIPvarIsActive(tv)) SCIP_CALL(SCIPsetSolVal(scip,sol,tv,down(scaledpoint[v])));
+   }
+   SCIP_CALL(SCIPsetSolVal(scip,sol,tv,SCIPgetSolVal(scip,sol,tv)+8e-7));
+   SCIP_CALL(SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&scaledpresolved));
+   SCIP_CALL(SCIPcheckSolOrig(scip,sol,&scaledoriginal,FALSE,TRUE));
+   SCIP_CALL(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&scaledstored));
+   return SCIP_OKAY;
+}
+static void presolvedOnlyRegression()
+{
+   using namespace facility;
+   ServiceFixture f(false);
+   for(auto& r:f.d.rows)
+      if(r.eq && get(r.a,f.aggregate)==1)
+         for(auto& p:r.a) { p.second*=2; if(p.second==-2) scaledvar=p.first; }
+   check(scaledvar>=0);
+   Work work; work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+   Witness w;
+   { Structure structure(f.d,work); auto m=master(structure); w=witness(structure,m.witness); }
+   Q linear=0; for(auto& term:f.d.linear) linear+=term.second*w.point[term.first];
+   w.point[f.carrier]=Q(up(w.submittedupper-linear));
+   scaledpoint=w.point; scaledfixture=&f;
+   SCIP* scip=nativeFixture(f);
+   check(SCIPsetIntParam(scip,"display/verblevel",0)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   // Only the linear handler presolves, without aggregation or dual
+   // reductions, so the row is normalized and its variables stay active.
+   check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetIntParam(scip,"presolving/maxrounds",1)==SCIP_OKAY);
+   check(SCIPsetIntParam(scip,"constraints/linear/maxprerounds",1)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"constraints/linear/aggregatevariables",FALSE)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"constraints/linear/dualpresolving",FALSE)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"misc/allowstrongdualreds",FALSE)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"misc/allowweakdualreds",FALSE)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"presolving/donotaggr",TRUE)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"presolving/donotmultaggr",TRUE)==SCIP_OKAY);
+   SCIP_RELAX* offer=nullptr;
+   check(SCIPincludeRelaxBasic(scip,&offer,"presolvedonly","offer a presolved-only point after publication",1,0,offerPresolvedOnly,nullptr)==SCIP_OKAY);
+   // As in incumbentRegressions, an accepted incumbent 2^-21 below the
+   // witness refuses the closing route, so the paid bound reaches the search.
+   check(SCIPtransformProb(scip)==SCIP_OKAY);
+   SCIP_SOL* incumbent=nullptr; check(SCIPcreateOrigSol(scip,&incumbent,nullptr)==SCIP_OKAY);
+   for(int v=0;v<(int)f.d.vars.size();++v)
+      check(SCIPsetSolVal(scip,incumbent,f.d.vars[v],down(w.point[v])-(v==f.carrier ? std::ldexp(1.0,-21):0))==SCIP_OKAY);
+   SCIP_Bool stored=FALSE;
+   check(SCIPtrySolFree(scip,&incumbent,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   check(state->paidok && !state->closed && state->publications>0 && state->contractfailures==0);
+   check(scaledoffered && scaledpresolved && !scaledoriginal && !scaledstored);
+   check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+   // Every stored solution passes the original checks.
+   for(int i=0;i<SCIPgetNSols(scip);++i)
+   {
+      SCIP_Bool feasible=FALSE; check(SCIPcheckSolOrig(scip,SCIPgetSols(scip)[i],&feasible,FALSE,TRUE)==SCIP_OKAY);
+      check(feasible);
+   }
+   check(SCIPfree(&scip)==SCIP_OKAY);
+   scaledfixture=nullptr;
+}
 int main()
 {
    using namespace facility;
@@ -644,6 +747,7 @@ int main()
    carrierErrorRegression();
    subscriptionRegression();
    staleCertificateRegression();
+   presolvedOnlyRegression();
    std::cout << "facility regression checks passed\n";
    return 0;
 }

@@ -66,6 +66,9 @@
 #include "scip/type_message.h"
 #include "scip/debug.h"
 
+/** maximal number of registered adoption checks (solution_adoption.h) */
+#define SCIP_MAXADOPTIONCHECKS 8
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -682,10 +685,11 @@ struct SCIP_Set
                                               *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
                                               *   strongly implied integral vars, -2: remove i.c. from all implied integral
                                               *   vars)" */
-   SCIP_Bool             (*trimlosscellscheck)(SCIP*, SCIP_SOL*, void*); /**< optional source acceptance check at every adoption */
+   SCIP_Bool             (*adoptionchecks[SCIP_MAXADOPTIONCHECKS])(SCIP*, SCIP_SOL*, void*); /**< checks every stored solution must pass (solution_adoption.h) */
+   void*                 adoptiondata[SCIP_MAXADOPTIONCHECKS]; /**< data of the adoption checks */
+   int                   nadoptionchecks;    /**< number of registered adoption checks */
    SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
    void*                 trimlosscellsplugin; /**< private step state, reset with transform */
-   void*                 trimlosscellsdata;   /**< source acceptance certificate */
    int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */
 };
 

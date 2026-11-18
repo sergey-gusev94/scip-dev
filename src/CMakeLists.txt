@@ -207,6 +207,7 @@ set(scipsources
     scip/presol_booleanlowreach.cpp
     scip/presol_booleanlevels.cpp
     scip/optimum_publication.cpp
+    scip/solution_adoption.c
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c

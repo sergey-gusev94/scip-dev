@@ -10,6 +10,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include "scip/pub_expr.h"
+#include "scip/solution_adoption.h"
 #include "lpi/lpi.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
@@ -1275,13 +1276,21 @@ struct SCIP_RelaxData
    int witnessrefusals=0, duplicatewitnesses=0, rejectedwitnesses=0;
    double lastpublished=-SCIP_REAL_MAX;
    bool closed=false; int publications=0;
-   // Paid bound in original units, its allowance, and guard counters.
-   bool paidok=false; facility::Q paid=0,allowed=0; std::string paidreason;
+   // Paid bound in original units, its allowance, the feasibility tolerance
+   // the allowance pays for, and guard counters.
+   bool paidok=false; facility::Q paid=0,allowed=0; double paidfeastol=0; std::string paidreason;
    int guardrefusals=0,contractfailures=0;
    // SOLFOUND filter position of the audit, or -1 without a subscription.
    int filterpos=-1;
 };
 
+// The paid bound covers the points that pass SCIP's checks of the original
+// model. Presolve can make the presolved checks accept more, so every solution
+// stored while the bound is installed must pass the original checks.
+static SCIP_Bool facilityAdoption(SCIP* scip,SCIP_SOL* sol,void* ptr)
+{
+   return SCIPadoptionAcceptedByOriginal(scip,sol,static_cast<SCIP_RelaxData*>(ptr)->paidfeastol,FALSE);
+}
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
    auto data=SCIPrelaxGetData(relax);
@@ -1307,6 +1316,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
 static SCIP_DECL_RELAXEXIT(relaxExitFacility)
 {
    auto data=SCIPrelaxGetData(relax); delete data->structure; data->structure=nullptr;
+   SCIPremoveAdoptionCheck(scip,facilityAdoption,data);
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXFREE(relaxFreeFacility)
@@ -1348,7 +1358,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
             SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] iterations=%d columns=%d lower=%.17g stop=%s phase_one=%d\n",m.iterations,m.columns,down(data->bound),stop.c_str(),(int)m.phaseoneused);
             // The paid bound pays every allowance; it may be published to a
             // continuing search. Without it nothing but the exception closes.
-            try { data->allowed=allowance(s); data->paid=paidBound(s,data->bound,data->allowed); data->paidok=true; }
+            try { data->allowed=allowance(s); data->paid=paidBound(s,data->bound,data->allowed); data->paidfeastol=s.d.tau.convert_to<double>(); data->paidok=true; }
             catch(const Refuse& e) { data->paidreason=e.what(); }
             if(!m.witness.empty())
             {
@@ -1454,14 +1464,25 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    }
    if(data->valid && data->paidok && !data->closed)
    {
-      // SCIP's original-to-transformed map, with outward arithmetic, then
-      // the incumbent guard against every stored solution.
+      // SCIP's original-to-transformed map, with outward arithmetic, the
+      // adoption check that keeps every later stored solution in the original
+      // model's accepted set, then the incumbent guard against every stored
+      // solution.
       try {
          double published=originalBoundToInternal(scip,data->paid);
-         if(paidGuard(scip,data->paid,published))
+         if(!SCIPaddAdoptionCheck(scip,facilityAdoption,data))
+         {
+            if(++data->guardrefusals==1)
+               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused reason=adoption-registry\n");
+         }
+         else if(paidGuard(scip,data->paid,published))
          { *lowerbound=published; data->lastpublished=published; ++data->publications; *result=SCIP_SUCCESS; }
-         else if(++data->guardrefusals==1)
-            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused paid=%.17g\n",published);
+         else
+         {
+            if(data->publications==0) SCIPremoveAdoptionCheck(scip,facilityAdoption,data);
+            if(++data->guardrefusals==1)
+               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused paid=%.17g\n",published);
+         }
       } catch(const std::exception&) { } catch(...) { }
    }
    return SCIP_OKAY;

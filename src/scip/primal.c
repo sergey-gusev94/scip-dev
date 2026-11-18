@@ -53,6 +53,7 @@
 #include "scip/pub_var.h"
 #include "scip/scip_message.h"
 #include "scip/scip_solvingstats.h"
+#include "scip/solution_adoption.h"
 
 
 /*
@@ -1503,9 +1504,7 @@ SCIP_Bool solOfInterest(
       if( (*insertpos) < set->limit_maxsol &&
          (!primalExistsSol(primal, set, stat, origprob, transprob, sol, insertpos, replace) || (*replace)) )
       {
-         if( set->trimlosscellscheck != NULL && !set->trimlosscellscheck(set->scip, sol, set->trimlosscellsdata) )
-            return FALSE;
-         return TRUE;
+         return SCIPsetAdoptionChecksPass(set, sol);
       }
    }
 

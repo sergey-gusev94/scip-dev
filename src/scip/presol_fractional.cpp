@@ -10,6 +10,7 @@
 #include "scip/expr_exp.h"
 #include "scip/scipdefplugins.h"
 #include "scip/paid_bound_publication.h"
+#include "scip/solution_adoption.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cfenv>
@@ -947,13 +948,26 @@ struct Data
    SCIP_Bool enabled = FALSE;
    bool ready = false, published = false, caught = false, attempted = false, acted = false, audited = false;
    double bound = 0, seconds = 0;
-   Q minimized = 0; // installed bound in original minimized units
+   double feastol = 0; // feasibility tolerance the certificate's allowances pay for
+   Q minimized = 0;    // installed bound in original minimized units
    int failures = 0;
    long visits = 0;
 };
 static SCIP_DECL_PRESOLEXEC(execute)
 {
    *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
+// The certificate covers the points that pass SCIP's checks of the original
+// model. Presolve can make the presolved checks accept more, so every solution
+// stored while the bound is installed must pass the original checks.
+static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
+{
+   return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<Data *>(ptr)->feastol, FALSE);
+}
+static SCIP_DECL_PRESOLEXIT(release)
+{
+   SCIPremoveAdoptionCheck(scip, adoption, SCIPpresolGetData(presol));
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINIT(reset)
@@ -983,6 +997,7 @@ static SCIP_DECL_PRESOLINITPRE(prepare)
    try
    {
       Packet p(scip, work);
+      d->feastol = SCIPfeastol(scip);
       p.read();
       applicable = true;
       Q b = bound(p);
@@ -1044,14 +1059,17 @@ static SCIP_DECL_EVENTEXEC(publish)
    // bound into the node. Compare both, in transformed minimization units.
    double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
    double internal = 0;
-   bool transported = false, compatible = false;
+   bool transported = false, registered = false, compatible = false;
    try
    {
       // d->bound is outward in original units, so objsense * d->bound is a
       // valid exact lower bound in original minimized units.
       d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
       transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
-      compatible = transported && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+      // Register the adoption check before the incumbent guard, so that the
+      // guard and the check together cover every stored solution.
+      registered = transported && SCIPaddAdoptionCheck(scip, adoption, d);
+      compatible = registered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
    }
    catch (...)
    {
@@ -1059,6 +1077,8 @@ static SCIP_DECL_EVENTEXEC(publish)
    }
    if (!transported)
       SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
+   else if (!registered)
+      SCIPinfoMessage(scip, nullptr, "fractional bound refused: adoption check registry full\n");
    else if (!compatible)
       SCIPinfoMessage(scip, nullptr,
                       "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
@@ -1070,6 +1090,8 @@ static SCIP_DECL_EVENTEXEC(publish)
       SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
       d->acted = true;
    }
+   if (!d->acted)
+      SCIPremoveAdoptionCheck(scip, adoption, d);
    SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
                    d->visits, d->acted ? 1 : 0);
    SCIPinfoMessage(scip, nullptr,
@@ -1121,6 +1143,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolFractional(SCIP *scip)
                                     SCIP_PRESOLTIMING_FAST, execute, reinterpret_cast<SCIP_PRESOLDATA *>(d)));
    SCIP_CALL(SCIPsetPresolFree(scip, p, destroy));
    SCIP_CALL(SCIPsetPresolInit(scip, p, reset));
+   SCIP_CALL(SCIPsetPresolExit(scip, p, release));
    SCIP_CALL(SCIPsetPresolInitpre(scip, p, prepare));
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &h, "fractional-root", "publish certified original-space root bound",
                                        publish, reinterpret_cast<SCIP_EVENTHDLRDATA *>(d)));
