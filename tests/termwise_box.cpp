@@ -52,10 +52,8 @@ int main()
    CHECK(presolved && !original);
    CALL(SCIPfreeSol(scip, &sol));
    Bounds box = acceptedbox(scip, tx);
-   CHECK(box.lowerfinite && box.lower <= Rat(-9) / Rat(10000000));
-   // Every presolved bound in [cut - radius, cut + radius] is covered with its
-   // own allowance: the lower end stays below -2e-6 + O(eps^2).
-   CHECK(box.lower < Rat(-19) / Rat(10000000));
+   // The presolved bound check accepts x >= -1e-6.
+   CHECK(box.lowerfinite && box.lower <= Rat(-1) / Rat(1000000));
    CHECK(box.upperfinite && box.upper > 1);
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPfree(&scip));
@@ -79,6 +77,37 @@ int main()
    CHECK(SCIPvarIsActive(tx) && SCIPvarGetUbGlobal(tx) == 0 && SCIPgetNConss(scip) == 0);
    box = acceptedbox(scip, tx);
    CHECK(box.upperfinite && box.upper >= Rat(1) / Rat(1000000));
+   CALL(SCIPreleaseVar(scip, &x));
+   CALL(SCIPfree(&scip));
+
+   // Scaling 0.001 x >= 0.00107 by 1000 can round the side 1.07 to 1 when
+   // numerics/epsilon = 1e-4. Whatever bound presolve derives, the box covers
+   // the presolved bound check around it.
+   CALL(SCIPcreate(&scip));
+   CALL(SCIPincludeDefaultPlugins(scip));
+   CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
+   CALL(SCIPsetRealParam(scip, "numerics/epsilon", 1e-4));
+   CALL(SCIPcreateProbBasic(scip, "termwise side rounding"));
+   CALL(SCIPcreateVarBasic(scip, &x, "x", 0, 2, 0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(scip, x));
+   {
+      double thousandth = 0.001;
+      CALL(SCIPcreateConsBasicLinear(scip, &row, "rounded", 1, &x, &thousandth, 0.00107, SCIPinfinity(scip)));
+   }
+   CALL(SCIPaddCons(scip, row));
+   CALL(SCIPreleaseCons(scip, &row));
+   CALL(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+   CALL(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+   CALL(SCIPpresolve(scip));
+   CALL(SCIPgetTransformedVar(scip, x, &tx));
+   CHECK(SCIPvarIsActive(tx));
+   box = acceptedbox(scip, tx);
+   {
+      Rat lb = exact(SCIPvarGetLbGlobal(tx));
+      CHECK(box.lowerfinite && box.lower <= lb - Rat(1) / Rat(1000000) * std::max(Rat(1), Rat(abs(lb))));
+      std::printf("side rounding: presolved lb %.17g, box lower %.17g\n", SCIPvarGetLbGlobal(tx),
+                  box.lower.convert_to<double>());
+   }
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPfree(&scip));
    std::printf("termwise box covers presolved bounds: passed\n");

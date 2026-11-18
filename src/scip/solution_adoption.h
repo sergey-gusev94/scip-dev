@@ -15,12 +15,11 @@
  *
  * Refusing to store a solution is not enough on its own: when enforcement accepts a node's solution, SCIP closes
  * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint
- * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement,
- * after every other handler accepted the solution. The first registration adds one constraint of this handler to
- * the transformed problem; before that the handler is inactive. A refused solution is infeasible: SCIP branches on the unfixed
- * integer variables, or cuts the node off if every variable is a fixed integer. If only continuous variables are
- * unfixed, no branching can separate the solution; the handler then stops the solve with the node still open, so
- * its lower bound stays in the reported dual bound and the solve claims no optimality.
+ * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement, at
+ * a priority below the handlers that can reject a solution. The first registration adds one constraint of this
+ * handler to the transformed problem; before that the handler is inactive. A refused solution never closes or
+ * cuts off its node: SCIP branches on unfixed integer variables; otherwise the handler stops the solve with the
+ * node kept open, so its lower bound stays in the reported dual bound and the solve claims no optimality.
  */
 #ifndef SCIP_SOLUTION_ADOPTION_H
 #define SCIP_SOLUTION_ADOPTION_H
@@ -69,6 +68,22 @@ SCIP_RETCODE SCIPincludeConshdlrAdoption(
 SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_SOL*             sol                 /**< solution candidate */
+   );
+
+/** whether the acceptance tolerances are those a certificate paid for: numerics/feastol at most @p feastol, and
+ *  constraints/linear/checkrelmaxabs off unless the certificate allows it; check before installing a bound */
+SCIP_EXPORT
+SCIP_Bool SCIPadoptionPremisesHold(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             feastol,            /**< feasibility tolerance the certificate paid for */
+   SCIP_Bool             allowrelmaxabs      /**< does the certificate allow constraints/linear/checkrelmaxabs? */
+   );
+
+/** number of registered checks; reductions that keep one point judged by the presolved checks alone (such as
+ *  solving independent components) must not run while it is positive */
+SCIP_EXPORT
+int SCIPgetNAdoptionChecks(
+   SCIP*                 scip                /**< SCIP data structure */
    );
 
 /** the common check of a certificate proved on the original model: the solution passes SCIP's check of the

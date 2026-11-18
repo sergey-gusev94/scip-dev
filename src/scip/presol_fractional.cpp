@@ -462,6 +462,10 @@ struct Packet
       int nv = SCIPgetNOrigVars(scip);
       SCIP_CONS **cc = SCIPgetOrigConss(scip);
       int nc = SCIPgetNOrigConss(scip);
+      // The adoption check covers checked, global, unmodifiable rows only; so may the proof.
+      for (int i = 0; i < nc; ++i)
+         if (!SCIPconsIsChecked(cc[i]) || SCIPconsIsModifiable(cc[i]) || SCIPconsIsLocal(cc[i]))
+            throw Refuse(__LINE__);
       if (nv > NONZEROS / 4)
          throw Refuse(__LINE__);
       work.tick(static_cast<long>(nv) + nc);
@@ -1068,7 +1072,8 @@ static SCIP_DECL_EVENTEXEC(publish)
       transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
       // Register the adoption check before the incumbent guard, so that the
       // guard and the check together cover every stored solution.
-      registered = transported && SCIPaddAdoptionCheck(scip, adoption, d);
+      registered = transported && SCIPadoptionPremisesHold(scip, d->feastol, FALSE) &&
+                   SCIPaddAdoptionCheck(scip, adoption, d);
       compatible = registered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
    }
    catch (...)
@@ -1078,7 +1083,7 @@ static SCIP_DECL_EVENTEXEC(publish)
    if (!transported)
       SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
    else if (!registered)
-      SCIPinfoMessage(scip, nullptr, "fractional bound refused: adoption check registry full\n");
+      SCIPinfoMessage(scip, nullptr, "fractional bound refused: changed tolerances or no adoption check\n");
    else if (!compatible)
       SCIPinfoMessage(scip, nullptr,
                       "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",

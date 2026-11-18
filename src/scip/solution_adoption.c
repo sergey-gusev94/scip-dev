@@ -95,6 +95,26 @@ SCIP_Bool SCIPsetAdoptionChecksPass(
    return TRUE;
 }
 
+SCIP_Bool SCIPadoptionPremisesHold(
+   SCIP*                 scip,
+   SCIP_Real             feastol,
+   SCIP_Bool             allowrelmaxabs
+   )
+{
+   SCIP_Bool relmaxabs = TRUE;
+
+   return SCIPfeastol(scip) <= feastol
+      && SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs) == SCIP_OKAY
+      && (!relmaxabs || allowrelmaxabs);
+}
+
+int SCIPgetNAdoptionChecks(
+   SCIP*                 scip
+   )
+{
+   return scip->set->nadoptionchecks;
+}
+
 SCIP_Bool SCIPadoptionAcceptedByOriginal(
    SCIP*                 scip,
    SCIP_SOL*             sol,
@@ -104,7 +124,6 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
 {
    SCIP_STAGE stage = SCIPgetStage(scip);
    SCIP_VAR** vars;
-   SCIP_Bool relmaxabs = TRUE;
    SCIP_Bool feasible = FALSE;
    int nvars;
    int i;
@@ -115,12 +134,12 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
       return FALSE;
 
    /* The tolerance premises belong to the certificate, not to the solution. If they changed after
-    * registration, refusing solutions one by one could cut off nodes on a false basis: stop instead. */
-   if( !(SCIPfeastol(scip) <= feastol) || SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmaxabs)
-      != SCIP_OKAY || (relmaxabs && !allowrelmaxabs) )
+    * registration, stop the solve: enforcement then keeps the node open instead of refusing on a false basis. */
+   if( !SCIPadoptionPremisesHold(scip, feastol, allowrelmaxabs) )
    {
-      SCIPwarningMessage(scip, "adoption: acceptance tolerances changed after a certificate was registered; "
-         "contract failure, stopping the solve\n");
+      if( !SCIPisStopped(scip) )
+         SCIPwarningMessage(scip, "adoption: acceptance tolerances changed after a certificate was registered; "
+            "contract failure, stopping the solve\n");
       if( stage == SCIP_STAGE_SOLVING )
          (void)SCIPinterruptSolve(scip);
       return FALSE;
@@ -161,24 +180,17 @@ struct SCIP_ConshdlrData
    SCIP_Longint          nunresolved;        /**< refusals no branching could separate */
 };
 
-/** runs the registered checks on the solution to enforce (NULL: the LP or pseudo solution) */
+/** runs the registered checks on a solution of the node: the solution to enforce (NULL: the LP or pseudo solution) */
 static
-SCIP_RETCODE enforceAdoption(
+SCIP_RETCODE adoptsSolution(
    SCIP*                 scip,
-   SCIP_CONSHDLR*        conshdlr,
    SCIP_SOL*             sol,
    SCIP_Bool             pseudo,
-   SCIP_Bool             solinfeasible,
-   SCIP_RESULT*          result
+   SCIP_Bool*            accepted
    )
 {
-   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
    SCIP_SOL* current = sol;
-   SCIP_Bool accepted;
 
-   *result = SCIP_FEASIBLE;
-   if( scip->set->nadoptionchecks == 0 || solinfeasible )
-      return SCIP_OKAY;
    if( current == NULL )
    {
       if( pseudo )
@@ -190,24 +202,66 @@ SCIP_RETCODE enforceAdoption(
          SCIP_CALL( SCIPcreateLPSol(scip, &current, NULL) );
       }
    }
-   accepted = SCIPsetAdoptionChecksPass(scip->set, current);
+   *accepted = SCIPsetAdoptionChecksPass(scip->set, current);
    if( sol == NULL )
    {
       SCIP_CALL( SCIPfreeSol(scip, &current) );
+   }
+   return SCIP_OKAY;
+}
+
+/** enforces the registered checks
+ *
+ *  A refused solution never closes or cuts off the node. With unfixed integer variables, SCIP branches on them.
+ *  For a pseudo solution with continuous variables or active pricers, SCIP solves the LP, whose solution is
+ *  enforced next. Otherwise, and whenever the solve is stopping (for example after a changed premise), the solve
+ *  stops with the node kept open as a single child, so its lower bound stays in the reported dual bound: under
+ *  the acceptance tolerances even a node whose variables are all fixed can contain points the checks accept.
+ */
+static
+SCIP_RETCODE enforceAdoption(
+   SCIP*                 scip,
+   SCIP_CONSHDLR*        conshdlr,
+   SCIP_SOL*             sol,
+   SCIP_Bool             pseudo,
+   SCIP_Bool             solinfeasible,
+   SCIP_RESULT*          result
+   )
+{
+   SCIP_CONSHDLRDATA* data = SCIPconshdlrGetData(conshdlr);
+   SCIP_NODE* child;
+   SCIP_Bool accepted;
+
+   *result = SCIP_FEASIBLE;
+   if( scip->set->nadoptionchecks == 0 || solinfeasible )
+      return SCIP_OKAY;
+   SCIP_CALL( adoptsSolution(scip, sol, pseudo, &accepted) );
+   /* SCIP may store the relaxation solution instead of the enforced one when the node closes */
+   if( accepted && sol == NULL && SCIPisRelaxSolValid(scip) )
+   {
+      SCIP_SOL* relaxsol;
+
+      SCIP_CALL( SCIPcreateRelaxSol(scip, &relaxsol, NULL) );
+      accepted = SCIPsetAdoptionChecksPass(scip->set, relaxsol);
+      SCIP_CALL( SCIPfreeSol(scip, &relaxsol) );
    }
    if( accepted )
       return SCIP_OKAY;
 
    ++data->nenforefusals;
-   *result = SCIP_INFEASIBLE;
-   if( SCIPgetNPseudoBranchCands(scip) == 0 && SCIPgetNContVars(scip) > 0 )
+   if( !SCIPisStopped(scip) && (SCIPgetNPseudoBranchCands(scip) > 0
+         || (pseudo && (SCIPgetNContVars(scip) > 0 || SCIPgetNActivePricers(scip) > 0))) )
    {
-      /* no branching separates the solution: stop with the node open */
-      if( data->nunresolved++ == 0 )
-         SCIPwarningMessage(scip, "adoption: a solution accepted by every other constraint handler fails a registered "
-            "check and only continuous variables are unfixed; stopping the solve with the node open\n");
-      SCIP_CALL( SCIPinterruptSolve(scip) );
+      *result = SCIP_INFEASIBLE;
+      return SCIP_OKAY;
    }
+
+   if( data->nunresolved++ == 0 )
+      SCIPwarningMessage(scip, "adoption: a solution accepted by the other constraint handlers fails a registered "
+         "check and no branching separates it; stopping the solve with the node open\n");
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   SCIP_CALL( SCIPcreateChild(scip, &child, 1.0, SCIPgetLocalTransEstimate(scip)) );
+   *result = SCIP_BRANCHED;
    return SCIP_OKAY;
 }
 

@@ -28,7 +28,13 @@ static SCIP_Bool refuseLarge(SCIP *scip, SCIP_SOL *sol, void *data)
    return SCIPgetSolVal(scip, sol, (SCIP_VAR *)data) <= 0.5;
 }
 
-static SCIP *model(SCIP_VARTYPE type, SCIP_VAR **x)
+/* a certificate that paid for feastol 1e-7 while SCIP runs at 1e-6: a changed premise */
+static SCIP_Bool stalePremise(SCIP *scip, SCIP_SOL *sol, void *data)
+{
+   return SCIPadoptionAcceptedByOriginal(scip, sol, 1e-7, FALSE);
+}
+
+static SCIP *model(SCIP_VARTYPE type, SCIP_VAR **x, SCIP_ADOPTIONCHECK check)
 {
    SCIP *scip = NULL;
    SCIP_VAR *y = NULL;
@@ -53,9 +59,9 @@ static SCIP *model(SCIP_VARTYPE type, SCIP_VAR **x)
    CALL(SCIPaddCons(scip, row));
    CALL(SCIPreleaseCons(scip, &row));
    CALL(SCIPreleaseVar(scip, &y));
-   CHECK(!SCIPaddAdoptionCheck(scip, refuseLarge, *x)); /* needs the transformed problem */
+   CHECK(!SCIPaddAdoptionCheck(scip, check, *x)); /* needs the transformed problem */
    CALL(SCIPtransformProb(scip));
-   CHECK(SCIPaddAdoptionCheck(scip, refuseLarge, *x));
+   CHECK(SCIPaddAdoptionCheck(scip, check, *x));
    CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1);
    return scip;
 }
@@ -66,12 +72,14 @@ int main(void)
    SCIP_VAR *x = NULL;
    int i;
 
-   /* Integer variables: the refused leaf is branched on, and the accepted optimum x = 0, y = 1 is found. A
-    * refusal at storage alone would close the root as a feasible leaf and report the problem infeasible. */
-   scip = model(SCIP_VARTYPE_BINARY, &x);
+   /* Integer variables: the refused root is branched on, and the accepted point x = 0, y = 1 is found. The node
+    * x = 1, y = 0 has all variables fixed; under the tolerances it can still contain accepted points, so it is
+    * kept open and the solve stops. A refusal at storage alone would close the root as a feasible leaf and
+    * report the problem infeasible; a cutoff of the fixed node would claim optimality at -1. */
+   scip = model(SCIP_VARTYPE_BINARY, &x, refuseLarge);
    CALL(SCIPsolve(scip));
-   CHECK(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL);
-   CHECK(SCIPisEQ(scip, SCIPgetPrimalbound(scip), -1) && SCIPisEQ(scip, SCIPgetDualbound(scip), -1));
+   CHECK(SCIPgetStatus(scip) == SCIP_STATUS_USERINTERRUPT);
+   CHECK(SCIPgetDualbound(scip) <= -2 + 1e-9);
    for (i = 0; i < SCIPgetNSols(scip); ++i)
       CHECK(SCIPgetSolVal(scip, SCIPgetSols(scip)[i], x) <= 0.5);
    CHECK(scip->set->nadoptionchecks == 1);
@@ -80,12 +88,21 @@ int main(void)
 
    /* Continuous variables: no branching separates the refused LP optimum. The solve stops with the root open,
     * so the reported dual bound still covers its region (the accepted optimum is -1.5 at x = 0.5, y = 0.5). */
-   scip = model(SCIP_VARTYPE_CONTINUOUS, &x);
+   scip = model(SCIP_VARTYPE_CONTINUOUS, &x, refuseLarge);
    CALL(SCIPsolve(scip));
    CHECK(SCIPgetStatus(scip) == SCIP_STATUS_USERINTERRUPT);
    CHECK(SCIPgetDualbound(scip) <= -1.5);
    for (i = 0; i < SCIPgetNSols(scip); ++i)
       CHECK(SCIPgetSolVal(scip, SCIPgetSols(scip)[i], x) <= 0.5);
+   CALL(SCIPreleaseVar(scip, &x));
+   CALL(SCIPfree(&scip));
+
+   /* A changed premise refuses without testing the point: the solve stops with the node open instead of
+    * cutting it off. */
+   scip = model(SCIP_VARTYPE_BINARY, &x, stalePremise);
+   CALL(SCIPsolve(scip));
+   CHECK(SCIPgetStatus(scip) == SCIP_STATUS_USERINTERRUPT);
+   CHECK(SCIPgetDualbound(scip) <= -2 + 1e-9 && SCIPgetNSols(scip) == 0);
    CALL(SCIPreleaseVar(scip, &x));
    CALL(SCIPfree(&scip));
 

@@ -1421,7 +1421,6 @@ SCIP_Bool primalExistsOrigSol(
    return FALSE;
 }
 
-/** check if we are willing to check the solution for feasibility */
 /** whether every registered adoption check accepts the solution (solution_adoption.h) */
 static
 SCIP_Bool primalAdopts(
@@ -1435,6 +1434,7 @@ SCIP_Bool primalAdopts(
    return FALSE;
 }
 
+/** check if we are willing to check the solution for feasibility */
 static
 SCIP_Bool solOfInterest(
    SCIP_PRIMAL*          primal,             /**< primal data */

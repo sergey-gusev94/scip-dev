@@ -1700,10 +1700,14 @@ bool reportBelowFloor(SCIP *scip, SCIP_SOL *sol, Data &d)
    double value = SCIPgetSolOrigObj(scip, sol);
    if (std::isfinite(value) && Q(value) >= d.safe && SCIPgetSolTransObj(scip, sol) >= d.internal)
       return false;
-   ++d.failures;
-   SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
-                            "contract failure\n", value, d.safe.convert_to<double>());
-   SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n", d.failures);
+   // Enforcement and storage both run the adoption check on the same point: report it once.
+   if (d.failures == 0)
+   {
+      ++d.failures;
+      SCIPwarningMessage(scip, "trim-loss-cells: later incumbent %.17g below published bound %.17g; "
+                               "contract failure\n", value, d.safe.convert_to<double>());
+      SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] contract_failures=%d later_incumbent=1\n", d.failures);
+   }
    // The adoption hook cannot return an error; stop so the run cannot end as optimal.
    if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING)
       (void)SCIPinterruptSolve(scip);

@@ -1470,10 +1470,10 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       // solution.
       try {
          double published=originalBoundToInternal(scip,data->paid);
-         if(!SCIPaddAdoptionCheck(scip,facilityAdoption,data))
+         if(!SCIPadoptionPremisesHold(scip,data->paidfeastol,FALSE) || !SCIPaddAdoptionCheck(scip,facilityAdoption,data))
          {
             if(++data->guardrefusals==1)
-               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused reason=adoption-registry\n");
+               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused reason=adoption\n");
          }
          else if(paidGuard(scip,data->paid,published))
          { *lowerbound=published; data->lastpublished=published; ++data->publications; *result=SCIP_SUCCESS; }
