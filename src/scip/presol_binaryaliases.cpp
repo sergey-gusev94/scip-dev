@@ -351,6 +351,9 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
          allowance = add(allowance, mul(mul(gamma(nvars), rawmagnitude), box));
          allowance = add(allowance, point(std::ldexp(1.0, -1000)));
          Interval slack = add(allowance, mul(iota, magnitude));
+         /* SCIP clamps a linear activity at its infinity value; stay far below. */
+         if( mul(rawmagnitude, box).sup >= 0.25 * SCIPinfinity(scip) )
+            continue;
          if( !(smallest > slack.sup) )
             continue;
          for( const auto& term : coefficients )
@@ -462,8 +465,10 @@ Polynomial capture(SCIP_EXPR* expr, const std::map<SCIP_VAR*, int>& indices, int
 /* Upper bound on |value| of every node of the stored tree, with absolute
  * coefficients and no cancellation, and the number of floating-point
  * operations SCIP performs on it. Then |fl(row) - row| <= gamma_ops * bound
- * (standard forward-error bound for trees of + and *; pow with an integer
- * exponent at most 2 is evaluated by multiplication). */
+ * (standard forward-error bound for trees of + and *). A pow node is admitted
+ * only where capture admits it: SCIP evaluates it with libm pow, but every
+ * square of a variable term is refused below (x^2 = x collapse), so only
+ * constant powers remain, whose value capture reads exactly. */
 Interval treeMagnitude(SCIP_EXPR* expr, SCIP_VAR* carrier, Interval carriermag, Interval binarymag,
    long& ops, int& work, int depth)
 {
@@ -623,16 +628,27 @@ std::vector<Relation> quadraticDominance(SCIP* scip, int& work)
    long ops = 0;
    Interval rowside = point(std::fabs(equality || upper ? rhs : lhs));
    Interval polymag = treeMagnitude(root, carriervar, point(0.0), spin, ops, work, 0);
+   /* The pad 1 covers the row's acceptance tolerance plus its evaluation
+    * error; both are checked below. */
    Interval carriermag = quot(add(add(rowside, polymag), point(1.0)), point(std::fabs(a)));
    ops = 0;
    Interval rowmag = treeMagnitude(root, carriervar, carriermag, spin, ops, work, 0);
    if( ops > MAX_WORK )
       throw Refusal();
    Interval rowerror = add(mul(gamma(static_cast<int>(ops) + 1), rowmag), point(std::ldexp(1.0, -1000)));
+   if( !(add(rowerror, iota).sup <= 1.0) )
+      throw Refusal();
+   /* The kept point's carrier must be a binary64 value: rounding it costs at
+    * most |obj| * ulp(carrier) in the objective. On an equality row the
+    * carrier must also have a binary64 value inside the accepted window. */
+   Interval carrierulp = mul(carriermag, point(std::ldexp(1.0, -51)));
+   if( equality && !(add(mul(carrierulp, point(std::fabs(a))), scaled(rowerror, 2.0)).sup < iota.inf) )
+      throw Refusal();
    Interval objmag = mul(point(std::fabs(obj)), carriermag);
    for( int i = 0; i < carrier; ++i )
       objmag = add(objmag, mul(point(std::fabs(SCIPvarGetObj(binaries[i]))), spin));
    Interval objerror = add(mul(gamma(SCIPgetNVars(scip) + 1), objmag), point(std::ldexp(1.0, -1000)));
+   objerror = add(objerror, mul(point(std::fabs(obj)), carrierulp));
    Interval slack = scaled(add(mul(point(absupper(factor)), rowerror), objerror), 4.0);
    for( int i = 0; i < carrier; ++i )
    {
