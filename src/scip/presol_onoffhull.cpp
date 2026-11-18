@@ -358,7 +358,7 @@ static void buildbox(SCIP *scip, Data *d)
    Q tau = exact(SCIPfeastol(scip));
    if (tau <= 0 || tau >= Q(1, 100))
       throw Refusal("tolerance");
-   Q theta = tau / (1 - tau);
+   Q theta = boundtheta(tau);
    d->charge(d->vars.size());
    d->box.assign(d->vars.size(), {1, 0});
    for (size_t i = 0; i < d->vars.size(); ++i)
@@ -495,7 +495,7 @@ static Poly plane(SCIP *scip, Data *d, const FCand &c, SCIP_SOL *sol, Q &slack)
    add(out, alg.t, h, d);
    Q err = 0;
    exprange(scip, d, expr, err);
-   slack = exact(SCIPfeastol(scip)) + err;
+   slack = absolutethreshold(exact(SCIPfeastol(scip))) + err;
    // This support is for the final stored expression, so no original-expression
    // tolerance or final original-check warning is used as an acceptance premise.
    return out;

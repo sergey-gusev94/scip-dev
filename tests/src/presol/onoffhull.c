@@ -178,7 +178,7 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled, int dropp
    SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/onoffhull/maxrounds", -1));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
-   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrestarts", 2));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrestarts", restart ? 2 : 0));
    if (scaled)
    {
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "constraints/linear/maxprerounds", 1));
@@ -275,6 +275,8 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled, int dropp
    }
    else if (!implied)
    {
+      if (!restart)
+         cr_assert(SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
       SCIP_CALL_ABORT(SCIPfreeTransform(scip));
       cr_assert(!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
    }

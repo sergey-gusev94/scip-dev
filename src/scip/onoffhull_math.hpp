@@ -406,5 +406,20 @@ inline double up(const Q &x)
       d = std::nextafter(d, INFINITY);
    return d;
 }
+inline Q absolutethreshold(const Q &tau)
+{
+   // fl(activity-side) <= tau: pay the subtraction's rounding and underflow.
+   return (tau + Q(1, Z(1) << 1074)) / (1 - Q(1, Z(1) << 48));
+}
+inline Q boundtheta(const Q &tau)
+{
+   // SCIPrelDiff subtracts and divides by max(1, |x|, |b|). Cover both
+   // primitive roundings before applying the exact relative-check lemma.
+   Q unit = Q(1, Z(1) << 48), tiny = Q(1, Z(1) << 1074);
+   Q effective = (tau + 4 * tiny) / ((1 - unit) * (1 - unit));
+   if (effective <= 0 || effective >= Q(1, 100))
+      throw Refusal("tolerance");
+   return effective / (1 - effective);
+}
 } // namespace onoffhull
 #endif

@@ -46,6 +46,14 @@ static std::pair<std::string, size_t> wide_log_sum(int atoms)
 int main()
 {
    {
+      double side = 0x1.a86547aca8990p+0, point = 0x1.a865637cd7c00p+0;
+      Q tau = exact(1e-6), b = exact(side), x = exact(point);
+      assert((point - side) / point <= 1e-6);
+      assert(x > b / (1 - tau)); // bare real-arithmetic lemma misses this native endpoint
+      assert(x <= b * (1 + boundtheta(tau)));
+      assert(absolutethreshold(tau) > tau);
+   }
+   {
       // The native product underflows on the first operand and stays zero,
       // while later factors amplify its lost value. Pay eta before each step.
       Q value = Q(1, Z(1) << 1074), error = 0;
