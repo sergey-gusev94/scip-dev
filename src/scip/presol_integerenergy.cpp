@@ -627,8 +627,8 @@ bool sqrtUp(const Q& x, Q& result)
  * most gamma_D P(|x|), where P evaluates the tree with absolute coefficients.
  * An underflow error tiny at a node is multiplied by its ancestors' siblings,
  * at most C (1 + gamma_D) (1 + sum x^2) with C the product of max(1, A_v(1))
- * over all nodes and coefficients; a square doubles an incoming error of its
- * base, which the squared C of that node absorbs. For tree degree <= 2 every monomial is at
+ * over all nodes and coefficients. A square counts its base's roundings
+ * twice (2r + 64), which covers the doubling of an incoming relative error. For tree degree <= 2 every monomial is at
  * most 1 + sum x_i^2, so P(|x|) <= P(1) (1 + sum x_i^2). */
 struct Tree
 {
