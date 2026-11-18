@@ -14,7 +14,7 @@ static SCIP_Real incumbentDelta;
 static SCIP_Bool installIncumbent;
 static SCIP_Bool publicationChecked;
 static SCIP_Bool addWorseWitness;
-enum Edit { NONE, REPLACE, CONSTANT, OBJECTIVE, OFFSET, CALLBACK };
+enum Edit { NONE, REPLACE, CONSTANT, OBJECTIVE, OFFSET, CALLBACK, ADDVAR };
 static Edit editMode;
 static SCIP_Bool editRan;
 
@@ -65,7 +65,7 @@ static SCIP_DECL_PRESOLEXEC(seedIncumbent)
 static SCIP_DECL_PRESOLEXEC(editModel)
 {
    *result = SCIP_DIDNOTFIND;
-   if( editMode == NONE || editMode == CALLBACK || SCIPgetNConss(scip) != 1 )
+   if( editMode == NONE || editMode == CALLBACK || editMode == ADDVAR || SCIPgetNConss(scip) != 1 )
       return SCIP_OKAY;
    SCIP_CONS* live = SCIPgetConss(scip)[0];
    if( editMode == REPLACE )
@@ -119,8 +119,18 @@ static SCIP_DECL_EVENTEXIT(flipExit)
 
 static SCIP_DECL_EVENTEXEC(flipExec)
 {
-   if( editMode != CALLBACK || editRan || SCIPgetStage(scip) != SCIP_STAGE_PRESOLVING )
+   if( (editMode != CALLBACK && editMode != ADDVAR) || editRan || SCIPgetStage(scip) != SCIP_STAGE_PRESOLVING )
       return SCIP_OKAY;
+   if( editMode == ADDVAR )
+   {
+      /* ADDVAR: the callback adds a transformed variable with a nonzero cost instead. */
+      SCIP_VAR* extra = nullptr;
+      SCIP_CALL( SCIPcreateVarBasic(scip, &extra, "w", 0, 1, -1, SCIP_VARTYPE_CONTINUOUS) );
+      SCIP_CALL( SCIPaddVar(scip, extra) );
+      SCIP_CALL( SCIPreleaseVar(scip, &extra) );
+      editRan = TRUE;
+      return SCIP_OKAY;
+   }
    SCIP_VAR* original = SCIPfindVar(scip, "z");
    SCIP_VAR* transformed = nullptr;
    SCIP_CALL( SCIPgetTransformedVar(scip, original, &transformed) );
@@ -239,6 +249,8 @@ int main(int argc, char** argv)
       if( selected < 0 || selected == 9 ) run(0, 0, false, false, true, sense, NONE, true); // integer [0,1] input path
       if( selected < 0 || selected == 11 ) // carrier cost flipped by a callback during witness submission
          run(0, 0, false, false, false, sense, CALLBACK, false, 10, "<x>+<y>-2*<x>*<y>-<z>");
+      if( selected < 0 || selected == 12 ) // a callback adds a costed variable during witness submission
+         run(0, 0, false, false, false, sense, ADDVAR, false, 10, "<x>+<y>-2*<x>*<y>-<z>");
       if( selected < 0 || selected == 10 ) // original carrier bound below the attainer, rounded to zero in the live model
          run(0, 0, false, false, false, sense, NONE, false, -5e-10, "<x>+<y>-2*<x>*<y>-<z>");
    }

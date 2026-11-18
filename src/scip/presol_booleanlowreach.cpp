@@ -346,16 +346,23 @@ static SCIP_DECL_PRESOLEXEC(presolExecLegacyBooleanlowreach)
        * original offset. Submission can dispatch callbacks, so this is checked again before
        * tightening, together with the carrier cost the dynamic program used and zero costs on
        * every other variable in both spaces. */
-      const auto objectiveIdentity = [&binaries, scip, auxiliary, origcarrier, objective]()
+      const auto objectiveIdentity = [scip, auxiliary, origcarrier, objective]()
       {
          using scip_optimum::Rational;
          const SCIP_Real scale = SCIPgetTransObjscale(scip);
          const int sense = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MAXIMIZE ? -1 : 1;
-         if( SCIPvarGetObj(auxiliary) != SCIP_Real(objective) )
-            return false;
-         for( SCIP_VAR* binary : binaries )
-            if( SCIPvarGetObj(binary) != 0.0 )
+         /* Scan the current transformed variables: a callback may have added one. */
+         bool carrierfound = false;
+         for( int i = 0; i < SCIPgetNVars(scip); ++i )
+         {
+            SCIP_VAR* var = SCIPgetVars(scip)[i];
+            if( var == auxiliary )
+               carrierfound = SCIPvarGetObj(var) == SCIP_Real(objective);
+            else if( SCIPvarGetObj(var) != 0.0 )
                return false;
+         }
+         if( !carrierfound )
+            return false;
          for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
             if( SCIPgetOrigVars(scip)[i] != origcarrier && SCIPvarGetObj(SCIPgetOrigVars(scip)[i]) != 0.0 )
                return false;
