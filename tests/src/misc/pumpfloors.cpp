@@ -873,8 +873,10 @@ Test(pumpfloors, refuses_unchecked_lp_primal_feasibility) {
   SCIP_CALL_ABORT(SCIPsetBoolParam(s, "lp/checkprimfeas", TRUE));
   SCIP_CALL_ABORT(SCIPsolve(s));
   cr_assert_eq(state(s)->rows.size(), 11);
+  cr_assert_eq(SCIPgetStage(s), SCIP_STAGE_SOLVED);
   SCIP_CALL_ABORT(SCIPsetBoolParam(s, "lp/checkprimfeas", FALSE));
   SCIP_CALL_ABORT(SCIPpresolve(s)); // frees the transform: rows certified for the check
+  cr_assert_eq(SCIPgetStage(s), SCIP_STAGE_PRESOLVED);
   cr_assert(state(s)->rows.empty());
   SCIP_CALL_ABORT(SCIPsetLongintParam(s, "limits/nodes", 2));
   SCIP_CALL_ABORT(SCIPsolve(s));

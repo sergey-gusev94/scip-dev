@@ -1989,6 +1989,10 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
       SCIP_CALL(SCIPgetBoolParam(scip, "lp/checkprimfeas", &primal));
       if (relative || !primal || SCIPisExact(scip))
          throw Refusal("unsupported acceptance mode");
+#ifdef SCIP_USE_LPSOLVER_ACTIVITY
+      // The LP check would then use the LP solver's row activities, not SCIP's sums.
+      throw Refusal("unsupported acceptance mode");
+#endif
 #if defined(__GLIBC__) && defined(__x86_64__)
       if (!coveredLibm(gnu_get_libc_version()))
          throw Refusal("unverified native power evaluation");
