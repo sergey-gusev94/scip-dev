@@ -919,8 +919,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerenergy)
          margin.gap, margin.integrality + margin.tolerance + margin.evaluation, margin.integrality,
          margin.tolerance, margin.evaluation);
       /* A message handler may have stored a solution or changed the
-       * tolerance the proof used. */
-      if( SCIPgetNSols(scip) > 0 || SCIPfeastol(scip) != prooftolerance )
+       * tolerance or floating-point environment the proof used. */
+      if( SCIPgetNSols(scip) > 0 || SCIPfeastol(scip) != prooftolerance || !powPlatform() )
          return SCIP_OKAY;
       *result = SCIP_CUTOFF;
       return SCIP_OKAY;
