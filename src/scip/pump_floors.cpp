@@ -188,6 +188,7 @@ struct State
    SCIP_Bool enabled = FALSE;
    SCIP_Real feastol = 0;
    SCIP_Real epsilon = 0;
+   bool installing = false;
    std::vector<SCIP_CONS*> rows;
 };
 struct Model
@@ -374,9 +375,15 @@ struct Model
          for (const auto& t : row.p)
          {
             budget.pay();
+            // The row may be the negated copy of a stored side, and the
+            // integrality test is not symmetric at its boundary: charge the
+            // change if either sign would be rounded.
             double a = t.second.convert_to<double>();
-            double lp = SCIPisIntegral(scip, a) ? SCIPround(scip, a) : a;
-            Q shift = absq(rational(lp) - t.second);
+            Q shift = 0;
+            if (SCIPisIntegral(scip, a))
+               shift = absq(rational(SCIPround(scip, a)) - t.second);
+            if (SCIPisIntegral(scip, -a))
+               shift = maxq(shift, absq(rational(SCIPround(scip, -a)) + t.second));
             Aff mag = t.first[0] == unknown ? Aff{{0, 1}} : Aff{{box[t.first[0]].mag(), 0}};
             error = plus(error, scale(mag, shift));
             terms = plus(terms, scale(mag, absq(t.second) + shift));
@@ -1898,6 +1905,18 @@ extern "C" SCIP_RETCODE SCIPincludePumpFloors(SCIP* scip, void** data)
       *data = s;
    return code;
 }
+extern "C" SCIP_RETCODE SCIPinstallPumpFloors(SCIP* scip)
+{
+   State* s = state(scip);
+   // Rows from an earlier run were deleted when presolve started again; rows
+   // that exist here were installed for this presolved model already.
+   if (!s || SCIPgetStage(scip) != SCIP_STAGE_PRESOLVED || !s->rows.empty())
+      return SCIP_OKAY;
+   s->installing = true;
+   SCIP_RETCODE code = SCIPapplyPumpFloors(scip);
+   s->installing = false;
+   return code;
+}
 extern "C" SCIP_Bool SCIPpumpFloorsActive(SCIP* scip)
 {
    State* s = state(scip);
@@ -1944,10 +1963,10 @@ extern "C" SCIP_RETCODE SCIPapplyPumpFloors(SCIP* scip)
       return SCIP_OKAY;
    if (!s->enabled && s->rows.empty())
       return SCIP_OKAY;
-   // In the presolved stage rows cannot be deleted. The solve calls this once,
-   // immediately before the search starts, after deleting rows at presolve;
-   // rows that exist here come from an explicit earlier call in this stage.
-   if (SCIPgetStage(scip) == SCIP_STAGE_PRESOLVED && !s->rows.empty())
+   // In the presolved stage the rows are installed only by the solve, through
+   // SCIPinstallPumpFloors, immediately before the search starts; rows cannot
+   // be deleted there, so a direct call in that stage does nothing.
+   if (SCIPgetStage(scip) == SCIP_STAGE_PRESOLVED && !s->installing)
       return SCIP_OKAY;
    SCIP_CALL(clear(scip, s));
    if (!s->enabled)

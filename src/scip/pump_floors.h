@@ -9,6 +9,8 @@ extern "C"
 #endif
    SCIP_RETCODE SCIPincludePumpFloors(SCIP *scip, void **data);
    SCIP_RETCODE SCIPapplyPumpFloors(SCIP *scip);
+   /** certifies and adds the rows on the presolved model; called by SCIPsolve before the search starts */
+   SCIP_RETCODE SCIPinstallPumpFloors(SCIP *scip);
    SCIP_RETCODE SCIPresetPumpFloors(SCIP *scip);
    SCIP_RETCODE SCIPrefreshPumpFloors(SCIP *scip);
    /** whether certified pump rows are in use; SCIP does not restart then */

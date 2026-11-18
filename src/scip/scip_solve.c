@@ -2800,7 +2800,7 @@ SCIP_RETCODE SCIPsolve(
          }
 
          /* certify pump rows against the checks of the presolved model, as it stands when the search starts */
-         SCIP_CALL( SCIPapplyPumpFloors(scip) );
+         SCIP_CALL( SCIPinstallPumpFloors(scip) );
 
          /* initialize solving process data structures */
          SCIP_CALL( initSolve(scip, FALSE) );
