@@ -255,13 +255,15 @@ void requireDefaultRowChecks(SCIP* scip)
    if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
-/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|): near |b| = 1e6 it accepts the next integer
- *  outside the box. The search covers lower..upper only, so refuse when a bound check admits lower - 1 or
- *  upper + 1. */
+/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|): near |b| = 1e6 it accepts points next to the
+ *  integer outside the box. Such points are not exactly feasible, so the exact-optimum exception would allow
+ *  the fixing; refuse anyway, so that the search covers every integer neighborhood SCIP accepts. The point
+ *  lower - 1 + feastol is integral within tolerance and closest to the box; bound checks are monotone. */
 void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long long upper)
 {
-   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,static_cast<double>(lower-1),lb))
-      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,static_cast<double>(upper+1),ub)) ) throw Decline();
+   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,static_cast<double>(lower-1)+SCIPfeastol(scip),lb))
+      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,static_cast<double>(upper+1)-SCIPfeastol(scip),ub)) )
+      throw Decline();
 }
 
 /** Supports a direct linear objective or one free continuous objective carrier. */

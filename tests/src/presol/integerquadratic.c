@@ -800,6 +800,12 @@ Test(integerquadratic,supplied_incumbent_below_optimum_declines)
    cr_assert_lt(SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip)),-63);
    cr_assert_eq(fixings(),0);
 }
+/* A stored copy of the witness point is the stored witness. */
+Test(integerquadratic,supplied_incumbent_at_optimum_fixes)
+{
+   supplyIncumbent(1);
+   cr_assert_eq(fixings(),1);
+}
 /* An incumbent above the optimum is no reason to refuse; the stored witness becomes best. */
 Test(integerquadratic,supplied_incumbent_above_optimum_fixes)
 {

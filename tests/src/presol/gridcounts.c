@@ -362,6 +362,12 @@ Test(gridcounts, incumbent_above_optimum_still_fixes)
    cr_assert(fixesWithIncumbent(0.5));
 }
 
+/* SCIP keeps the supplied copy of the optimum and does not store the equal witness; it is still the witness. */
+Test(gridcounts, incumbent_at_optimum_still_fixes)
+{
+   cr_assert(fixesWithIncumbent(0.0));
+}
+
 Test(gridcounts, refuses_incomplete_column_set)
 {
    const int a[] = {1, 2};

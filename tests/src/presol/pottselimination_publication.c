@@ -87,6 +87,12 @@ Test(pottspublication, incumbent_below_optimum_refuses)
    cr_assert_lt(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)), 33554431.0 - 15);
 }
 
+/* An optimal point stored before presolve does not block the tightening. */
+Test(pottspublication, incumbent_at_optimum_tightens)
+{
+   cr_assert_eq(tighteningsWithIncumbent(TRUE, 1.0), 1);
+}
+
 Test(pottspublication, without_incumbent_tightens)
 {
    cr_assert_eq(tighteningsWithIncumbent(FALSE, 0), 1);

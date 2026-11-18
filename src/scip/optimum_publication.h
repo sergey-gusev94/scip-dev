@@ -47,8 +47,9 @@ SCIP_Bool SCIPoptimumPublicationAllowed(
 /** returns SCIP's best solution if it has exactly the values of a witness on every original and every active
  *  variable, else NULL
  *
- *  SCIPtrySol() stores a copy of the witness, or none if an equal solution is already stored (for example, one
- *  a heuristic found). Either way the stored witness is then this best solution.
+ *  SCIPtrySol() stores a copy of the witness, or none if SCIP considers an already stored solution equal (for
+ *  example, one a heuristic found). SCIP's equality test uses epsilon; if the stored one differs from the
+ *  witness at all, this returns NULL and the caller refuses.
  */
 SCIP_EXPORT
 SCIP_SOL* SCIPoptimumBestWithValues(
@@ -63,8 +64,8 @@ SCIP_SOL* SCIPoptimumBestWithValues(
 #include <algorithm>
 #include <cmath>
 
-/* Exact versions for an optimum that need not be a binary64 number. A feature that publishes
- * fixings rather than a binary64 bound uses these; they omit the retransform check. */
+/* Exact versions for an optimum that need not be a binary64 number. They omit the retransform check of
+ * SCIPoptimumPublicationAllowed(), which concerns a published binary64 bound. */
 namespace scip_optimum
 {
 using Rational = boost::multiprecision::cpp_rational;

@@ -1200,8 +1200,11 @@ SCIP_RETCODE checkNumericalWitness(
             checkObjectivePublication(scip, model, answer, values, solution);
             if( SCIPisStopped(scip) || !SCIPallowStrongDualReds(scip) ) throw Refusal();
             /* The exception publishes only together with the stored witness as the best solution:
-             * another stored point within the objective band must not be best. */
-            if( scip_optimum::bestWithValues(scip, solution) == nullptr ) throw Refusal();
+             * another stored point within the objective band must not be best. Storing during
+             * presolve retransforms the copy, which recomputes its objective; check the stored one. */
+            SCIP_SOL* best = scip_optimum::bestWithValues(scip, solution);
+            const Q internal = answer.value / Q(SCIPgetTransObjscale(scip)) - Q(SCIPgetTransObjoffset(scip));
+            if( !scip_optimum::publicationAllowed(scip, internal, best, best != nullptr) ) throw Refusal();
          }
       }
       catch( const Refusal& ) { *feasible = FALSE; }
