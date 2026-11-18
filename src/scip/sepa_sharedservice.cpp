@@ -11,6 +11,8 @@
 #include "scip/expr_pow.h"
 #include "scip/pub_lp.h"
 #include <cstring>
+#include <cstdint>
+#include <functional>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <chrono>
@@ -21,93 +23,18 @@
 #include <stdexcept>
 #include <vector>
 
+#include "scip/shared_service_structure.hpp"
 namespace {
-using Q = boost::multiprecision::cpp_rational;
-struct VarLess {
-   bool operator()(SCIP_VAR* a, SCIP_VAR* b) const { return SCIPvarGetIndex(a)<SCIPvarGetIndex(b); }
+using namespace service_structure;
+struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0,upper=0; bool conditional=false; };
+struct VariableState { SCIP_VAR* var; double lower,upper; SCIP_VARTYPE type; };
+struct PremiseState { SCIP_CONS* cons; std::vector<std::uint64_t> program; std::vector<VariableState> variables; };
+struct Group : std::vector<Mode> {
+   using std::vector<Mode>::vector;
+   std::vector<PremiseState> premises;
+   Q epsilon=0;
 };
-using Key = std::vector<SCIP_VAR*>;
-struct KeyLess {
-   bool operator()(const Key& a, const Key& b) const {
-      return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), VarLess());
-   }
-};
-using Poly = std::map<Key, Q, KeyLess>;
-struct Decline {};
-struct Budget {};
-Key mon(SCIP_VAR* a, SCIP_VAR* b) {
-   Key k{a,b}; std::sort(k.begin(), k.end(), VarLess()); return k;
-}
-Q get(const Poly& p, const Key& k) { auto i=p.find(k); return i==p.end() ? Q(0) : i->second; }
-bool binary(SCIP_VAR* v) {
-   return SCIPvarGetType(v)!=SCIP_VARTYPE_CONTINUOUS && SCIPvarGetLbGlobal(v)>=0.0 && SCIPvarGetUbGlobal(v)<=1.0;
-}
-struct RationalPoly { Poly n,d; };
-struct Parser {
-   int visits=0, ops=0;
-   void charge(int n=1) { ops+=n; if(ops>200000) throw Budget(); }
-   Poly clean(Poly p) {
-      charge((int)p.size());
-      for(auto i=p.begin(); i!=p.end();) {
-         if(i->second==0) i=p.erase(i);
-         else {
-            if(i->first.size()>2) throw Decline();
-            auto n=numerator(i->second); if(n<0) n=-n;
-            if((n!=0 && boost::multiprecision::msb(n)>2048) || boost::multiprecision::msb(denominator(i->second))>2048) throw Budget();
-            ++i;
-         }
-      }
-      if(p.size()>32) throw Decline();
-      return p;
-   }
-   Poly add(Poly a,const Poly& b) { for(const auto& t:b) a[t.first]+=t.second; return clean(a); }
-   Poly scale(Poly a,const Q& b) { for(auto& t:a) t.second*=b; return clean(a); }
-   Poly mul(const Poly& a,const Poly& b) {
-      charge((int)(a.size()*b.size())); Poly p;
-      for(const auto& x:a) for(const auto& y:b) {
-         Key k=x.first; k.insert(k.end(),y.first.begin(),y.first.end());
-         std::sort(k.begin(),k.end(),VarLess()); p[k]+=x.second*y.second;
-      }
-      return clean(p);
-   }
-   bool positive(const Poly& p) {
-      if(get(p,{})<=0) return false;
-      for(const auto& t:p) if(!t.first.empty() && (t.first.size()!=1 || t.second<=0 || SCIPvarGetLbGlobal(t.first[0])<0.0)) return false;
-      return true;
-   }
-   RationalPoly expr(SCIP* scip,SCIP_EXPR* e,int depth=0) {
-      if(++visits>100000) throw Budget();
-      if(depth>128) throw Decline();
-      if(SCIPisExprVar(scip,e)) return {{{{SCIPgetVarExprVar(e)},Q(1)}}, {{{},Q(1)}}};
-      if(SCIPisExprValue(scip,e) && !std::isfinite(SCIPgetValueExprValue(e))) throw Decline();
-      if(SCIPisExprValue(scip,e)) return {{{{},Q(SCIPgetValueExprValue(e))}}, {{{},Q(1)}}};
-      int nc=SCIPexprGetNChildren(e); auto ch=SCIPexprGetChildren(e);
-      if(SCIPisExprSum(scip,e)) {
-         RationalPoly p{{{{},Q(SCIPgetConstantExprSum(e))}}, {{{},Q(1)}}};
-         auto co=SCIPgetCoefsExprSum(e);
-         for(int i=0;i<nc;++i) {
-            auto q=expr(scip,ch[i],depth+1);
-            p={add(mul(p.n,q.d),scale(mul(q.n,p.d),Q(co[i]))),mul(p.d,q.d)};
-         }
-         return p;
-      }
-      if(SCIPisExprProduct(scip,e)) {
-         RationalPoly p{{{{},Q(SCIPgetCoefExprProduct(e))}}, {{{},Q(1)}}};
-         for(int i=0;i<nc;++i) { auto q=expr(scip,ch[i],depth+1); p={mul(p.n,q.n),mul(p.d,q.d)}; }
-         return p;
-      }
-      if(SCIPisExprPower(scip,e) && nc==1) {
-         auto p=expr(scip,ch[0],depth+1); double exponent=SCIPgetExponentExprPow(e);
-         if(exponent==1.0) return p;
-         if(exponent==2.0) return {mul(p.n,p.n),mul(p.d,p.d)};
-         if(exponent==-1.0 && positive(p.n)) return {p.d,p.n};
-      }
-      throw Decline();
-   }
-};
-struct Mode { SCIP_VAR *s,*t,*y; Q c,alpha; int source=0,link=0; Q offerror=0,activeerror=0,ds=0,dy=0,dt=0,upper=0; };
-using Group=std::vector<Mode>;
-struct Side { Poly p; };
+struct Side { Poly p; SCIP_CONS* cons=nullptr; };
 // Exact interval bounds, including the forward error of binary64 evaluation.
 struct Interval {
    Q lo,hi;
@@ -142,23 +69,24 @@ Evaluation inverse(const Evaluation& a) {
    return {{1/a.value.hi,1/a.value.lo},a.error/(low*(low-a.error))+unit/(low-a.error)+subnormal};
 }
 using Box=std::map<SCIP_VAR*,Interval,VarLess>;
-Evaluation evaluate(SCIP* scip,SCIP_EXPR* expr,const Box& box,int& count) {
+Evaluation evaluate(SCIP* scip,SCIP_EXPR* expr,const Box& box,int& count,Parser* budget=nullptr) {
+   if(budget) budget->charge();
    if(++count>256) throw Decline();
    if(SCIPisExprVar(scip,expr)) return {box.at(SCIPgetVarExprVar(expr)),0};
    if(SCIPisExprValue(scip,expr)) {Q v(SCIPgetValueExprValue(expr));return {{v,v},0};}
    auto children=SCIPexprGetChildren(expr);int n=SCIPexprGetNChildren(expr);
    if(SCIPisExprSum(scip,expr)) {
       Q c(SCIPgetConstantExprSum(expr));Evaluation v{{c,c},0};
-      for(int i=0;i<n;++i) {Q a(SCIPgetCoefsExprSum(expr)[i]);v=v+Evaluation{{a,a},0}*evaluate(scip,children[i],box,count);}
+      for(int i=0;i<n;++i) {Q a(SCIPgetCoefsExprSum(expr)[i]);v=v+Evaluation{{a,a},0}*evaluate(scip,children[i],box,count,budget);}
       return v;
    }
    if(SCIPisExprProduct(scip,expr)) {
       Q c(SCIPgetCoefExprProduct(expr));Evaluation v{{c,c},0};
-      for(int i=0;i<n;++i) v=v*evaluate(scip,children[i],box,count);
+      for(int i=0;i<n;++i) v=v*evaluate(scip,children[i],box,count,budget);
       return v;
    }
    if(SCIPisExprPower(scip,expr) && n==1) {
-      auto a=evaluate(scip,children[0],box,count);double power=SCIPgetExponentExprPow(expr);
+      auto a=evaluate(scip,children[0],box,count,budget);double power=SCIPgetExponentExprPow(expr);
       if(power==1.0) return a;
       if(power==2.0) return a*a;
       if(power==-1.0) return inverse(a);
@@ -185,9 +113,10 @@ Q projectionError(const Poly& p,const Box& box,const std::map<SCIP_VAR*,Q,VarLes
    }
    return error;
 }
-Q affineAllowance(const Poly& p,const Box& box,const Q& eps) {
+Q affineAllowance(const Poly& p,const Box& box,const Q& eps,Parser* budget=nullptr) {
    Evaluation value{{0,0},0};Q magnitude=1;
    for(const auto& term:p) {
+      if(budget) budget->charge(1+(int)term.first.size());
       Evaluation t{{term.second,term.second},0};
       for(auto x:term.first) t=t*Evaluation{box.at(x),0};
       value=value+t;magnitude+=t.value.mag();
@@ -196,7 +125,7 @@ Q affineAllowance(const Poly& p,const Box& box,const Q& eps) {
    // subtraction roundoff. The nonlinear handler instead uses absolute eps.
    return eps/(1-eps)*(magnitude+value.error)+value.error;
 }
-struct Source { Poly p,d; SCIP_EXPR* expr; double bound; Q q; };
+struct Source { Poly p,d; SCIP_EXPR* expr; double bound; Q q; SCIP_CONS* cons=nullptr; };
 struct Premise { Poly p; };
 Q lowerMargin(SCIP_VAR* v,const Q& eps) {
    Q lb(SCIPvarGetLbGlobal(v));return std::max(Q(0),Q(-lb+eps/(1-eps)*std::max(Q(1),Q(abs(lb)))));
@@ -207,7 +136,9 @@ Q acceptanceTolerance(SCIP* scip) {
    return Q(SCIPfeastol(scip))+8*unit+8*subnormal;
 }
 
-void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack,int& work) {
+void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const std::vector<Premise>& links,const Poly& pack,int& work,Parser* budget=nullptr) {
+   auto charge=[&](int n=1) {if(budget) budget->charge(n);};
+   charge((int)group.size()+(int)pack.size());
    Q eps=acceptanceTolerance(scip);if(eps<=0 || eps>=Q(1)/100) throw Decline();
    Box box;Q ds=lowerMargin(group[0].s,eps),dy=eps;
    auto bounds=[&](SCIP_VAR* v) {
@@ -217,7 +148,7 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
       return Interval(l-eps/(1-eps)*std::max(Q(1),Q(abs(l))),u+eps/(1-eps)*std::max(Q(1),Q(abs(u))));
    };
    for(size_t i=0;i<group.size();++i) {
-      auto& m=group[i];const auto& p=links[i].p;
+      charge();auto& m=group[i];const auto& p=links[i].p;
       Q a=get(p,{m.t}),b=abs(get(p,{m.y})),constant=abs(get(p,{}));
       Q n(2*p.size()+4),gamma=n*unit/(1-n*unit),rho=eps/(1-eps)*(1+gamma)+gamma;
       if(a<=rho*a) throw Decline();
@@ -227,23 +158,23 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
       box[m.t]={lb-eps/(1-eps)*std::max(Q(1),Q(abs(lb))),hi};
       box[m.y]={-dy,1+dy};m.upper=hi;
    }
-   for(const auto& t:pack) for(auto v:t.first) if(!box.count(v)) box[v]=bounds(v);
+   for(const auto& t:pack) for(auto v:t.first) {charge();if(!box.count(v)) box[v]=bounds(v);}
    Q lower=get(pack,{})+2*get(pack,{group[0].y});
-   for(const auto& t:pack) if(!t.first.empty()) lower+=t.second*box.at(t.first[0]).lo;
-   if(lower<=affineAllowance(pack,box,eps)) throw Decline();
+   for(const auto& t:pack) {charge();if(!t.first.empty()) lower+=t.second*box.at(t.first[0]).lo;}
+   if(lower<=affineAllowance(pack,box,eps,budget)) throw Decline();
    Q radius=ds;
-   for(const auto& m:group) radius+=Q(16384)*m.c/m.alpha*box[m.t].hi+Q(16129)*m.c*dy;
+   for(const auto& m:group) {charge();radius+=Q(16384)*m.c/m.alpha*box[m.t].hi+Q(16129)*m.c*dy;}
    for(size_t i=0;i<group.size();++i) {
       auto& m=group[i];const auto& src=sources[i];const auto& off=links[i].p;
       Box b=box;b[m.s]={-ds,radius};b[m.y]={-dy,dy};
-      Q offerror=Q((affineAllowance(off,b,eps)-get(off,{})+abs(get(off,{m.y}))*dy)/get(off,{m.t}));
+      Q offerror=Q((affineAllowance(off,b,eps,budget)-get(off,{})+abs(get(off,{m.y}))*dy)/get(off,{m.t}));
       m.offerror=std::max(Q(0),offerror);m.activeerror=0;m.ds=ds;m.dy=dy;m.dt=lowerMargin(m.t,eps);
       Q left=0,right=std::min(m.c,radius);
       for(int bin=0;;++bin) {
-         if(bin>=128) throw Decline();
+         charge();if(bin>=128) throw Decline();
          b[m.s]={left==0?-ds:left,right};b[m.y]={1-dy,1+dy};
          b[m.t].lo=std::min(Q(0),b[m.t].lo);
-         int count=0;auto eval=evaluate(scip,src.expr,b,count);
+         int count=0;auto eval=evaluate(scip,src.expr,b,count,budget);
          work+=count;if(work>20000) throw Decline();
          auto den=polynomial(src.d,b);
          if(den.lo<=0) throw Decline();
@@ -257,14 +188,93 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
 }
 
 
-std::vector<Group> discover(SCIP* scip) {
-   int certificatework=0,attempts=0;
-   Parser parser; std::vector<Side> affine; std::vector<Source> nonlinear;
-   auto conss=SCIPgetOrigConss(scip); int nconss=SCIPgetNOrigConss(scip);
+bool activeVariable(SCIP_VAR* var) {
+   return var && (SCIPvarGetStatus(var)==SCIP_VARSTATUS_COLUMN ||
+                  SCIPvarGetStatus(var)==SCIP_VARSTATUS_LOOSE) && SCIPvarGetLbGlobal(var)>=0.;
+}
+
+bool proportional(const Poly& actual,const Poly& expected,Parser& work) {
+   if(actual.empty() || actual.size()!=expected.size()) return false;
+   Q scale=actual.begin()->second/expected.begin()->second;
+   if(scale<=0) return false;
+   auto other=expected.begin();
+   for(const auto& term:actual) {
+      work.charge(1+(int)term.first.size());
+      if(term.first!=other->first || term.second!=scale*other->second) return false;
+      ++other;
+   }
+   return true;
+}
+
+PremiseState premiseState(SCIP* scip,SCIP_CONS* cons,Parser& work) {
+   if(!SCIPconsIsActive(cons) || !SCIPconsIsEnabled(cons) || !SCIPconsIsChecked(cons) ||
+      !SCIPconsIsEnforced(cons) || SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)) throw Decline();
+   PremiseState state;state.cons=cons;
+   std::set<SCIP_VAR*,VarLess> variables;
+   auto token=[&](std::uint64_t value) {work.charge();state.program.push_back(value);};
+   auto scalar=[&](double value) {std::uint64_t bits;static_assert(sizeof bits==sizeof value,"binary64");std::memcpy(&bits,&value,sizeof bits);token(bits);};
+   auto variable=[&](SCIP_VAR* var) {
+      if(!activeVariable(var)) throw Decline();
+      token((std::uint64_t)reinterpret_cast<std::uintptr_t>(var));
+      work.charge();variables.insert(var);
+   };
+   std::function<void(SCIP_EXPR*,int)> expression=[&](SCIP_EXPR* expr,int depth) {
+      if(depth>128 || ++work.visits>100000) throw Budget();
+      work.charge();
+      int n=SCIPexprGetNChildren(expr);auto children=SCIPexprGetChildren(expr);
+      if(SCIPisExprVar(scip,expr)) {token(1);variable(SCIPgetVarExprVar(expr));return;}
+      if(SCIPisExprValue(scip,expr)) {token(2);scalar(SCIPgetValueExprValue(expr));return;}
+      if(SCIPisExprSum(scip,expr)) {
+         token(3);token(n);scalar(SCIPgetConstantExprSum(expr));
+         auto coefs=SCIPgetCoefsExprSum(expr);
+         for(int i=0;i<n;++i) {scalar(coefs[i]);expression(children[i],depth+1);}
+      } else if(SCIPisExprProduct(scip,expr)) {
+         token(4);token(n);scalar(SCIPgetCoefExprProduct(expr));
+         for(int i=0;i<n;++i) expression(children[i],depth+1);
+      } else if(SCIPisExprPower(scip,expr) && n==1) {
+         token(5);scalar(SCIPgetExponentExprPow(expr));expression(children[0],depth+1);
+      } else throw Decline();
+   };
+   const char* kind=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+   if(!strcmp(kind,"linear")) {
+      token(1);scalar(SCIPgetLhsLinear(scip,cons));scalar(SCIPgetRhsLinear(scip,cons));
+      int n=SCIPgetNVarsLinear(scip,cons);token(n);
+      auto vars=SCIPgetVarsLinear(scip,cons);auto coefs=SCIPgetValsLinear(scip,cons);
+      for(int i=0;i<n;++i) {variable(vars[i]);scalar(coefs[i]);}
+   } else if(!strcmp(kind,"varbound")) {
+      token(2);scalar(SCIPgetLhsVarbound(scip,cons));scalar(SCIPgetRhsVarbound(scip,cons));
+      variable(SCIPgetVarVarbound(scip,cons));variable(SCIPgetVbdvarVarbound(scip,cons));scalar(SCIPgetVbdcoefVarbound(scip,cons));
+   } else if(!strcmp(kind,"setppc")) {
+      token(3);token(SCIPgetTypeSetppc(scip,cons));int n=SCIPgetNVarsSetppc(scip,cons);token(n);
+      auto vars=SCIPgetVarsSetppc(scip,cons);for(int i=0;i<n;++i) variable(vars[i]);
+   } else if(!strcmp(kind,"nonlinear")) {
+      token(4);scalar(SCIPgetLhsNonlinear(cons));scalar(SCIPgetRhsNonlinear(cons));
+      expression(SCIPgetExprNonlinear(cons),0);
+   } else throw Decline();
+   work.charge((int)variables.size());
+   for(auto var:variables) state.variables.push_back({var,SCIPvarGetLbGlobal(var),SCIPvarGetUbGlobal(var),SCIPvarGetType(var)});
+   return state;
+}
+
+bool premisesUnchanged(SCIP* scip,const Group& group,Parser& work) {
+   if(acceptanceTolerance(scip)>group.epsilon) return false;
+   for(const auto& before:group.premises) {
+      auto now=premiseState(scip,before.cons,work);
+      if(now.program!=before.program || now.variables.size()!=before.variables.size()) return false;
+      for(size_t i=0;i<now.variables.size();++i) {
+         work.charge();const auto& a=before.variables[i];const auto& b=now.variables[i];
+         if(a.var!=b.var || a.type!=b.type || b.lower<a.lower || b.upper>a.upper) return false;
+      }
+   }
+   return true;
+}
+
+void readRows(SCIP* scip, SCIP_CONS** conss, int nconss, Parser& parser,
+              std::vector<Side>& affine, std::vector<Source>& nonlinear) {
    for(int i=0;i<nconss;++i) {
       parser.charge();
       SCIP_CONS* cons=conss[i];
-      if(!SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) || SCIPconsIsModifiable(cons)) continue;
+      if(!SCIPconsIsChecked(cons) || !SCIPconsIsEnforced(cons) || SCIPconsIsModifiable(cons) || SCIPconsIsLocal(cons)) continue;
       const char* name=SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
       RationalPoly rf; double lhs=-SCIPinfinity(scip),rhs=SCIPinfinity(scip);
       try {
@@ -282,11 +292,12 @@ std::vector<Group> discover(SCIP* scip) {
                }
                lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
             } else if(strcmp(name,"varbound")==0) {
+               if(SCIPgetVarVarbound(scip,cons)==SCIPgetVbdvarVarbound(scip,cons)) throw Decline();
                p[{SCIPgetVarVarbound(scip,cons)}]+=1; p[{SCIPgetVbdvarVarbound(scip,cons)}]+=Q(SCIPgetVbdcoefVarbound(scip,cons));
                lhs=SCIPgetLhsVarbound(scip,cons); rhs=SCIPgetRhsVarbound(scip,cons);
             } else if(strcmp(name,"setppc")==0) {
                auto vs=SCIPgetVarsSetppc(scip,cons); int nv=SCIPgetNVarsSetppc(scip,cons);
-               for(int j=0;j<nv;++j) {parser.charge();p[{vs[j]}]+=1;}
+               for(int j=0;j<nv;++j) {parser.charge();if(!p.emplace(Key{vs[j]},Q(1)).second) throw Decline();}
                auto type=SCIPgetTypeSetppc(scip,cons);
                if(type!=SCIP_SETPPCTYPE_COVERING) rhs=1.0;
                if(type!=SCIP_SETPPCTYPE_PACKING) lhs=1.0;
@@ -306,15 +317,24 @@ std::vector<Group> discover(SCIP* scip) {
             // table. A nonlinear expression may cancel to this polynomial but
             // have a very different floating evaluation: it is not a premise.
             if(linear && strcmp(name,"nonlinear")!=0 && rf.d.size()==1 && get(rf.d,{})==1)
-               affine.push_back({p});
-            else if(!linear && p.size()<=4) nonlinear.push_back({p,rf.d,SCIPgetExprNonlinear(cons),bound,Q(0)});
+               affine.push_back({p,cons});
+            else if(!linear && p.size()<=4) nonlinear.push_back({p,rf.d,SCIPgetExprNonlinear(cons),bound,Q(0),cons});
          }
       } catch(const Decline&) { continue; }
    }
+}
+
+std::vector<Group> discover(SCIP* scip, bool conditionalonly=false, Parser* shared=nullptr) {
+   int certificatework=0,attempts=0;
+   Parser local;local.timed=true;local.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+   Parser& parser=shared?*shared:local;
+   std::vector<Side> affine,currentAffine;std::vector<Source> nonlinear,currentNonlinear;
+   bool currentRead=false;
+   readRows(scip,SCIPgetOrigConss(scip),SCIPgetNOrigConss(scip),parser,affine,nonlinear);
    std::map<SCIP_VAR*,std::map<SCIP_VAR*,int,VarLess>,VarLess> gates;
    std::vector<Poly> packs;
    for(size_t index=0;index<affine.size();++index) {
-      const auto& p=affine[index].p; std::vector<std::pair<SCIP_VAR*,Q>> terms;
+      const auto& p=affine[index].p; parser.charge(1+(int)p.size()); std::vector<std::pair<SCIP_VAR*,Q>> terms;
       for(const auto& t:p) if(t.first.size()==1) terms.push_back({t.first[0],t.second});
       if(terms.size()==2 && get(p,{})>=0) for(int k=0;k<2;++k) {
          auto a=terms[k],b=terms[1-k];
@@ -340,8 +360,14 @@ std::vector<Group> discover(SCIP* scip) {
             Poly expected{{mon(s,t),q},{{t},c},{{s},-al}};
             if(c>0 && al>0 && a==expected) {
                bool duplicate=false;
-               for(const auto& m:modes) if(m.s==s && m.t==t && m.y==y && m.c==c/q && m.alpha==al/q) duplicate=true;
-               if(!duplicate) modes.push_back({s,t,y,c/q,al/q,(int)index,link.second});
+               for(const auto& m:modes) {parser.charge(); if(m.s==s && m.t==t && m.y==y && m.c==c/q && m.alpha==al/q) duplicate=true;}
+               if(!duplicate) {
+                  modes.push_back({s,t,y,c/q,al/q,(int)index,link.second});
+                  // Test the complete source polynomial before y=1 substitution.
+                  Poly first{{mon(s,t),q},{{t},c},{mon(s,y),-al}};
+                  Poly second{{mon(s,t),q},{mon(t,y),c},{mon(s,y),-al}};
+                  modes.back().conditional=(p==first || p==second);
+               }
                if(modes.size()>4096) throw Budget();
             }
          }
@@ -358,30 +384,71 @@ std::vector<Group> discover(SCIP* scip) {
          Q coefficient=get(pack,{g[0].y}); bool valid=true; Key key{entry.first};
          std::set<SCIP_VAR*,VarLess> selectors;
          for(auto& m:g) {
+            if(conditionalonly && !m.conditional) valid=false;
             if(get(pack,{m.y})!=coefficient || !selectors.insert(m.y).second) valid=false;
             key.push_back(m.t);key.push_back(m.y);
          }
          if(!valid || !signatures.insert(key).second) continue;
          if(attempts++>=16) return groups;
          try {
-            std::vector<Source> sources;std::vector<Premise> links;
-            for(const auto& m:g) {
-               auto source=nonlinear[m.source];source.q=get(source.p,mon(m.s,m.t));
-               sources.push_back(source);links.push_back({affine[m.link].p});
+            if(!currentRead) {
+               readRows(scip,SCIPgetConss(scip),SCIPgetNConss(scip),parser,currentAffine,currentNonlinear);
+               currentRead=true;
             }
-            qualify(scip,g,sources,links,pack,certificatework);
-         } catch(...) {continue;}
-         // A transformed pointer is insufficient: refuse aggregation and negation.
-         for(auto& m:g) for(SCIP_VAR** v:{&m.s,&m.t,&m.y}) {
-            SCIP_VAR* mapped=nullptr;
-            if(SCIPgetTransformedVar(scip,*v,&mapped)!=SCIP_OKAY || mapped==nullptr ||
-               (SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_COLUMN && SCIPvarGetStatus(mapped)!=SCIP_VARSTATUS_LOOSE) || SCIPvarGetLbGlobal(mapped)<0.0) { valid=false; break; }
-            *v=mapped;
-         }
-         std::set<SCIP_VAR*,VarLess> roles;
-         for(const auto& m:g) {roles.insert(m.t);roles.insert(m.y);}
-         if(roles.size()!=2*g.size() || roles.count(g[0].s)) valid=false;
-         if(valid) groups.push_back(g);
+            auto mapped=[&](const Poly& original) {
+               Poly p;parser.charge((int)original.size());
+               for(const auto& term:original) {
+                  Key key;parser.charge((int)term.first.size());
+                  for(auto v:term.first) {
+                     SCIP_VAR* t=nullptr;
+                     if(SCIPgetTransformedVar(scip,v,&t)!=SCIP_OKAY || !activeVariable(t)) throw Decline();
+                     key.push_back(t);
+                  }
+                  std::sort(key.begin(),key.end(),VarLess());
+                  if(!p.emplace(key,term.second).second) throw Decline();
+               }
+               return p;
+            };
+            auto sideFor=[&](const Poly& expected)->const Side& {
+               for(const auto& side:currentAffine) {
+                  parser.charge();
+                  if(SCIPconsIsActive(side.cons) && SCIPconsIsEnabled(side.cons) && proportional(side.p,expected,parser)) return side;
+               }
+               throw Decline();
+            };
+            auto sourceFor=[&](const Poly& expected)->Source {
+               for(const auto& source:currentNonlinear) {
+                  parser.charge();
+                  if(SCIPconsIsActive(source.cons) && SCIPconsIsEnabled(source.cons) && proportional(source.p,expected,parser)) return source;
+               }
+               throw Decline();
+            };
+            Group live=g;
+            for(auto& mode:live) for(SCIP_VAR** v:{&mode.s,&mode.t,&mode.y}) {
+               SCIP_VAR* t=nullptr;parser.charge();
+               if(SCIPgetTransformedVar(scip,*v,&t)!=SCIP_OKAY || !activeVariable(t) ||
+                  (v==&mode.y && !binary(t))) throw Decline();
+               *v=t;
+            }
+            std::set<SCIP_VAR*,VarLess> roles;
+            for(const auto& mode:live) {roles.insert(mode.t);roles.insert(mode.y);}
+            if(roles.size()!=2*live.size() || roles.count(live[0].s)) throw Decline();
+            const auto& packing=sideFor(mapped(pack));
+            std::vector<Source> sources;std::vector<Premise> links;
+            std::set<SCIP_CONS*> premises{packing.cons};
+            for(size_t i=0;i<g.size();++i) {
+               auto source=sourceFor(mapped(nonlinear[g[i].source].p));
+               source.q=get(source.p,mon(live[i].s,live[i].t));
+               sources.push_back(source);
+               const auto& link=sideFor(mapped(affine[g[i].link].p));
+               links.push_back({link.p});
+               premises.insert(source.cons);premises.insert(link.cons);
+            }
+            qualify(scip,live,sources,links,packing.p,certificatework,&parser);
+            live.epsilon=acceptanceTolerance(scip);
+            for(auto cons:premises) live.premises.push_back(premiseState(scip,cons,parser));
+            groups.push_back(std::move(live));
+         } catch(const Budget&) {throw;} catch(...) {continue;}
          if(groups.size()>=16) return groups;
       }
    }
@@ -505,19 +572,24 @@ static bool mainAvailable(SCIP* scip) {
 struct SCIP_SepaData {
    bool main=false;
    bool replay=false;
-   struct Saved {Row row;double side;SCIP_VAR* service;};
+   struct Saved {Row row;double side;SCIP_VAR* service;const Group* group;};
    std::vector<Saved> saved;
    SCIP_Bool enabled=FALSE;
+   SCIP_Bool conditionalonly=FALSE;
    bool tried=false;
    int rounds=0,rows=0;
    double seconds=0.0;
    std::vector<Group> groups;
    std::set<Row,RowLess> seen;
+   Parser premiseWork;
 };
 
 static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
    data->saved.clear();
    data->seen.clear();
+   for(auto& group:data->groups) for(auto& premise:group.premises) {
+      SCIP_CALL( SCIPreleaseCons(scip,&premise.cons) );
+   }
    for(auto& group:data->groups) for(auto& mode:group)
       for(SCIP_VAR** var:{&mode.s,&mode.t,&mode.y}) {
          SCIP_CALL( SCIPreleaseVar(scip,var) );
@@ -537,11 +609,13 @@ static SCIP_DECL_SEPAINIT(initSharedservice) {
    auto d=SCIPsepaGetData(sepa);
    d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip);
    if(d->main) activeMain=scip;
-   SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->groups.clear();d->seen.clear();return SCIP_OKAY;
+   // A new transformed problem cannot replay rows owning the old columns.
+   d->saved.clear();d->replay=false;
+   SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->premiseWork=Parser();d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
    auto d=SCIPsepaGetData(sepa);
-   if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=shared-service-perspective applicable=%d acted=%d seconds=%.6f\n",!d->groups.empty(),d->rows>0,d->seconds);
+   if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=%s applicable=%d acted=%d seconds=%.6f\n",d->conditionalonly?"shared-service-conditional":"shared-service-perspective",(!d->groups.empty() || d->rows>0),d->rows>0,d->seconds);
    SCIP_CALL( releaseGroups(scip,d) );
    if(activeMain==scip) activeMain=nullptr;
    return SCIP_OKAY;
@@ -557,15 +631,28 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
    if(!d->enabled || !d->main || SCIPgetDepth(scip)!=0 || SCIPgetSubscipDepth(scip)!=0 || ((d->rounds>=16 || d->rows>=128) && !d->replay) || SCIPisExact(scip)) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    try {
+      double remaining=2.-d->seconds;
+      if(remaining<=0) throw Budget();
+      auto& work=d->premiseWork;work.timed=true;work.nexttimecheck=work.ops;
+      work.deadline=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(remaining));
+      work.charge(0);
       if(!d->tried) {
-         d->tried=true;d->groups=discover(scip);
+         d->tried=true;d->groups=discover(scip,d->conditionalonly,&work);
          // Keep cached variables alive even when a restart removes their columns.
          for(const auto& group:d->groups) for(const auto& mode:group)
             for(auto var:{mode.s,mode.t,mode.y}) { SCIP_CALL( SCIPcaptureVar(scip,var) ); }
+         for(const auto& group:d->groups) for(const auto& premise:group.premises) {
+            SCIP_CALL( SCIPcaptureCons(scip,premise.cons) );
+         }
       }
+      // Integrality metadata is not an integrality check. Revalidate the live
+      // selectors on every call, including replay after a root restart.
+      for(const auto& group:d->groups) for(const auto& mode:group)
+         if(!binary(mode.y)) {d->saved.clear();d->replay=false;throw Decline();}
       *result=SCIP_DIDNOTFIND;
       auto insert=[&](const Group& group,const std::vector<double>& anchors,bool seed)->SCIP_RETCODE {
          if(d->rows>=128) return SCIP_OKAY;
+         if(!premisesUnchanged(scip,group,work)) throw Decline();
          // A root restart can run presolve again after discovery. Do not let
          // SCIP silently substitute a cached column with uncertified arithmetic.
          for(const auto& m:group) for(auto v:{m.s,m.t,m.y})
@@ -584,7 +671,7 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
          bool added=false;SCIP_Bool infeasible=FALSE;
          SCIP_CALL( addCertifiedRow(scip,sepa,coeffs,side,group[0].s,seed,added,infeasible) );
          if(added) {
-            d->seen.insert(coeffs);d->saved.push_back({coeffs,side,group[0].s});
+            d->seen.insert(coeffs);d->saved.push_back({coeffs,side,group[0].s,&group});
             ++d->rows;*result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
          }
          return SCIP_OKAY;
@@ -592,6 +679,7 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
       if(d->replay) {
          d->replay=false;
          for(const auto& saved:d->saved) {
+            if(!premisesUnchanged(scip,*saved.group,work)) throw Decline();
             bool added=false;SCIP_Bool infeasible=FALSE;
             SCIP_CALL( addCertifiedRow(scip,sepa,saved.row,saved.side,saved.service,true,added,infeasible) );
             if(added) *result=infeasible?SCIP_CUTOFF:SCIP_SEPARATED;
@@ -630,5 +718,6 @@ SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
    SCIP_CALL( SCIPsetSepaFree(scip,sepa,freeSharedservice) );
    SCIP_CALL( SCIPsetSepaCopy(scip,sepa,copySharedservice) );
    SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/enabled","enable exclusive shared-service perspective cuts",&data->enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/sharedservice/conditionalonly","require the source -alpha*s*y monomial in every retained mode",&data->conditionalonly,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }

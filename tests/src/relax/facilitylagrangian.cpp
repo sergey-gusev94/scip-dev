@@ -197,6 +197,18 @@ static void serviceRegressions()
    {
       ServiceFixture f(flow); Work work; work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       Structure s(f.d,work); auto& b=s.blocks[0]; check(b.options.size()==4);
+      check(allowance(s)>0);
+      {
+         // A supplier row stored as 1e-7 (x0 + x1 - y) = 0 is recognized, but
+         // SCIP then accepts x0 = x1 = y = 1, which rounds to two suppliers:
+         // the rounding margin is negative, so the paid bound refuses.
+         auto scaled=f.d;
+         for(auto& r:scaled.rows) if(r.eq && r.a.count(f.suppliers[0]) && r.a.count(f.y))
+            for(auto& p:r.a) p.second/=10000000;
+         Structure tiny(scaled,work); bool paidrefused=false;
+         try { allowance(tiny); } catch(const Refuse&) { paidrefused=true; }
+         check(paidrefused);
+      }
       for(auto& o:b.options)
       {
          std::vector<Q> lam{2,3}; auto value=s.price(b,o,lam).first; Q brute; bool found=false;
@@ -272,12 +284,12 @@ static void serviceRegressions()
    int fixed=0,multi=0;
    for(auto var:f.d.vars) { SCIP_VAR* tr=nullptr; check(SCIPgetTransformedVar(scip,var,&tr)==SCIP_OKAY); if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_FIXED) ++fixed; if(SCIPvarGetStatus(tr)==SCIP_VARSTATUS_MULTAGGR) ++multi; }
    check(fixed>0 && multi>0);
-   double trans=SCIPgetSolTransObj(scip,SCIPgetBestSol(scip));
-   check(storedObjectiveCloses(scip,trans,state->bound));
-   check(!storedObjectiveCloses(scip,trans+0.001,state->bound));
-   double ceiling=down(Q(originalBoundToInternal(scip,state->bound))+Q(SCIPepsilon(scip)));
-   check(storedObjectiveCloses(scip,ceiling,state->bound));
-   check(!storedObjectiveCloses(scip,std::nextafter(ceiling,INFINITY),state->bound));
+   // The exception closed the root at D itself, not at the cutoff value.
+   check(state->lastpublished==originalBoundToInternal(scip,state->bound));
+   // The paid bound is below D. Square roots with zero shift lose up to
+   // sqrt(delta) near zero, about 1e-3 per root at unit scale.
+   check(state->paidok && state->paid<state->bound && state->bound-state->paid<Q(1)/20);
+   check(state->guardrefusals==0 && state->contractfailures==0);
    check(SCIPfree(&scip)==SCIP_OKAY);
    ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
    scip=nativeFixture(capped);
@@ -324,16 +336,25 @@ static SCIP_DECL_RELAXEXEC(restrictWitness)
 static void incumbentRegressions()
 {
    using namespace facility;
-   // All three cases exercise the real relaxator, including current-model
-   // rejection and duplicate storage, rather than only its numeric helper.
-   for(int scenario=0;scenario<3;++scenario)
+   // All cases exercise the real relaxator. Scenario 0 supplies an accepted
+   // incumbent whose carrier lies 2^-21 below the exact witness, scenario 3
+   // one that lowers a large-cost AND variable by its row tolerance; neither
+   // may close on the unpaid D, and the paid bound must stay below both.
+   // Scenario 1 rejects the witness natively, scenario 2 supplies it as a
+   // duplicate; only scenario 2 closes, under the exception.
+   for(int scenario=0;scenario<4;++scenario)
    {
       ServiceFixture f(false); Work work;
+      if(scenario==3) for(auto& term:f.d.linear) if(term.first!=f.y) term.second=1000000;
       work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       Structure structure(f.d,work); auto m=master(structure); auto w=witness(structure,m.witness);
       Q linear=0; for(auto& term:f.d.linear) linear+=term.second*w.point[term.first];
       double carrier=up(w.submittedupper-linear);
       w.point[f.carrier]=Q(carrier);
+      int lowered=-1;
+      if(scenario==3)
+         for(auto& b:structure.blocks) for(auto& a:b.ands) if(w.point[a.v]==1) lowered=a.v;
+      check(scenario!=3 || lowered>=0);
       SCIP* scip=nativeFixture(f);
       check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
       check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
@@ -349,27 +370,89 @@ static void incumbentRegressions()
       SCIP_SOL* sol=nullptr; check(SCIPcreateOrigSol(scip,&sol,nullptr)==SCIP_OKAY);
       for(int v=0;v<(int)f.d.vars.size();++v) {
          double value=down(w.point[v]);
-         if(v==f.carrier) value+=scenario==0 ? -5e-7:(scenario==1 ? 1e-3:0);
+         if(v==f.carrier) value+=scenario==0 ? -std::ldexp(1.0,-21):(scenario==1 ? 1e-3:0);
+         if(v==lowered) value=1-9e-7;
          check(SCIPsetSolVal(scip,sol,f.d.vars[v],value)==SCIP_OKAY);
       }
       SCIP_Bool stored=FALSE;
       check(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
+      double supplied=SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
       check(SCIPsolve(scip)==SCIP_OKAY);
       auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
-      check(data->valid);
-      if(scenario==1) {
-         check(!data->closed && data->witnessrefusals==1);
-         check(data->lastpublished==originalBoundToInternal(scip,data->bound));
-         check(data->rejectedwitnesses==1 && data->duplicatewitnesses==0);
+      check(data->valid && data->paidok && data->guardrefusals==0 && data->contractfailures==0);
+      if(scenario==0) check(Q(supplied)<data->bound-Q(1)/1000000000);
+      if(scenario==3) check(Q(supplied)<data->bound-Q(1)/2);
+      if(scenario!=2) {
+         // Refused closing; the paid bound reached the search instead.
+         check(!data->closed && data->publications>0);
+         check(data->lastpublished==originalBoundToInternal(scip,data->paid));
+         check(data->paid<=Q(supplied));
+         check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+         if(scenario!=1) check(SCIPgetPrimalbound(scip)<=supplied);
+         if(scenario==1) check(data->witnessrefusals==1 && data->rejectedwitnesses==1 && data->duplicatewitnesses==0);
+         else check(data->witnessrefusals==1);
       }
       else {
-         check(data->closed && data->lastpublished==SCIPgetCutoffbound(scip));
-         check(data->witnessrefusals==0);
-         if(scenario==0) check(SCIPgetPrimalbound(scip)<down(data->bound)-1e-7);
-         else check(data->duplicatewitnesses==1);
+         check(data->closed && data->lastpublished==originalBoundToInternal(scip,data->bound));
+         check(data->witnessrefusals==0 && data->duplicatewitnesses==1);
       }
       check(SCIPfree(&scip)==SCIP_OKAY);
    }
+}
+
+// The carrier enters the epigraph through 50 nested sums 128 + h with
+// A = 2^60: at t = -A every addition rounds back, so SCIP accepts
+// z = y = s = 1, t = -A although the exact optimum is -A + 6401. The paid
+// bound must stay below that accepted objective (reviewer reproducer; the
+// error taken as a difference of two rounded estimates gave -A + 2048).
+static void carrierErrorRegression()
+{
+   using namespace facility;
+   SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetLongintParam(scip,"limits/nodes",1)==SCIP_OKAY);
+   check(SCIPcreateProbBasic(scip,"carrier-error")==SCIP_OKAY);
+   double A=std::ldexp(1.0,60);
+   SCIP_VAR *z,*y,*s,*t;
+   check(SCIPcreateVarBasic(scip,&z,"z",0,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&y,"y",0,1,0,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&s,"s",0,2,0,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   check(SCIPcreateVarBasic(scip,&t,"t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS)==SCIP_OKAY);
+   for(auto v:{z,y,s,t}) check(SCIPaddVar(scip,v)==SCIP_OKAY);
+   auto linear=[&](std::vector<SCIP_VAR*> vars,std::vector<double> co,double lhs,double rhs) {
+      SCIP_CONS* c=nullptr;
+      check(SCIPcreateConsBasicLinear(scip,&c,"row",(int)vars.size(),vars.data(),co.data(),lhs,rhs)==SCIP_OKAY);
+      check(SCIPaddCons(scip,c)==SCIP_OKAY); check(SCIPreleaseCons(scip,&c)==SCIP_OKAY); };
+   linear({z},{1},1,1); linear({z,y},{1,-1},-SCIPinfinity(scip),0); linear({s,z},{1,-1},0,0);
+   SCIP_EXPR *te=nullptr,*h=nullptr,*se=nullptr,*root=nullptr,*expr=nullptr;
+   check(SCIPcreateExprVar(scip,&te,t,nullptr,nullptr)==SCIP_OKAY);
+   double minus=-1; check(SCIPcreateExprSum(scip,&h,1,&te,&minus,0,nullptr,nullptr)==SCIP_OKAY);
+   for(int i=0;i<50;++i)
+   {
+      SCIP_EXPR* next=nullptr; double one=1;
+      check(SCIPcreateExprSum(scip,&next,1,&h,&one,128,nullptr,nullptr)==SCIP_OKAY);
+      check(SCIPreleaseExpr(scip,&h)==SCIP_OKAY); h=next;
+   }
+   check(SCIPcreateExprVar(scip,&se,s,nullptr,nullptr)==SCIP_OKAY);
+   check(SCIPcreateExprPow(scip,&root,se,0.5,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_EXPR* children[2]={root,h}; double co[2]={1,1};
+   check(SCIPcreateExprSum(scip,&expr,2,children,co,A,nullptr,nullptr)==SCIP_OKAY);
+   SCIP_CONS* c=nullptr; check(SCIPcreateConsBasicNonlinear(scip,&c,"epigraph",expr,-SCIPinfinity(scip),2*A)==SCIP_OKAY);
+   check(SCIPaddCons(scip,c)==SCIP_OKAY); check(SCIPreleaseCons(scip,&c)==SCIP_OKAY);
+   for(auto e:{expr,root,se,h,te}) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
+   // The accepted point is not supplied, so the relaxator publishes first.
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   std::cerr<<"carrier test valid="<<data->valid<<" paidok="<<data->paidok<<" bound="<<down(data->bound)+A<<" paid="<<down(data->paid)+A<<" guardrefusals="<<data->guardrefusals<<std::endl;
+   // SCIP accepts z = y = s = 1, t = -A (objective -A), so no published bound
+   // may exceed -A.
+   check(data->valid && !data->closed && data->publications>0);
+   check(data->paidok && data->paid<=Q(-A) && Q(data->lastpublished)<=Q(-A));
+   check(data->guardrefusals==0 && data->contractfailures==0);
+   for(auto v:{z,y,s,t}) { SCIP_VAR* w=v; check(SCIPreleaseVar(scip,&w)==SCIP_OKAY); }
+   check(SCIPfree(&scip)==SCIP_OKAY);
 }
 
 int main()
@@ -479,6 +562,7 @@ int main()
    cutoffRegression();
    serviceRegressions();
    incumbentRegressions();
+   carrierErrorRegression();
    std::cout << "facility regression checks passed\n";
    return 0;
 }
