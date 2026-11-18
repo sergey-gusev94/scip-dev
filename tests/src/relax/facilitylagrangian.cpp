@@ -455,6 +455,53 @@ static void carrierErrorRegression()
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
 
+static SCIP_Bool toggleto=FALSE;
+static bool toggled=false;
+static SCIP_DECL_RELAXEXEC(toggleFacility)
+{
+   *result=SCIP_DIDNOTRUN;
+   if(!toggled) { SCIP_CALL(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",toggleto)); toggled=true; }
+   return SCIP_OKAY;
+}
+// The switch changes at the root, between the audit's INITSOL and EXITSOL.
+// Turned on, EXITSOL must not drop a subscription that was never made.
+// Turned off, EXITSOL must still drop the one that was made.
+static void subscriptionRegression()
+{
+   for(SCIP_Bool start : {FALSE,TRUE})
+   {
+      SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY);
+      check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
+      check(SCIPsetIntParam(scip,"display/verblevel",0)==SCIP_OKAY);
+      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",start)==SCIP_OKAY);
+      // Without presolve and heuristics the root reaches the relaxators.
+      check(SCIPsetIntParam(scip,"presolving/maxrounds",0)==SCIP_OKAY);
+      check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+      SCIP_RELAX* toggle=nullptr;
+      check(SCIPincludeRelaxBasic(scip,&toggle,"togglefixture","facility switch change at the root",3,0,toggleFacility,nullptr)==SCIP_OKAY);
+      toggleto=!start; toggled=false;
+      check(SCIPcreateProbBasic(scip,"switch-mid-solve")==SCIP_OKAY);
+      SCIP_VAR* vars[2];
+      for(int i=0;i<2;++i)
+      {
+         std::string name="x"+std::to_string(i);
+         check(SCIPcreateVarBasic(scip,&vars[i],name.c_str(),0,1,1,SCIP_VARTYPE_BINARY)==SCIP_OKAY);
+         check(SCIPaddVar(scip,vars[i])==SCIP_OKAY);
+      }
+      double ones[2]={1,1}; SCIP_CONS* cover=nullptr;
+      check(SCIPcreateConsBasicLinear(scip,&cover,"cover",2,vars,ones,1,SCIPinfinity(scip))==SCIP_OKAY);
+      check(SCIPaddCons(scip,cover)==SCIP_OKAY); check(SCIPreleaseCons(scip,&cover)==SCIP_OKAY);
+      check(SCIPsolve(scip)==SCIP_OKAY);
+      check(toggled && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+      check(SCIPfreeSolve(scip,FALSE)==SCIP_OKAY);
+      // No SOLFOUND subscription of the audit survives the solve.
+      SCIP_EVENTHDLR* audit=SCIPfindEventhdlr(scip,"facilitylagrangian");
+      check(audit!=nullptr);
+      check(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,audit,nullptr,-1)!=SCIP_OKAY);
+      for(auto& var : vars) check(SCIPreleaseVar(scip,&var)==SCIP_OKAY);
+      check(SCIPfree(&scip)==SCIP_OKAY);
+   }
+}
 int main()
 {
    using namespace facility;
@@ -563,6 +610,7 @@ int main()
    serviceRegressions();
    incumbentRegressions();
    carrierErrorRegression();
+   subscriptionRegression();
    std::cout << "facility regression checks passed\n";
    return 0;
 }
