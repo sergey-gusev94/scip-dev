@@ -25,6 +25,16 @@ SCIP_Real nativeObjective(SCIP* scip,SCIP_SOL* sol) {
    if(fault=="stored-objective" && inserted && storedObjectives++==0) return value+5e-9;
    return value;
 }
+SCIP_Real originalObjective(SCIP* scip,SCIP_SOL* sol) {
+   double value=SCIPgetSolOrigObj(scip,sol);
+   if(inserted && fault=="original-objective") return value+5e-9;
+   if(inserted && fault=="original-incumbent") return value-5e-8;
+   return value;
+}
+SCIP_Real transportedObjective(SCIP* scip,SCIP_Real value) {
+   double result=SCIPretransformObj(scip,value);
+   return inserted && fault=="native-retransport"?result+5e-9:result;
+}
 SCIP_Real storedValue(SCIP* scip,SCIP_SOL* sol,SCIP_VAR* var) {
    double value=SCIPgetSolVal(scip,sol,var);
    return fault=="stored-witness-representation" && inserted?value+.5:value;
@@ -57,6 +67,8 @@ SCIP_RETCODE insertWitness(SCIP* scip,SCIP_SOL** sol,SCIP_Bool printreason,SCIP_
 }
 #define SCIPcheckSolOrig checkedOriginal
 #define SCIPgetSolTransObj nativeObjective
+#define SCIPgetSolOrigObj originalObjective
+#define SCIPretransformObj transportedObjective
 #define SCIPgetSolVal storedValue
 #define SCIPgetCutoffbound cutoff
 #define SCIPisGE closes
@@ -64,6 +76,8 @@ SCIP_RETCODE insertWitness(SCIP* scip,SCIP_SOL** sol,SCIP_Bool printreason,SCIP_
 #include "scip/relax_sharedservicemodels.cpp"
 #undef SCIPcheckSolOrig
 #undef SCIPgetSolTransObj
+#undef SCIPgetSolOrigObj
+#undef SCIPretransformObj
 #undef SCIPgetSolVal
 #undef SCIPgetCutoffbound
 #undef SCIPisGE

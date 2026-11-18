@@ -351,7 +351,7 @@ set_tests_properties(sharedservice-premise-test PROPERTIES TIMEOUT 30 RESOURCE_L
 add_executable(sharedservicemodels-publication-test src/relax/sharedservicemodels_publication.cpp)
 target_include_directories(sharedservicemodels-publication-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(sharedservicemodels-publication-test PRIVATE libscip)
-foreach(case best-within-epsilon native-witness native-objective first-comparison stored-witness-representation stored-native-witness stored-objective post-incumbent final-witness-comparison final-cutoff-comparison corrupt-row corrupt-bound corrupt-objective)
+foreach(case best-within-epsilon native-witness native-objective first-comparison stored-witness-representation stored-native-witness stored-objective post-incumbent final-witness-comparison final-cutoff-comparison corrupt-row corrupt-bound corrupt-objective original-objective original-incumbent native-retransport)
   add_test(NAME sharedservicemodels-${case} COMMAND sharedservicemodels-publication-test ${case} ${PROJECT_SOURCE_DIR}/tests/src/relax/sharedservicemodels_publication.cip)
   set_tests_properties(sharedservicemodels-${case} PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
 endforeach()
@@ -402,3 +402,5 @@ target_include_directories(rectanglelayouts_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(rectanglelayouts_test PRIVATE libscip)
 add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
+
+set_tests_properties(sharedservicemodels-original-objective sharedservicemodels-original-incumbent sharedservicemodels-native-retransport PROPERTIES PASS_REGULAR_EXPRESSION "refusal=publication-contract")

@@ -1,5 +1,6 @@
 /* Root station-pattern optimum certificates. SPDX-License-Identifier: Apache-2.0 */
 #include "scip/relax_sharedservicemodels.h"
+#include "scip/booleanlowreach_publication.h"
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -518,9 +519,10 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
          Q bound = internal(scip, proof.optimum);
          double m = std::min(down(bound), SCIPtransformObj(scip, down(proof.optimum)));
          require(std::isfinite(m) && Q(m) <= bound, "objective-lower-enclosure");
-         if (SCIPgetBestSol(scip) &&
-             !incumbentPermits(Q(SCIPgetSolTransObj(scip, SCIPgetBestSol(scip))), bound,
-                               SCIPepsilon(scip))) {
+         if (!SCIPbooleanIncumbentsCompatible(scip, m) ||
+             (SCIPgetBestSol(scip) &&
+              !incumbentPermits(Q(SCIPgetSolTransObj(scip, SCIPgetBestSol(scip))), bound,
+                                SCIPepsilon(scip)))) {
             ++guard;
             throw Refuse("incumbent-guard");
          }
@@ -594,6 +596,11 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
             ++guard;
             throw Refuse("witness-not-best");
          }
+         // Use main's common exact-optimum guard in both objective spaces.
+         // Native original-objective evaluation and retransport rounding must
+         // satisfy the same absolute cap as the transformed closing comparison.
+         require(SCIPbooleanPublicationAllowed(scip, m, storedwitness, stored),
+                 "publication-contract");
          *lowerbound = m;
          *result = SCIP_SUCCESS;
          acted = true;
