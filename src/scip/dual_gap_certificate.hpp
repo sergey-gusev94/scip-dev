@@ -889,7 +889,13 @@ class Engine {
       Q newT = finalT;
       I newradius = radius;
       if (shrink) {
+         // The outward enclosure of the leaf value can lie above the current
+         // cutoff. Never raise it: prefixes pruned under the current cutoff
+         // stay pruned, so a larger final cutoff would claim uncovered points.
          newT = w.from(iv.enc(value).hi);
+         w.charge(newT, finalT);
+         if (newT > finalT)
+            newT = finalT;
          newradius = iv.enc(w.op('-', w.op('+', newT, delta), phi));
       }
       // Reserve 32 MiB for retained leaves, including vector capacity and

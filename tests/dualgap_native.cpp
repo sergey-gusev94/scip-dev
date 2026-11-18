@@ -284,6 +284,109 @@ static void retainedSubscriptionRegression() {
    SCIP_CALL_ABORT(SCIPfree(&scip));
    std::cout << "retained dualgap subscription: disabled is inert; enabled control publishes\n";
 }
+/* A paid bound must respect every stored solution, and a later stored
+ * solution below an installed bound is a contract failure. Mode 0 stores an
+ * unchecked solution below the certificate before publication; mode 1 stores
+ * it after publication. */
+static int guardMode = 0;
+static bool guardRan = false;
+static SCIP_DECL_EVENTEXEC(guardEvent) {
+   if (guardRan || SCIPgetDepth(scip) != 0)
+      return SCIP_OKAY;
+   auto &state = *data(scip);
+   if (!state.engine)
+      return SCIP_OKAY;
+   guardRan = true;
+   state.root = true;
+   state.feastol = SCIPfeastol(scip);
+   state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
+   state.ready = true;
+   state.engine->deferredbudget();
+   state.engine->run();
+   require(state.engine->finished && state.engine->hasbound && state.engine->bound > Q(1) / 10,
+           "guard fixture did not complete above the planted solution");
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
+   for (size_t j = 0; j < state.variables.size(); ++j)
+      SCIP_CALL(SCIPsetSolVal(scip, sol, state.variables[j], 2));
+   SCIP_CALL(SCIPsetSolVal(scip, sol, state.carrier, 0.1));
+   SCIP_Bool stored = FALSE;
+   if (guardMode == 0) {
+      SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+      require(stored, "unchecked solution was not stored");
+      SCIP_CALL(publish(scip, state));
+      require(state.engine->counters.published == 0 && !std::isfinite(state.external) &&
+                  state.publicationRefusal == "stored solution below the bound",
+              "a bound above a stored solution was published");
+   } else {
+      SCIP_CALL(publish(scip, state));
+      require(state.engine->counters.published == 1 && std::isfinite(state.external),
+              "audit fixture did not publish");
+      SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+   }
+   SCIP_CALL(SCIPinterruptSolve(scip));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(guardInit) {
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXIT(guardExit) {
+   SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
+   return SCIP_OKAY;
+}
+static void publicationGuardRegressions() {
+   for (guardMode = 0; guardMode < 2; ++guardMode) {
+      guardRan = false;
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
+      SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
+      SCIP_EVENTHDLR *handler = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "incumbent guard regression",
+                                                guardEvent, nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_RETCODE solved = SCIPsolve(scip);
+      require(guardRan, "guard regression event did not run");
+      if (guardMode == 1)
+         require(solved == SCIP_INVALIDDATA && data(scip)->contractFailures == 1,
+                 "a later solution below the installed bound was not reported");
+      else
+         require(solved == SCIP_OKAY, "guard regression solve failed");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+   std::cout << "incumbent guard: refuses below a stored solution; audits later solutions\n";
+   // The presolved model accepts x+y<5 after its demand row is relaxed. A bound
+   // or fixing derived from the original row would exclude its accepted points.
+   SCIP *scip = nullptr;
+   SCIP_CALL_ABORT(SCIPcreate(&scip));
+   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
+   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/presolved.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   SCIP_CONS *demand = nullptr;
+   SCIP_CALL_ABORT(SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "demand"), &demand));
+   require(demand != nullptr, "presolved demand row missing");
+   SCIP_CALL_ABORT(SCIPchgLhsLinear(scip, demand, 0));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   auto &state = *data(scip);
+   require(state.root && state.engine && state.engine->hasbound, "presolved fixture did not certify");
+   require(state.engine->counters.published == 0 && state.engine->counters.fixings == 0 &&
+               state.publicationRefusal == "original row without a covering presolved row",
+           "a bound or fixing ignored the presolved model's acceptance");
+   SCIP_CALL_ABORT(SCIPfree(&scip));
+   std::cout << "presolved acceptance: uncovered presolved rows refuse publication and fixing\n";
+}
 static void integrationRegressions() {
    Work w;
    Side side{{Q(2), Q(-4)}, Q(6), 0, 0};
@@ -409,6 +512,7 @@ static void integrationRegressions() {
    }
 }
 int main() {
+   publicationGuardRegressions();
    retainedSubscriptionRegression();
    integrationRegressions();
    SCIP *a = nullptr, *b = nullptr;

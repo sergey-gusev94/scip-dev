@@ -1,6 +1,22 @@
-#include "scip/dual_gap_certificate.hpp"
+// The cutoff regression inspects private search state of one leaf.
+#include <algorithm>
+#include <boost/multiprecision/cpp_int.hpp>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 #include <cstdlib>
 #include <iostream>
+#define private public
+#include "scip/dual_gap_certificate.hpp"
+#undef private
 
 using namespace dualgap;
 static void require(bool value, const char *message) {
@@ -30,7 +46,27 @@ template <class F> static void refusal(F f) {
    require(refused, "required refusal missing");
 }
 #include "dualgap_bruteforce.hpp"
+// An exactly feasible leaf below the cutoff must never raise it, although the
+// outward enclosure of its value can lie above the cutoff.
+static void cutoffNeverRises() {
+   Q center = dyadic(0.1);
+   Engine e(quadratic(center, 0, 3));
+   e.setup(dyadic(1e-6), dyadic(1e-6));
+   e.rootbudget();
+   e.beginround();
+   Q value = center * center;
+   Arithmetic iv{e.w};
+   Q upper = dyadic(iv.enc(value).hi);
+   require(upper > value, "fixture value is representable");
+   Q cutoff = (value + upper) / 2;
+   e.finalT = cutoff;
+   e.x = {0};
+   e.leaf();
+   require(e.survivors.size() == 1 && e.survivors[0].exact, "fixture leaf did not survive");
+   require(e.finalT <= cutoff, "an exact leaf raised the search cutoff");
+}
 int main() {
+   cutoffNeverRises();
    for (Q width : {Q(16384), Q(1 << 20), Q(1LL << 30)}) {
       Engine largeBox(quadratic(Q(1) / 4, 0, width));
       largeBox.setup(dyadic(1e-6), dyadic(1e-6));

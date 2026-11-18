@@ -5,6 +5,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/dual_gap_certificate.hpp"
+#include "scip/paid_bound_publication.h"
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_var.h"
@@ -32,8 +33,13 @@ struct DualGapData {
    bool root = false, deferred = false, caught = false, ready = false, setupDeferred = false;
    unsigned submissionSkipped = 0, fixingSkipped = 0;
    double seconds = 0, reported = 0, feastol = 0;
-   std::string refusal, submissionRefusal, fixingRefusal;
+   std::string refusal, submissionRefusal, fixingRefusal, publicationRefusal;
    double external = -INFINITY, scale = 0, offset = 0;
+   // Presolved-model coverage of the cached bound, verified for this snapshot.
+   long long coveredRuns = -1;
+   int coveredConss = -1, coveredVars = -1;
+   bool audited = false;
+   unsigned publicationSkipped = 0, contractFailures = 0;
 };
 static double now() {
    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -528,6 +534,269 @@ static bool acceptanceUnchanged(SCIP *scip, const DualGapData &state) {
    return SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) == SCIP_OKAY &&
           !relative && SCIPfeastol(scip) == state.feastol;
 }
+/** Terms with fixed core coordinates replaced by their exact values. */
+static Terms substituted(const Terms &terms, const std::vector<bool> &fixed, const std::vector<Q> &value,
+                         Work &w) {
+   Terms out;
+   for (const auto &item : terms) {
+      Q coef = item.second;
+      Key key;
+      for (int j : item.first)
+         if (j < int(fixed.size()) && fixed[j])
+            coef = w.op('*', coef, value[j]);
+         else
+            key.push_back(j);
+      out[key] = w.op('+', out[key], coef);
+   }
+   for (auto it = out.begin(); it != out.end();)
+      it = it->second == 0 ? out.erase(it) : std::next(it);
+   return out;
+}
+/** Exact alpha != 0 with live = alpha * source on every nonconstant term. */
+static bool proportional(const Terms &source, const Terms &live, Q &alpha, Work &w) {
+   alpha = 0;
+   for (const auto &item : live)
+      if (!item.first.empty()) {
+         auto it = source.find(item.first);
+         if (it == source.end())
+            return false;
+         alpha = w.op('/', item.second, it->second);
+         break;
+      }
+   if (alpha == 0)
+      return false;
+   for (const auto *terms : {&source, &live})
+      for (const auto &item : *terms) {
+         if (item.first.empty())
+            continue;
+         auto s = source.find(item.first), l = live.find(item.first);
+         Q a = s == source.end() ? Q(0) : s->second, b = l == live.end() ? Q(0) : l->second;
+         if (w.op('*', alpha, a) != b)
+            return false;
+      }
+   return true;
+}
+/** A paid bound must cover every point that an active acceptance route can
+ *  accept. The allowances are derived from SCIP's checks of the original model;
+ *  during the search SCIP also accepts points by the checks of the presolved
+ *  model. Prove that every point the presolved checks accept also satisfies the
+ *  original rows, bounds, integrality and epigraph within the certified
+ *  allowances, or refuse. Uses its own counted work, never the search budget. */
+static bool presolvedCovered(SCIP *scip, DualGapData &state, std::string &why) {
+   Engine &e = *state.engine;
+   const int n = state.variables.size();
+   Work w;
+   w.exactlimit = 4000000;
+   w.floatlimit = 4000000;
+   Work saved = e.w;
+   e.w = w;
+   struct Restore {
+      Engine &e;
+      Work &saved;
+      ~Restore() { e.w = saved; }
+   } restore{e, saved};
+   try {
+      Q tol = dyadic(state.feastol), tau = e.integralityRadius();
+      Q gamma2 = (Q(2) / (Z(1) << 53)) / (Q(1) - Q(2) / (Z(1) << 53));
+      Q bt = tol / (Q(1) - gamma2), boundtol = bt / (1 - bt);
+      std::unordered_map<SCIP_VAR *, int> index;
+      std::vector<bool> fixed(n, false);
+      std::vector<Q> value(n), magnitude(n), rounded(n);
+      for (int j = 0; j < n; ++j) {
+         magnitude[j] = std::max(absq(e.Ylo[j]), absq(e.Yhi[j]));
+         rounded[j] = std::max(absq(Q(e.lo[j])), absq(Q(e.hi[j])));
+         SCIP_VAR *var = nullptr;
+         if (SCIPgetTransformedVar(scip, state.variables[j], &var) != SCIP_OKAY || !var) {
+            why = "presolved core mapping";
+            return false;
+         }
+         auto status = SCIPvarGetStatus(var);
+         if (status == SCIP_VARSTATUS_FIXED) {
+            Q v = e.w.from(SCIPvarGetLbGlobal(var));
+            if (floorq(v) != ceilq(v) || v < Q(e.lo[j]) || v > Q(e.hi[j])) {
+               why = "presolved fixed value outside the certified box";
+               return false;
+            }
+            fixed[j] = true;
+            value[j] = v;
+            continue;
+         }
+         if (status != SCIP_VARSTATUS_COLUMN && status != SCIP_VARSTATUS_LOOSE) {
+            why = "presolved core mapping";
+            return false;
+         }
+         // Integrality is checked for every noncontinuous column.
+         if (SCIPvarGetType(var) == SCIP_VARTYPE_CONTINUOUS) {
+            why = "presolved continuous core";
+            return false;
+         }
+         double lb = SCIPvarGetLbGlobal(var), ub = SCIPvarGetUbGlobal(var);
+         if (SCIPisInfinity(scip, -lb) || SCIPisInfinity(scip, ub)) {
+            why = "presolved unbounded core";
+            return false;
+         }
+         // Relative bound acceptance, then rounding by the integrality radius.
+         Q l = e.w.from(lb), u = e.w.from(ub);
+         Q low = e.w.op('-', e.w.op('-', l, e.w.op('*', boundtol, std::max(Q(1), absq(l)))), tau);
+         Q high = e.w.op('+', e.w.op('+', u, e.w.op('*', boundtol, std::max(Q(1), absq(u)))), tau);
+         if (ceilq(low) < Z(e.lo[j]) || floorq(high) > Z(e.hi[j])) {
+            why = "presolved bounds outside the certified box";
+            return false;
+         }
+         index[var] = j;
+      }
+      SCIP_VAR *carrier = nullptr;
+      if (SCIPgetTransformedVar(scip, state.carrier, &carrier) != SCIP_OKAY || !carrier ||
+          (SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_COLUMN &&
+           SCIPvarGetStatus(carrier) != SCIP_VARSTATUS_LOOSE) ||
+          !(SCIPvarGetObj(carrier) > 0)) {
+         why = "presolved carrier";
+         return false;
+      }
+      index[carrier] = n;
+      for (int j = 0; j < SCIPgetNVars(scip); ++j)
+         if (SCIPgetVars(scip)[j] != carrier && SCIPvarGetObj(SCIPgetVars(scip)[j]) != 0) {
+            why = "presolved objective";
+            return false;
+         }
+      std::vector<Row> live;
+      std::vector<bool> carries;
+      for (int k = 0; k < SCIPgetNConss(scip); ++k) {
+         auto cons = SCIPgetConss(scip)[k];
+         if (!SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons))
+            continue;
+         const char *h = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+         Row row;
+         double lhs, rhs;
+         if (!std::strcmp(h, "linear")) {
+            row.p = constant(0);
+            auto vars = SCIPgetVarsLinear(scip, cons);
+            auto vals = SCIPgetValsLinear(scip, cons);
+            for (int j = 0; j < SCIPgetNVarsLinear(scip, cons); ++j) {
+               if (++e.w.visits > 65536)
+                  throw Refuse("presolved visits");
+               auto it = index.find(vars[j]);
+               if (it == index.end()) {
+                  why = "presolved row outside the certified variables";
+                  return false;
+               }
+               row.p = sum(std::move(row.p), variable(it->second), e.w.from(vals[j]), e.w);
+            }
+            lhs = SCIPgetLhsLinear(scip, cons);
+            rhs = SCIPgetRhsLinear(scip, cons);
+            row.relative = true;
+         } else if (!std::strcmp(h, "nonlinear")) {
+            row.p = parse(SCIPgetExprNonlinear(cons), index, e.w);
+            lhs = SCIPgetLhsNonlinear(cons);
+            rhs = SCIPgetRhsNonlinear(cons);
+         } else {
+            why = std::string("presolved constraint type ") + h;
+            return false;
+         }
+         row.haslo = !SCIPisInfinity(scip, -lhs);
+         row.hashi = !SCIPisInfinity(scip, rhs);
+         if (row.haslo)
+            row.lo = e.w.from(lhs);
+         if (row.hashi)
+            row.hi = e.w.from(rhs);
+         bool uses = false;
+         for (auto &t : row.p.terms)
+            uses |= std::find(t.first.begin(), t.first.end(), n) != t.first.end();
+         live.push_back(std::move(row));
+         carries.push_back(uses);
+      }
+      // Every finite side of every original row: a proportional presolved row
+      // whose side is no looser and whose allowance is no larger, or the side
+      // holds within its allowance on the whole certified integer box.
+      for (size_t k = 0; k < e.s.rows.size(); ++k) {
+         const Row &row = e.s.rows[k];
+         Terms source = substituted(row.p.terms, fixed, value, e.w);
+         Q cs = source.count(Key{}) ? source[Key{}] : Q(0);
+         source.erase(Key{});
+         for (int side = 0; side < 2; ++side) {
+            if (side == 0 ? !row.haslo : !row.hashi)
+               continue;
+            Q target = e.w.op('-', side == 0 ? row.lo : row.hi, cs);
+            bool covered = false;
+            for (size_t r = 0; r < live.size() && !covered; ++r) {
+               if (carries[r])
+                  continue;
+               Terms terms = live[r].p.terms;
+               Q cl = terms.count(Key{}) ? terms[Key{}] : Q(0);
+               terms.erase(Key{});
+               Q alpha;
+               if (!proportional(source, terms, alpha, e.w))
+                  continue;
+               bool lower = (side == 0) == (alpha > 0);
+               if (lower ? !live[r].haslo : !live[r].hashi)
+                  continue;
+               Q allowed = e.w.op('/', e.allowance(live[r], magnitude, rounded, tol, tau), absq(alpha));
+               if (allowed > e.eta[k])
+                  continue;
+               Q bound = e.w.op('/', e.w.op('-', lower ? live[r].lo : live[r].hi, cl), alpha);
+               covered = side == 0 ? bound >= target : bound <= target;
+            }
+            if (!covered) {
+               // Interval of the substituted row over the certified box.
+               Q low = 0, high = 0;
+               for (auto &item : source) {
+                  Q a = item.second, b = item.second;
+                  for (int j : item.first) {
+                     Q l = e.lo[j], u = e.hi[j];
+                     Q c[4] = {e.w.op('*', a, l), e.w.op('*', a, u), e.w.op('*', b, l), e.w.op('*', b, u)};
+                     a = *std::min_element(c, c + 4);
+                     b = *std::max_element(c, c + 4);
+                  }
+                  low = e.w.op('+', low, a);
+                  high = e.w.op('+', high, b);
+               }
+               covered = side == 0 ? low >= e.w.op('-', target, e.eta[k])
+                                   : high <= e.w.op('+', target, e.eta[k]);
+            }
+            if (!covered) {
+               why = "original row without a covering presolved row";
+               return false;
+            }
+         }
+      }
+      // The epigraph: one presolved row proportional to f(x) - z, no looser,
+      // whose tolerance, graph error and operation count fit the objective
+      // allowance used by the search.
+      Terms source = substituted(e.s.objective.terms, fixed, value, e.w);
+      source[{n}] = -1;
+      Q cs = source.count(Key{}) ? source[Key{}] : Q(0);
+      source.erase(Key{});
+      int found = 0;
+      for (size_t r = 0; r < live.size(); ++r) {
+         if (!carries[r])
+            continue;
+         if (++found > 1) {
+            why = "carrier in several presolved rows";
+            return false;
+         }
+         Terms terms = live[r].p.terms;
+         Q cl = terms.count(Key{}) ? terms[Key{}] : Q(0);
+         terms.erase(Key{});
+         Q alpha;
+         if (live[r].relative || !proportional(source, terms, alpha, e.w) || alpha <= 0 || !live[r].hashi ||
+             e.w.op('/', e.w.op('-', live[r].hi, cl), alpha) > e.w.op('-', Q(0), cs) || tol / alpha > tol ||
+             e.w.op('/', live[r].p.error(magnitude, e.w), alpha) > e.objectiveerror ||
+             e.w.op('*', Q(live[r].p.operations + 2), live[r].p.absolute[{n}] / alpha) >
+                 e.w.op('*', Q(e.s.objective.operations + 2), e.s.objective.carrierabsolute)) {
+            why = "presolved epigraph";
+            return false;
+         }
+      }
+      if (found != 1) {
+         why = "presolved epigraph missing";
+         return false;
+      }
+      return true;
+   } catch (const Refuse &ex) {
+      why = std::string("presolved coverage: ") + ex.what();
+      return false;
+   }
+}
 /** Find an external value whose actual rounded native conversion stays below
  *  the exact internal certificate, including a large offset or nonunit scale. */
 static double publicationValue(Engine &engine, Q os, Q ts, Q to) {
@@ -549,6 +818,34 @@ static double publicationValue(Engine &engine, Q os, Q ts, Q to) {
    }
    return -INFINITY;
 }
+/** Refuse a bound that the presolved acceptance is not proved to respect, or
+ *  that lies above a stored solution (exact, both objective units). */
+static bool publishable(SCIP *scip, DualGapData &state, double external) {
+   if (!std::isfinite(external))
+      return false;
+   long long runs = SCIPgetNRuns(scip);
+   int conss = SCIPgetNConss(scip), vars = SCIPgetNVars(scip);
+   if (runs != state.coveredRuns || conss != state.coveredConss || vars != state.coveredVars) {
+      std::string why;
+      if (!presolvedCovered(scip, state, why)) {
+         state.publicationRefusal = why;
+         ++state.publicationSkipped;
+         return false;
+      }
+      state.coveredRuns = runs;
+      state.coveredConss = conss;
+      state.coveredVars = vars;
+   }
+   SCIP_Real internal = 0;
+   Q original = dyadic(external);
+   if (!SCIPpaidBoundTransport(scip, original, &internal) ||
+       !SCIPpaidBoundIncumbentsCompatible(scip, internal, original)) {
+      state.publicationRefusal = "stored solution below the bound";
+      ++state.publicationSkipped;
+      return false;
+   }
+   return true;
+}
 static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    if (!acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
@@ -562,7 +859,9 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
       Q os = dyadic(SCIPgetOrigObjoffset(scip)), ts = dyadic(SCIPgetTransObjscale(scip)),
         to = dyadic(SCIPgetTransObjoffset(scip));
       double external = publicationValue(e, os, ts, to);
-      if (std::isfinite(external)) {
+      state.external = -INFINITY;
+      state.coveredRuns = -1;
+      if (publishable(scip, state, external)) {
          state.external = external;
          state.scale = SCIPgetTransObjscale(scip);
          state.offset = SCIPgetTransObjoffset(scip);
@@ -633,6 +932,8 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
    ++e.counters.fixingattempts;
    // A failed storage or a wider native carrier must not fix under a smaller T.
    // Bound publication is independent of this optional consumer.
+   // The fixing removes accepted points, so the presolved acceptance must be
+   // covered as for the bound.
    if (!stored || !exactlive || e.counters.ties || !SCIPallowWeakDualReds(scip) ||
        dyadic(SCIPgetPrimalbound(scip)) > e.finalcutoff()) {
       ++state.fixingSkipped;
@@ -641,6 +942,12 @@ static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
                             : e.counters.ties              ? "multiple retained tuples"
                             : !SCIPallowWeakDualReds(scip) ? "weak dual reductions off"
                                                            : "incumbent above cutoff";
+      return SCIP_OKAY;
+   }
+   std::string uncovered;
+   if (!presolvedCovered(scip, state, uncovered)) {
+      ++state.fixingSkipped;
+      state.fixingRefusal = "presolved coverage: " + uncovered;
       return SCIP_OKAY;
    }
    bool needed = false;
@@ -690,7 +997,8 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    double start = now();
    try {
       capture(scip, state);
-      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
+      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
+                                nullptr));
       state.caught = true;
    } catch (const Refuse &e) {
       state.refusal = e.what();
@@ -701,7 +1009,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
 static SCIP_DECL_EVENTEXIT(exitDualgap) {
    auto &state = *data(scip);
    if (state.caught) {
-      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
+      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, -1));
       state.caught = false;
    }
    return SCIP_OKAY;
@@ -739,6 +1047,9 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
        state.submissionSkipped, state.fixingSkipped, state.submissionRefusal.c_str(),
        state.fixingRefusal.c_str());
    SCIPinfoMessage(scip, nullptr,
+                   "[dual-gap-budgets] publication_skipped=%u publication_reason=%s contract_failures=%u\n",
+                   state.publicationSkipped, state.publicationRefusal.c_str(), state.contractFailures);
+   SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d "
                    "separators=%d\n",
                    SCIPgetNEventhdlrs(scip), SCIPgetNPresols(scip), SCIPgetNProps(scip),
@@ -772,7 +1083,27 @@ static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
    state.seconds += now() - start;
    return SCIP_OKAY;
 }
+/** A later stored solution below the installed paid bound contradicts the
+ *  allowances: report a contract failure and stop the solve. */
+static SCIP_RETCODE audit(SCIP *scip, DualGapData &state, SCIP_SOL *sol) {
+   if (!std::isfinite(state.external) || sol == nullptr)
+      return SCIP_OKAY;
+   double value = SCIPgetSolOrigObj(scip, sol);
+   if (std::isfinite(value) && dyadic(value) >= dyadic(state.external))
+      return SCIP_OKAY;
+   ++state.contractFailures;
+   SCIPwarningMessage(scip, "dual-gap-budgets: later solution %.17g below installed bound %.17g; contract failure\n",
+                      value, state.external);
+   SCIPinfoMessage(scip, nullptr, "[dual-gap-budgets] contract_failures=%u later_solution=1\n",
+                   state.contractFailures);
+   state.external = -INFINITY;
+   return SCIP_INVALIDDATA;
+}
 static SCIP_DECL_EVENTEXEC(execDualgap) {
+   if (scip->set->dualgap_enabled && (SCIPeventGetType(event) & SCIP_EVENTTYPE_SOLFOUND)) {
+      auto &state = *data(scip);
+      return audit(scip, state, SCIPeventGetSol(event));
+   }
    if (!scip->set->dualgap_enabled || SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
@@ -788,6 +1119,11 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
       try {
          state.engine->w.fp(8);
       } catch (const Refuse &) {
+         return SCIP_OKAY;
+      }
+      if (!publishable(scip, state, state.external)) {
+         state.external = -INFINITY;
+         state.seconds += now() - start;
          return SCIP_OKAY;
       }
       SCIP_CALL(SCIPupdateLocalDualbound(scip, state.external));
