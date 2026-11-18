@@ -45,6 +45,17 @@ static inline SCIP_Bool SCIPbooleanIncumbentsCompatible(SCIP* scip, SCIP_Real mi
    return TRUE;
 }
 
+/* Pre-submission check in transformed units; the shared post-store guard below
+ * additionally checks witness identity and exact original-unit transport. */
+static inline SCIP_Bool SCIPbooleanWitnessCompatible(SCIP* scip, SCIP_Real minimum,
+   SCIP_Real objective)
+{
+   using namespace scip_booleanlowreach;
+   if( !std::isfinite(minimum) || !std::isfinite(objective) )
+      return FALSE;
+   return abs(ObjectiveRational(objective) - ObjectiveRational(minimum)) <= publicationEpsilon(scip);
+}
+
 static inline SCIP_Bool SCIPbooleanPublicationAllowed(SCIP* scip, SCIP_Real minimum,
    SCIP_SOL* witness, SCIP_Bool stored)
 {

@@ -39,6 +39,7 @@
 #include "scip/sepa_polarpair.h"
 #include "scip/presol_nuclear.h"
 #include "scip/presol_lowdim.h"
+#include "scip/presol_booleanlowreach.h"
 #include "scip/debug.h"
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/presol_trimlosscells.h"

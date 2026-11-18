@@ -203,7 +203,6 @@ set(scipsources
     scip/presol_mixfix.cpp
     scip/presol_pedigreelift.cpp
     scip/presol_pedigreedeep.cpp
-    scip/presol_booleanlowreach.cpp
     scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
@@ -225,6 +224,8 @@ set(scipsources
     scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
     scip/presol_nuclear.cpp
+    scip/presol_booleanlowreach.cpp
+    scip/presol_booleanlevels.cpp
     scip/presol_trivial.c
     scip/presol_gridcounts.c
     scip/presol_integerenergy.cpp
@@ -783,7 +784,6 @@ set(scipheaders
     scip/locationallocation_core.h
     scip/presol_trimlosscells.h
     scip/presol_pottselimination.h
-    scip/presol_booleanlowreach.h
     scip/presol_integerquadratic.h
     scip/presol_partitionpatterns.h
     scip/partition_certificate.hpp
@@ -814,6 +814,7 @@ set(scipheaders
     scip/presol_stuffing.h
     scip/presol_nuclear.h
     scip/nuclear_certificate.hpp
+    scip/presol_booleanlowreach.h
     scip/presol_trivial.h
     scip/presol_gridcounts.h
     scip/presol_integerenergy.h
