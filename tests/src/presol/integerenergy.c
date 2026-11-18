@@ -126,8 +126,11 @@ static SCIP_STATUS solveRowState(
    SCIP_CALL_ABORT( SCIPsetIntParam(scip, "presolving/integerenergy/maxrounds", 1) );
    SCIP_CALL_ABORT( SCIPsetBoolParam(scip, "presolving/integerenergy/enabled", enabled) );
    SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 0) );
-   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[0], "x", -10.0, 10.0, 0.0, type) );
-   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[1], "y", -10.0, 10.0, 0.0, type) );
+   /* rowstate 9: upper bounds infinite, as on the ball_mk4 models */
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[0], "x", rowstate == 9 ? -100.0 : -10.0,
+      rowstate == 9 ? SCIPinfinity(scip) : 10.0, 0.0, type) );
+   SCIP_CALL_ABORT( SCIPcreateVarBasic(scip, &vars[1], "y", rowstate == 9 ? -100.0 : -10.0,
+      rowstate == 9 ? SCIPinfinity(scip) : 10.0, 0.0, type) );
    SCIP_CALL_ABORT( SCIPaddVar(scip, vars[0]) );
    SCIP_CALL_ABORT( SCIPaddVar(scip, vars[1]) );
    SCIP_CALL_ABORT( SCIPcreateExprVar(scip, &varexprs[0], vars[0], NULL, NULL) );
@@ -323,4 +326,15 @@ Test(integerenergy, stored_solution_refusal)
    SCIP_STATUS status = solveRowState(TRUE, SCIP_VARTYPE_INTEGER, weight, -weight, 0.0, -1e20, -1e-4, 8);
    cr_assert_neq(status, SCIP_STATUS_INFEASIBLE);
    cr_assert_neq(status, SCIP_STATUS_OPTIMAL);
+}
+
+Test(integerenergy, row_implied_box)
+{
+   /* With infinite upper bounds the evaluation error is bounded over the box
+    * the row itself implies: 98[x(x-1)+y(y-1)] + 2(x-y)^2 <= -1 still acts,
+    * and the 2^27 counterexample still refuses. */
+   cr_assert_eq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 100.0, -98.0, -4.0, -1e20, -1.0, 9),
+      SCIP_STATUS_INFEASIBLE);
+   cr_assert_neq(solveRowState(TRUE, SCIP_VARTYPE_INTEGER, 134217728.0, -134217728.0, 0.0, -1e20, -1.0, 9),
+      SCIP_STATUS_INFEASIBLE);
 }

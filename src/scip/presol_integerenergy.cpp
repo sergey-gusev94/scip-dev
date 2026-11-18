@@ -616,7 +616,8 @@ bool sqrtUp(const Q& x, Q& result)
  * most gamma_D P(|x|), where P evaluates the tree with absolute coefficients.
  * An underflow error tiny at a node is multiplied by its ancestors' siblings,
  * at most C (1 + gamma_D) (1 + sum x^2) with C the product of max(1, A_v(1))
- * over all nodes and coefficients. For tree degree <= 2 every monomial is at
+ * over all nodes and coefficients; a square doubles an incoming error of its
+ * base, which the squared C of that node absorbs. For tree degree <= 2 every monomial is at
  * most 1 + sum x_i^2, so P(|x|) <= P(1) (1 + sum x_i^2). */
 struct Tree
 {
@@ -681,7 +682,9 @@ bool treeModel(SCIP_EXPR* expr, Tree& result, int depth = 0)
    else
       return false;
    value.product *= factor(value.ones);
-   if( value.degree > 2 || !ceilq(value.ones, value.ones) || !ceilq(value.product, value.product) )
+   /* Cap the rounding count before it can overflow; the caller refuses
+    * long before gamma_D reaches 1/2. */
+   if( value.roundings > (Int(1) << 40) || value.degree > 2 || !ceilq(value.ones, value.ones) || !ceilq(value.product, value.product) )
       return false;
    result = value;
    return true;
@@ -775,7 +778,7 @@ bool rowContradiction(SCIP* scip, SCIP_CONS* cons, Capture& capture, const Polyn
             Q discriminant = d * d + 4 * A * (W - (sum - minimum[i]));
             Q root;
             Q radius = 0;
-            if( discriminant > 0 && (!sqrtUp(discriminant, root) || !ceilq((absq(d) + root) / (2 * A), radius)) )
+            if( discriminant >= 0 && (!sqrtUp(discriminant, root) || !ceilq((absq(d) + root) / (2 * A), radius)) )
                return false;
             if( box[i] < 0 || radius < box[i] )
                box[i] = radius;
