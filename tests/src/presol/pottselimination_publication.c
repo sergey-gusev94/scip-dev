@@ -46,8 +46,9 @@ static void constraint(const char* text)
    SCIP_CALL( SCIPreleaseCons(scip, &cons) );
 }
 
-/* Builds the model, optionally supplies a point with a0 = b0 = label, and returns the presolver's bound changes. */
-static int tighteningsWithIncumbent(SCIP_Bool incumbent, SCIP_Real label)
+/* Builds the model with an original objective offset, optionally supplies a point with a0 = b0 = label and
+ * z lowered by zshift, and returns the presolver's bound changes. */
+static int tighteningsWithShiftedIncumbent(SCIP_Bool incumbent, SCIP_Real label, SCIP_Real zshift, SCIP_Real offset)
 {
    const char* names[] = {"a0", "a1", "b0", "b1"};
    SCIP_VAR* var;
@@ -61,6 +62,7 @@ static int tighteningsWithIncumbent(SCIP_Bool incumbent, SCIP_Real label)
    SCIP_CALL( SCIPcreateVarBasic(scip, &var, "z", -1e9, 1e9, 1.0, SCIP_VARTYPE_CONTINUOUS) );
    SCIP_CALL( SCIPaddVar(scip, var) );
    SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, offset) );
    constraint("[linear] <ga>: <a0> + <a1> == 1;");
    constraint("[linear] <gb>: <b0> + <b1> == 1;");
    constraint("[nonlinear] <obj>: 16777216*<a0> + 16777216*<a1> + 16777216*<b0> + 16777216*<b1>"
@@ -72,13 +74,18 @@ static int tighteningsWithIncumbent(SCIP_Bool incumbent, SCIP_Real label)
       SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "a0"), label) );
       SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "b0"), label) );
-      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), 16777216.0 * 2 * label - label * label) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "z"), 16777216.0 * 2 * label - label * label - zshift) );
       SCIP_CALL( SCIPaddSolFree(scip, &sol, &stored) );
       cr_assert(stored);
    }
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "pottselimination")), 0);
    return SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination"));
+}
+
+static int tighteningsWithIncumbent(SCIP_Bool incumbent, SCIP_Real label)
+{
+   return tighteningsWithShiftedIncumbent(incumbent, label, 0.0, 0.0);
 }
 
 Test(pottspublication, incumbent_below_optimum_refuses)
@@ -96,4 +103,55 @@ Test(pottspublication, incumbent_at_optimum_tightens)
 Test(pottspublication, without_incumbent_tightens)
 {
    cr_assert_eq(tighteningsWithIncumbent(FALSE, 0), 1);
+}
+
+/* With offset 2^32 the reported objective rounds to a multiple of 2^-20 and hides an incumbent at the optimal
+ * labels with z lowered by 2^-22, which SCIP accepts. Its exact objective is below the optimum by 2.4e-7. */
+Test(pottspublication, incumbent_hidden_by_objective_rounding_refuses)
+{
+   cr_assert_eq(tighteningsWithShiftedIncumbent(TRUE, 1.0, ldexp(1.0, -22), ldexp(1.0, 32)), 0);
+   cr_assert_eq(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)), ldexp(1.0, 32) + 33554431.0);
+}
+
+/* The original row a0 + a1 <= 1 admits a0 = a1 = 0, of objective 2^24 (b0 + b1) - 0 = 2^24, far below the live
+ * optimum 2^25 - 1 after an edit makes the live row an equality. The certificate must match the original. */
+static SCIP_DECL_PRESOLINITPRE(strengthenRow)
+{
+   SCIP_CONS* transformed;
+   SCIP_CALL( SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "ga"), &transformed) );
+   SCIP_CALL( SCIPchgLhsLinear(scip, transformed, 1.0) );
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_PRESOLEXEC(noExec)
+{
+   *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
+
+Test(pottspublication, live_row_stronger_than_original_refuses)
+{
+   const char* names[] = {"a0", "a1", "b0", "b1"};
+   SCIP_PRESOL* presol;
+   SCIP_VAR* var;
+   int i;
+   for( i = 0; i < 4; ++i )
+   {
+      SCIP_CALL( SCIPcreateVarBasic(scip, &var, names[i], 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPaddVar(scip, var) );
+      SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   }
+   SCIP_CALL( SCIPcreateVarBasic(scip, &var, "z", -1e9, 1e9, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, var) );
+   SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   constraint("[linear] <ga>: <a0> + <a1> <= 1;");
+   constraint("[linear] <gb>: <b0> + <b1> == 1;");
+   constraint("[nonlinear] <obj>: 16777216*<a0> + 16777216*<a1> + 16777216*<b0> + 16777216*<b1>"
+      " - <a0>*<b0> - <a1>*<b1> - <z> == 0;");
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "strengthen", "edits a live row", 200000000, 1,
+      SCIP_PRESOLTIMING_FAST, noExec, NULL) );
+   SCIP_CALL( SCIPsetPresolInitpre(scip, presol, strengthenRow) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "pottselimination")), 0);
+   cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
 }

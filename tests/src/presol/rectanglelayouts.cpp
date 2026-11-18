@@ -42,7 +42,8 @@ static SCIP_DECL_EVENTEXITSOL(dropBestSol)
 /* Base, zero linear costs, offset transport, incumbent guard, source replay,
  * extra row, objective on a binary, a ranged premise, large-epsilon guard,
  * large-epsilon completion, stored-incumbent-only activity, and an incumbent
- * inside the epsilon band below the optimum that stays best over the witness. */
+ * inside the epsilon band below the optimum that stays best over the witness,
+ * and the certified witness already stored before solving. */
 static void nativeLayout(int kind)
 {
    SCIP *s = nullptr;
@@ -146,6 +147,17 @@ static void nativeLayout(int kind)
    SCIP_Bool enabled = TRUE;
    check(SCIPgetBoolParam(s, "presolving/rectanglelayouts/enabled", &enabled) == SCIP_OKAY && enabled);
    check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", TRUE) == SCIP_OKAY);
+   if (kind == 12)
+   {
+      /* The certified witness itself, stored before solving: it is the stored witness. */
+      SCIP_SOL *start = nullptr;
+      check(SCIPcreateOrigSol(s, &start, nullptr) == SCIP_OKAY);
+      double point[] = {0, 1, 0.33333333333333304, 0.33333333333333304, 1, 0, 0, 0, 7.3333333333333339};
+      for (int i = 0; i < 9; ++i)
+         check(SCIPsetSolVal(s, start, x[i], point[i]) == SCIP_OKAY);
+      SCIP_Bool stored = FALSE;
+      check(SCIPaddSolFree(s, &start, &stored) == SCIP_OKAY && stored);
+   }
    if (kind == 3 || kind == 8 || kind == 11)
    {
       SCIP_SOL *start = nullptr;
@@ -162,7 +174,7 @@ static void nativeLayout(int kind)
       check(SCIPfreeSol(s, &start) == SCIP_OKAY);
    }
    check(SCIPsolve(s) == SCIP_OKAY);
-   if (kind <= 2 || kind == 9)
+   if (kind <= 2 || kind == 9 || kind == 12)
    {
       check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL);
       double expected = kind == 1 ? 10 : 22.0 / 3 + (kind == 2 ? 13 : 0);
@@ -274,7 +286,7 @@ int main()
    Budget interrupted(5);
    interrupted.stopped = []() { return true; };
    check(!search(cover, interrupted).complete);
-   for (int kind = 0; kind < 12; ++kind)
+   for (int kind = 0; kind < 13; ++kind)
       nativeLayout(kind);
    return 0;
 }

@@ -1007,6 +1007,24 @@ Test(finitefibers, witness_without_band_incumbent_completes)
    cr_assert_eq(fixingsWithBandIncumbent(FALSE), 1);
 }
 
+/* Storing during presolve retransforms the witness copy and adds 0.1, 0.3 and 0.35 to the offset 3e7 one at a
+ * time: the stored objective exceeds the exact optimum by 3.7e-9, more than epsilon. */
+Test(finitefibers, stored_witness_objective_rounding_refuses)
+{
+   SCIP_CALL( SCIPaddOrigObjoffset(scip, 30000000) );
+   variable("x", 0, 1, 0.1, SCIP_VARTYPE_BINARY);
+   variable("y", 0, 1, 0.3, SCIP_VARTYPE_BINARY);
+   variable("z", 0, 1, 0.35, SCIP_VARTYPE_BINARY);
+   constraint("[linear] <cx>: <x> >= 1;");
+   constraint("[linear] <cy>: <y> >= 1;");
+   constraint("[nonlinear] <cz>: <z>^2 >= 1;");
+   SCIP_CALL( SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) );
+   isolateNumericalWitness();
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "finitefibers")), 0);
+   cr_assert_eq(fixings(), 0);
+}
+
 Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
 {
    SCIP_SOL* witness;

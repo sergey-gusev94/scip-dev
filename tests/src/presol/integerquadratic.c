@@ -812,6 +812,26 @@ Test(integerquadratic,supplied_incumbent_above_optimum_fixes)
    supplyIncumbent(2);
    cr_assert_eq(fixings(),1);
 }
+/* min 3t with x^2 - 3t <= -2^28 has the optimum 2^28 at x = 0. The binary64 witness t rounds 2^28/3 down, so
+ * its exact objective lies 1.5e-8 below the optimum, more than epsilon, although SCIP reports 2^28. */
+Test(integerquadratic,witness_objective_off_by_more_than_epsilon_declines)
+{
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),3,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 3*<t> <= -268435456;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* The optimum m = 30000000.029296878/3 lies 6.2e-10 below its binary64 witness, but the largest binary64
+ * number at or below m is one ulp (1.9e-9) below the witness: SCIP's cutoff test would not close on it. */
+Test(integerquadratic,open_cutoff_declines)
+{
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 3*<t> <= -30000000.029296878;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 /* SCIP's bound check is relative: with ub = 1e6 it accepts x = 1e6 + 1, where (x - 1e6 - 1)^2 is smallest.
  * The search covers 999998..1e6 only, so fixing x = 1e6 would exclude an accepted better point. */
 Test(integerquadratic,relative_upper_bound_admits_next_integer_declines)

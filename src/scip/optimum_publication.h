@@ -5,8 +5,9 @@
  *
  * A feature that proves the optimum m may publish it (a bound at m, or fixings that close on m)
  * only under the exact-optimum exception: its witness is stored and is SCIP's best solution, the
- * witness objective is within min(epsilon, 1e-9) of m in transformed and original units, and no
- * stored solution lies below m minus that epsilon. All comparisons are exact.
+ * witness objective is within min(epsilon, 1e-9) of m in transformed and original units, SCIP's cutoff
+ * test passes at m, and no stored solution lies below m minus that epsilon. Objectives are compared both as
+ * SCIP reports them and exactly from the stored values. All comparisons are exact.
  *
  * @p minimum is m in transformed minimization units without the transformed objective offset,
  * the units of SCIPgetSolTransObj(). It is transported to original units exactly, through the
@@ -32,8 +33,9 @@ SCIP_Bool SCIPoptimumIncumbentsCompatible(
 /** returns TRUE if the stored witness may carry the publication of minimum
  *
  *  Requires that the witness was stored and is SCIP's best solution, that all incumbents are compatible,
- *  and that the witness objective and SCIP's own retransform of the binary64 minimum lie within
- *  min(epsilon, 1e-9) of the exact optimum in both units. The witness pointer is read only if stored.
+ *  that the witness objective and SCIP's own retransform of the binary64 minimum lie within
+ *  min(epsilon, 1e-9) of the exact optimum in both units, and that the outward binary64 image of the
+ *  minimum passes SCIP's cutoff test, so that SCIP closes on it. The witness pointer is read only if stored.
  */
 SCIP_EXPORT
 SCIP_Bool SCIPoptimumPublicationAllowed(
@@ -156,12 +158,23 @@ inline SCIP_SOL* bestWithValues(SCIP* scip, SCIP_SOL* witness)
    return best;
 }
 
+/** SCIP closes on the optimum only if the largest binary64 number at or below it passes SCIP's cutoff test. */
+inline bool closes(SCIP* scip, const Rational& minimum)
+{
+   double lower = minimum.convert_to<double>();
+   if( !std::isfinite(lower) )
+      return false;
+   if( Rational(lower) > minimum )
+      lower = std::nextafter(lower, -HUGE_VAL);
+   return SCIPisGE(scip, lower, SCIPgetCutoffbound(scip));
+}
+
 inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* witness, SCIP_Bool stored)
 {
    /* SCIPtrySolFree() retains this object only if stored. Compare identity before reading it:
     * acceptance events may have installed a better solution. */
    return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
-      && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false);
+      && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false) && closes(scip, minimum);
 }
 }
 #endif

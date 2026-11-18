@@ -682,9 +682,8 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
       {
          SCIP_Bool stored = FALSE;
          call(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
-         if (!stored)
-            throw Refusal();
-         acted = true;
+         /* An equal point stored before, for example the same witness, is the stored witness. */
+         acted = stored;
          double incumbent = SCIPgetUpperbound(scip);
          if (!std::isfinite(incumbent) || incumbentBelow(Q(bl), Q(incumbent), SCIPepsilon(scip)))
             throw Refusal();
@@ -717,7 +716,7 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
    SCIPinfoMessage(scip, nullptr, "[rectanglelayouts] incumbent_submitted=%d bound_published=%d\n",
                    acted ? 1 : 0, published ? 1 : 0);
    SCIPinfoMessage(scip, nullptr, "[feature] name=rectanglelayouts applicable=1 acted=%d seconds=%.6f\n",
-                   acted ? 1 : 0, seconds);
+                   acted || published ? 1 : 0, seconds);
    return retcode;
 }
 static SCIP_DECL_EVENTINITSOL(startRectanglelayouts)

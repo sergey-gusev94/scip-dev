@@ -300,6 +300,72 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       if( objectivecons == nullptr || groups.size() < 2 || std::find(group.begin(), group.end(), -1) != group.end() )
          throw Refusal("complete one-hot source required");
       Polynomial polynomial = capture.expression(SCIPgetExprNonlinear(objectivecons));
+      // The certificate reads the live rows. It proves the original optimum only if the original model has
+      // the same rows, boxes and objective carrier: an edited live row or box could be stronger.
+      {
+         if( SCIPgetTransObjscale(scip) != 1 || SCIPgetNOrigConss(scip) != SCIPgetNConss(scip) )
+            throw Refusal("live model differs from the original");
+         std::unordered_map<SCIP_VAR*, int> originalindices;
+         for( int i = 0; i < SCIPgetNOrigVars(scip); ++i )
+         {
+            SCIP_VAR* original = SCIPgetOrigVars(scip)[i];
+            SCIP_VAR* transformed = nullptr;
+            SCIP_CALL( SCIPgetTransformedVar(scip, original, &transformed) );
+            if( SCIPvarGetLbOriginal(original) != SCIPvarGetLbGlobal(transformed)
+               || SCIPvarGetUbOriginal(original) != SCIPvarGetUbGlobal(transformed)
+               || int(SCIPgetObjsense(scip)) * SCIPvarGetObj(original) != SCIPvarGetObj(transformed) )
+               throw Refusal("live box or objective differs from the original");
+            auto found = indices.find(transformed);
+            if( found == indices.end() ) throw Refusal("unowned original variable reconstruction");
+            originalindices[original] = found->second;
+         }
+         Capture source(scip, originalindices, auxindex);
+         std::set<std::vector<int>> livegroups(groups.begin(), groups.end());
+         std::set<std::vector<int>> originalgroups;
+         int nnonlinear = 0;
+         for( int c = 0; c < SCIPgetNOrigConss(scip); ++c )
+         {
+            source.tick();
+            SCIP_CONS* cons = SCIPgetOrigConss(scip)[c];
+            const char* handler = SCIPconshdlrGetName(SCIPconsGetHdlr(cons));
+            SCIP_VAR** vars = nullptr;
+            int nvars = 0;
+            if( std::strcmp(handler, "nonlinear") == 0 )
+            {
+               if( ++nnonlinear > 1 || source.expression(SCIPgetExprNonlinear(cons)) != polynomial
+                  || SCIPgetLhsNonlinear(cons) != SCIPgetLhsNonlinear(objectivecons)
+                  || SCIPgetRhsNonlinear(cons) != SCIPgetRhsNonlinear(objectivecons) )
+                  throw Refusal("live objective row differs from the original");
+               continue;
+            }
+            if( std::strcmp(handler, "linear") == 0 )
+            {
+               nvars = SCIPgetNVarsLinear(scip, cons);
+               vars = SCIPgetVarsLinear(scip, cons);
+               if( SCIPgetLhsLinear(scip, cons) != 1 || SCIPgetRhsLinear(scip, cons) != 1 )
+                  throw Refusal("original exactly-one rows required");
+               for( int i = 0; i < nvars; ++i ) if( SCIPgetValsLinear(scip, cons)[i] != 1 )
+                  throw Refusal("original unit exactly-one coefficients required");
+            }
+            else if( std::strcmp(handler, "setppc") == 0 && SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_PARTITIONING )
+            {
+               nvars = SCIPgetNVarsSetppc(scip, cons);
+               vars = SCIPgetVarsSetppc(scip, cons);
+            }
+            else throw Refusal("unsupported original row");
+            std::vector<int> members;
+            for( int i = 0; i < nvars; ++i )
+            {
+               auto found = originalindices.find(vars[i]);
+               if( found == originalindices.end() ) throw Refusal("unmapped original row variable");
+               members.push_back(found->second);
+            }
+            std::sort(members.begin(), members.end());
+            originalgroups.insert(std::move(members));
+         }
+         if( nnonlinear != 1 || originalgroups != livegroups )
+            throw Refusal("live rows differ from the original");
+      }
       auto carrier = polynomial.find({auxindex});
       if( carrier == polynomial.end() || std::abs(carrier->second) != 1 ) throw Refusal("unit affine carrier required");
       Integer carriercoef = carrier->second;
