@@ -50,7 +50,8 @@ def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, ep
             sol.write_text(warm_text if warm_text is not None else f's 0.3333333333333333\nt0 0.25\ny0 {y:.17g}\nz 1\n')
             commands.append(f'read {sol}')
         if gate:
-            commands += ['set separating sharedservice enabled TRUE',
+            commands += ['set presolving sharedservicemodels enabled FALSE',
+                         'set separating sharedservice enabled TRUE',
                          'set separating sharedservice conditionalonly TRUE']
         else:
             commands += ['set presolving sharedservicemodels enabled TRUE']
