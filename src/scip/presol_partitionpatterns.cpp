@@ -3,6 +3,7 @@
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/optimum_publication.h"
 #include "scip/partition_scip_adapter.hpp"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
@@ -625,6 +626,22 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
             SCIP_CALL(SCIPreleaseCons(scip, &cons));
             throw Refusal("stored bound row changed");
          }
+         // A paid bound must not cut off a stored solution: one below it would show the allowance short.
+         bool cutsoff = false;
+         try {
+            for (int s = 0; s < SCIPgetNSols(scip) && !cutsoff; ++s) {
+               Q activity(0);
+               for (const auto &e : storedrow)
+                  activity += exact(e.second) * exact(SCIPgetSolVal(scip, SCIPgetSols(scip)[s], e.first));
+               cutsoff = activity < exact(lower);
+            }
+         } catch (const Refusal &) {
+            cutsoff = true;
+         }
+         if (cutsoff) {
+            SCIP_CALL(SCIPreleaseCons(scip, &cons));
+            throw Refusal("incumbent below paid bound");
+         }
          SCIP_CALL(SCIPaddCons(scip, cons));
          SCIP_CALL(SCIPreleaseCons(scip, &cons));
          p.acted = true;
@@ -675,11 +692,22 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
             SCIPfreeSol(scip, &sol);
          throw Refusal("changed winner feasibility");
       }
+      // Fixing every variable publishes the exact optimum without a tolerance allowance: the exact-optimum
+      // exception. No stored solution may lie below it, and the stored witness must be the best solution.
+      // exactbound includes the transformed offset; SCIP's transformed solution values exclude it.
+      const scip_optimum::Rational minimum = scip_optimum::Rational(p.exactbound.numerator(), p.exactbound.denominator())
+         - scip_optimum::Rational(SCIPgetTransObjoffset(scip));
+      if (!scip_optimum::incumbentsCompatible(scip, minimum)) {
+         SCIP_CALL(SCIPfreeSol(scip, &sol));
+         throw Refusal("incumbent below optimum");
+      }
       SCIP_Bool stored = FALSE;
-      SCIP_CALL(SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+      SCIP_RETCODE trycode = SCIPtrySol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored);
+      SCIP_SOL *best = trycode == SCIP_OKAY ? scip_optimum::bestWithValues(scip, sol) : nullptr;
       SCIP_CALL(SCIPfreeSol(scip, &sol));
-      if (!stored && SCIPgetBestSol(scip) == nullptr)
-         throw Refusal("winner submission");
+      SCIP_CALL(trycode);
+      if (SCIPisStopped(scip) || !scip_optimum::publicationAllowed(scip, minimum, best, best != nullptr))
+         throw Refusal("winner publication");
       for (size_t i = 0; i < current.vars.size(); ++i) {
          SCIP_Bool infeasible, fixed;
          SCIP_CALL(SCIPfixVar(scip, current.vars[i], number(p.winner[i]), &infeasible, &fixed));

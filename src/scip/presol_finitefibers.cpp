@@ -24,6 +24,7 @@
  * by more than the winner's lead over another candidate.
  */
 #include "scip/presol_finitefibers.h"
+#include "scip/optimum_publication.h"
 #include "scip/scipdefplugins.h"
 #include "scip/scip_exact.h"
 #include <boost/multiprecision/cpp_int.hpp>
@@ -1198,6 +1199,12 @@ SCIP_RETCODE checkNumericalWitness(
             checkLive(scip, model, answer, budget);
             checkObjectivePublication(scip, model, answer, values, solution);
             if( SCIPisStopped(scip) || !SCIPallowStrongDualReds(scip) ) throw Refusal();
+            /* The exception publishes only together with the stored witness as the best solution:
+             * another stored point within the objective band must not be best. Storing during
+             * presolve retransforms the copy, which recomputes its objective; check the stored one. */
+            SCIP_SOL* best = scip_optimum::bestWithValues(scip, solution);
+            const Q internal = answer.value / Q(SCIPgetTransObjscale(scip)) - Q(SCIPgetTransObjoffset(scip));
+            if( !scip_optimum::publicationAllowed(scip, internal, best, best != nullptr) ) throw Refusal();
          }
       }
       catch( const Refusal& ) { *feasible = FALSE; }
@@ -1274,12 +1281,11 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
          if( infeasible ) { *result = SCIP_CUTOFF; return SCIP_OKAY; }
          if( didfix ) { ++fixed; ++*nfixedvars; }
       }
-      if( fixed )
-      {
-         SCIPinfoMessage(scip, NULL, "finitefibers: %s complete, %d representatives, %d integer fixings\n",
-            answer.method, answer.leaves, fixed);
-         *result = SCIP_SUCCESS;
-      }
+      /* End the solve on the stored witness: no solution better than the cutoff exists. A continuing
+       * search on the remaining coordinates could accept another point beyond the objective band. */
+      SCIPinfoMessage(scip, NULL, "finitefibers: %s complete, %d representatives, %d integer fixings\n",
+         answer.method, answer.leaves, fixed);
+      *result = SCIP_CUTOFF;
    }
    catch( const Refusal& ) {}
    return SCIP_OKAY;
