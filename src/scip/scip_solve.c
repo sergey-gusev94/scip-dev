@@ -2670,6 +2670,7 @@ SCIP_RETCODE SCIPsolve(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_RETCODE dualgapcode = SCIP_OKAY;
    SCIP_Longint cutpoolncutsfoundbeforerestart = 0;
    SCIP_Longint cutpoolncutsaddedbeforerestart = 0;
    SCIP_Longint cutpoolncallsbeforerestart = 0;
@@ -2820,10 +2821,22 @@ SCIP_RETCODE SCIPsolve(
          if( SCIPisExact(scip) )
             SCIPinfoMessage(scip, NULL, "solving problem in exact solving mode\n\n");
 
-         SCIP_CALL( SCIPsolveCIP(scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->mem, scip->origprob, scip->transprob,
-               scip->primal, scip->tree, scip->reopt, scip->lp, scip->relaxation, scip->pricestore, scip->sepastore,
-               scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict, scip->conflictstore,
-               scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart) );
+         {
+            SCIP_RETCODE solvecode = SCIPsolveCIP(scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->mem,
+               scip->origprob, scip->transprob, scip->primal, scip->tree, scip->reopt, scip->lp, scip->relaxation,
+               scip->pricestore, scip->sepastore, scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict,
+               scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart);
+
+            /* a dual-gap stop leaves the solve through the normal cleanup below, without a conclusive status */
+            if( solvecode != SCIP_OKAY && scip->set->dualgapfinal != NULL
+               && scip->set->dualgapfinal(scip, scip->set->dualgapdata) != SCIP_OKAY )
+            {
+               dualgapcode = solvecode;
+               restart = FALSE;
+               break;
+            }
+            SCIP_CALL( solvecode );
+         }
 
          /* detect, whether problem is solved */
          if( SCIPtreeGetNNodes(scip->tree) == 0 && SCIPtreeGetCurrentNode(scip->tree) == NULL )
@@ -2853,6 +2866,11 @@ SCIP_RETCODE SCIPsolve(
       }  /*lint !e788*/
    }
    while( restart && !SCIPsolveIsStopped(scip->set, scip->stat, TRUE) );
+
+   /* a dual-gap contract failure recorded in a presolve that finished the problem must not end in a conclusive
+    * status either; the error is returned after the normal cleanup */
+   if( dualgapcode == SCIP_OKAY && scip->set->dualgapfinal != NULL )
+      dualgapcode = scip->set->dualgapfinal(scip, scip->set->dualgapdata);
 
    /* we have to store all unprocessed nodes if reoptimization is enabled */
    if( scip->set->reopt_enable && scip->set->stage != SCIP_STAGE_PRESOLVING
@@ -2961,7 +2979,8 @@ SCIP_RETCODE SCIPsolve(
       SCIP_CALL( SCIPsetRealParam(scip, "limits/time", timelimit) );
    }
 
-   if( !statsprinted )
+   /* after a dual-gap stop no status is displayed, so that the run reads as an error, not as a limit */
+   if( !statsprinted && dualgapcode == SCIP_OKAY )
    {
       /* display most relevant statistics */
       SCIP_CALL( displayRelevantStats(scip) );
@@ -2970,7 +2989,7 @@ SCIP_RETCODE SCIPsolve(
    /* we can't call SCIPgetDualbound after exitsolve, so we save the final dual bound here */
    SCIP_CALL( SCIPcertificateSaveFinalbound(scip, SCIPgetCertificate(scip)) );
 
-   return SCIP_OKAY;
+   return dualgapcode;
 }
 
 /** transforms, presolves, and solves problem using the configured concurrent solvers

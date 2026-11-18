@@ -1,0 +1,11 @@
+STATISTICS
+  Problem name     : refused-node-closing
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [integer] <x>: obj=0, original bounds=[0,3]
+  [continuous] <z>: obj=1, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [nonlinear] <epigraph>: (<x>+1)^2-1-<z> <= 0;
+  [linear] <demand>: <x> >= 2;
+END
