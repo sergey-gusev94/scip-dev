@@ -443,7 +443,7 @@ Q internal(SCIP *scip, const Q &v) {
 } // namespace
 
 struct SCIP_RelaxData {
-   SCIP_Bool enabled = FALSE;
+   SCIP_Bool enabled = TRUE;
    bool tried = false;
    double gate = 0;
    std::unique_ptr<Source> source;
@@ -639,6 +639,6 @@ SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
    // consumes that captured model. Keep its declared presolving namespace.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/sharedservicemodels/enabled",
                               "enable root station-pattern optimum certificates", &d->enabled,
-                              FALSE, FALSE, nullptr, nullptr));
+                              FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
