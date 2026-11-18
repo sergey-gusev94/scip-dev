@@ -1474,7 +1474,8 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
          || facility::Q(SCIPgetSolTransObj(scip,sol))<facility::Q(data->lastpublished)))
    {
       ++data->contractfailures;
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g\n",SCIPgetSolOrigObj(scip,sol),facility::down(data->paid));
+      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g transformed_incumbent=%.17g transformed_paid=%.17g\n",
+         SCIPgetSolOrigObj(scip,sol),facility::down(data->paid),SCIPgetSolTransObj(scip,sol),data->lastpublished);
    }
    return SCIP_OKAY;
 }
