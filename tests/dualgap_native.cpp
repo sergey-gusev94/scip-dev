@@ -309,7 +309,7 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
            "guard fixture did not complete above the planted solution");
    if (guardMode >= 2 && SCIPgetNSols(scip) > 0)
       require(false, "presolved fixture stored a solution before publication");
-   if (guardMode == 4) {
+   if (guardMode == 4 || guardMode == 6) {
       state.adopting = true;
       return SCIP_OKAY;
    }
@@ -422,6 +422,26 @@ static SCIP_DECL_EVENTEXIT(guardExit) {
    SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
+/* Requests a stop inside the first original check of a fixed-node carrier
+ * search (refused > branched only there) and accepts; the original demand row
+ * then rejects that probe, which is the search's last. */
+static SCIP_DECL_CONSCHECK(stopperCheck) {
+   *result = SCIP_FEASIBLE;
+   auto *state = data(scip);
+   if (SCIPgetStage(scip) == SCIP_STAGE_SOLVING && state && state->enforcementRefused > state->enforcementBranched &&
+       !SCIPisStopped(scip))
+      SCIP_CALL(SCIPinterruptSolve(scip));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOLP(stopperEnfo) {
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSENFOPS(stopperEnfops) {
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_CONSLOCK(stopperLock) { return SCIP_OKAY; }
 static void publicationGuardRegressions() {
    for (guardMode = 0; guardMode < 2; ++guardMode) {
       guardRan = false;
@@ -537,31 +557,49 @@ static void publicationGuardRegressions() {
    // The same with the presolved demand row relaxed instead: fixed tuples
    // x = 0 and x = 1 pass the presolved rows but fail the original demand row
    // for every carrier, so their nodes hold no accepted point and are cut off.
-   guardMode = 4;
-   guardRan = false;
-   SCIP_CALL_ABORT(SCIPcreate(&scip));
-   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
-   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
-   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
-   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
-   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
-   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
-   SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
-   handler = nullptr;
-   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node cutoff regression",
-                                             guardEvent, nullptr));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
-   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
-   SCIP_CALL_ABORT(SCIPpresolve(scip));
-   SCIP_CONS *relaxedDemand = nullptr;
-   SCIP_CALL_ABORT(SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "demand"), &relaxedDemand));
-   SCIP_CALL_ABORT(SCIPchgLhsLinear(scip, relaxedDemand, 0));
-   SCIP_CALL_ABORT(SCIPsolve(scip));
-   require(guardRan && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL &&
-               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6 && data(scip)->enforcementEmpty > 0,
-           "fixed tuples failing the original rows were not cut off correctly");
-   SCIP_CALL_ABORT(SCIPfree(&scip));
+   for (int mode : {4, 6}) {
+      guardMode = mode;
+      guardRan = false;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      if (mode == 6) {
+         // Checked first, ahead of the original rows.
+         SCIP_CONSHDLR *stopper = nullptr;
+         SCIP_CALL_ABORT(SCIPincludeConshdlrBasic(scip, &stopper, "deadline-stopper", "stop inside a carrier probe", 0,
+                                                  9999999, -1, FALSE, stopperEnfo, stopperEnfops, stopperCheck,
+                                                  stopperLock, nullptr));
+      }
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
+      SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
+      handler = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node cutoff regression",
+                                                guardEvent, nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      SCIP_CONS *relaxedDemand = nullptr;
+      SCIP_CALL_ABORT(SCIPgetTransformedCons(scip, SCIPfindOrigCons(scip, "demand"), &relaxedDemand));
+      SCIP_CALL_ABORT(SCIPchgLhsLinear(scip, relaxedDemand, 0));
+      if (mode == 6) {
+         // A stop requested during the last probe of the search: the node must
+         // not be cut off as empty, and the solve ends with an error.
+         require(SCIPsolve(scip) == SCIP_INVALIDDATA && guardRan && data(scip)->enforcementEmpty == 0 &&
+                     data(scip)->enforcementRefused > data(scip)->enforcementBranched &&
+                     SCIPgetStage(scip) == SCIP_STAGE_SOLVING,
+                 "a deadline during the last carrier probe closed the node");
+      } else {
+         SCIP_CALL_ABORT(SCIPsolve(scip));
+         require(guardRan && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL &&
+                     std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6 && data(scip)->enforcementEmpty > 0,
+                 "fixed tuples failing the original rows were not cut off correctly");
+      }
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
    std::cout << "presolved acceptance: only originally accepted points are stored; refused nodes stay open\n";
 }
 static void integrationRegressions() {

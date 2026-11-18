@@ -2979,7 +2979,8 @@ SCIP_RETCODE SCIPsolve(
       SCIP_CALL( SCIPsetRealParam(scip, "limits/time", timelimit) );
    }
 
-   if( !statsprinted )
+   /* after a dual-gap stop no status is displayed, so that the run reads as an error, not as a limit */
+   if( !statsprinted && dualgapcode == SCIP_OKAY )
    {
       /* display most relevant statistics */
       SCIP_CALL( displayRelevantStats(scip) );
