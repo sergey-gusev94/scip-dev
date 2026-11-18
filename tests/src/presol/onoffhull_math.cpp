@@ -45,6 +45,21 @@ static std::pair<std::string, size_t> wide_log_sum(int atoms)
 }
 int main()
 {
+   {
+      // The native product underflows on the first operand and stays zero,
+      // while later factors amplify its lost value. Pay eta before each step.
+      Q value = Q(1, Z(1) << 1074), error = 0;
+      Q small = Q(1, Z(1) << 20), large = Q(Z(1) << 65);
+      error = producterror(value, error, small, 0, value * small);
+      value *= small;
+      for (int i = 0; i < 5; ++i)
+      {
+         error = producterror(value, error, large, 0, value * large);
+         value *= large;
+      }
+      assert(error >= value && value == Q(1, Z(1) << 769));
+      assert(sumerror(0, 0, 0) >= Q(1, Z(1) << 1074));
+   }
 #if defined(__x86_64__) && !defined(__FAST_MATH__)
    {
       unsigned int csr = _mm_getcsr();

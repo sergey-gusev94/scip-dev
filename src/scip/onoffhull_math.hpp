@@ -288,6 +288,19 @@ struct Interval
 {
    Q lo, hi;
 };
+// Evaluation-error propagation for one binary64 primitive. Absolute
+// underflow error must enter before later operands can amplify it.
+inline Q sumerror(const Q &ea, const Q &eb, const Q &summagnitude)
+{
+   Q error = ea + eb;
+   return error + Q(1, Z(1) << 48) * (summagnitude + error) + Q(1, Z(1) << 1074);
+}
+inline Q producterror(const Q &a, const Q &ea, const Q &b, const Q &eb,
+                      const Q &productmagnitude)
+{
+   Q error = a * eb + b * ea + ea * eb;
+   return error + Q(1, Z(1) << 48) * (productmagnitude + error) + Q(1, Z(1) << 1074);
+}
 inline Interval plus(Interval a, Interval b) { return {a.lo + b.lo, a.hi + b.hi}; }
 inline Interval times(Interval a, Interval b)
 {

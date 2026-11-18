@@ -271,7 +271,8 @@ static Interval exprange(SCIP *scip, Data *d, SCIP_EXPR *e, Q &error, int depth 
          Q c = exact(SCIPgetCoefsExprSum(e)[j]), er = 0;
          Interval a = exprange(scip, d, SCIPexprGetChildren(e)[j], er, depth + 1);
          r = plus(r, times({c, c}, a));
-         error += abs(c) * er + eps * (magnitude(r) + abs(c) * magnitude(a));
+         Q weightederror = producterror(abs(c), 0, magnitude(a), er, abs(c) * magnitude(a));
+         error = sumerror(error, weightederror, magnitude(r));
       }
    }
    else if (SCIPisExprProduct(scip, e))
@@ -282,9 +283,9 @@ static Interval exprange(SCIP *scip, Data *d, SCIP_EXPR *e, Q &error, int depth 
       {
          Q er = 0;
          Interval a = exprange(scip, d, SCIPexprGetChildren(e)[j], er, depth + 1);
-         error = error * magnitude(a) + er * magnitude(r) + error * er;
-         r = times(r, a);
-         error += eps * magnitude(r);
+         Interval next = times(r, a);
+         error = producterror(magnitude(r), error, magnitude(a), er, magnitude(next));
+         r = next;
       }
    }
    else if (SCIPisExprPower(scip, e))

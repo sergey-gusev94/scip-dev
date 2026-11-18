@@ -62,6 +62,7 @@ static SCIP_DECL_EVENTEXEC(observeLP)
    if (ctx->checked || SCIPsepaGetNCutsAdded(SCIPfindSepa(scip, "onoffhull")) == 0)
       return SCIP_OKAY;
    cr_assert_eq(SCIPgetStage(scip), SCIP_STAGE_SOLVING);
+   cr_assert(SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
    SCIP_CALL(SCIPcreateLPSol(scip, &point, NULL));
    cr_assert(!SCIPsolIsOriginal(point));
    for (i = 0; i < SCIPgetNOrigVars(scip); ++i)
@@ -274,7 +275,6 @@ static void runPerspective(SCIP_Bool implied, int restart, int scaled, int dropp
    }
    else if (!implied)
    {
-      cr_assert(SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
       SCIP_CALL_ABORT(SCIPfreeTransform(scip));
       cr_assert(!SCIPparamIsFixed(SCIPgetParam(scip, "numerics/checkfeastolfac")));
    }
