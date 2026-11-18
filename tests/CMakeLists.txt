@@ -28,6 +28,14 @@
 
 include(CTest)
 
+add_executable(unittest-onoffhull-math EXCLUDE_FROM_ALL src/presol/onoffhull_math.cpp)
+target_include_directories(unittest-onoffhull-math PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME unittest-onoffhull-math-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-onoffhull-math)
+add_test(NAME unittest-onoffhull-math COMMAND unittest-onoffhull-math)
+set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhull-math-build)
+
+
 # The feature's C++ interval and native acceptance checks need no Criterion.
 add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
 target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
@@ -328,6 +336,34 @@ add_executable(sharedservice-tolerance-test src/sepa/sharedservice_tolerance.cpp
 target_link_libraries(sharedservice-tolerance-test PRIVATE libscip)
 add_test(NAME sharedservice-tolerance-test COMMAND sharedservice-tolerance-test)
 set_tests_properties(sharedservice-tolerance-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservicemodels-test src/relax/sharedservicemodels.cpp)
+target_include_directories(sharedservicemodels-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME sharedservicemodels-test COMMAND sharedservicemodels-test)
+set_tests_properties(sharedservicemodels-test PROPERTIES TIMEOUT 15)
+
+add_executable(sharedservice-premise-test src/sepa/sharedservice_premise.cpp)
+target_include_directories(sharedservice-premise-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-premise-test PRIVATE libscip)
+add_test(NAME sharedservice-premise-test COMMAND sharedservice-premise-test ${PROJECT_SOURCE_DIR}/tests/src/sepa/sharedservice_aggregated.cip)
+set_tests_properties(sharedservice-premise-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservicemodels-publication-test src/relax/sharedservicemodels_publication.cpp)
+target_include_directories(sharedservicemodels-publication-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservicemodels-publication-test PRIVATE libscip)
+foreach(case best-within-epsilon native-witness native-objective first-comparison stored-witness-representation stored-native-witness stored-objective post-incumbent final-witness-comparison final-cutoff-comparison corrupt-row corrupt-bound corrupt-objective original-objective original-incumbent native-retransport)
+  add_test(NAME sharedservicemodels-${case} COMMAND sharedservicemodels-publication-test ${case} ${PROJECT_SOURCE_DIR}/tests/src/relax/sharedservicemodels_publication.cip)
+  set_tests_properties(sharedservicemodels-${case} PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+endforeach()
+set_tests_properties(sharedservicemodels-best-within-epsilon PROPERTIES PASS_REGULAR_EXPRESSION "refusal=witness-not-best")
+set_tests_properties(sharedservicemodels-native-witness PROPERTIES PASS_REGULAR_EXPRESSION "refusal=native-witness")
+set_tests_properties(sharedservicemodels-native-objective sharedservicemodels-first-comparison sharedservicemodels-stored-objective PROPERTIES PASS_REGULAR_EXPRESSION "refusal=precision|refusal=does-not-close")
+set_tests_properties(sharedservicemodels-stored-witness-representation PROPERTIES PASS_REGULAR_EXPRESSION "refusal=stored-witness-representation")
+set_tests_properties(sharedservicemodels-stored-native-witness PROPERTIES PASS_REGULAR_EXPRESSION "refusal=stored-native-witness")
+set_tests_properties(sharedservicemodels-post-incumbent PROPERTIES PASS_REGULAR_EXPRESSION "refusal=incumbent-guard")
+set_tests_properties(sharedservicemodels-final-witness-comparison sharedservicemodels-final-cutoff-comparison PROPERTIES PASS_REGULAR_EXPRESSION "refusal=does-not-close")
+add_test(NAME sharedservicemodels-rounded-objective COMMAND sharedservicemodels-publication-test rounded-objective ${PROJECT_SOURCE_DIR}/tests/src/relax/sharedservicemodels_rounded.cip)
+set_tests_properties(sharedservicemodels-rounded-objective PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip PASS_REGULAR_EXPRESSION "refusal=precision")
 # The fractional certificate regression does not require Criterion.
 add_executable(unittest-presol-fractional src/presol/fractional_test.cpp)
 target_include_directories(unittest-presol-fractional PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
@@ -366,3 +402,7 @@ target_include_directories(rectanglelayouts_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(rectanglelayouts_test PRIVATE libscip)
 add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
+
+set_tests_properties(sharedservicemodels-original-objective sharedservicemodels-native-retransport PROPERTIES PASS_REGULAR_EXPRESSION "refusal=publication-contract")
+
+set_tests_properties(sharedservicemodels-original-incumbent PROPERTIES PASS_REGULAR_EXPRESSION "refusal=incumbent-guard")

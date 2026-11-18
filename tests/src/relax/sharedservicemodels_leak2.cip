@@ -1,0 +1,56 @@
+STATISTICS
+  Problem name : leak2
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [continuous] <s0>: obj=1, original bounds=[0,+inf]
+  [continuous] <t0_0>: obj=0, original bounds=[0,1]
+  [binary] <y0_0>: obj=3.0, original bounds=[0,1]
+  [continuous] <t0_1>: obj=0, original bounds=[0,1]
+  [binary] <y0_1>: obj=4.5, original bounds=[0,1]
+  [binary] <z0_0>: obj=20.0, original bounds=[0,1]
+  [binary] <z1_0>: obj=1.0, original bounds=[0,1]
+  [binary] <z2_0>: obj=1.0, original bounds=[0,1]
+  [binary] <z3_0>: obj=1.0, original bounds=[0,1]
+  [continuous] <s1>: obj=1, original bounds=[0,+inf]
+  [continuous] <t1_0>: obj=0, original bounds=[0,1]
+  [binary] <y1_0>: obj=3.1, original bounds=[0,1]
+  [continuous] <t1_1>: obj=0, original bounds=[0,1]
+  [binary] <y1_1>: obj=4.6, original bounds=[0,1]
+  [binary] <z0_1>: obj=20.01, original bounds=[0,1]
+  [binary] <z1_1>: obj=1.01, original bounds=[0,1]
+  [binary] <z2_1>: obj=1.01, original bounds=[0,1]
+  [binary] <z3_1>: obj=1.01, original bounds=[0,1]
+  [continuous] <s2>: obj=1, original bounds=[0,+inf]
+  [continuous] <t2_0>: obj=0, original bounds=[0,1]
+  [binary] <y2_0>: obj=3.2, original bounds=[0,1]
+  [continuous] <t2_1>: obj=0, original bounds=[0,1]
+  [binary] <y2_1>: obj=4.7, original bounds=[0,1]
+  [binary] <z0_2>: obj=20.02, original bounds=[0,1]
+  [binary] <z1_2>: obj=1.02, original bounds=[0,1]
+  [binary] <z2_2>: obj=1.02, original bounds=[0,1]
+  [binary] <z3_2>: obj=1.02, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <a0>: <z0_0>[B]+<z0_1>[B]+<z0_2>[B]+<y0_1>[B] == 1;
+  [linear] <a1>: <z1_0>[B]+<z1_1>[B]+<z1_2>[B] == 1;
+  [linear] <a2>: <z2_0>[B]+<z2_1>[B]+<z2_2>[B] == 1;
+  [linear] <a3>: <z3_0>[B]+<z3_1>[B]+<z3_2>[B] == 1;
+  [linear] <p0>: <y0_0>[B]+<y0_1>[B] <= 1;
+  [linear] <o0_0>: <t0_0>[C]-<y0_0>[B] <= 0;
+  [nonlinear] <c0_0>: <s0>*<t0_0>+<t0_0>-<s0> <= 0;
+  [linear] <o0_1>: <t0_1>[C]-<y0_1>[B] <= 0;
+  [nonlinear] <c0_1>: <s0>*<t0_1>+<t0_1>-<s0> <= 0;
+  [linear] <l0>: 1<z0_0>[B]+2<z1_0>[B]+3<z2_0>[B]+4<z3_0>[B]-8<t0_0>[C]-12<t0_1>[C] <= 0;
+  [linear] <p1>: <y1_0>[B]+<y1_1>[B] <= 1;
+  [linear] <o1_0>: <t1_0>[C]-<y1_0>[B] <= 0;
+  [nonlinear] <c1_0>: <s1>*<t1_0>+<t1_0>-<s1> <= 0;
+  [linear] <o1_1>: <t1_1>[C]-<y1_1>[B] <= 0;
+  [nonlinear] <c1_1>: <s1>*<t1_1>+<t1_1>-<s1> <= 0;
+  [linear] <l1>: 1<z0_1>[B]+2<z1_1>[B]+3<z2_1>[B]+4<z3_1>[B]-8<t1_0>[C]-12<t1_1>[C] <= 0;
+  [linear] <p2>: <y2_0>[B]+<y2_1>[B] <= 1;
+  [linear] <o2_0>: <t2_0>[C]-<y2_0>[B] <= 0;
+  [nonlinear] <c2_0>: <s2>*<t2_0>+<t2_0>-<s2> <= 0;
+  [linear] <o2_1>: <t2_1>[C]-<y2_1>[B] <= 0;
+  [nonlinear] <c2_1>: <s2>*<t2_1>+<t2_1>-<s2> <= 0;
+  [linear] <l2>: 1<z0_2>[B]+2<z1_2>[B]+3<z2_2>[B]+4<z3_2>[B]-8<t2_0>[C]-12<t2_1>[C] <= 0;
+END
