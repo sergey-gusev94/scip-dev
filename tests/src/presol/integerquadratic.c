@@ -806,6 +806,24 @@ Test(integerquadratic,supplied_incumbent_above_optimum_fixes)
    supplyIncumbent(2);
    cr_assert_eq(fixings(),1);
 }
+/* SCIP's bound check is relative: with ub = 1e6 it accepts x = 1e6 + 1, where (x - 1e6 - 1)^2 is smallest.
+ * The search covers 999998..1e6 only, so fixing x = 1e6 would exclude an accepted better point. */
+Test(integerquadratic,relative_upper_bound_admits_next_integer_declines)
+{
+   variable("x",999998,1000000,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - 2000002*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,relative_lower_bound_admits_next_integer_declines)
+{
+   variable("x",-1000000,-999998,0,SCIP_VARTYPE_INTEGER);
+   variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + 2000002*<x> - <e> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
 
 #else
 Test(integerquadratic,unavailable_feature_rejected)

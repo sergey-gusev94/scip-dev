@@ -255,6 +255,15 @@ void requireDefaultRowChecks(SCIP* scip)
    if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
+/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|): near |b| = 1e6 it accepts the next integer
+ *  outside the box. The search covers lower..upper only, so refuse when a bound check admits lower - 1 or
+ *  upper + 1. */
+void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long long upper)
+{
+   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,static_cast<double>(lower-1),lb))
+      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,static_cast<double>(upper+1),ub)) ) throw Decline();
+}
+
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
@@ -287,6 +296,7 @@ Source source(SCIP* scip, Work& work)
          result.variables.push_back(variable);
          result.lower.push_back(static_cast<long long>(std::ceil(lb)));
          result.upper.push_back(static_cast<long long>(std::floor(ub)));
+         requireSearchedRange(scip,lb,ub,result.lower.back(),result.upper.back());
       }
    }
    int n = static_cast<int>(result.variables.size());
@@ -644,6 +654,11 @@ std::vector<SCIP_VAR*> validateLive(SCIP* scip,const Source& input,const std::ve
       // A live expansion of an original box would invalidate the original proof.
       if( lb<SCIPvarGetLbOriginal(original[i]) || ub>SCIPvarGetUbOriginal(original[i]) ) throw Decline();
       double locallb=SCIPvarGetLbLocal(transformed[i]),localub=SCIPvarGetUbLocal(transformed[i]);
+      if( i<input.variables.size() )
+      {
+         requireSearchedRange(scip,lb,ub,input.lower[i],input.upper[i]);
+         requireSearchedRange(scip,locallb,localub,input.lower[i],input.upper[i]);
+      }
       if( (!SCIPisInfinity(scip,-lb) && fullpoint[i]<exact(lb,work))
          || (!SCIPisInfinity(scip,ub) && fullpoint[i]>exact(ub,work))
          || (!SCIPisInfinity(scip,-locallb) && fullpoint[i]<exact(locallb,work))

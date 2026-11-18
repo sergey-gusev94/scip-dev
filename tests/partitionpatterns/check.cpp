@@ -35,22 +35,21 @@ SCIP_DECL_PRESOLINITPRE(changePremise) {
    SCIP_CALL(SCIPchgRhsLinear(scip, transformed, .25));
    return SCIP_OKAY;
 }
-/* A stored solution at initpre: e0 = suppliedvalue, every other variable zero. A checked one
- * passes SCIP's own check; an unchecked one stands for any stored point below a paid bound. */
-static double suppliedvalue = 0;
-static bool suppliedchecked = true;
-static SCIP_Bool suppliedstored = FALSE;
-SCIP_DECL_PRESOLINITPRE(supplyIncumbent) {
+/* Stores e0 = value, every other variable zero, before presolving. A checked point passes SCIP's
+ * own check; an unchecked one stands for any stored point below a paid bound. */
+static SCIP_Bool supplyIncumbent(SCIP *scip, double value, bool checked) {
    SCIP_VAR *e0 = nullptr;
-   SCIP_CALL(SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[0], &e0));
    SCIP_SOL *sol = nullptr;
-   SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
-   SCIP_CALL(SCIPsetSolVal(scip, sol, e0, suppliedvalue));
-   if (suppliedchecked)
-      SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &suppliedstored));
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL_ABORT(SCIPtransformProb(scip));
+   SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, SCIPgetOrigVars(scip)[0], &e0));
+   SCIP_CALL_ABORT(SCIPcreateSol(scip, &sol, nullptr));
+   SCIP_CALL_ABORT(SCIPsetSolVal(scip, sol, e0, value));
+   if (checked)
+      SCIP_CALL_ABORT(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
    else
-      SCIP_CALL(SCIPaddSolFree(scip, &sol, &suppliedstored));
-   return SCIP_OKAY;
+      SCIP_CALL_ABORT(SCIPaddSolFree(scip, &sol, &stored));
+   return stored;
 }
 #endif
 static int assertions = 0;
@@ -144,24 +143,23 @@ int main(int argc, char **argv) {
       const bool incumbent = mode == "incumbent" || mode == "optimal-incumbent" || mode == "paid-incumbent";
       if (mode == "dual")
          SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
-      else {
+      else if (!incumbent) {
          SCIP_PRESOL *changer = nullptr;
          SCIP_CALL_ABORT(SCIPincludePresolBasic(scip, &changer, "changer", "test premise mutation",
                                                 200000001, 0, SCIP_PRESOLTIMING_FAST, nullptr,
                                                 nullptr));
-         SCIP_CALL_ABORT(SCIPsetPresolInitpre(
-             scip, changer, incumbent ? supplyIncumbent : mode == "invalid" ? invalidWinner : changePremise));
+         SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip, changer, mode == "invalid" ? invalidWinner : changePremise));
       }
       SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
       const auto &plan = SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
       if (incumbent) {
-         suppliedvalue = mode == "incumbent" ? -std::ldexp(1., -21) : mode == "paid-incumbent" ? -1 : 0;
-         suppliedchecked = mode != "paid-incumbent";
          if (mode == "paid-incumbent")
             SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/partitionpatterns/searchlimit", 0));
          SCIP_CALL_ABORT(SCIPchgVarObj(scip, SCIPgetOrigVars(scip)[0], std::ldexp(1., 24)));
+         require(supplyIncumbent(scip,
+                                 mode == "incumbent" ? -std::ldexp(1., -21) : mode == "paid-incumbent" ? -1 : 0,
+                                 mode != "paid-incumbent"));
          SCIP_CALL_ABORT(SCIPpresolve(scip));
-         require(suppliedstored);
          if (mode == "optimal-incumbent")
             require(plan.acted && plan.outcome == "proof-finish");
          else
