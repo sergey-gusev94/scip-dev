@@ -290,6 +290,7 @@ static void retainedSubscriptionRegression() {
  * unchecked solution below the certificate before publication; mode 1 offers
  * an originally accepted point below a simulated unsupported bound. */
 static int guardMode = 0;
+static double guardOffset = -1; // constant of the replaced presolved epigraph
 static bool guardRan = false;
 static SCIP_DECL_EVENTEXEC(guardEvent) {
    if (guardRan || SCIPgetDepth(scip) != 0)
@@ -304,7 +305,7 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
    state.ready = true;
    state.engine->deferredbudget();
    state.engine->run();
-   require(state.engine->finished && state.engine->hasbound && state.engine->bound > Q(1) / 10,
+   require(state.engine->finished && state.engine->hasbound && (guardMode >= 3 || state.engine->bound > Q(1) / 10),
            "guard fixture did not complete above the planted solution");
    if (guardMode >= 2 && SCIPgetNSols(scip) > 0)
       require(false, "presolved fixture stored a solution before publication");
@@ -334,7 +335,7 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
          SCIP_CALL(SCIPcreateExprPow(scip, &square, shift, 2, nullptr, nullptr));
          SCIP_EXPR *children[] = {square, vz};
          SCIP_Real coefficients[] = {1, -1};
-         SCIP_CALL(SCIPcreateExprSum(scip, &row, 2, children, coefficients, -1, nullptr, nullptr));
+         SCIP_CALL(SCIPcreateExprSum(scip, &row, 2, children, coefficients, guardOffset, nullptr, nullptr));
          SCIP_CONS *relaxed = nullptr;
          SCIP_CALL(SCIPcreateConsBasicNonlinear(scip, &relaxed, "relaxed", row, -SCIPinfinity(scip), 0.5));
          SCIP_CALL(SCIPaddCons(scip, relaxed));
@@ -460,6 +461,11 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsolve(scip));
    require(guardRan, "presolved regression event did not run");
    SCIP_CALL_ABORT(SCIPfree(&scip));
+   // Positive and negative objectives: the carrier search must handle both signs.
+   for (const char *file : {DUALGAP_DATA_DIR "/closing.cip", DUALGAP_DATA_DIR "/closing-negative.cip"}) {
+   const bool negative = std::strstr(file, "negative") != nullptr;
+   guardOffset = negative ? -101 : -1;
+   const double optimum = negative ? -92 : 8;
    // A node whose LP solution passes the presolved checks but not the original
    // ones must not be closed as solved. With the integer column fixed, SCIP's
    // own fallback cannot branch, so the node would lose its originally
@@ -480,14 +486,15 @@ static void publicationGuardRegressions() {
                                              guardEvent, nullptr));
    SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
    SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
-   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, file, nullptr));
    SCIP_CALL_ABORT(SCIPpresolve(scip));
    SCIP_CALL_ABORT(SCIPsolve(scip));
    require(guardRan, "closing regression event did not run");
    require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNSols(scip) > 0 &&
-               std::abs(SCIPgetPrimalbound(scip) - 8) <= 1e-6 && data(scip)->enforcementStored > 0,
+               std::abs(SCIPgetPrimalbound(scip) - optimum) <= 1e-6 && data(scip)->enforcementStored > 0,
            "a node closed on a refused solution lost the original optimum");
    SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
    // The same with the presolved demand row relaxed instead: fixed tuples
    // x = 0 and x = 1 pass the presolved rows but fail the original demand row
    // for every carrier, so their nodes hold no accepted point and are cut off.

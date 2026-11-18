@@ -787,7 +787,10 @@ static SCIP_RETCODE enforcement(SCIP *scip, SCIP_SOL *given, SCIP_RESULT *result
             }
          }
          double low = SCIPgetSolVal(scip, rejected, carrier ? carrier : state.carrier);
-         if (!std::isfinite(high) || !std::isfinite(low) || low > high || SCIPisInfinity(scip, high) ||
+         // A rejected carrier above the probe: the failure is not the epigraph's.
+         if (std::isfinite(low) && low > high)
+            high = low;
+         if (!std::isfinite(high) || !std::isfinite(low) || SCIPisInfinity(scip, high) ||
              SCIPisInfinity(scip, -low)) {
             SCIPerrorMessage("dual-gap-budgets: a refused node solution with all integers fixed cannot be resolved\n");
             code = SCIP_INVALIDDATA;
@@ -890,7 +893,9 @@ static bool storedCompatible(SCIP *scip, DualGapData &state, const Q &original, 
          // installed bound this is a contract failure; otherwise nothing that
          // was used is contradicted, and the increase is only refused.
          state.guardFailed = true;
-         if (state.installed && (!std::isfinite(value) || dyadic(value) < state.installedOriginal))
+         // A fixing in use rests on this certificate; an installed bound on its own value.
+         if ((state.adopting && !state.installed) ||
+             (state.installed && (!std::isfinite(value) || dyadic(value) < state.installedOriginal)))
             contractFailure(scip, state, "stored solution below the certified bound:", value);
          else
             SCIPwarningMessage(scip, "dual-gap-budgets: stored solution %.17g below the certificate; refused\n",
@@ -1216,6 +1221,11 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);
+   if (state.adopting && state.contractFailures == 0 && !acceptanceUnchanged(scip, state)) {
+      contractFailure(scip, state, "acceptance settings changed after installation; node bound",
+                      SCIPgetLocalLowerbound(scip));
+      return SCIP_OKAY;
+   }
    if (!state.engine || !state.root || (!state.ready && !state.setupDeferred) ||
        !acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
