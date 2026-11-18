@@ -1270,8 +1270,10 @@ static SCIP_DECL_EVENTEXEC(auditNuclear)
    // feastol * max(1, |cap|) / (1 - feastol); only a value beyond that band
    // comes from a route that skipped the bound, which the cap's derivation
    // says cannot hold an accepted point.
+   // An original-space solution is never checked against the tightened
+   // transformed bound, so it is compared exactly, as before installation.
    double value = SCIPgetSolVal(scip, sol, d->audit), tau = SCIPfeastol(scip);
-   double band = 2 * tau * std::max(1.0, std::fabs(d->auditcap)) / (1 - tau);
+   double band = SCIPsolIsOriginal(sol) ? 0.0 : 2 * tau * std::max(1.0, std::fabs(d->auditcap)) / (1 - tau);
    if (value <= d->auditcap + band)
       return SCIP_OKAY;
    SCIPwarningMessage(scip, "nuclear-root-bounds: later solution with carrier %.17g above published cap %.17g; "
