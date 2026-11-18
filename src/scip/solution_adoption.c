@@ -38,21 +38,23 @@ SCIP_Bool activateEnforcement(
    return SCIPreleaseCons(scip, &cons) == SCIP_OKAY;
 }
 
-/** inserts an entry; registering the same check and data again has no effect */
+/** inserts an entry; registering the same entry again has no effect, a conflicting one fails */
 static
 SCIP_Bool insertEntry(
    SCIP_SET*             set,
    SCIP_ADOPTIONCHECK    check,
    SCIP_ADOPTIONENFORCE  enforce,
    SCIP_ADOPTIONFINAL    final,
-   void*                 data
+   void*                 data,
+   SCIP_Bool*            inserted
    )
 {
    int i;
 
+   *inserted = FALSE;
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( set->adoptionchecks[i] == check && set->adoptiondata[i] == data )
-         return TRUE;
+         return set->adoptionenforce[i] == enforce && set->adoptionfinal[i] == final;
    if( set->nadoptionchecks == SCIP_MAXADOPTIONCHECKS )
       return FALSE;
    set->adoptionchecks[set->nadoptionchecks] = check;
@@ -60,6 +62,7 @@ SCIP_Bool insertEntry(
    set->adoptionfinal[set->nadoptionchecks] = final;
    set->adoptiondata[set->nadoptionchecks] = data;
    ++set->nadoptionchecks;
+   *inserted = TRUE;
    return TRUE;
 }
 
@@ -70,16 +73,18 @@ SCIP_Bool SCIPaddAdoptionCheck(
    )
 {
    SCIP_STAGE stage = SCIPgetStage(scip);
+   SCIP_Bool inserted;
 
    assert(check != NULL);
    /* the check must also be enforced, which needs the transformed problem */
    if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING )
       return FALSE;
-   if( !insertEntry(scip->set, check, NULL, NULL, data) )
+   if( !insertEntry(scip->set, check, NULL, NULL, data, &inserted) )
       return FALSE;
    if( !activateEnforcement(scip) )
    {
-      SCIPremoveAdoptionCheck(scip, check, data);
+      if( inserted )
+         SCIPremoveAdoptionCheck(scip, check, data);
       return FALSE;
    }
    return TRUE;
@@ -93,8 +98,10 @@ SCIP_Bool SCIPaddAdoptionHooks(
    void*                 data
    )
 {
+   SCIP_Bool inserted;
+
    assert(check != NULL && enforce != NULL);
-   return insertEntry(scip->set, check, enforce, final, data);
+   return insertEntry(scip->set, check, enforce, final, data, &inserted);
 }
 
 void SCIPremoveAdoptionCheck(
@@ -129,13 +136,15 @@ SCIP_Bool SCIPsetAdoptionChecksPass(
    SCIP_Bool             ownenforcement
    )
 {
+   SCIP_Bool accepted = TRUE;
    int i;
 
+   /* no short cut: a check with its own enforcement may audit every candidate */
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( (set->adoptionenforce[i] != NULL) == ownenforcement
          && !set->adoptionchecks[i](set->scip, sol, set->adoptiondata[i]) )
-         return FALSE;
-   return TRUE;
+         accepted = FALSE;
+   return accepted;
 }
 
 SCIP_Bool SCIPsetHasAdoptionEnforcement(

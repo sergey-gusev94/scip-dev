@@ -1160,8 +1160,10 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    try {
       capture(scip, state);
       // Its own enforcement and final hook; the check audits every candidate (solution_adoption.h).
-      if (!SCIPaddAdoptionHooks(scip, adoption, enforcement, finalCheck, &state))
+      if (!SCIPaddAdoptionHooks(scip, adoption, enforcement, finalCheck, &state)) {
+         state.engine.reset(); // inert without its guards
          throw Refuse("adoption registry");
+      }
       SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
       state.caught = true;
    } catch (const Refuse &e) {

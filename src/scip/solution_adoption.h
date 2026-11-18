@@ -65,11 +65,12 @@ SCIP_Bool SCIPaddAdoptionCheck(
 
 /** registers a check with the feature's own enforcement and optional final hook, in any stage
  *
- *  The check runs on every solution candidate, before SCIP's own feasibility check, so a feature can audit every
- *  candidate; SCIP calls @p enforce in node processing after every constraint handler accepted the solution, and
+ *  The check runs on every solution candidate that passes SCIP's objective and duplicate filters, before SCIP's own
+ *  feasibility check (after the original-model check for an original solution), so a feature can audit them; SCIP calls @p enforce in node processing after every constraint handler accepted the solution, and
  *  @p final when the solving loop ends or fails. The adoption constraint handler does not enforce such a check.
  *
- *  @return FALSE if the registry is full
+ *  @return FALSE if the registry is full or the check and data are registered with other hooks; the feature must
+ *          then not act
  */
 SCIP_EXPORT
 SCIP_Bool SCIPaddAdoptionHooks(
