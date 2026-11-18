@@ -208,6 +208,12 @@ Test(onehot, clique_table_is_not_a_premise)
       CALL( SCIPaddClique(scip,vars,values,3,FALSE,&infeasible,&changes) ); cr_assert(!infeasible);
       cr_assert(!ohProduct(tx,tj,&dummy,0,&expr,NULL));
       {
+         OH_GROUP* groups; int ngroups = -1, groupwork = 0;
+         CALL( ohGroups(scip,&groups,&ngroups,&groupwork,TRUE) );
+         cr_assert_eq(ngroups,0); /* the clique is not a one-hot group */
+         ohFreeGroups(scip,&groups,ngroups);
+      }
+      {
          OH_SETS sets={0}; int work=0;
          sets.work=&work;
          cr_assert(!ohProduct(tx,tj,&dummy,0,&expr,&sets));
