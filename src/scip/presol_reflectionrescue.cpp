@@ -205,7 +205,10 @@ void plugins(SCIP* scip)
       "exclusiveregions",
       /* Nuclear's audit also subscribes in INITSOL, only after its cap was
        * installed, and only reads later solutions. */
-      "nuclear-audit", nullptr};
+      "nuclear-audit",
+      /* Facility-lagrangian's later-incumbent audit subscribes in INITSOL and
+       * only counts contract failures. */
+      "facilitylagrangian", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
       {"dualgap", "constraints/dualgap/enabled"},
