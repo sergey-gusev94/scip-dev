@@ -37,6 +37,7 @@
 #include "scip/branch.h"
 #include "scip/certificate.h"
 #include "scip/clock.h"
+#include "scip/event_dualgap.h"
 #include "scip/concurrent.h"
 #include "scip/conflict.h"
 #include "scip/cons.h"
@@ -50,6 +51,7 @@
 #include "scip/lpexact_bounding.h"
 #include "scip/nodesel.h"
 #include "scip/pricer.h"
+#include "scip/presol_trimlosscells.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -4401,6 +4403,12 @@ SCIP_RETCODE solveNode(
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
 
+   if( set->trimlosscells_enabled && actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
+   }
+
+
    /* invalidate relaxation solution */
    SCIPrelaxationSetSolValid(relaxation, FALSE, FALSE);
 
@@ -4527,6 +4535,18 @@ SCIP_RETCODE solveNode(
             SCIP_CALL( SCIPprimalHeuristics(set, stat, transprob, primal, tree, lp, NULL,
                   SCIP_HEURTIMING_AFTERLPLOOP | SCIP_HEURTIMING_AFTERNODE, *cutoff, &foundsol, unbounded) );
             *afternodeheur = TRUE; /* the AFTERNODE heuristics should not be called again after the node */
+            if( set->dualgap_enabled && !(*cutoff) )
+            {
+               SCIP_Bool changed;
+               SCIP_CALL( SCIPdualGapRoot(set->scip, &changed) );
+               if( changed )
+               {
+                  propagateagain = TRUE;
+                  solvelpagain = TRUE;
+                  solverelaxagain = TRUE;
+                  markRelaxsUnsolved(set, relaxation);
+               }
+            }
          }
          else if( lpsolved || SCIPrelaxationIsSolValid(relaxation) )
          {

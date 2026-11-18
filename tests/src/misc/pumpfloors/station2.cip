@@ -1,0 +1,29 @@
+STATISTICS
+  Problem name     : station2
+  Variables        : 13 (0 binary, 0 integer, 0 implicit integer, 13 continuous)
+  Constraints      : 0 initial, 10 maximal
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <q1>: obj=0, original bounds=[0.2,1]
+  [continuous] <q2>: obj=0, original bounds=[0.2,1]
+  [continuous] <w>: obj=0, original bounds=[1,2]
+  [continuous] <H1>: obj=0, original bounds=[0,10]
+  [continuous] <H2>: obj=0, original bounds=[0,10]
+  [continuous] <D>: obj=0, original bounds=[0,100]
+  [continuous] <L>: obj=0, original bounds=[0,100]
+  [continuous] <T>: obj=0, original bounds=[0.5,0.5]
+  [continuous] <X>: obj=0, original bounds=[1,10]
+  [continuous] <P1>: obj=1, original bounds=[0,10]
+  [continuous] <P2>: obj=1, original bounds=[0,10]
+CONSTRAINTS
+  [nonlinear] <head1>: <H1> - <w>^2 + <q1>^2 <= 0;
+  [nonlinear] <head2>: <H2> - <w>^2 + <q2>^2 <= 0;
+  [linear] <link1>: <H1> -<D> >= 0;
+  [linear] <link2>: <H2> -<D> >= 0;
+  [linear] <station>: <D> -<L> -<T> == 0;
+  [nonlinear] <loss>: <L> - 0.5*<X>^2 == 0;
+  [linear] <total>: <X> -<q1> -<q2> == 0;
+  [nonlinear] <power1>: <P1> - <q1>*<w>^2 + <q1>^3 >= 0;
+  [nonlinear] <power2>: <P2> - <q2>*<w>^2 + <q2>^3 >= 0;
+END

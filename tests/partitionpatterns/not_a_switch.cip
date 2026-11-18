@@ -1,0 +1,12 @@
+STATISTICS
+  Problem name : not_a_switch
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+  [binary] <y>: obj=-1, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <link>: <x> +<z> == 1;
+  [linear] <private>: <y> +<x> <= 1;
+END

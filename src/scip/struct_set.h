@@ -177,6 +177,9 @@ struct SCIP_Set
    SCIP_Bool             relaxsnamesorted;   /**< are the relaxators sorted by name? */
    SCIP_Bool             sepassorted;        /**< are the separators sorted by priority? */
    SCIP_Bool             sepasnamesorted;    /**< are the separators sorted by name? */
+   SCIP_SEPA*            projectionsepa;     /**< separator excluded when reproducing the old-plugin sort */
+   SCIP_Bool             projectionsepassorted; /**< priority-sort state of the projected old list */
+   SCIP_Bool             projectionsepasnamesorted; /**< name-sort state of the projected old list */
    SCIP_Bool             cutselssorted;      /**< are the cutsels sorted by priority? */
    SCIP_Bool             propssorted;        /**< are the propagators sorted by priority? */
    SCIP_Bool             propspresolsorted;  /**< are the propagators in prop_presol sorted? */
@@ -402,6 +405,7 @@ struct SCIP_Set
    SCIP_Bool             lp_alwaysgetduals;  /**< should the dual solution always be collected for LP solutions. */
 
    /* NLP settings */
+   SCIP_Bool             dualgap_enabled;   /**< original-model quadratic certificate switch */
    SCIP_Bool             nlp_disable;        /**< should the NLP be disabled even if a constraint handler enabled it? */
    char*                 nlp_solver;         /**< name of NLP solver to use */
 
@@ -678,6 +682,10 @@ struct SCIP_Set
                                               *   vars, 2: add i.c. to all implied integral vars, -1: remove i.c. from
                                               *   strongly implied integral vars, -2: remove i.c. from all implied integral
                                               *   vars)" */
+   SCIP_Bool             (*trimlosscellscheck)(SCIP*, SCIP_SOL*, void*); /**< optional source acceptance check at every adoption */
+   SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */
+   void*                 trimlosscellsplugin; /**< private step state, reset with transform */
+   void*                 trimlosscellsdata;   /**< source acceptance certificate */
    int                   nextpluginidx;      /**< next inclusion index, including gaps left by plugin copies */
 };
 
