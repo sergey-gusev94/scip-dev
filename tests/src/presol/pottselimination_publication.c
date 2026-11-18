@@ -155,3 +155,50 @@ Test(pottspublication, live_row_stronger_than_original_refuses)
    cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "pottselimination")), 0);
    cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
 }
+
+/* min z, a0 + a1 = b0 + b1 = 1, z = a0^2 + a1^2 with continuous a labels has the optimum 1/2. A presolver makes
+ * only the transformed a labels binary, where the live optimum is 1. The original types must match. */
+static SCIP_DECL_PRESOLEXEC(makeLabelsBinary)
+{
+   const char* names[] = {"a0", "a1"};
+   int i;
+   *result = SCIP_DIDNOTFIND;
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_VAR* transformed;
+      SCIP_Bool infeasible;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, names[i]), &transformed) );
+      if( SCIPvarGetType(transformed) == SCIP_VARTYPE_BINARY )
+         continue;
+      SCIP_CALL( SCIPchgVarType(scip, transformed, SCIP_VARTYPE_BINARY, &infeasible) );
+      ++*nchgvartypes;
+      *result = SCIP_SUCCESS;
+   }
+   return SCIP_OKAY;
+}
+
+Test(pottspublication, live_type_stronger_than_original_refuses)
+{
+   const char* names[] = {"a0", "a1", "b0", "b1"};
+   SCIP_PRESOL* presol;
+   SCIP_VAR* var;
+   int i;
+   for( i = 0; i < 4; ++i )
+   {
+      SCIP_CALL( SCIPcreateVarBasic(scip, &var, names[i], 0.0, 1.0, 0.0, i < 2 ? SCIP_VARTYPE_CONTINUOUS : SCIP_VARTYPE_BINARY) );
+      SCIP_CALL( SCIPaddVar(scip, var) );
+      SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   }
+   SCIP_CALL( SCIPcreateVarBasic(scip, &var, "z", -1e9, 1e9, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, var) );
+   SCIP_CALL( SCIPreleaseVar(scip, &var) );
+   constraint("[linear] <ga>: <a0> + <a1> == 1;");
+   constraint("[linear] <gb>: <b0> + <b1> == 1;");
+   constraint("[nonlinear] <obj>: <a0>^2 + <a1>^2 - <z> == 0;");
+   SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "binarize", "changes live types", 200000000, 1,
+      SCIP_PRESOLTIMING_FAST, makeLabelsBinary, NULL) );
+   SCIP_CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_gt(SCIPpresolGetNCalls(SCIPfindPresol(scip, "pottselimination")), 0);
+   cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "pottselimination")), 0);
+}

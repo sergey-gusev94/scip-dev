@@ -832,6 +832,71 @@ Test(integerquadratic,open_cutoff_declines)
    SCIP_CALL_ABORT( SCIPpresolve(scip) );
    cr_assert_eq(fixings(),0);
 }
+/* After the publication, a root callback offers x = 0, t = -5e-7, which SCIP accepts (row violated by
+ * 5e-7). The solve must end on the stored witness, so no node is processed and the point is never offered. */
+static SCIP_Bool lateroffered;
+static SCIP_DECL_EVENTINITSOL(catchFocus)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropFocus)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC(offerLaterPoint)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   lateroffered = TRUE;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), -5e-7) );
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   return SCIP_OKAY;
+}
+static void solveWithLaterPoint(void)
+{
+   SCIP_EVENTHDLR* hdlr;
+   lateroffered = FALSE;
+   SCIP_CALL_ABORT( SCIPincludeEventhdlrBasic(scip, &hdlr, "later", "offers a later root point", offerLaterPoint, NULL) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrInitsol(scip, hdlr, catchFocus) );
+   SCIP_CALL_ABORT( SCIPsetEventhdlrExitsol(scip, hdlr, dropFocus) );
+   SCIP_CALL_ABORT( SCIPsetLongintParam(scip, "limits/nodes", 1) );
+   SCIP_CALL_ABORT( SCIPsolve(scip) );
+   cr_assert_not(lateroffered);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 0.0);
+}
+Test(integerquadratic,solve_ends_on_witness)
+{
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"presolving/finitefibers/enabled",FALSE) );
+   variable("x",0,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   solveWithLaterPoint();
+   cr_assert_eq(fixings(),1);
+}
+/* The original check keeps the declared bound 1.5e-6 and accepts x = 9e-7, integral within tolerance, with
+ * t = 0; the search covers 1..2 only. */
+Test(integerquadratic,fractional_bound_admits_point_below_box_declines)
+{
+   variable("x",1.5e-6,2,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 - <t> <= 0;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* At lb = -999998 the binary64 point -999999 + 1e-6 is not integral within tolerance, and the next point that is
+ * fails the bound check: no point near -999999 is accepted, and the feature acts. */
+Test(integerquadratic,bound_neighbor_outside_tolerance_fixes)
+{
+   variable("x",-999998,-999996,0,SCIP_VARTYPE_INTEGER);
+   variable("t",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
+   row("[nonlinear] <objective>: <x>^2 + 1999996*<x> - <t> <= -999996000004;");
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),1);
+}
 /* SCIP's bound check is relative: with ub = 1e6 it accepts x = 1e6 + 1, where (x - 1e6 - 1)^2 is smallest.
  * The search covers 999998..1e6 only, so fixing x = 1e6 would exclude an accepted better point. */
 Test(integerquadratic,relative_upper_bound_admits_next_integer_declines)

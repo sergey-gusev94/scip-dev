@@ -1025,6 +1025,52 @@ Test(finitefibers, stored_witness_objective_rounding_refuses)
    cr_assert_eq(fixings(), 0);
 }
 
+/* After the publication, a root callback offers x = 0, t = -5e-7, which SCIP accepts (row violated by
+ * 5e-7). The solve must end on the stored witness, so no node is processed and the point is never offered. */
+static SCIP_Bool lateroffered;
+static SCIP_DECL_EVENTINITSOL(catchFocus)
+{
+   SCIP_CALL( SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, NULL) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropFocus)
+{
+   SCIP_CALL( SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, NULL, -1) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXEC(offerLaterPoint)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool stored;
+   lateroffered = TRUE;
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), -5e-7) );
+   SCIP_CALL( SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) );
+   return SCIP_OKAY;
+}
+static void solveWithLaterPoint(void)
+{
+   SCIP_EVENTHDLR* hdlr;
+   lateroffered = FALSE;
+   SCIP_CALL( SCIPincludeEventhdlrBasic(scip, &hdlr, "later", "offers a later root point", offerLaterPoint, NULL) );
+   SCIP_CALL( SCIPsetEventhdlrInitsol(scip, hdlr, catchFocus) );
+   SCIP_CALL( SCIPsetEventhdlrExitsol(scip, hdlr, dropFocus) );
+   SCIP_CALL( SCIPsetLongintParam(scip, "limits/nodes", 1) );
+   SCIP_CALL( SCIPsolve(scip) );
+   cr_assert_not(lateroffered);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetPrimalbound(scip), 0.0);
+}
+Test(finitefibers, solve_ends_on_witness)
+{
+   SCIP_CALL( SCIPsetBoolParam(scip, "presolving/integerquadratic/enabled", FALSE) );
+   variable("x", 0, 2, 0, SCIP_VARTYPE_INTEGER);
+   variable("t", -SCIPinfinity(scip), SCIPinfinity(scip), 1, SCIP_VARTYPE_CONTINUOUS);
+   constraint("[nonlinear] <cost>: <x>^2-<t> <= 0;");
+   solveWithLaterPoint();
+   cr_assert_eq(fixings(), 1);
+}
+
 Test(finitefibers, permissive_absolute_gap_does_not_enlarge_witness_epsilon)
 {
    SCIP_SOL* witness;

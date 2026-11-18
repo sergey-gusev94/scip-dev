@@ -255,14 +255,24 @@ void requireDefaultRowChecks(SCIP* scip)
    if( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&checkrelmaxabs)!=SCIP_OKAY || checkrelmaxabs ) throw Decline();
 }
 
-/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|): near |b| = 1e6 it accepts points next to the
- *  integer outside the box. Such points are not exactly feasible, so the exact-optimum exception would allow
- *  the fixing; refuse anyway, so that the search covers every integer neighborhood SCIP accepts. The point
- *  lower - 1 + feastol is integral within tolerance and closest to the box; bound checks are monotone. */
+/** The binary64 point nearest to the box from outside that SCIP's integrality check accepts near outside. */
+double acceptedNeighbor(SCIP* scip,long long outside,double towardbox)
+{
+   double point=static_cast<double>(outside)+std::copysign(SCIPfeastol(scip),towardbox);
+   for( int step=0; step<64 && !SCIPisFeasIntegral(scip,point); ++step )
+      point=std::nextafter(point,-towardbox*HUGE_VAL);
+   return point;
+}
+
+/** SCIP compares bounds relatively, feastol * max(1, |x|, |b|), and the original check keeps declared
+ *  fractional bounds: it can accept points next to the integer outside the searched box. Such points are not
+ *  exactly feasible, so the exact-optimum exception would allow the fixing; refuse anyway, so that the search
+ *  covers every integer neighborhood SCIP accepts. Bound checks are monotone, so the integral-within-
+ *  tolerance point closest to the box decides. */
 void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long long upper)
 {
-   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,static_cast<double>(lower-1)+SCIPfeastol(scip),lb))
-      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,static_cast<double>(upper+1)-SCIPfeastol(scip),ub)) )
+   if( (!SCIPisInfinity(scip,-lb) && SCIPisFeasGE(scip,acceptedNeighbor(scip,lower-1,1.0),lb))
+      || (!SCIPisInfinity(scip,ub) && SCIPisFeasLE(scip,acceptedNeighbor(scip,upper+1,-1.0),ub)) )
       throw Decline();
 }
 
@@ -771,7 +781,9 @@ static SCIP_DECL_PRESOLEXEC(presolExecIntegerquadratic)
       if( infeasible ) { *result=SCIP_CUTOFF; return SCIP_OKAY; }
       *nfixedvars+=fixed;
    }
-   *result=SCIP_SUCCESS;
+   // End the solve on the stored witness: no solution better than the cutoff exists. A continuing search
+   // on the carrier could accept another point beyond the objective band.
+   *result=SCIP_CUTOFF;
    SCIPinfoMessage(scip,nullptr,"integerquadratic: exact optimum certified; fixed %u integer coordinates (%u rational operations)\n",
       static_cast<unsigned>(winner.size()),work.operations);
    return SCIP_OKAY;

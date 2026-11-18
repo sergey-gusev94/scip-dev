@@ -311,7 +311,11 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
             SCIP_VAR* original = SCIPgetOrigVars(scip)[i];
             SCIP_VAR* transformed = nullptr;
             SCIP_CALL( SCIPgetTransformedVar(scip, original, &transformed) );
-            if( SCIPvarGetLbOriginal(original) != SCIPvarGetLbGlobal(transformed)
+            // Labels must be integral in the original model too: the polynomial replay uses x^2 = x.
+            const bool label = transformed != auxiliary;
+            if( (label ? SCIPvarGetType(original) != SCIP_VARTYPE_BINARY && SCIPvarGetType(original) != SCIP_VARTYPE_INTEGER
+                  : SCIPvarGetType(original) != SCIPvarGetType(transformed))
+               || SCIPvarGetLbOriginal(original) != SCIPvarGetLbGlobal(transformed)
                || SCIPvarGetUbOriginal(original) != SCIPvarGetUbGlobal(transformed)
                || int(SCIPgetObjsense(scip)) * SCIPvarGetObj(original) != SCIPvarGetObj(transformed) )
                throw Refusal("live box or objective differs from the original");
@@ -498,7 +502,10 @@ static SCIP_DECL_PRESOLEXEC(execPotts)
       if( objective > 0 ) SCIP_CALL( SCIPtightenVarLb(scip, auxiliary, carrierpoint, TRUE, &infeasible, &tightened) );
       else SCIP_CALL( SCIPtightenVarUb(scip, auxiliary, carrierpoint, TRUE, &infeasible, &tightened) );
       if( infeasible ) { SCIPerrorMessage("Potts bound conflicts with its checked attainer\n"); return SCIP_ERROR; }
-      if( tightened ) { ++*nchgbds; *result = SCIP_SUCCESS; }
+      if( tightened ) ++*nchgbds;
+      // End the solve on the stored witness: no solution better than the cutoff exists. A continuing
+      // search could accept another point beyond the objective band.
+      *result = SCIP_CUTOFF;
       SCIPverbMessage(scip, SCIP_VERBLEVEL_NORMAL, nullptr,
          "pottselimination: exact objective %lld, %d groups, %d labels, %zu transitions, label quotient %u, bound tightened %u\n",
          static_cast<long long>(floor), int(groups.size()), q, optimum.transitions, unsigned(symmetric), tightened);

@@ -1281,12 +1281,11 @@ SCIP_DECL_PRESOLEXEC(execFinitefibers)
          if( infeasible ) { *result = SCIP_CUTOFF; return SCIP_OKAY; }
          if( didfix ) { ++fixed; ++*nfixedvars; }
       }
-      if( fixed )
-      {
-         SCIPinfoMessage(scip, NULL, "finitefibers: %s complete, %d representatives, %d integer fixings\n",
-            answer.method, answer.leaves, fixed);
-         *result = SCIP_SUCCESS;
-      }
+      /* End the solve on the stored witness: no solution better than the cutoff exists. A continuing
+       * search on the remaining coordinates could accept another point beyond the objective band. */
+      SCIPinfoMessage(scip, NULL, "finitefibers: %s complete, %d representatives, %d integer fixings\n",
+         answer.method, answer.leaves, fixed);
+      *result = SCIP_CUTOFF;
    }
    catch( const Refusal& ) {}
    return SCIP_OKAY;
