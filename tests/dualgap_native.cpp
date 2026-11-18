@@ -9,6 +9,7 @@
 #include "scip/pub_var.h"
 #include "scip/scip.h"
 #include "scip/struct_event.h"
+#include "scip/struct_stat.h"
 extern "C" {
 #include "scip/scipdefplugins.h"
 }
@@ -286,8 +287,8 @@ static void retainedSubscriptionRegression() {
 }
 /* A paid bound must respect every stored solution, and a later stored
  * solution below an installed bound is a contract failure. Mode 0 stores an
- * unchecked solution below the certificate before publication; mode 1 stores
- * it after publication, past the adoption check. */
+ * unchecked solution below the certificate before publication; mode 1 offers
+ * an originally accepted point below a simulated unsupported bound. */
 static int guardMode = 0;
 static bool guardRan = false;
 static SCIP_DECL_EVENTEXEC(guardEvent) {
@@ -326,14 +327,30 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
       require(state.engine->counters.published == 0 && !std::isfinite(state.external) &&
                   state.publicationRefusal == "stored solution below the bound",
               "a bound above a stored solution was published");
+      require(state.engine->counters.fixings == 0 &&
+                  (state.fixingRefusal == "stored solution below the bound" ||
+                   state.engine->counters.fixingattempts == 0),
+              "a fixing used a certificate that a stored solution contradicts");
    } else {
       SCIP_CALL(publish(scip, state));
       require(state.engine->counters.published == 1 && std::isfinite(state.external) && state.adopting,
               "audit fixture did not publish");
-      // The adoption check rejects this point; bypass it to reach the audit,
-      // which reports any stored solution below the installed bound.
-      state.adopting = false;
-      SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+      SCIP_CALL(SCIPfreeSol(scip, &sol));
+      // Simulate an installed bound that the allowances do not support: an
+      // originally accepted point below it must be kept, reported and stop
+      // the solve.
+      state.installedOriginal = Q(100);
+      state.installedInternal = 100;
+      SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
+      for (size_t j = 0; j < state.variables.size(); ++j)
+         SCIP_CALL(SCIPsetSolVal(scip, sol, state.variables[j], 3));
+      // f(3,3) = 2.78125 exactly, a feasible point distinct from the winner.
+      SCIP_CALL(SCIPsetSolVal(scip, sol, state.carrier, 2.78125));
+      SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+      require(stored, "an originally accepted point was not stored");
+      require(state.contractFailures == 1 && scip->stat->userinterrupt,
+              "an originally accepted point below the installed bound was not reported");
+      return SCIP_OKAY;
    }
    SCIP_CALL(SCIPinterruptSolve(scip));
    return SCIP_OKAY;
@@ -362,14 +379,12 @@ static void publicationGuardRegressions() {
                                                 guardEvent, nullptr));
       SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
       SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+      // Mode 1 offers a point away from the winner, so no fixing may exclude it.
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", guardMode != 1));
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
       SCIP_RETCODE solved = SCIPsolve(scip);
       require(guardRan, "guard regression event did not run");
-      if (guardMode == 1)
-         require(solved == SCIP_INVALIDDATA && data(scip)->contractFailures == 1,
-                 "a later solution below the installed bound was not reported");
-      else
-         require(solved == SCIP_OKAY, "guard regression solve failed");
+      require(solved == SCIP_OKAY, "guard regression solve failed");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
    std::cout << "incumbent guard: refuses below a stored solution; audits later solutions\n";

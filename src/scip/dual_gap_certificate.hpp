@@ -512,7 +512,12 @@ class Engine {
    }
    Q allowance(const Row &row, const std::vector<Q> &magnitudes, const std::vector<Q> &rounded, Q tol,
                Q tau) {
-      Q error = row.p.error(magnitudes, w), shift = 0, native = tol;
+      // An absolute check compares the binary64 difference of activity and
+      // side with the tolerance. A difference d > 0 with fl(d) <= tol has
+      // d <= tol / (1 - 2^-53) <= tol * (1 + 2^-52); underflow cannot matter
+      // because tol exceeds the smallest normal number.
+      Q error = row.p.error(magnitudes, w), shift = 0,
+        native = w.op('*', tol, Q(1) + Q(1) / (Z(1) << 52));
       if (row.relative) {
          Q size = 1;
          if (row.haslo)
