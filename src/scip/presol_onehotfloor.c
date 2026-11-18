@@ -4,11 +4,11 @@
 #include "scip/scip.h"
 
 #define PRESOL_NAME "onehotfloor"
-#define PRESOL_DESC "audited original-model assignment and DAG certificates"
+#define PRESOL_DESC "checked exact DAG path completions"
 #define PRESOL_PRIORITY 11000000
 #define PRESOL_MAXROUNDS 1
 #define PRESOL_TIMING SCIP_PRESOLTIMING_FAST
-#define DEFAULT_ENABLED TRUE
+#define DEFAULT_ENABLED FALSE
 
 struct SCIP_PresolData
 {
@@ -79,7 +79,7 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP_CALL( SCIPsetPresolInit(scip, presol, presolInitOnehotfloor) );
 
    SCIP_CALL( SCIPaddBoolParam(scip, "presolving/" PRESOL_NAME "/enabled",
-         "enable audited original-model assignment and DAG certificates",
+         "enable checked exact DAG path completions",
          &data->enabled, FALSE, DEFAULT_ENABLED, NULL, NULL) );
 
    return SCIP_OKAY;

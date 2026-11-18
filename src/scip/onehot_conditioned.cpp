@@ -10,6 +10,7 @@
 #include "scip/expr_product.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_event.h"
+#include "scip/optimum_publication.h"
 #include <cfenv>
 #include <cmath>
 #include <chrono>
@@ -168,13 +169,6 @@ struct Capture
       return p;
    }
 };
-double downward(const ca::Rational& x)
-{
-   double d = x.convert_to<double>();
-   if( !std::isfinite(d) ) throw ca::Refusal("bound conversion");
-   if( ca::Rational(d) > x ) d = std::nextafter(d,-INFINITY);
-   return d;
-}
 bool unitCarrierPath(SCIP* scip, SCIP_EXPR* expr, SCIP_VAR* carrier, bool unit,
    uint64_t& visits, int& occurrences, int depth = 0)
 {
@@ -356,85 +350,70 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       }
       else certificate = ca::gridFloor(model,*grouping,work);
       nodes = certificate.nodes; omitted = certificate.omitted;
-      ca::Rational perturbation = 0;
-      for( int i = 0; i < n; ++i )
+      // Original-row paid certificates do not cover a continuing transformed
+      // search. Keep recognition unchanged, but publish only a complete DAG proof.
+      if( !path || !certificate.completed || !certificate.optimum )
       {
-         perturbation += delta*boost::multiprecision::abs(ca::Rational(model.linear[i]));
-         for( int j = i+1; j < n; ++j )
-            perturbation += (2*delta+delta*delta)*boost::multiprecision::abs(ca::Rational(model.pair[i][j]));
+         SCIPinfoMessage(scip,nullptr,"[onehotfloor] paid_bound_refused=1\n");
+         throw ca::Refusal("continuing paid publication disabled");
       }
-      ca::Rational target = ca::ceil(certificate.lower);
-      ca::Rational g = gamma(p.operations+capture.visits+8);
-      ca::Rational magnitude = ca::Rational(p.absolute+boost::multiprecision::abs(side))*(1+delta)*(1+delta);
-      /* The source row also evaluates -z. Solve its relative error inequality,
-       * rather than assuming a finite a-priori magnitude for an unbounded z. */
-      ca::Rational near = target-perturbation-epsilon;
-      ca::Rational allowance = g*(magnitude+boost::multiprecision::abs(near))/(1-g);
-      double lower = downward(near-allowance);
-      SCIP_SOL* attainer = nullptr;
-      const double paidlower = lower;
-      if( certificate.completed && certificate.optimum && path
-         && p.absolute+boost::multiprecision::abs(ca::Integer(*certificate.optimum)) < (ca::Integer(1)<<53) )
+      if( p.absolute+boost::multiprecision::abs(ca::Integer(*certificate.optimum)) >= (ca::Integer(1)<<53) )
+         throw ca::Refusal("exact witness evaluation range");
+      // The shared guard expects transformed minimization units without offset.
+      // Refuse nonidentity transport rather than round a certificate into them.
+      if( SCIPgetTransObjoffset(scip) != 0 || SCIPgetTransObjscale(scip) != 1 )
+         throw ca::Refusal("nonidentity objective transport");
+      const ca::Cost exact = ca::pathValue(model,certificate.winner,*path);
+      const double value = double(exact);
+      if( ca::Integer(value) != exact || value < SCIPvarGetLbOriginal(carrier) || value > SCIPvarGetUbOriginal(carrier) )
+         throw ca::Refusal("exact attainer outside carrier domain");
+      std::vector<double> point(n+1,0);
+      for( int i : certificate.winner ) point[i] = 1;
+      point[n] = value;
+      bool supported = true;
+      for( int i = 0; i <= n && supported; ++i )
+         SCIP_CALL( liveWitnessValue(scip,i<n ? binaries[i] : carrier,point[i],supported) );
+      if( !supported ) throw ca::Refusal("unsupported live witness");
+      struct SolutionGuard
       {
-         ca::Cost exact = ca::pathValue(model,certificate.winner,*path);
-         double value = double(exact);
-         if( ca::Integer(value) == exact && value >= SCIPvarGetLbOriginal(carrier) && value <= SCIPvarGetUbOriginal(carrier) )
-         {
-            std::vector<double> point(n+1,0);
-            for( int i : certificate.winner ) point[i] = 1;
-            point[n] = value;
-            bool supported = true;
-            for( int i = 0; i <= n && supported; ++i )
-               SCIP_CALL( liveWitnessValue(scip,i<n ? binaries[i] : carrier,point[i],supported) );
-            if( supported )
-            {
-               SCIP_SOL* sol = nullptr; SCIP_CALL( SCIPcreateSol(scip,&sol,nullptr) );
-               for( int i = 0; i <= n; ++i )
-                  SCIP_CALL( SCIPsetSolVal(scip,sol,i<n ? binaries[i] : carrier,point[i]) );
-               SCIP_Bool feasible = FALSE;
-               SCIP_CALL( SCIPcheckSol(scip,sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
-               if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,sol,&feasible,FALSE,TRUE) );
-               if( feasible ) { attainer = sol; lower = value; completed = true; }
-               else SCIP_CALL( SCIPfreeSol(scip,&sol) );
-            }
-         }
-      }
-      if( SCIPgetBestSol(scip) )
+         SCIP* scip;
+         SCIP_SOL* sol = nullptr;
+         ~SolutionGuard() { if( sol ) (void)SCIPfreeSol(scip,&sol); }
+      } solution{scip};
+      SCIP_CALL( SCIPcreateSol(scip,&solution.sol,nullptr) );
+      for( int i = 0; i <= n; ++i )
+         SCIP_CALL( SCIPsetSolVal(scip,solution.sol,i<n ? binaries[i] : carrier,point[i]) );
+      // Aggregation setters can round. Native tolerance acceptance is not a
+      // substitute for the binary64 image of the exactly feasible path witness.
+      auto matches = [&](SCIP_SOL* sol)
       {
-         double upper = SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
-         /* Both are original objective values. The unit carrier makes the
-          * exact integer witness representable; do not grant a scale-dependent
-          * ulp allowance to a genuinely smaller incumbent. */
-         if( lower > upper )
-         {
-            if( attainer ) SCIP_CALL( SCIPfreeSol(scip,&attainer) );
-            throw ca::Refusal("incumbent below certificate");
-         }
-      }
-      if( attainer )
-      {
-         SCIP_Bool stored = FALSE;
-         SCIP_CALL( SCIPtrySolFree(scip,&attainer,FALSE,TRUE,TRUE,TRUE,TRUE,&stored) );
-         SCIP_SOL* best = SCIPgetBestSol(scip);
-         if( best && SCIPgetSolOrigObj(scip,best) < lower )
-            throw ca::Refusal("incumbent below stored witness");
-         /* A non-improving witness may enter the pool. Only the actual best
-          * incumbent at the certified value authorizes the exact cutoff. */
-         completed = best && SCIPgetSolOrigObj(scip,best) == lower;
-         if( !completed ) lower = paidlower;
-         SCIPinfoMessage(scip,nullptr,"[onehotfloor] attainer_stored=%d\n",int(completed));
-      }
-      if( !SCIPisStopped(scip) )
-      {
-         double previous = SCIPgetDualbound(scip);
-         SCIP_CALL( SCIPupdateLocalDualbound(scip,lower) ); acted = completed || lower > previous;
-         auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip,"onehotfloorcheck")));
-         audit->bound = lower;
-         *solved = completed ? TRUE : FALSE;
-         SCIPinfoMessage(scip,nullptr,"[onehotfloor] conditional_bound=%.17g completed=%d nodes=%llu omitted=%d\n",
-            lower,int(completed),(unsigned long long)nodes,omitted);
-      }
-      reason = completed ? "exact path" : "scalar bound";
+         for( int i = 0; i <= n; ++i )
+            if( SCIPgetSolVal(scip,sol,i<n ? binaries[i] : carrier) != point[i] ) return false;
+         return true;
+      };
+      if( !matches(solution.sol) ) throw ca::Refusal("witness coordinates changed");
+      SCIP_Bool feasible = FALSE;
+      SCIP_CALL( SCIPcheckSol(scip,solution.sol,FALSE,TRUE,TRUE,TRUE,TRUE,&feasible) );
+      if( feasible ) SCIP_CALL( SCIPcheckSolOrig(scip,solution.sol,&feasible,FALSE,TRUE) );
+      if( !feasible || SCIPisStopped(scip) || !SCIPoptimumIncumbentsCompatible(scip,value) )
+         throw ca::Refusal("ineligible exact witness or incumbent");
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL( SCIPtrySol(scip,solution.sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored) );
+      // SCIP stores a copy, or may already hold the same exact point. Check every
+      // original and active value, so an equal-objective near-binary incumbent
+      // cannot stand in for the witness.
+      SCIP_SOL* witness = SCIPoptimumBestWithValues(scip,solution.sol);
+      if( SCIPisStopped(scip) || SCIPgetTransObjoffset(scip) != 0 || SCIPgetTransObjscale(scip) != 1
+         || !SCIPoptimumPublicationAllowed(scip,value,witness,witness != nullptr) || !matches(witness) )
+         throw ca::Refusal("exact optimum publication guard");
+      SCIP_CALL( SCIPupdateLocalDualbound(scip,value) );
+      auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip,"onehotfloorcheck")));
+      audit->bound = value;
+      completed = true; acted = true; *solved = TRUE;
+      SCIPinfoMessage(scip,nullptr,"[onehotfloor] attainer_stored=%d\n",int(stored || witness != nullptr));
+      SCIPinfoMessage(scip,nullptr,"[onehotfloor] conditional_bound=%.17g completed=1 nodes=%llu omitted=%d\n",
+         value,(unsigned long long)nodes,omitted);
+      reason = "exact path";
    }
    catch( const ca::Refusal& e ) { completed = false; SCIPdebugMsg(scip,"conditioned floor refusal: %s\n",e.what()); reason = "refused"; }
    catch( const std::exception& e ) { completed = false; SCIPdebugMsg(scip,"conditioned floor exception: %s\n",e.what()); reason = "exception"; }

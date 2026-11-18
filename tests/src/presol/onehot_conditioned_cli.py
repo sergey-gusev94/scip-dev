@@ -18,7 +18,8 @@ def run(tmp_path, body, solution=None, extra=()):
     model = tmp_path/"model.lp"
     model.write_text(body)
     commands = [f"read {model}", "set presolving onehotfloor enabled TRUE",
-                "set limits nodes 0", "set limits time 30", *extra]
+                "set limits nodes 0", "set limits time 30",
+                "set presolving partitionpatterns enabled FALSE", "set heuristics off", *extra]
     if solution:
         point = tmp_path/"point.sol"
         point.write_text(solution)
@@ -50,16 +51,15 @@ End
 """
 
 
-def test_original_accepted_near_binary_point_keeps_weakened_bound(tmp_path):
+def test_paid_assignment_bound_is_refused(tmp_path):
     d = 5e-7
     objective = 3+8*d-8*d*d-200000*d*(1-d)
     solution = "\n".join(f"{v} {x:.17g}" for v, x in
                           [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
     output = run(tmp_path, ASSIGNMENT, solution)
-    assert "acted=1" in output, output
-    scalar = float(re.search(r"conditional_bound=([^ ]+)", output)[1])
-    assert scalar < objective-2.5e-7 < 3
-    assert "completion_credit=0" not in output
+    assert "applicable=1 acted=0" in output, output
+    assert "paid_bound_refused=1" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
 
 
 def test_nonzero_side_noise_branch_refuses(tmp_path):
@@ -144,16 +144,31 @@ def test_shifted_path_one_ulp_lower_incumbent_refuses(tmp_path):
     assert "applicable=1 acted=0" in output
 
 
-def test_exact_witness_outside_carrier_domain_keeps_paid_bound(tmp_path):
+def test_exact_witness_outside_carrier_domain_refuses(tmp_path):
     output = run(tmp_path, DAG.replace("z free", "-100 <= z <= 2.9999995"))
-    lower = float(re.search(r"conditional_bound=([^ ]+)", output)[1])
-    assert lower < 2.9999995 and "completed=0" in output
-    assert "attainer_stored=1" not in output and "acted=1" in output
+    assert "reason=refused completed=0" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
+    assert "applicable=1 acted=0" in output
 
 
 @pytest.mark.parametrize("capacity", ["4 a + 2 c <= 4", "2 a + 2 c <= 2"])
-def test_admitted_grid_with_later_gcd_scaling(tmp_path, capacity):
+def test_admitted_scaled_grid_publishes_no_paid_bound(tmp_path, capacity):
     body = ASSIGNMENT.replace("bin1: a + c = 1", "bin1: "+capacity).replace(
         "bin2: b + d = 1", "bin2: "+capacity.replace("a", "b").replace("c", "d"))
     output = run(tmp_path, body, extra=["set limits nodes 1"])
-    assert "applicable=1 acted=1" in output and "conditional_bound=" in output
+    assert "applicable=1 acted=0" in output and "paid_bound_refused=1" in output
+    assert "conditional_bound=" not in output
+
+
+def test_same_objective_near_binary_incumbent_is_not_the_witness(tmp_path):
+    output = run(tmp_path, DAG, "a 0\nb 0.9999995\nc 0\nd 0.9999995\nz 3\n")
+    assert "reason=refused completed=0" in output, output
+    assert "applicable=1 acted=0" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
+
+
+def test_stricter_objective_limit_cannot_authorize_exact_cutoff(tmp_path):
+    output = run(tmp_path, DAG, extra=["set limits objective 2.5"])
+    assert "reason=refused completed=0" in output, output
+    assert "applicable=1 acted=0" in output
+    assert "conditional_bound=" not in output and "attainer_stored=" not in output
