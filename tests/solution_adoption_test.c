@@ -53,7 +53,10 @@ static SCIP *model(SCIP_VARTYPE type, SCIP_VAR **x)
    CALL(SCIPaddCons(scip, row));
    CALL(SCIPreleaseCons(scip, &row));
    CALL(SCIPreleaseVar(scip, &y));
+   CHECK(!SCIPaddAdoptionCheck(scip, refuseLarge, *x)); /* needs the transformed problem */
+   CALL(SCIPtransformProb(scip));
    CHECK(SCIPaddAdoptionCheck(scip, refuseLarge, *x));
+   CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(scip, "adoption")) == 1);
    return scip;
 }
 
@@ -128,6 +131,9 @@ int main(void)
 
    /* Registry: a repeated registration is one entry, removal is by check and data, a full registry refuses. */
    CALL(SCIPcreate(&scip));
+   CALL(SCIPincludeDefaultPlugins(scip));
+   CALL(SCIPcreateProbBasic(scip, "registry"));
+   CALL(SCIPtransformProb(scip));
    {
       int data[SCIP_MAXADOPTIONCHECKS + 1];
       CHECK(SCIPaddAdoptionCheck(scip, refuseLarge, &data[0]));

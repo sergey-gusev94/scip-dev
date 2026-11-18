@@ -16,7 +16,8 @@
  * Refusing to store a solution is not enough on its own: when enforcement accepts a node's solution, SCIP closes
  * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint
  * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement,
- * after every other handler accepted the solution. A refused solution is infeasible: SCIP branches on the unfixed
+ * after every other handler accepted the solution. The first registration adds one constraint of this handler to
+ * the transformed problem; before that the handler is inactive. A refused solution is infeasible: SCIP branches on the unfixed
  * integer variables, or cuts the node off if every variable is a fixed integer. If only continuous variables are
  * unfixed, no branching can separate the solution; the handler then stops the solve with the node still open, so
  * its lower bound stays in the reported dual bound and the solve claims no optimality.
@@ -37,9 +38,11 @@ extern "C" {
 /** a check a solution must pass before it is stored; must not store solutions itself */
 typedef SCIP_Bool (*SCIP_ADOPTIONCHECK)(SCIP* scip, SCIP_SOL* sol, void* data);
 
-/** registers a check; registering the same check and data again has no effect
+/** registers a check, in the stages from TRANSFORMED to SOLVING; registering the same check and data again has no
+ *  effect
  *
- *  @return FALSE if the registry is full, in which case the caller must not install its bound
+ *  @return FALSE if the registry is full, the stage is wrong, or the enforcing constraint handler is missing; the
+ *          caller must then not install its bound
  */
 SCIP_EXPORT
 SCIP_Bool SCIPaddAdoptionCheck(

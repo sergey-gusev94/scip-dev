@@ -9,6 +9,30 @@
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
 
+/** adds the constraint that activates the adoption handler's enforcement in the transformed problem, if needed */
+static
+SCIP_Bool activateEnforcement(
+   SCIP*                 scip
+   )
+{
+   SCIP_CONSHDLR* conshdlr = SCIPfindConshdlr(scip, "adoption");
+   SCIP_CONS* cons = NULL;
+
+   if( conshdlr == NULL )
+      return FALSE;
+   if( SCIPconshdlrGetNConss(conshdlr) > 0 )
+      return TRUE;
+   if( SCIPcreateCons(scip, &cons, "adoption", conshdlr, NULL, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE,
+         FALSE, FALSE) != SCIP_OKAY )
+      return FALSE;
+   if( SCIPaddCons(scip, cons) != SCIP_OKAY )
+   {
+      (void)SCIPreleaseCons(scip, &cons);
+      return FALSE;
+   }
+   return SCIPreleaseCons(scip, &cons) == SCIP_OKAY;
+}
+
 SCIP_Bool SCIPaddAdoptionCheck(
    SCIP*                 scip,
    SCIP_ADOPTIONCHECK    check,
@@ -16,9 +40,13 @@ SCIP_Bool SCIPaddAdoptionCheck(
    )
 {
    SCIP_SET* set = scip->set;
+   SCIP_STAGE stage = SCIPgetStage(scip);
    int i;
 
    assert(check != NULL);
+   /* the check must also be enforced, which needs the transformed problem */
+   if( stage < SCIP_STAGE_TRANSFORMED || stage > SCIP_STAGE_SOLVING || !activateEnforcement(scip) )
+      return FALSE;
    for( i = 0; i < set->nadoptionchecks; ++i )
       if( set->adoptionchecks[i] == check && set->adoptiondata[i] == data )
          return TRUE;
@@ -125,7 +153,7 @@ SCIP_Bool SCIPadoptionAcceptedByOriginal(
 #define CONSHDLR_ENFOPRIORITY  -9999999 /**< after every other handler accepted the solution */
 #define CONSHDLR_CHECKPRIORITY -9999999
 #define CONSHDLR_EAGERFREQ     -1
-#define CONSHDLR_NEEDSCONS     FALSE
+#define CONSHDLR_NEEDSCONS     TRUE  /**< inactive, and invisible to gates that list rowless handlers, until a check is registered */
 
 struct SCIP_ConshdlrData
 {
@@ -219,6 +247,15 @@ SCIP_DECL_CONSLOCK(consLockAdoption)
    return SCIP_OKAY;
 }
 
+/** sub-SCIPs need no copy: their solutions reach this SCIP through its own storage routes */
+static
+SCIP_DECL_CONSCOPY(consCopyAdoption)
+{
+   *cons = NULL;
+   *valid = TRUE;
+   return SCIP_OKAY;
+}
+
 static
 SCIP_DECL_CONSHDLRCOPY(conshdlrCopyAdoption)
 {
@@ -235,6 +272,18 @@ SCIP_DECL_CONSINIT(consInitAdoption)
    data->nenforefusals = 0;
    data->nunresolved = 0;
    scip->set->nadoptionrefusals = 0;
+   return SCIP_OKAY;
+}
+
+/** a restart may drop the activating constraint: restore it while checks are registered */
+static
+SCIP_DECL_CONSINITSOL(consInitsolAdoption)
+{
+   if( scip->set->nadoptionchecks > 0 && !activateEnforcement(scip) )
+   {
+      SCIPerrorMessage("adoption: cannot activate enforcement of the registered checks\n");
+      return SCIP_ERROR;
+   }
    return SCIP_OKAY;
 }
 
@@ -274,8 +323,9 @@ SCIP_RETCODE SCIPincludeConshdlrAdoption(
          CONSHDLR_CHECKPRIORITY, CONSHDLR_EAGERFREQ, CONSHDLR_NEEDSCONS, consEnfolpAdoption, consEnfopsAdoption,
          consCheckAdoption, consLockAdoption, data) );
    SCIP_CALL( SCIPsetConshdlrEnforelax(scip, conshdlr, consEnforelaxAdoption) );
-   SCIP_CALL( SCIPsetConshdlrCopy(scip, conshdlr, conshdlrCopyAdoption, NULL) );
+   SCIP_CALL( SCIPsetConshdlrCopy(scip, conshdlr, conshdlrCopyAdoption, consCopyAdoption) );
    SCIP_CALL( SCIPsetConshdlrInit(scip, conshdlr, consInitAdoption) );
+   SCIP_CALL( SCIPsetConshdlrInitsol(scip, conshdlr, consInitsolAdoption) );
    SCIP_CALL( SCIPsetConshdlrExitsol(scip, conshdlr, consExitsolAdoption) );
    SCIP_CALL( SCIPsetConshdlrFree(scip, conshdlr, consFreeAdoption) );
    return SCIP_OKAY;
