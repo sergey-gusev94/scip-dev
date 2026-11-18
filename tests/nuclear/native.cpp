@@ -55,6 +55,24 @@ static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
    *result = SCIP_DIDNOTRUN;
    return SCIPinterruptSolve(scip);
 }
+static double offered = 0;
+// Store an unchecked solution with the given carrier value at the root.
+static SCIP_DECL_HEUREXEC(offerCarrier)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (offered == 0 || SCIPgetDepth(scip) != 0)
+      return SCIP_OKAY;
+   SCIP_SOL *sol = nullptr;
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
+   for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
+      if (std::string(SCIPvarGetName(SCIPgetOrigVars(scip)[i])) == "lambda")
+         SCIP_CALL(SCIPsetSolVal(scip, sol, SCIPgetOrigVars(scip)[i], offered));
+   offered = 0;
+   SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+   *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
 void repeatedPadding(SCIP *s, int rows)
 {
    SCIP_VAR *z = nullptr;
@@ -265,6 +283,22 @@ int main(int argc, char **argv)
          CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
       else
          CHECK(SCIPvarGetUbGlobal(tr) == cap);
+      CALL(SCIPfree(&s));
+   }
+   // Audit: a later solution above the installed cap stops the solve as a
+   // contract failure; one below it does not.
+   for (double carrier : {1e6, 0.5})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f2.cip");
+      CALL(SCIPsetLongintParam(s, "limits/nodes", 1));
+      SCIP_HEUR *heur = nullptr;
+      CALL(SCIPincludeHeurBasic(s, &heur, "offer-carrier", "test solution after the cap", 'o', 1000000, 1, 0, -1,
+                                SCIP_HEURTIMING_BEFORENODE, FALSE, offerCarrier, nullptr));
+      offered = carrier;
+      SCIP_RETCODE rc = SCIPsolve(s);
+      SCIP_VAR *tr = SCIPfindVar(s, "t_lambda");
+      CHECK(tr == nullptr || SCIPvarGetUbGlobal(tr) < 1.3);
+      CHECK(carrier > 1.3 ? rc == SCIP_INVALIDDATA : rc == SCIP_OKAY);
       CALL(SCIPfree(&s));
    }
    for (const char *file : {"alias-flux", "alias-fuel", "alias-shared", "alias-average", "fresh-only", "fresh-mixed", "edge-eigen", "edge-copy", "edge-copy-refuse"})
