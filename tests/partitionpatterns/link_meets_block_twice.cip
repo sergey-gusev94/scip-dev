@@ -1,0 +1,12 @@
+STATISTICS
+  Problem name : link_meets_block_twice
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <x>: obj=0, original bounds=[0,1]
+  [binary] <z>: obj=0, original bounds=[0,1]
+  [binary] <y>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <link>: <x> +<z> == 1;
+  [linear] <private>: <y> -<x> -<z> <= 0;
+END

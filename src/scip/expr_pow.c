@@ -37,6 +37,7 @@
 /*lint -e777*/
 
 #include "scip/expr_pow.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/pub_expr.h"
 #include "scip/expr_value.h"
 #include "scip/expr_product.h"
@@ -1912,7 +1913,12 @@ SCIP_DECL_EXPREVAL(evalPow)
    exponent = SCIPgetExponentExprPow(expr);
    base = SCIPexprGetEvalValue(SCIPexprGetChildren(expr)[0]);
 
-   *val = pow(base, exponent);
+   /* The cycle acceptance adapter uses basic IEEE operations for its only
+    * supported powers; no libm accuracy premise is needed on the run host. */
+   if( (exponent == 0.0 || exponent == 1.0 || exponent == 2.0) && SCIPfrustratedcyclesBasicPowers(scip) )
+      *val = exponent == 0.0 ? 1.0 : exponent == 1.0 ? base : base * base;
+   else
+      *val = pow(base, exponent);
 
    /* if there is a domain, pole, or range error, pow() should return some kind of NaN, infinity, or HUGE_VAL
     * we could also work with floating point exceptions or errno, but I am not sure this would be thread-safe

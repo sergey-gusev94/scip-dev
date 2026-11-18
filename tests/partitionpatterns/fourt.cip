@@ -1,0 +1,15 @@
+STATISTICS
+  Problem name : fourt
+OBJECTIVE
+  Sense : minimize
+VARIABLES
+  [binary] <s0>: obj=0, original bounds=[0,1]
+  [binary] <s1>: obj=0, original bounds=[0,1]
+  [binary] <s2>: obj=0, original bounds=[0,1]
+  [continuous] <t>: obj=4, original bounds=[-inf,+inf]
+CONSTRAINTS
+  [linear] <triangle0>: <s0> -<s1> -<s2> <= 0;
+  [linear] <triangle1>: <s1> -<s2> -<s0> <= 0;
+  [linear] <triangle2>: <s2> -<s0> -<s1> <= 0;
+  [linear] <epi>: <t> >= 1;
+END
