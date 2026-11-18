@@ -244,3 +244,114 @@ struct RunCompactAuditContracts
 {
    RunCompactAuditContracts() { compactAuditContracts(); }
 } runCompactAuditContracts;
+
+/* An event handler included before the default plugins initializes before
+ * mixfix and stores a solution there. Real candidates, supplied by the user or
+ * kept from an earlier solve, are checked at transformation and would be
+ * dropped on this infeasible model, so the test stores an unchecked one. */
+static bool storeSolution = false;
+static SCIP_DECL_EVENTEXEC(storeSolutionExec) { return SCIP_OKAY; }
+static SCIP_DECL_EVENTINIT(storeSolutionInit)
+{
+   if (!storeSolution)
+      return SCIP_OKAY;
+   SCIP_SOL* sol = nullptr;
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+   SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+   assert(stored);
+   return SCIP_OKAY;
+}
+
+static void storedSolutionRefusal()
+{
+   for (int store = 0; store < 2; ++store)
+   {
+      SCIP* s = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&s));
+      SCIP_EVENTHDLR* handler = nullptr;
+      storeSolution = store != 0;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(s, &handler, "storesolution", "stores a solution at init",
+         storeSolutionExec, nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(s, handler, storeSolutionInit));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));
+      SCIPsetMessagehdlrQuiet(s, TRUE);
+      SCIP_CALL_ABORT(SCIPsetBoolParam(s, "presolving/mixfix/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPcreateProbBasic(s, "stored-solution"));
+      // The one-record network of scaledSuprema, mode 3: demand forces
+      // stock >= .1 at quality <= .2, but the only receipt has quality .3.
+      SCIP_VAR *f, *stock, *x, *z, *inventory;
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &f, "f", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &stock, "stock", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &x, "quality", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &z, "z", 0, 1, 0, SCIP_VARTYPE_BINARY));
+      SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &inventory, "inventory", 0, 1, 0, SCIP_VARTYPE_CONTINUOUS));
+      for (auto v : {f, stock, x, z, inventory})
+         SCIP_CALL_ABORT(SCIPaddVar(s, v));
+      SCIP_CONS* cons = nullptr;
+      SCIP_VAR* vs[] = {stock, f};
+      double coefficients[] = {1, -1};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s, &cons, "volume", 2, vs, coefficients, 0, 0));
+      SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+      SCIP_VAR *q1[] = {stock}, *q2[] = {x};
+      double qa[] = {1}, la[] = {-.3};
+      SCIP_CALL_ABORT(SCIPcreateConsBasicQuadraticNonlinear(s, &cons, "mass", 1, &f, la, 1, q1, q2, qa, 0, 0));
+      SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+      vs[1] = z;
+      coefficients[0] = 10000;
+      coefficients[1] = -10000;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s, &cons, "gate", 2, vs, coefficients, -SCIPinfinity(s), 0));
+      SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+      vs[0] = x;
+      coefficients[0] = 1;
+      coefficients[1] = .8;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s, &cons, "spec", 2, vs, coefficients, -SCIPinfinity(s), 1));
+      SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+      vs[0] = inventory;
+      vs[1] = stock;
+      coefficients[0] = 1;
+      coefficients[1] = -1;
+      SCIP_CALL_ABORT(SCIPcreateConsBasicLinear(s, &cons, "inventory-demand", 2, vs, coefficients, -.1, -.1));
+      SCIP_CALL_ABORT(SCIPaddCons(s, cons));
+      SCIP_CALL_ABORT(SCIPreleaseCons(s, &cons));
+      captureIntegrationMessages(s);
+      SCIP_CALL_ABORT(SCIPtransformProb(s));
+      if (store)
+      {
+         // The stored solution makes the certificate refuse: no contradiction row.
+         assert(SCIPgetNSols(s) > 0);
+         assert(SCIPfindCons(s, "mixfix-certificate") == nullptr);
+         assert(integrationMessages.find("[feature] name=mixfix applicable=1 acted=0") != std::string::npos);
+      }
+      else
+      {
+         // Control: without a stored solution the same model is proved infeasible.
+         assert(SCIPgetNSols(s) == 0);
+         assert(SCIPfindCons(s, "mixfix-certificate") != nullptr);
+         assert(integrationMessages.find("[feature] name=mixfix applicable=1 acted=1") != std::string::npos);
+      }
+      if (!store)
+      {
+         // With reoptimization enabled the feature does not run.
+         SCIP_CALL_ABORT(SCIPfreeTransform(s));
+         SCIP_CALL_ABORT(SCIPenableReoptimization(s, TRUE));
+         integrationMessages.clear();
+         SCIP_CALL_ABORT(SCIPtransformProb(s));
+         assert(SCIPfindCons(s, "mixfix-certificate") == nullptr);
+         assert(integrationMessages.find("[feature] name=mixfix ") == std::string::npos);
+      }
+      for (auto var : {f, stock, x, z, inventory})
+         SCIP_CALL_ABORT(SCIPreleaseVar(s, &var));
+      SCIP_CALL_ABORT(SCIPfree(&s));
+   }
+   storeSolution = false;
+   std::cout << "stored-solution refusal checks passed\n";
+}
+struct RunStoredSolutionRefusal
+{
+   RunStoredSolutionRefusal() { storedSolutionRefusal(); }
+} runStoredSolutionRefusal;

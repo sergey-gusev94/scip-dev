@@ -344,7 +344,10 @@ SCIP_DECL_EVENTFREE(freeMixfix) {
 }
 SCIP_DECL_EVENTEXEC(eventMixfix) { return SCIP_OKAY; }
 SCIP_DECL_EVENTINIT(initMixfix) {
-   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip))
+   // Reoptimization initializes plugins again after clearing the solution
+   // store, so the stored-solution guard below cannot see earlier solutions.
+   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip) ||
+       SCIPisReoptEnabled(scip))
       return SCIP_OKAY;
    const auto start = std::chrono::steady_clock::now();
    bool applicable = false, acted = false;
@@ -374,6 +377,11 @@ SCIP_DECL_EVENTINIT(initMixfix) {
          const std::string audit = names.str() + compactAudit(proof.audit, budget);
          const double capacity = proof.capacity.convert_to<double>();
          const double demand = proof.demand.convert_to<double>();
+         // An infeasibility proof refuses whenever SCIP holds a solution: one
+         // supplied by the user, or kept from an earlier solve of this problem.
+         // Nothing between this test and the added row can store a solution.
+         if (SCIPgetNSols(scip) > 0)
+            throw Refusal("stored solution");
          SCIP_CONS *contradiction = nullptr;
          SCIP_CALL(SCIPcreateConsBasicLinear(scip, &contradiction, "mixfix-certificate", 0,
                                             nullptr, nullptr, 1.0, SCIPinfinity(scip)));
