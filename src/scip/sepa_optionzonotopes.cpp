@@ -459,11 +459,12 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
    if (selected.empty () || selected.size () > 64)
       throw Refusal ("certificate columns");
    Envelope e;
-   e.eps = exact (SCIPfeastol (scip));
+   // The integrality test adds feastol before taking the floor. Allow
+   // rounding of that addition near one as well as bound comparisons.
+   e.eps = exact (SCIPfeastol (scip)) + Q (1) / Q (Z (1) << 50);
    e.epsn = exact (SCIPepsilon (scip));
    e.S = exact (SCIPinfinity (scip));
-   Q tol = e.eps + Q (1) / Q (Z (1) << 50);
-   Q ratio = tol / (1 - tol);
+   Q ratio = e.eps / (1 - e.eps);
    for (auto *v : selected)
    {
       w.charge ();

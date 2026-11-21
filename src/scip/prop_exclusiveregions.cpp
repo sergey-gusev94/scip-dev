@@ -84,7 +84,8 @@ struct Capture
    std::unordered_map<SCIP_EXPR *, int> expressions;
    std::vector<std::pair<int, Q>> nonlinear;
    Q epsilon, eta;
-   Capture(SCIP *s, Work &w) : scip(s), work(w), epsilon(number(SCIPfeastol(s))), eta(epsilon)
+   Capture(SCIP *s, Work &w) : scip(s), work(w), epsilon(number(SCIPfeastol(s))),
+                              eta(epsilon + Q(1) / Q(Int(1) << 50))
    {
       require(platform_ok(), "unverified floating evaluation platform");
       require(epsilon > 0 && epsilon < Q(1) / 4, "feasibility tolerance");
