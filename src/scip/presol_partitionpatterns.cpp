@@ -3,7 +3,6 @@
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
-#include "scip/floor_audit.hpp"
 #include "scip/optimum_publication.h"
 #include "scip/partition_scip_adapter.hpp"
 #include "scip/pub_expr.h"
@@ -17,12 +16,6 @@
 #include <string>
 using namespace partitionpatterns;
 using namespace partitionpatterns::scipadapter;
-struct SCIP_PresolData {
-   SCIP_Bool enabled = TRUE;
-   int searchlimit = 200000000;
-   Plan plan;
-   scip_floor::Audit audit{"partitionpatterns"};
-};
 namespace partitionpatterns {
 namespace scipadapter {
 constexpr int PRIORITY = 210000000;

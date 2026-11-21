@@ -593,6 +593,8 @@ presolvedOnlyPoint ()
    ok (SCIPcheckSol (scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolved));
    assert (presolved);
    late.sol = sol;
+   // Keep the installed floor but skip the exact-optimum closure at solve initialization.
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", FALSE));
    assert (SCIPsolve (scip) == SCIP_INVALIDDATA);
    assert (late.stored && late.sol == nullptr);
    assert (SCIPgetStatus (scip) == SCIP_STATUS_UNKNOWN);
