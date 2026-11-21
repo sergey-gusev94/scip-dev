@@ -499,9 +499,57 @@ int main( int argc, char **argv )
          CHECK( extra.lhs == 0 && extra.weights[0] == 1 && extra.weights[1] == -1 );
       call( SCIPfree( &s ) );
    }
-   for( bool parallel : { false, true } )
    {
+      s = model();
+      call( SCIPsetRealParam( s, "numerics/infinity", 1e10 + 0x1p-12 ) );
+      call( SCIPsetRealParam( s, "numerics/feastol", 1e-12 ) );
+      call( SCIPsetRealParam( s, "numerics/epsilon", 1e-12 ) );
+      SCIP_VAR *vars[] = { SCIPfindVar( s, "y0" ), SCIPfindVar( s, "y1" ) };
+      SCIP_Real values[] = { 6000000001., 6000000007. };
+      SCIP_CONS *cons = nullptr;
+      call( SCIPcreateConsBasicLinear( s, &cons, "clipped", 2, vars, values, -SCIPinfinity( s ), 1e10 ) );
+      call( SCIPaddCons( s, cons ) );
+      call( SCIPreleaseCons( s, &cons ) );
+      call( SCIPtransformProb( s ) );
+      try
+      {
+         Capture clipped( s );
+         CHECK( false );
+      }
+      catch( const Refusal &e )
+      {
+         CHECK( std::string( e.what() ) == "clipped row activity" );
+      }
+      call( SCIPfree( &s ) );
+   }
+   for( const char *param : { "constraints/knapsack/maxsepacuts", "constraints/knapsack/maxsepacutsroot" } )
+   {
+      s = model();
+      call( SCIPsetIntParam( s, param, 0 ) );
+      SCIP_VAR *vars[] = { SCIPfindVar( s, "y0" ), SCIPfindVar( s, "y1" ) };
+      SCIP_Longint weights[] = { 1, 2 };
+      SCIP_CONS *cons = nullptr;
+      call( SCIPcreateConsBasicKnapsack( s, &cons, "knapsack", 2, vars, weights, 2 ) );
+      call( SCIPaddCons( s, cons ) );
+      call( SCIPreleaseCons( s, &cons ) );
+      call( SCIPtransformProb( s ) );
+      try
+      {
+         Capture knapsack( s );
+         CHECK( false );
+      }
+      catch( const Refusal &e )
+      {
+         CHECK( std::string( e.what() ) == "knapsack enforcement limits" );
+      }
+      call( SCIPfree( &s ) );
+   }
+   for( int scenario : { 0, 1, 2 } )
+   {
+      bool parallel = scenario == 1;
+      bool primalcheck = scenario != 2;
       s = parallel ? model( 0, 1 ) : model();
+      call( SCIPsetBoolParam( s, "lp/checkprimfeas", primalcheck ) );
       if( !SCIPfindSepa( s, "neighborhoodtours" ) )
          call( SCIPincludeSepaNeighborhoodtours( s ) );
       call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/enabled", TRUE ) );
@@ -517,12 +565,15 @@ int main( int argc, char **argv )
       auto data = SCIPsepaGetData( SCIPfindSepa( s, "neighborhoodtours" ) );
       std::cerr << "publication fixture parallel=" << parallel << " reason=" << data->refusal
                 << " LP=" << data->publicationlpiterations << std::endl;
-      CHECK( data->acted == !parallel );
+      bool acts = !parallel && primalcheck;
+      CHECK( data->acted == acts );
+      if( !primalcheck )
+         CHECK( data->refusal == "unsupported affine acceptance settings" );
       CHECK( observation.separationcalls > 0 );
       CHECK( observation.heuristiccalls > 0 );
       CHECK( !observation.premature );
       CHECK( observation.branchcalls == 1 );
-      CHECK( observation.actedatbranch == !parallel );
+      CHECK( observation.actedatbranch == acts );
       if( data->acted )
       {
          CHECK( data->publicationlpiterations > 0 );

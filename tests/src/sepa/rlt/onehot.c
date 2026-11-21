@@ -443,6 +443,21 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    CALL( SCIPfree(&scip) );
 }
 
+Test(onehot, lp_premise_coefficient_stability)
+{
+   static const struct { SCIP_Real value; SCIP_Bool stable; } cases[] = {
+      { 2.0000000005, FALSE }, { -2.0000000005, FALSE }, { 1e-10, FALSE },
+      { 4503599627370497.0, FALSE }, { 0.0, TRUE }, { -2.0, TRUE },
+      { 2.0, TRUE }, { 2.25, TRUE }, { -0.125, TRUE }
+   };
+   SCIP* scip;
+   size_t i;
+   create(&scip);
+   for( i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i )
+      cr_assert_eq(SCIPpremiseRowLPStable(scip, 1, &cases[i].value), cases[i].stable);
+   CALL( SCIPfree(&scip) );
+}
+
 Test(onehot, rejects_premise_changed_by_lp_rounding)
 {
    SCIP* scip;
@@ -479,6 +494,10 @@ Test(onehot, rejects_premise_changed_by_lp_rounding)
    CALL( SCIPsetBoolParam(scip, "lp/checkprimfeas", TRUE) );
    CALL( SCIPsetBoolParam(scip, "constraints/linear/checkrelmaxabs", TRUE) );
    cr_assert(!SCIPpremiseLPChecks(scip));
+   CALL( SCIPsetBoolParam(scip, "constraints/linear/checkrelmaxabs", FALSE) );
+   cr_assert(SCIPpremiseLPChecks(scip));
+   CALL( SCIPsetRealParam(scip, "numerics/epsilon", 2.0 * SCIPfeastol(scip)) );
+   cr_assert(!SCIPpremiseLPChecks(scip));
    for( i = 0; i < 4; ++i )
       CALL( SCIPreleaseVar(scip, &x[i]) );
    CALL( SCIPfree(&scip) );
@@ -498,6 +517,7 @@ int main(void)
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();
    test_incompatible_existing_column_keeps_outward_allowance();
+   test_lp_premise_coefficient_stability();
    test_rejects_premise_changed_by_lp_rounding();
    puts("onehot native identity and acceptance tests passed");
    return 0;
