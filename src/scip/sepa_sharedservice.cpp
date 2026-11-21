@@ -10,6 +10,7 @@
 #include "scip/expr_product.h"
 #include "scip/expr_pow.h"
 #include "scip/pub_lp.h"
+#include "scip/premise_lp.h"
 #include <cstring>
 #include <cstdint>
 #include <functional>
@@ -33,6 +34,7 @@ struct Group : std::vector<Mode> {
    using std::vector<Mode>::vector;
    std::vector<PremiseState> premises;
    Q epsilon=0;
+   Q rowepsilon=0;
 };
 struct Side { Poly p; SCIP_CONS* cons=nullptr; };
 // Exact interval bounds, including the forward error of binary64 evaluation.
@@ -113,17 +115,22 @@ Q projectionError(const Poly& p,const Box& box,const std::map<SCIP_VAR*,Q,VarLes
    }
    return error;
 }
-Q affineAllowance(const Poly& p,const Box& box,const Q& eps,Parser* budget=nullptr) {
-   Evaluation value{{0,0},0};Q magnitude=1;
+Q affineAllowance(SCIP* scip,const Poly& p,const Box& box,const Q& eps,Parser* budget=nullptr) {
+   Q ratio=eps/(1-eps),magnitude=1,displacement=0;
    for(const auto& term:p) {
       if(budget) budget->charge(1+(int)term.first.size());
-      Evaluation t{{term.second,term.second},0};
-      for(auto x:term.first) t=t*Evaluation{box.at(x),0};
-      value=value+t;magnitude+=t.value.mag();
+      Q weight=abs(term.second);
+      if(term.first.empty()) magnitude+=weight;
+      else {
+         Q mag=box.at(term.first.front()).mag();
+         magnitude+=weight*mag;
+         displacement+=weight*ratio*std::max(Q(1),mag);
+      }
    }
-   // Covers relative activity/side tests, including checkrelmaxabs, and
-   // subtraction roundoff. The nonlinear handler instead uses absolute eps.
-   return eps/(1-eps)*(magnitude+value.error)+value.error;
+   Q n=2*p.size()+4,error=n*unit/(1-n*unit)*magnitude+4*n*subnormal;
+   if(magnitude+error>=Q(SCIPinfinity(scip))) throw Decline();
+   // Use the common activity scale for the checked and deleted routes.
+   return Q(SCIPepsilon(scip))+ratio*(magnitude+error)+error+displacement;
 }
 struct Source { Poly p,d; SCIP_EXPR* expr; double bound; Q q; SCIP_CONS* cons=nullptr; };
 struct Premise { Poly p; };
@@ -152,7 +159,11 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
       Q a=get(p,{m.t}),b=abs(get(p,{m.y})),constant=abs(get(p,{}));
       Q n(2*p.size()+4),gamma=n*unit/(1-n*unit),rho=eps/(1-eps)*(1+gamma)+gamma;
       if(a<=rho*a) throw Decline();
-      Q hi=(b*(1+dy)+constant+eps/(1-eps)+2*n*subnormal+rho*(b*(1+dy)+constant))/(a-rho*a);
+      // The same inequality bounds the maximizing t at a node where SCIP
+      // deletes the link. Allow its redundancy comparison and then expand
+      // that bound by the relative bound tolerance.
+      Q hi=(b*(1+dy)+constant+Q(SCIPepsilon(scip))+rho*(1+b*(1+dy)+constant)+4*n*subnormal)/(a-rho*a);
+      hi+=eps/(1-eps)*std::max(Q(1),hi);
       if(!SCIPisInfinity(scip,SCIPvarGetUbGlobal(m.t))) hi=std::min(hi,bounds(m.t).hi);
       Q lb(SCIPvarGetLbGlobal(m.t));
       box[m.t]={lb-eps/(1-eps)*std::max(Q(1),Q(abs(lb))),hi};
@@ -161,13 +172,13 @@ void qualify(SCIP* scip,Group& group,const std::vector<Source>& sources,const st
    for(const auto& t:pack) for(auto v:t.first) {charge();if(!box.count(v)) box[v]=bounds(v);}
    Q lower=get(pack,{})+2*get(pack,{group[0].y});
    for(const auto& t:pack) {charge();if(!t.first.empty()) lower+=t.second*box.at(t.first[0]).lo;}
-   if(lower<=affineAllowance(pack,box,eps,budget)) throw Decline();
+   if(lower<=affineAllowance(scip,pack,box,eps,budget)) throw Decline();
    Q radius=ds;
    for(const auto& m:group) {charge();radius+=Q(16384)*m.c/m.alpha*box[m.t].hi+Q(16129)*m.c*dy;}
    for(size_t i=0;i<group.size();++i) {
       auto& m=group[i];const auto& src=sources[i];const auto& off=links[i].p;
       Box b=box;b[m.s]={-ds,radius};b[m.y]={-dy,dy};
-      Q offerror=Q((affineAllowance(off,b,eps,budget)-get(off,{})+abs(get(off,{m.y}))*dy)/get(off,{m.t}));
+      Q offerror=Q((affineAllowance(scip,off,box,eps,budget)-get(off,{})+abs(get(off,{m.y}))*dy)/get(off,{m.t}));
       m.offerror=std::max(Q(0),offerror);m.activeerror=0;m.ds=ds;m.dy=dy;m.dt=lowerMargin(m.t,eps);
       Q left=0,right=std::min(m.c,radius);
       for(int bin=0;;++bin) {
@@ -257,7 +268,7 @@ PremiseState premiseState(SCIP* scip,SCIP_CONS* cons,Parser& work) {
 }
 
 bool premisesUnchanged(SCIP* scip,const Group& group,Parser& work) {
-   if(acceptanceTolerance(scip)>group.epsilon) return false;
+   if(acceptanceTolerance(scip)>group.epsilon || Q(SCIPepsilon(scip))>group.rowepsilon) return false;
    for(const auto& before:group.premises) {
       auto now=premiseState(scip,before.cons,work);
       if(now.program!=before.program || now.variables.size()!=before.variables.size()) return false;
@@ -284,6 +295,7 @@ void readRows(SCIP* scip, SCIP_CONS** conss, int nconss, Parser& parser,
             Poly p;
             if(strcmp(name,"linear")==0) {
                auto vs=SCIPgetVarsLinear(scip,cons); auto cs=SCIPgetValsLinear(scip,cons); int nv=SCIPgetNVarsLinear(scip,cons);
+               if(!SCIPconsIsOriginal(cons) && SCIPpremiseRowLPCharge(scip,nv,cs)==SCIP_INVALID) throw Decline();
                // The original check sums stored entries before presolve merges
                // columns. Exact merging would lose their evaluation error.
                for(int j=0;j<nv;++j) {
@@ -293,12 +305,16 @@ void readRows(SCIP* scip, SCIP_CONS** conss, int nconss, Parser& parser,
                lhs=SCIPgetLhsLinear(scip,cons); rhs=SCIPgetRhsLinear(scip,cons);
             } else if(strcmp(name,"varbound")==0) {
                if(SCIPgetVarVarbound(scip,cons)==SCIPgetVbdvarVarbound(scip,cons)) throw Decline();
-               p[{SCIPgetVarVarbound(scip,cons)}]+=1; p[{SCIPgetVbdvarVarbound(scip,cons)}]+=Q(SCIPgetVbdcoefVarbound(scip,cons));
+               double a=SCIPgetVbdcoefVarbound(scip,cons);
+               if(!SCIPconsIsOriginal(cons) && SCIPpremiseRowLPCharge(scip,1,&a)==SCIP_INVALID) throw Decline();
+               p[{SCIPgetVarVarbound(scip,cons)}]+=1; p[{SCIPgetVbdvarVarbound(scip,cons)}]+=Q(a);
                lhs=SCIPgetLhsVarbound(scip,cons); rhs=SCIPgetRhsVarbound(scip,cons);
             } else if(strcmp(name,"setppc")==0) {
                auto vs=SCIPgetVarsSetppc(scip,cons); int nv=SCIPgetNVarsSetppc(scip,cons);
                for(int j=0;j<nv;++j) {parser.charge();if(!p.emplace(Key{vs[j]},Q(1)).second) throw Decline();}
                auto type=SCIPgetTypeSetppc(scip,cons);
+               if(!SCIPconsIsOriginal(cons) && type!=SCIP_SETPPCTYPE_COVERING
+                  && SCIPisFeasLE(scip,1+2*SCIPfeastol(scip),1)) throw Decline();
                if(type!=SCIP_SETPPCTYPE_COVERING) rhs=1.0;
                if(type!=SCIP_SETPPCTYPE_PACKING) lhs=1.0;
             } else continue;
@@ -446,6 +462,7 @@ std::vector<Group> discover(SCIP* scip, bool conditionalonly=false, Parser* shar
             }
             qualify(scip,live,sources,links,packing.p,certificatework,&parser);
             live.epsilon=acceptanceTolerance(scip);
+            live.rowepsilon=Q(SCIPepsilon(scip));
             for(auto cons:premises) live.premises.push_back(premiseState(scip,cons,parser));
             groups.push_back(std::move(live));
          } catch(const Budget&) {throw;} catch(...) {continue;}
@@ -629,6 +646,7 @@ static SCIP_DECL_SEPACOPY(copySharedservice) {return SCIPincludeSepaSharedservic
 static SCIP_DECL_SEPAEXECLP(execSharedservice) {
    auto d=SCIPsepaGetData(sepa);*result=SCIP_DIDNOTRUN;
    if(!d->enabled || !d->main || SCIPgetDepth(scip)!=0 || SCIPgetSubscipDepth(scip)!=0 || ((d->rounds>=16 || d->rows>=128) && !d->replay) || SCIPisExact(scip)) return SCIP_OKAY;
+   if(!SCIPpremiseLPChecks(scip)) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    try {
       double remaining=2.-d->seconds;

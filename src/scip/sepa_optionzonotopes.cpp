@@ -6,6 +6,7 @@
 #include "scip/cons_varbound.h"
 #include "scip/lp.h" /* Restore run-local lifetime after sepastore's root promotion. */
 #include "scip/option_hull.hpp"
+#include "scip/premise_lp.h"
 #include "scip/scipdefplugins.h"
 #include <chrono>
 #include <cstring>
@@ -299,8 +300,8 @@ nativeRows (SCIP *scip, Work &w)
    {
       w.charge ();
       auto *cons = SCIPgetConss (scip)[i];
-      if (!SCIPconsIsChecked (cons) || SCIPconsIsLocal (cons) || SCIPconsIsModifiable (cons)
-          || !SCIPconsIsActive (cons))
+      if (!SCIPconsIsChecked (cons) || !SCIPconsIsEnforced (cons) || SCIPconsIsLocal (cons)
+          || SCIPconsIsModifiable (cons) || !SCIPconsIsActive (cons) || !SCIPconsIsEnabled (cons))
          continue;
       Raw r;
       if (!rawrow (scip, cons, r))
@@ -308,6 +309,9 @@ nativeRows (SCIP *scip, Work &w)
       // Covering stops at the first partial sum >= 1 and can skip negative
       // near-zero selectors. It does not certify a slab on the full sum.
       if (r.kind == RowKind::Covering)
+         continue;
+      if ((r.kind == RowKind::Linear || r.kind == RowKind::Varbound)
+          && SCIPpremiseRowLPCharge (scip, (int)r.vals.size (), r.vals.data ()) == SCIP_INVALID)
          continue;
       // Packing/partitioning stop only at 1+2*feastol. Retain them only when
       // that actual binary64 threshold is itself natively rejected: then an
@@ -321,12 +325,15 @@ nativeRows (SCIP *scip, Work &w)
          throw Refusal ("current row references");
       // Current premises must expose their actual checked scalar values. Do
       // not borrow obsolete global bounds on inactive aggregated variables.
-      bool nativeactive = true;
+      std::set<SCIP_VAR *> columns;
       for (auto *v : r.vars)
-         nativeactive &= SCIPvarIsActive (v)
-                         || (SCIPvarGetStatus (v) == SCIP_VARSTATUS_NEGATED
-                             && SCIPvarIsActive (SCIPvarGetNegationVar (v)));
-      if (!nativeactive)
+      {
+         if (SCIPvarGetStatus (v) == SCIP_VARSTATUS_NEGATED)
+            v = SCIPvarGetNegationVar (v);
+         if (SCIPvarIsActive (v))
+            columns.insert (v);
+      }
+      if (columns.size () != r.vars.size ())
          continue;
       Form f;
       for (size_t j = 0; j < r.vars.size (); ++j)
@@ -455,6 +462,8 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
    e.eps = exact (SCIPfeastol (scip));
    e.epsn = exact (SCIPepsilon (scip));
    e.S = exact (SCIPinfinity (scip));
+   Q tol = e.eps + Q (1) / Q (Z (1) << 50);
+   Q ratio = tol / (1 - tol);
    for (auto *v : selected)
    {
       w.charge ();
@@ -464,8 +473,8 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
       if (SCIPisInfinity (scip, -l) || SCIPisInfinity (scip, u))
          throw Refusal ("missing independent box");
       Q lo = exact (l), hi = exact (u);
-      lo -= e.eps * maxq (1, absq (lo)) / (1 - e.eps);
-      hi += e.eps * maxq (1, absq (hi)) / (1 - e.eps);
+      lo -= ratio * maxq (1, absq (lo));
+      hi += ratio * maxq (1, absq (hi));
       if (lo <= -e.S || hi >= e.S)
          throw Refusal ("sentinel bound");
       e.index[v] = e.vars.size ();
@@ -488,10 +497,17 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
          subset &= selected.count (kv.first) > 0;
       if (!subset)
          continue;
-      Q err = error (r.form, e, w);
-      if (magnitude (r.form, e) + err >= e.S)
+      Q err = error (r.form, e, w), mag = magnitude (r.form, e);
+      if (mag + err >= e.S)
          throw Refusal ("clipped premise");
-      Q tau = maxq (e.eps * maxq (1, absq (r.side)) / (1 - e.eps), e.eps + e.epsn);
+      Q displacement = 0;
+      for (auto &kv : r.form.mag)
+      {
+         int j = e.index.at (kv.first);
+         displacement += kv.second * ratio * maxq (1, maxq (absq (e.lo[j]), absq (e.hi[j])));
+      }
+      // Redundancy deletion can use maintained activities on the node box.
+      Q tau = e.epsn + ratio * maxq (1, maxq (absq (r.side), mag)) + displacement;
       w.charge (r.form.a.size ());
       SparseRow a;
       for (auto &kv : r.form.a)
@@ -1045,11 +1061,7 @@ SCIP_DECL_SEPAEXECLP (separateRoot)
    try
    {
       watchStop (scip, d->work);
-      SCIP_Bool relmax = FALSE;
-      SCIP_Real factor = 1.;
-      checked (SCIPgetBoolParam (scip, "constraints/linear/checkrelmaxabs", &relmax));
-      checked (SCIPgetRealParam (scip, "numerics/lpfeastolfactor", &factor));
-      if (relmax || factor > 1. || SCIPisReoptEnabled (scip) || SCIPisExact (scip))
+      if (!SCIPpremiseLPChecks (scip) || SCIPisReoptEnabled (scip) || SCIPisExact (scip))
          throw Refusal ("unsupported acceptance settings");
       auto rows = nativeRows (scip, d->work);
       ++d->snapshots;

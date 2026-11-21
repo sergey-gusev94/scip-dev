@@ -13,6 +13,7 @@
 #include "scip/expr_var.h"
 #include "scip/expr_value.h"
 #include "scip/pub_implics.h"
+#include "scip/premise_lp.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <math.h>
@@ -118,6 +119,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          if( SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_COVERING ) continue;
          n = SCIPgetNVarsSetppc(scip, cons); vars = SCIPgetVarsSetppc(scip, cons);
          eq = SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_PARTITIONING;
+         if( live && SCIPisFeasLE(scip, 1.0 + 2.0 * tau, 1.0) ) continue;
       }
       else if( strcmp(name, "linear") == 0 )
       {
@@ -127,6 +129,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          if( n < 2 || n > 512 ) continue;
          common = vals[0];
          if( !isfinite(common) || common == 0.0 || SCIPisInfinity(scip,fabs(common)) ) continue;
+         if( live && SCIPpremiseRowLPCharge(scip, 1, &common) == SCIP_INVALID ) continue;
          /* Infinite equal sides are not an equality under SCIP's checks. */
          eq = !SCIPisInfinity(scip,fabs(lhs)) && !SCIPisInfinity(scip,fabs(rhs))
             && lhs == common && rhs == common;
@@ -140,7 +143,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
        * comparison whose acceptance allowance can hide a wrong rounded count. */
       {
          SCIP_Real activity=n*fabs(common)*(1.0+eta)*(1.0+8.0*DBL_EPSILON);
-         SCIP_Real allowance=(tau+16.0*DBL_EPSILON*(n+1))*MAX(sidescale,activity);
+         SCIP_Real allowance=SCIPepsilon(scip)+(tau/(1.0-tau)+16.0*DBL_EPSILON*(n+1))*MAX(sidescale,activity);
          if( !isfinite(common) || !isfinite(activity) || activity>=SCIPinfinity(scip)
             || fabs(common)*(1.0-n*eta)<=allowance ) continue;
       }
@@ -745,7 +748,7 @@ static SCIP_RETCODE ohRow(SCIP* scip, SCIP_SEPA* sepa, const OH_GROUP* g, SCIP_V
    SCIP_Bool zero[512];
    SCIP_Bool complete = TRUE;
    SCIP_Real eta = 2.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip));
-   SCIP_Real error = 6.0 * eta;
+   SCIP_Real error = 6.0 * eta + MAX(0.0, SCIPepsilon(scip) - SCIPfeastol(scip));
    SCIP_Real margin, constant = 0.0;
    int k, nknown = 0, nh = 0;
    *row = NULL;
@@ -800,7 +803,9 @@ static SCIP_RETCODE ohCandidateRow(SCIP* scip, SCIP_SEPA* sepa, const OH_CANDIDA
    *row = NULL;
    if( lower ) return SCIP_OKAY;
    SCIP_CALL( SCIPcreateEmptyRowSepa(scip, row, sepa, "onehot_zero", -SCIPinfinity(scip),
-      nextafter(12.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip)), INFINITY), FALSE, TRUE, TRUE) );
+      nextafter(12.0 * SCIPfeastol(scip) / (1.0 - SCIPfeastol(scip))
+         + MAX(0.0, SCIPepsilon(scip) - SCIPfeastol(scip))
+         + MAX(0.0, 32.0 * DBL_EPSILON - SCIPfeastol(scip)), INFINITY), FALSE, TRUE, TRUE) );
    SCIP_CALL( SCIPaddVarToRow(scip, *row, products[-candidate->group-1].y, 1.0) );
    return SCIP_OKAY;
 }
@@ -825,6 +830,7 @@ static SCIP_RETCODE ohSeparate(SCIP* scip, SCIP_SEPA* sepa, OH_STATE* state, SCI
       || SCIPgetDepth(scip) != 0 || SCIPgetSubscipDepth(scip) != 0 || SCIPinProbing(scip)
       || SCIPgetNActivePricers(scip) > 0 || SCIPisExact(scip) || SCIPgetNTotalVars(scip) > OH_WORK
       || SCIPgetLPSolstat(scip) != SCIP_LPSOLSTAT_OPTIMAL ) return SCIP_OKAY;
+   if( !SCIPpremiseLPChecks(scip) ) return SCIP_OKAY;
    ++state->rounds;
    offset = MAX(0,state->work-14000000);
    work = offset;

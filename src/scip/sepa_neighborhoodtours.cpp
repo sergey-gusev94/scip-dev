@@ -12,6 +12,7 @@
 #include "scip/cons_knapsack.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_logicor.h"
+#include "scip/premise_lp.h"
 #include "scip/expr_var.h"
 #include "scip/expr_value.h"
 #include "scip/expr_sum.h"
@@ -292,6 +293,8 @@ class Capture
             throw Refusal( "row budget" );
          vv = SCIPgetVarsLinear( scip, cons );
          auto a = SCIPgetValsLinear( scip, cons );
+         if( SCIPpremiseRowLPCharge( scip, count, a ) == SCIP_INVALID )
+            throw Refusal( "linear LP coefficients" );
          for( int i = 0; i < count; ++i )
             cc.push_back( exact( a[i] ) );
          lhs = SCIPgetLhsLinear( scip, cons );
@@ -305,7 +308,11 @@ class Capture
          vv = SCIPgetVarsKnapsack( scip, cons );
          auto w = SCIPgetWeightsKnapsack( scip, cons );
          for( int i = 0; i < count; ++i )
+         {
+            if( exact( double( w[i] ) ) != Rat( w[i] ) )
+               throw Refusal( "knapsack weight conversion" );
             cc.push_back( Rat( w[i] ) );
+         }
          rhs = double( SCIPgetCapacityKnapsack( scip, cons ) );
          if( exact( rhs ) != Rat( SCIPgetCapacityKnapsack( scip, cons ) ) )
             throw Refusal( "capacity conversion" );
@@ -318,6 +325,8 @@ class Capture
          vv = SCIPgetVarsSetppc( scip, cons );
          cc.assign( count, 1 );
          auto type = SCIPgetTypeSetppc( scip, cons );
+         if( type != SCIP_SETPPCTYPE_COVERING && SCIPisFeasLE( scip, 1 + 2 * SCIPfeastol( scip ), 1 ) )
+            throw Refusal( "set-row early exit" );
          if( type == SCIP_SETPPCTYPE_PARTITIONING || type == SCIP_SETPPCTYPE_COVERING )
             lhs = 1;
          if( type == SCIP_SETPPCTYPE_PARTITIONING || type == SCIP_SETPPCTYPE_PACKING )
@@ -367,14 +376,21 @@ class Capture
       Rat weight = 0;
       for( const auto &a : row.a )
          weight += absolute( a.second );
-      Rat tol = exact( SCIPfeastol( scip ) ), allow = 0;
+      Rat tol = exact( SCIPfeastol( scip ) ) + 8 * u, allow = 0;
+      Rat magnitude = weight * ( 1 + tol );
       for( auto side : { std::make_pair( row.haslhs, row.lhs ), std::make_pair( row.hasrhs, row.rhs ) } )
          if( side.first )
          {
             if( boost::multiprecision::denominator( side.second ) != 1 )
                throw Refusal( "noninteger side" );
-            Rat t = tol * std::max( Rat( 1 ), absolute( side.second + offset ) ) / ( 1 - tol );
-            allow = std::max( allow, Rat( t + u * ( 1 + absolute( side.second + offset ) ) ) );
+            Rat nativeside = absolute( side.second + offset );
+            if( weight + nativeside >= Rat( Int( 1 ) << 52 ) )
+               throw Refusal( "LP row conversion range" );
+            // This also pays activity-bound drift at redundancy deletion.
+            // A rounded binary point belongs to the node's binary box.
+            Rat scale = std::max( { Rat( 1 ), nativeside, magnitude } );
+            Rat t = exact( SCIPepsilon( scip ) ) + tol * scale / ( 1 - tol );
+            allow = std::max( allow, t );
          }
       // Includes native summation, comparison and affine-negation rounding.
       Rat error = u * Rat( 4 * count + 8 ) * ( 1 + weight * ( 1 + tol ) );
@@ -423,6 +439,8 @@ class Capture
          // They are not feasibility premises and may safely be omitted.
          if( !SCIPconsIsChecked( cons ) )
             continue;
+         if( !SCIPconsIsEnforced( cons ) )
+            throw Refusal( "unenforced checked row" );
          if( SCIPconsIsLocal( cons ) || SCIPconsIsModifiable( cons ) || SCIPconsIsDynamic( cons ) ||
              SCIPconsIsRemovable( cons ) )
             throw Refusal( "unverified checked row" );
@@ -728,15 +746,6 @@ static void checkPublication( SCIP *scip, double internal )
    if( SCIPgetUpperbound( scip ) < internal )
       throw Refusal( "incumbent below certificate" );
 }
-/** The allowances use feastol with linear rows checked relatively; the optional
- *  relative-zero acceptance of linear rows is not covered. (LP rows are accepted
- *  within lp feastol, which SCIP caps at feastol.) */
-static void checkSettings( SCIP *scip )
-{
-   SCIP_Bool relmax = TRUE;
-   if( SCIPgetBoolParam( scip, "constraints/linear/checkrelmaxabs", &relmax ) != SCIP_OKAY || relmax )
-      throw Refusal( "unsupported acceptance settings" );
-}
 /** Publish after root separation and heuristics, then update the created children. */
 static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
 {
@@ -749,7 +758,8 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
    auto started = std::chrono::steady_clock::now();
    try
    {
-      checkSettings( scip );
+      if( !SCIPpremiseLPChecks( scip ) )
+         throw Refusal( "unsupported affine acceptance settings" );
       Capture capture( scip );
       data->applicable = true;
       SCIP_Real limit;

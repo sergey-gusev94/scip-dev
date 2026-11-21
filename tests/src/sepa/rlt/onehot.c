@@ -443,6 +443,47 @@ Test(onehot, incompatible_existing_column_keeps_outward_allowance)
    CALL( SCIPfree(&scip) );
 }
 
+Test(onehot, rejects_premise_changed_by_lp_rounding)
+{
+   SCIP* scip;
+   SCIP_VAR* x[4];
+   SCIP_Real nearby = 2.0000000005;
+   OH_GROUP* groups;
+   int ng, work = 0;
+   int i;
+   create(&scip);
+   for( i = 0; i < 4; ++i )
+   {
+      char name[8];
+      SCIPsnprintf(name, sizeof(name), "x%d", i);
+      x[i] = variable(scip, name, TRUE);
+   }
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_CONS* cons;
+      SCIP_Real common = i == 0 ? nearby : 2.0;
+      SCIP_Real vals[2] = { common, common };
+      CALL( SCIPcreateConsBasicLinear(scip, &cons, "packing", 2, x+2*i, vals, -SCIPinfinity(scip), common) );
+      CALL( SCIPaddCons(scip, cons) );
+      CALL( SCIPreleaseCons(scip, &cons) );
+   }
+   CALL( SCIPtransformProb(scip) );
+   cr_assert( SCIPisIntegral(scip, nearby) && SCIPround(scip, nearby) == 2.0 );
+   CALL( ohGroups(scip, &groups, &ng, &work, TRUE) );
+   cr_assert_eq(ng, 1);
+   cr_assert(ohContains(&groups[0], transformed(scip, x[2])));
+   ohFreeGroups(scip, &groups, ng);
+
+   CALL( SCIPsetBoolParam(scip, "lp/checkprimfeas", FALSE) );
+   cr_assert(!SCIPpremiseLPChecks(scip));
+   CALL( SCIPsetBoolParam(scip, "lp/checkprimfeas", TRUE) );
+   CALL( SCIPsetBoolParam(scip, "constraints/linear/checkrelmaxabs", TRUE) );
+   cr_assert(!SCIPpremiseLPChecks(scip));
+   for( i = 0; i < 4; ++i )
+      CALL( SCIPreleaseVar(scip, &x[i]) );
+   CALL( SCIPfree(&scip) );
+}
+
 #ifdef ONEHOT_STANDALONE
 int main(void)
 {
@@ -457,6 +498,7 @@ int main(void)
    test_weak_operand_is_not_a_product_identity();
    test_pure_potts_gate_and_negative_cost();
    test_incompatible_existing_column_keeps_outward_allowance();
+   test_rejects_premise_changed_by_lp_rounding();
    puts("onehot native identity and acceptance tests passed");
    return 0;
 }
