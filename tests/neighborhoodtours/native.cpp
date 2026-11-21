@@ -408,16 +408,7 @@ int main( int argc, char **argv )
       s = model();
       call( SCIPsetBoolParam( s, "constraints/linear/checkrelmaxabs", TRUE ) );
       call( SCIPtransformProb( s ) );
-      rejected = false;
-      try
-      {
-         checkSettings( s );
-      }
-      catch( const Refusal &e )
-      {
-         rejected = std::string( e.what() ) == "unsupported acceptance settings";
-      }
-      CHECK( rejected );
+      CHECK( !SCIPpremiseLPChecks( s ) );
       call( SCIPfree( &s ) );
    }
    // More stored entries than the gate allows must refuse before allocating

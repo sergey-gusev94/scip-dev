@@ -377,7 +377,7 @@ currentRowRegressions ()
    for (size_t i = 0; i < absEnvelope.A.size (); ++i)
    {
       auto &a = absEnvelope.A[i];
-      if (a[absEnvelope.index.at (tx)] == 1 && absEnvelope.b[i] < exact (1e-5)
+      if (a[absEnvelope.index.at (tx)] == 1
           && std::count_if (a.begin (), a.end (), [](const std::pair<const int, Q> &v) { return v.second != 0; }) == 1)
       {
          absoluteFound = true;
