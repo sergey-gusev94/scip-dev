@@ -192,7 +192,7 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
   auto start = std::chrono::steady_clock::now();
   bool acted = false;
   if (SCIPgetSubscipDepth(scip) == 0 && SCIPgetNRuns(scip) <= 1 &&
-      !SCIPisExact(scip)) {
+      !SCIPisExact(scip) && !SCIPisReoptEnabled(scip)) {
     SCIP_Real limit;
     SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
     Budget budget(limit - SCIPgetSolvingTime(scip));
@@ -214,6 +214,8 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
         capture(scip, SCIPgetExprNonlinear(c), vars, poly, radius, beta, budget);
         std::vector<bool> selected;
         for (auto v : vars) {
+          if (SCIPvarGetStatus(v) != SCIP_VARSTATUS_ORIGINAL)
+            throw Refuse();
           double lo = SCIPvarGetLbOriginal(v), hi = SCIPvarGetUbOriginal(v);
           bool binary = SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS &&
                         lo == 0 && hi == 1;
