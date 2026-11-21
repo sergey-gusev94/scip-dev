@@ -123,6 +123,10 @@ SCIP_Bool SCIPsolveIsStopped(
    /* increase the number of calls to this method */
    SCIPstatIncrement(stat, set, nisstoppedcalls);
 
+   /* A solution event must finish before we unwind the solve. Check this before the gap test. */
+   if( set->boundauditfailed )
+      return TRUE;
+
    /* in case lowerbound >= upperbound, we do not want to terminate with SCIP_STATUS_GAPLIMIT but with the ordinary
     * SCIP_STATUS_OPTIMAL/INFEASIBLE/...
     */

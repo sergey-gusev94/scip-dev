@@ -1946,6 +1946,8 @@ SCIP_RETCODE freeTransform(
     */
    reducedfree = (scip->set->stage == SCIP_STAGE_PRESOLVED && scip->set->reopt_enable);
 
+   scip->set->boundauditfailed = FALSE;
+
    /* release the references to pump rows of the transformed problem before it is freed */
    SCIP_CALL( SCIPresetPumpFloors(scip) );
 
@@ -2479,6 +2481,8 @@ SCIP_RETCODE SCIPpresolve(
    SCIP_Bool vanished;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
+   if( scip->set->boundauditfailed )
+      return SCIP_INVALIDDATA;
 
    SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
@@ -2519,6 +2523,8 @@ SCIP_RETCODE SCIPpresolve(
    case SCIP_STAGE_PRESOLVING:
       /* presolve problem */
       SCIP_CALL( presolve(scip, &unbounded, &infeasible, &vanished) );
+      if( scip->set->boundauditfailed )
+         break;
       assert(scip->set->stage == SCIP_STAGE_PRESOLVED || scip->set->stage == SCIP_STAGE_PRESOLVING);
 
       if( infeasible || unbounded || vanished )
@@ -2527,6 +2533,8 @@ SCIP_RETCODE SCIPpresolve(
 
          /* initialize solving process data structures to be able to switch to SOLVED stage */
          SCIP_CALL( initSolve(scip, TRUE) );
+         if( scip->set->boundauditfailed )
+            break;
 
          /* switch stage to SOLVED */
          scip->set->stage = SCIP_STAGE_SOLVED;
@@ -2633,6 +2641,12 @@ SCIP_RETCODE SCIPpresolve(
    SCIPclockStop(scip->stat->solvingtime, scip->set);
    SCIPclockStop(scip->stat->solvingtimeoverall, scip->set);
 
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
+   }
+
    if( scip->set->stage == SCIP_STAGE_SOLVED )
    {
       /* display most relevant statistics */
@@ -2687,6 +2701,8 @@ SCIP_RETCODE SCIPsolve(
    SCIP_Bool transferstatistics = FALSE;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+   if( scip->set->boundauditfailed )
+      return SCIP_INVALIDDATA;
 
    SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
@@ -2774,7 +2790,15 @@ SCIP_RETCODE SCIPsolve(
       case SCIP_STAGE_PRESOLVING:
          /* initialize solving data structures, transform and problem */
 
-         SCIP_CALL( SCIPpresolve(scip) );
+         {
+            SCIP_RETCODE presolvecode = SCIPpresolve(scip);
+            if( scip->set->boundauditfailed )
+            {
+               adoptioncode = SCIP_INVALIDDATA;
+               break;
+            }
+            SCIP_CALL( presolvecode );
+         }
          /* remember that we already printed the relevant statistics */
          if( scip->set->stage == SCIP_STAGE_SOLVED )
             statsprinted = TRUE;
@@ -2986,6 +3010,13 @@ SCIP_RETCODE SCIPsolve(
       timelimit = MAX(0, timelimit);
 
       SCIP_CALL( SCIPsetRealParam(scip, "limits/time", timelimit) );
+   }
+
+   /* A contradicted bound must not be reported or saved as a certificate. */
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
    }
 
    /* after a contract stop of an adoption check no status is displayed, so that the run reads as an error, not as

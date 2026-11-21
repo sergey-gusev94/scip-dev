@@ -689,6 +689,7 @@ struct SCIP_Set
    SCIP_RETCODE          (*adoptionenforce[SCIP_MAXADOPTIONCHECKS])(SCIP*, SCIP_SOL*, SCIP_RESULT*, void*); /**< a check's own enforcement, or NULL for the adoption handler's */
    SCIP_RETCODE          (*adoptionfinal[SCIP_MAXADOPTIONCHECKS])(SCIP*, void*); /**< a check's final hook, or NULL */
    void*                 adoptiondata[SCIP_MAXADOPTIONCHECKS]; /**< data of the adoption checks */
+   SCIP_Bool             boundauditfailed;   /**< a stored solution contradicted a certified bound */
    int                   nadoptionchecks;    /**< number of registered adoption checks */
    SCIP_Longint          nadoptionrefusals;  /**< number of solutions an adoption check refused */
    SCIP_Bool             trimlosscells_enabled; /**< exact cell step enabled by default */

@@ -1485,20 +1485,27 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    return SCIP_OKAY;
 }
 // Every later stored solution is compared with the published paid bound, in
-// both objective units. A crossing
-// contradicts the allowance and is reported as a contract failure.
+// both objective units. A crossing contradicts the allowance and stops the solve.
 static SCIP_DECL_EVENTEXEC(eventExecFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* sol=SCIPeventGetSol(event);
-   if(data!=nullptr && sol!=nullptr && data->paidok && data->publications>0 && !data->closed
-      && (facility::Q(SCIPgetSolOrigObj(scip,sol))<data->paid
-         || facility::Q(SCIPgetSolTransObj(scip,sol))<facility::Q(data->lastpublished)))
+   if(data==nullptr || sol==nullptr || !data->paidok || data->publications==0 || data->closed)
+      return SCIP_OKAY;
+
+   double original=SCIPgetSolOrigObj(scip,sol), transformed=SCIPgetSolTransObj(scip,sol);
+   try
    {
-      ++data->contractfailures;
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g transformed_incumbent=%.17g transformed_paid=%.17g\n",
-         SCIPgetSolOrigObj(scip,sol),facility::down(data->paid),SCIPgetSolTransObj(scip,sol),data->lastpublished);
+      if(std::isfinite(original) && std::isfinite(transformed)
+         && facility::Q(original)>=data->paid && transformed>=data->lastpublished)
+         return SCIP_OKAY;
    }
+   catch(const std::bad_alloc&) { }
+
+   SCIPmarkBoundAuditFailed(scip);
+   ++data->contractfailures;
+   SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g transformed_incumbent=%.17g transformed_paid=%.17g\n",
+      original,transformed,data->lastpublished);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)

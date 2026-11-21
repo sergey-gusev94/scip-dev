@@ -114,6 +114,13 @@ SCIP_RETCODE SCIPsetAdoptionEnforce(
    SCIP_RESULT*          result              /**< result of the enforcement */
    );
 
+/** Records a bound audit failure from a solution event. SCIP stops after the event and returns
+ *  SCIP_INVALIDDATA from the solve. The failure persists until the transformed problem is freed. */
+SCIP_EXPORT
+void SCIPmarkBoundAuditFailed(
+   SCIP*                 scip                /**< global SCIP data structure */
+   );
+
 /** calls every registered final hook; returns the first error */
 SCIP_RETCODE SCIPsetAdoptionFinal(
    SCIP_SET*             set                 /**< global SCIP settings */
