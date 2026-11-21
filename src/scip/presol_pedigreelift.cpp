@@ -9,6 +9,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include "scip/pedigreelift.hpp"
+#include "scip/solution_adoption.h"
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -17,7 +18,17 @@ struct PedigreeData {
   SCIP_Bool enabled = TRUE;
   bool done = false;
   bool applied = false;
+  SCIP_Real feastol = 0.0;
 };
+static SCIP_Bool pedigreeAdoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
+  // Only the original quadratic row's tolerance enters the certificate.
+  return SCIPadoptionAcceptedByOriginal(
+      scip, sol, static_cast<PedigreeData *>(ptr)->feastol, TRUE);
+}
+static SCIP_DECL_PRESOLEXIT(exitPedigree) {
+  SCIPremoveAdoptionCheck(scip, pedigreeAdoption, SCIPpresolGetData(presol));
+  return SCIP_OKAY;
+}
 static SCIP_DECL_PRESOLFREE(freePedigree) {
   delete reinterpret_cast<PedigreeData *>(SCIPpresolGetData(presol));
   return SCIP_OKAY;
@@ -35,7 +46,8 @@ static SCIP_DECL_PRESOLEXEC(execPedigree) {
  * Every sum/product operation contributes to the forward evaluator error bound.
  */
 static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
-                    std::map<Pair, Q> &poly, Q &beta, Budget &budget) {
+                    std::map<Pair, Q> &poly, const Q &radius, Q &beta,
+                    Budget &budget) {
   if (!SCIPisExprSum(scip, root) || SCIPgetConstantExprSum(root) != 0)
     throw Refuse();
   int nt = SCIPexprGetNChildren(root);
@@ -122,18 +134,15 @@ static void capture(SCIP *scip, SCIP_EXPR *root, std::vector<SCIP_VAR *> &vars,
   for (auto &t : terms)
     if (t.second != 0)
       poly[pair(ids[t.first.first], ids[t.first.second])] = t.second;
-  /* All leaves are bounded by 1+feastol. At most 4*visits rounded operations
+  /* All leaves are bounded by 1+radius. At most 4*visits rounded operations
    * on paths through flat terms; gamma times absolute term sum bounds all
    * error. The additive term covers gradual underflow in each operation. */
-  Q u(1, Int(1) << 52), f = rational(SCIPfeastol(scip));
+  Q u(1, Int(1) << 52);
   Q g = checked(Q(16 * visits) * u);
   beta =
-      checked(g * magnitude * (1 + f) * (1 + f) + Q(4 * visits, Int(1) << 100));
+      checked(g * magnitude * (1 + radius) * (1 + radius) +
+              Q(4 * visits, Int(1) << 100));
 }
-/* Exact feasible extensions protect the optimum in this add-only design.
- * R certifies the captured evaluator, not later AND-resultant rounding.
- * Any future replacement/fallback belongs in the application driver; a
- * presolver cannot rerun the original problem inside SCIPsolve. */
 static SCIP_RETCODE addLift(SCIP *scip, const Lift &lift,
                             std::vector<SCIP_VAR *> vars) {
   for (size_t i = 0; i < lift.lo.size(); ++i) {
@@ -182,14 +191,17 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
   data->done = true;
   auto start = std::chrono::steady_clock::now();
   bool acted = false;
-  if (SCIPgetSubscipDepth(scip) == 0 && SCIPgetNRuns(scip) <= 1) {
+  if (SCIPgetSubscipDepth(scip) == 0 && SCIPgetNRuns(scip) <= 1 &&
+      !SCIPisExact(scip)) {
     SCIP_Real limit;
     SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
     Budget budget(limit - SCIPgetSolvingTime(scip));
-    /* Snapshot constraints: generated rows must not be scanned again. */
-    std::vector<SCIP_CONS *> cs(SCIPgetConss(scip),
-                                SCIPgetConss(scip) + SCIPgetNConss(scip));
-    for (auto c : cs) {
+    data->feastol = SCIPfeastol(scip);
+    // Cover rounding in the original integrality and violation comparisons.
+    Q radius = rational(data->feastol) + Q(1, Int(1) << 50);
+    SCIP_CONS **original = SCIPgetOrigConss(scip);
+    for (int i = 0; i < SCIPgetNOrigConss(scip); ++i) {
+      auto c = original[i];
       if (strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(c)), "nonlinear") ||
           !SCIPconsIsChecked(c) || !SCIPconsIsEnforced(c) ||
           SCIPconsIsModifiable(c) || SCIPconsIsLocal(c) ||
@@ -199,10 +211,10 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
         std::vector<SCIP_VAR *> vars;
         std::map<Pair, Q> poly;
         Q beta;
-        capture(scip, SCIPgetExprNonlinear(c), vars, poly, beta, budget);
+        capture(scip, SCIPgetExprNonlinear(c), vars, poly, radius, beta, budget);
         std::vector<bool> selected;
         for (auto v : vars) {
-          double lo = SCIPvarGetLbGlobal(v), hi = SCIPvarGetUbGlobal(v);
+          double lo = SCIPvarGetLbOriginal(v), hi = SCIPvarGetUbOriginal(v);
           bool binary = SCIPvarGetType(v) != SCIP_VARTYPE_CONTINUOUS &&
                         lo == 0 && hi == 1;
           if (!binary && !(lo == 0 && hi == 0))
@@ -210,8 +222,15 @@ static SCIP_DECL_PRESOLINITPRE(initprePedigree) {
           selected.push_back(binary);
         }
         Lift lift = certify(poly, selected, rational(SCIPgetRhsNonlinear(c)),
-                            rational(SCIPfeastol(scip)),
-                            rational(SCIPfeastol(scip)), beta, budget);
+                            radius, radius, beta, budget);
+        SCIP_CALL(SCIPgetTransformedVars(scip, (int)vars.size(), vars.data(),
+                                         vars.data()));
+        // Solutions can already be stored, for example from user starts.
+        bool compatible = SCIPadoptionPremisesHold(scip, data->feastol, TRUE);
+        for (int j = 0; compatible && j < SCIPgetNSols(scip); ++j)
+          compatible = pedigreeAdoption(scip, SCIPgetSols(scip)[j], data);
+        if (!compatible || !SCIPaddAdoptionCheck(scip, pedigreeAdoption, data))
+          break;
         SCIP_CALL(addLift(scip, lift, vars));
         acted = data->applied = true;
         break; /* One lift per problem; the output ceiling is global. */
@@ -238,6 +257,7 @@ SCIP_RETCODE SCIPincludePresolPedigreelift(SCIP *scip) {
       reinterpret_cast<SCIP_PRESOLDATA *>(data)));
   SCIP_CALL(SCIPsetPresolFree(scip, p, freePedigree));
   SCIP_CALL(SCIPsetPresolInit(scip, p, initPedigree));
+  SCIP_CALL(SCIPsetPresolExit(scip, p, exitPedigree));
   SCIP_CALL(SCIPsetPresolInitpre(scip, p, initprePedigree));
   SCIP_CALL(SCIPaddBoolParam(
       scip, "presolving/pedigreelift/enabled",
