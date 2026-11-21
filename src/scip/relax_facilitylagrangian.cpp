@@ -1,6 +1,7 @@
 /** Root Lagrangian certificates for concave facility assignment models.
  * LP computations propose prices; exact dyadic arithmetic certifies them.
  */
+#include "scip/fp_environment.hpp"
 #include "scip/relax_facilitylagrangian.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -14,15 +15,12 @@
 #include "lpi/lpi.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
-#include <cfenv>
-#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #if defined(__GLIBC__) && defined(__x86_64__)
 #include <gnu/libc-version.h>
-#include <xmmintrin.h>
 #endif
 #include <map>
 #include <set>
@@ -231,8 +229,7 @@ static bool powPlatform()
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
    unsigned major=0,minor=0;
    if(std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)!=2 || major!=2 || minor<34 || minor>39) return false;
-   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
-      && FLT_EVAL_METHOD==0 && std::fegetround()==FE_TONEAREST && (_mm_getcsr()&0x8040)==0;
+   return scip_fp::binary64Environment();
 #else
    return false;
 #endif

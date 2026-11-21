@@ -7,7 +7,7 @@
 #include "scip/exclusive_regions.hpp"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
-#include <cfenv>
+#include "scip/fp_environment.hpp"
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -64,7 +64,7 @@ inline bool platform_ok()
 #if defined(__GLIBC__) && defined(__x86_64__)
    const char *version = gnu_get_libc_version();
    return (std::strcmp(version, "2.34") == 0 || std::strcmp(version, "2.39") == 0) &&
-          std::fegetround() == FE_TONEAREST && std::numeric_limits<double>::digits == 53;
+          scip_fp::binary64Environment();
 #else
    return false;
 #endif

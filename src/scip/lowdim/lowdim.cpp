@@ -1,3 +1,4 @@
+#include "../fp_environment.hpp"
 #include "lowdim.h"
 #include "interval.hpp"
 #include <cstring>
@@ -7,9 +8,6 @@
 #include <set>
 #include <tuple>
 #include <vector>
-#if defined(__SSE2__)
-#include <xmmintrin.h>
-#endif
 namespace lowdim {
 constexpr int DMAX = 3;
 using Vec = std::array<I, DMAX>;
@@ -895,14 +893,8 @@ void validate(const LDInput &in) {
        !std::isfinite(in.absolute_gap) || !std::isfinite(in.relative_gap) || in.absolute_gap < 0 ||
        in.relative_gap < 0 || !std::isfinite(in.probe_seconds) || in.probe_seconds < 0)
       throw Refused();
-   if (!std::numeric_limits<double>::is_iec559 || std::fegetround() != FE_TONEAREST)
+   if (!scip_fp::binary64Environment())
       throw Refused();
-#if defined(__SSE2__)
-   if (_mm_getcsr() & ((1u << 15) | (1u << 6)))
-      throw Refused();
-#else
-   throw Refused();
-#endif
    for (int k = 0; k < in.nnode; ++k) {
       tick();
       auto n = in.nodes[k];

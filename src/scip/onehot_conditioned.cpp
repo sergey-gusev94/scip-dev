@@ -11,7 +11,7 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_event.h"
 #include "scip/optimum_publication.h"
-#include <cfenv>
+#include "scip/fp_environment.hpp"
 #include <cmath>
 #include <chrono>
 #include <unordered_map>
@@ -240,7 +240,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
    uint64_t nodes = 0; int omitted = 0;
    try
    {
-      if( std::fegetround() != FE_TONEAREST ) throw ca::Refusal("rounding mode");
+      if( !scip_fp::binary64Environment() ) throw ca::Refusal("floating-point environment");
       if( SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetOrigObjoffset(scip) != 0
          || SCIPgetOrigObjscale(scip) != 1 || SCIPgetNActivePricers(scip) != 0 ) throw ca::Refusal("objective/pricer");
       double remaining = 60;
