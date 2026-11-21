@@ -5,6 +5,7 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_var.h"
 #include "scip/pub_cons.h"
+#include "scip/pub_heur.h"
 #include "scip/pub_message.h"
 #include "scip/struct_presol.h"
 #include "scip/struct_cons.h"
@@ -488,6 +489,22 @@ static SCIP_DECL_PRESOLEXEC (rescaleObjectiveRows)
    *result = SCIP_SUCCESS;
    return SCIP_OKAY;
 }
+struct LateSolution
+{
+   SCIP_SOL *sol = nullptr;
+   SCIP_Bool stored = FALSE;
+};
+static SCIP_DECL_HEUREXEC (submitLateSolution)
+{
+   auto &late = *reinterpret_cast<LateSolution *> (SCIPheurGetData (heur));
+   *result = SCIP_DIDNOTRUN;
+   if (late.sol)
+      {
+         SCIP_CALL (SCIPtrySolFree (scip, &late.sol, FALSE, TRUE, TRUE, TRUE, TRUE, &late.stored));
+         *result = late.stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+      }
+   return SCIP_OKAY;
+}
 static void
 presolvedOnlyPoint ()
 {
@@ -510,6 +527,12 @@ presolvedOnlyPoint ()
    SCIP *scip = nativeModel (d, vars);
    ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
    ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   LateSolution late;
+   SCIP_HEUR *heur = nullptr;
+   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPincludeHeurBasic (scip, &heur, "test-late-crossing", "submit a point just below the paid floor",
+                             'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitLateSolution,
+                             reinterpret_cast<SCIP_HEURDATA *> (&late)));
    SCIP_PRESOL *helper = nullptr;
    rescaled = false;
    ok (SCIPincludePresolBasic (scip, &helper, "test-rescale-rows", "test", 100000000, 1, SCIP_PRESOLTIMING_FAST,
@@ -550,7 +573,30 @@ presolvedOnlyPoint ()
    ok (SCIPcheckSolOrig (scip, sol, &original, FALSE, TRUE));
    assert (!presolved && !original);
    assert (SCIPconsIsChecked (floorcons) && SCIPconsIsEnforced (floorcons));
-   ok (SCIPfreeSol (scip, &sol));
+   // Interpolate toward the exact witness until the violation is small enough
+   // that SCIP stores the solution. The audit must still detect the crossing.
+   Q target = Q (paid) - Q (SCIPfeastol (scip)) / 4;
+   Q fraction = (target - activity) / (point.second - activity);
+   assert (fraction > 0 && fraction < 1);
+   activity = 0;
+   for (auto entry : d.objective)
+      {
+         int j = entry.first;
+         SCIP_VAR *t = nullptr;
+         ok (SCIPgetTransformedVar (scip, vars[j], &t));
+         Q low (SCIPgetSolVal (scip, sol, t));
+         Q interpolated = low + fraction * (Q (point.first[j]) - low);
+         ok (SCIPsetSolVal (scip, sol, t, interpolated.convert_to<double> ()));
+         activity += Q (SCIPgetSolVal (scip, sol, t));
+      }
+   assert (activity < Q (paid) && activity > Q (paid) - Q (SCIPfeastol (scip)));
+   ok (SCIPcheckSol (scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolved));
+   assert (presolved);
+   late.sol = sol;
+   assert (SCIPsolve (scip) == SCIP_INVALIDDATA);
+   assert (late.stored && late.sol == nullptr);
+   assert (SCIPgetStatus (scip) == SCIP_STATUS_UNKNOWN);
+   assert (SCIPsolve (scip) == SCIP_INVALIDDATA);
    ok (SCIPfree (&scip));
 }
 int
