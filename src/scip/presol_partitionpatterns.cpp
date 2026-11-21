@@ -631,9 +631,13 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
          try {
             if (!data->audit.snapshot(scip, cons))
                throw Refusal("floor audit mapping");
-            for (int k = 0; k < SCIPgetNSols(scip); ++k)
-               if (!data->audit.accepts(scip, SCIPgetSols(scip)[k]))
+            for (int k = 0; k < SCIPgetNSols(scip); ++k) {
+               Q activity(0);
+               for (const auto &e : storedrow)
+                  activity += exact(e.second) * exact(SCIPgetSolVal(scip, SCIPgetSols(scip)[k], e.first));
+               if (activity < exact(lower))
                   throw Refusal("incumbent below paid bound");
+            }
          } catch (...) {
             SCIP_CALL(SCIPreleaseCons(scip, &cons));
             throw;
