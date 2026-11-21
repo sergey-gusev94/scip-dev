@@ -411,6 +411,7 @@ add_test(NAME unittest-presol-pedigreelift COMMAND unittest-presol-pedigreelift)
 add_executable(unittest-pedigreelift-adoption EXCLUDE_FROM_ALL pedigreelift/check_adoption.cpp)
 target_link_libraries(unittest-pedigreelift-adoption libscip)
 target_include_directories(unittest-pedigreelift-adoption PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+add_dependencies(unittests unittest-pedigreelift-adoption)
 add_test(NAME pedigreelift-adoption COMMAND unittest-pedigreelift-adoption)
 # The layout certificate tests do not require Criterion.
 add_executable(rectanglelayouts_test src/presol/rectanglelayouts.cpp)
