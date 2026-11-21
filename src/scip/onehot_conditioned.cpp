@@ -31,7 +31,7 @@ static SCIP_DECL_EVENTEXEC(auditIncumbent)
 {
    auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* solution = SCIPeventGetSol(event);
-   if( audit->bound && solution && *audit->bound > SCIPgetSolOrigObj(scip,solution) )
+   if( audit->bound && solution && !(SCIPgetSolOrigObj(scip,solution) >= *audit->bound) )
    {
       ++audit->below;
       SCIP_Bool original = FALSE;
@@ -229,6 +229,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
    uint64_t nodes = 0; int omitted = 0;
    try
    {
+      if( SCIPisReoptEnabled(scip) ) throw ca::Refusal("reoptimization");
       if( !scip_fp::binary64Environment() ) throw ca::Refusal("floating-point environment");
       if( SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetOrigObjoffset(scip) != 0
          || SCIPgetOrigObjscale(scip) != 1 || SCIPgetNActivePricers(scip) != 0 ) throw ca::Refusal("objective/pricer");

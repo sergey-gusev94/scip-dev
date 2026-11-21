@@ -28,7 +28,7 @@ class Audit
    static SCIP_DECL_EVENTEXEC(check)
    {
       auto& audit = *reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
-      const char* reason = "solution below floor or unavailable activity";
+      const char* reason = "stored solution below the certified floor or activity unavailable";
       try
       {
          if( audit.accepts(scip, SCIPeventGetSol(event)) )
@@ -40,7 +40,7 @@ class Audit
       }
 
       SCIPmarkBoundAuditFailed(scip);
-      SCIPwarningMessage(scip, "%s: contract failure (%s)\n", audit.name, reason);
+      SCIPwarningMessage(scip, "%s: %s, solve stopped\n", audit.name, reason);
       return SCIP_OKAY;
    }
 
@@ -95,7 +95,7 @@ public:
       for( const auto& term : terms )
       {
          const double value = SCIPgetSolVal(scip, sol, term.first);
-         if( !std::isfinite(value) || value == SCIP_UNKNOWN || value == SCIP_INVALID )
+         if( !std::isfinite(value) || SCIPisInfinity(scip, std::fabs(value)) || value == SCIP_UNKNOWN || value == SCIP_INVALID )
             return false;
          activity += term.second * Rational(value);
       }

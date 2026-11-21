@@ -336,6 +336,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          SCIP_Bool relmax = FALSE;
          SCIP_CALL (SCIPgetBoolParam (scip, "constraints/linear/checkrelmaxabs", &relmax));
          need (!relmax, "checkrelmaxabs");
+         need (!SCIPisReoptEnabled (scip), "reoptimization");
          need (SCIPgetSubscipDepth (scip) == 0 && !SCIPisExact (scip), "solve mode");
          double limit;
          SCIP_CALL (SCIPgetRealParam (scip, "limits/time", &limit));
