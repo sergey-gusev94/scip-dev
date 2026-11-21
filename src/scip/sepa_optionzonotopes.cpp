@@ -311,7 +311,7 @@ nativeRows (SCIP *scip, Work &w)
       if (r.kind == RowKind::Covering)
          continue;
       if ((r.kind == RowKind::Linear || r.kind == RowKind::Varbound)
-          && SCIPpremiseRowLPCharge (scip, (int)r.vals.size (), r.vals.data ()) == SCIP_INVALID)
+          && !SCIPpremiseRowLPStable (scip, (int)r.vals.size (), r.vals.data ()))
          continue;
       // Packing/partitioning stop only at 1+2*feastol. Retain them only when
       // that actual binary64 threshold is itself natively rejected: then an
@@ -501,11 +501,13 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
       Q err = error (r.form, e, w), mag = magnitude (r.form, e);
       if (mag + err >= e.S)
          throw Refusal ("clipped premise");
-      Q displacement = 0;
+      Q displacement = 0, substitution = 0;
       for (auto &kv : r.form.mag)
       {
          int j = e.index.at (kv.first);
          displacement += kv.second * ratio * maxq (1, maxq (absq (e.lo[j]), absq (e.hi[j])));
+         if (!SCIPvarIsIntegral (kv.first))
+            substitution += e.epsn * (kv.second + 1);
       }
       // Redundancy deletion can use maintained activities on the node box.
       Q tau = e.epsn + ratio * maxq (1, maxq (absq (r.side), mag)) + displacement;
@@ -514,7 +516,7 @@ envelope (SCIP *scip, const Snapshot &snapshot, const std::vector<Form> &flow,
       for (auto &kv : r.form.a)
          a[e.index.at (kv.first)] = kv.second;
       e.A.push_back (a);
-      e.b.push_back (r.side - r.form.c + tau + err);
+      e.b.push_back (r.side - r.form.c + tau + err + substitution);
       if (e.A.size () > 2048)
          throw Refusal ("certificate rows");
    }

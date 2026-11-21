@@ -293,7 +293,7 @@ class Capture
             throw Refusal( "row budget" );
          vv = SCIPgetVarsLinear( scip, cons );
          auto a = SCIPgetValsLinear( scip, cons );
-         if( SCIPpremiseRowLPCharge( scip, count, a ) == SCIP_INVALID )
+         if( !SCIPpremiseRowLPStable( scip, count, a ) )
             throw Refusal( "linear LP coefficients" );
          for( int i = 0; i < count; ++i )
             cc.push_back( exact( a[i] ) );
@@ -302,6 +302,12 @@ class Capture
       }
       else if( name == "knapsack" )
       {
+         // Enforcement can skip a useful knapsack outside the LP at a zero cut limit.
+         int maxcuts, maxcutsroot;
+         if( SCIPgetIntParam( scip, "constraints/knapsack/maxsepacuts", &maxcuts ) != SCIP_OKAY ||
+             SCIPgetIntParam( scip, "constraints/knapsack/maxsepacutsroot", &maxcutsroot ) != SCIP_OKAY ||
+             maxcuts <= 0 || maxcutsroot <= 0 )
+            throw Refusal( "knapsack enforcement limits" );
          count = SCIPgetNVarsKnapsack( scip, cons );
          if( count < 0 || count > 4096 )
             throw Refusal( "row budget" );
@@ -384,6 +390,8 @@ class Capture
             if( boost::multiprecision::denominator( side.second ) != 1 )
                throw Refusal( "noninteger side" );
             Rat nativeside = absolute( side.second + offset );
+            if( 2 * ( magnitude + nativeside ) >= exact( SCIPinfinity( scip ) ) )
+               throw Refusal( "clipped row activity" );
             if( weight + nativeside >= Rat( Int( 1 ) << 52 ) )
                throw Refusal( "LP row conversion range" );
             // This also pays activity-bound drift at redundancy deletion.

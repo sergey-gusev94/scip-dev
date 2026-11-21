@@ -203,21 +203,26 @@ struct Capture
    void sides(Row &r, double lo, double hi, int covering = 0)
    {
       require(!std::isnan(lo) && !std::isnan(hi), "nonfinite side");
-      Q magnitude = 0, displacement = 0;
+      Q magnitude = 0, displacement = 0, substitution = 0;
+      Q rowepsilon = number(SCIPepsilon(scip));
       for (const auto &t : r.a)
       {
          work.poll();
          Q m = box[t.first].magnitude(), a = absq(t.second);
          magnitude += a * m;
          displacement += a * relative_allowance(m, epsilon);
+         // LP construction can substitute the global lower bound of a loose
+         // continuous column and drop its small constant contribution.
+         if (!SCIPvarIsIntegral(variables[t.first]))
+            substitution += rowepsilon * (a + 1);
       }
       Q error = (Q(2 * r.a.size() + 4) / Q(Int(1) << 50)) * magnitude + Q(1) / Q(Int(1) << 128);
       require(magnitude + error < number(SCIPinfinity(scip)), "clipped linear activity");
       auto allowance = [&](const Q &side, const Q &tail) {
          Q checked = relative_allowance(side, epsilon) + tail;
-         Q deleted = number(SCIPepsilon(scip)) + relative_allowance(maxq(absq(side), magnitude), epsilon)
+         Q deleted = rowepsilon + relative_allowance(maxq(absq(side), magnitude), epsilon)
                    + displacement;
-         return gridhi(maxq(checked, deleted) + error);
+         return gridhi(maxq(checked, deleted) + error + substitution);
       };
       r.haslo = !SCIPisInfinity(scip, -lo);
       r.hashi = !SCIPisInfinity(scip, hi);
@@ -251,7 +256,7 @@ struct Capture
             int n = SCIPgetNVarsLinear(scip, c);
             require(n <= 20000, "row size");
             const auto *values = SCIPgetValsLinear(scip, c);
-            if (SCIPpremiseRowLPCharge(scip, n, values) == SCIP_INVALID)
+            if (!SCIPpremiseRowLPStable(scip, n, values))
                continue;
             for (int k = 0; k < n; ++k)
                coefficient(r, SCIPgetVarsLinear(scip, c)[k], values[k]);
@@ -275,7 +280,7 @@ struct Capture
          else if (std::strcmp(kind, "varbound") == 0)
          {
             double value = SCIPgetVbdcoefVarbound(scip, c);
-            if (SCIPpremiseRowLPCharge(scip, 1, &value) == SCIP_INVALID)
+            if (!SCIPpremiseRowLPStable(scip, 1, &value))
                continue;
             coefficient(r, SCIPgetVarVarbound(scip, c), 1);
             coefficient(r, SCIPgetVbdvarVarbound(scip, c), value);

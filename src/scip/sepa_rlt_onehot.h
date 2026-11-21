@@ -119,7 +119,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          if( SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_COVERING ) continue;
          n = SCIPgetNVarsSetppc(scip, cons); vars = SCIPgetVarsSetppc(scip, cons);
          eq = SCIPgetTypeSetppc(scip, cons) == SCIP_SETPPCTYPE_PARTITIONING;
-         if( live && SCIPisFeasLE(scip, 1.0 + 2.0 * tau, 1.0) ) continue;
+         if( SCIPisFeasLE(scip, 1.0 + 2.0 * tau, 1.0) ) continue;
       }
       else if( strcmp(name, "linear") == 0 )
       {
@@ -129,7 +129,7 @@ static SCIP_RETCODE ohGroups(SCIP* scip, OH_GROUP** groups, int* ngroups, int* w
          if( n < 2 || n > 512 ) continue;
          common = vals[0];
          if( !isfinite(common) || common == 0.0 || SCIPisInfinity(scip,fabs(common)) ) continue;
-         if( live && SCIPpremiseRowLPCharge(scip, 1, &common) == SCIP_INVALID ) continue;
+         if( live && !SCIPpremiseRowLPStable(scip, 1, &common) ) continue;
          /* Infinite equal sides are not an equality under SCIP's checks. */
          eq = !SCIPisInfinity(scip,fabs(lhs)) && !SCIPisInfinity(scip,fabs(rhs))
             && lhs == common && rhs == common;

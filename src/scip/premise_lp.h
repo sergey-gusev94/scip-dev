@@ -12,15 +12,16 @@ static inline SCIP_Bool SCIPpremiseLPChecks(SCIP* scip)
 {
    SCIP_Bool primal;
    SCIP_Bool relmax;
-   return SCIPgetBoolParam(scip, "lp/checkprimfeas", &primal) == SCIP_OKAY && primal
+   /* LP tolerances can be raised to numerics/epsilon. */
+   return SCIPepsilon(scip) <= SCIPfeastol(scip)
+      && SCIPgetBoolParam(scip, "lp/checkprimfeas", &primal) == SCIP_OKAY && primal
       && SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relmax) == SCIP_OKAY && !relmax;
 }
 
-/* Absolute allowance for the LP comparison, or SCIP_INVALID if the stored
- * coefficients can change when the row is built. LP feastol is capped by
- * feastol. Callers also enclose evaluation and use distinct active columns
- * (or account for exact binary negation). */
-static inline SCIP_Real SCIPpremiseRowLPCharge(
+/* Whether LP conversion preserves the stored coefficients under the
+ * supported checking rules. Callers also enclose evaluation and loose
+ * variable substitution and use distinct active columns. */
+static inline SCIP_Bool SCIPpremiseRowLPStable(
    SCIP*                 scip,
    int                   nvals,
    const SCIP_Real*       vals
@@ -28,7 +29,7 @@ static inline SCIP_Real SCIPpremiseRowLPCharge(
 {
    int i;
    if( !SCIPpremiseLPChecks(scip) )
-      return SCIP_INVALID;
+      return FALSE;
    for( i = 0; i < nvals; ++i )
    {
       SCIP_Real a = vals[i];
@@ -37,9 +38,9 @@ static inline SCIP_Real SCIPpremiseRowLPCharge(
       if( !isfinite(a) || (a != 0.0 && SCIPisZero(scip, a))
          || (SCIPisIntegral(scip, a) && SCIPround(scip, a) != a)
          || (SCIPisIntegral(scip, -a) && SCIPround(scip, -a) != -a) )
-         return SCIP_INVALID;
+         return FALSE;
    }
-   return SCIPfeastol(scip);
+   return TRUE;
 }
 
 #endif

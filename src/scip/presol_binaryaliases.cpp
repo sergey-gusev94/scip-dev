@@ -119,7 +119,9 @@ Interval integralityAllowance(SCIP* scip)
    double feastol = SCIPfeastol(scip);
    if( !(feastol >= 0.0 && feastol <= 1e-3) )
       throw Refusal();
-   return add(point(feastol), point(std::ldexp(feastol, -30)));
+   /* SCIP's integrality test adds feastol before flooring. Enclose
+    * the absolute rounding error in that addition near one. */
+   return add(add(point(feastol), point(std::ldexp(feastol, -30))), point(std::ldexp(1.0, -52)));
 }
 /* gamma_n = n u / (1 - n u), u = 2^-53, for sums of n terms. */
 Interval gamma(int n)
@@ -267,7 +269,8 @@ std::vector<Relation> endpointAliases(SCIP* scip, int& work)
          continue;
       SCIP_VAR** vars = SCIPgetVarsLinear(scip, cons);
       double* values = SCIPgetValsLinear(scip, cons);
-      if( SCIPpremiseRowLPCharge(scip, nvars, values) == SCIP_INVALID )
+      charge(work, nvars);
+      if( !SCIPpremiseRowLPStable(scip, nvars, values) )
          continue;
       std::map<SCIP_VAR*, Interval> coefficients;
       bool eligible = true;
