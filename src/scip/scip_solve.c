@@ -1705,6 +1705,12 @@ SCIP_RETCODE freeSolve(
    /* mark that we are currently restarting */
    if( restart )
    {
+      /* A saved dual bound would cross SCIP's floating-point objective map twice. */
+      if( scip->fractionalboundactive )
+      {
+         SCIPerrorMessage("cannot preserve the solve data while a fractional root bound is in use\n");
+         return SCIP_INVALIDCALL;
+      }
       scip->stat->inrestart = TRUE;
 
       /* copy the current dual bound into the problem data structure such that it can be used initialize the new search
@@ -2729,8 +2735,8 @@ SCIP_RETCODE SCIPsolve(
    SCIP_CALL( SCIPinterruptLP(scip, FALSE) );
 
    /* automatic restarting loop */
-   /* no restart while certified pump rows are in use; see restartAllowed() in solve.c */
-   restart = scip->stat->userrestart && !SCIPpumpFloorsActive(scip);
+   /* Honor the same certificate restart guards when resuming an interrupted solve. */
+   restart = scip->stat->userrestart && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
 
    do
    {

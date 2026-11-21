@@ -11,6 +11,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/paid_bound_publication.h"
 #include "scip/solution_adoption.h"
+#include "scip/struct_scip.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cfenv>
@@ -969,10 +970,15 @@ static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
    return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<Data *>(ptr)->feastol, FALSE);
 }
-static SCIP_DECL_PRESOLEXIT(release)
+static bool storedSolutionsCovered(SCIP *scip, Data *d)
 {
-   SCIPremoveAdoptionCheck(scip, adoption, SCIPpresolGetData(presol));
-   return SCIP_OKAY;
+   if (!SCIPadoptionPremisesHold(scip, d->feastol, FALSE))
+      return false;
+   SCIP_SOL **sols = SCIPgetSols(scip);
+   for (int i = 0; i < SCIPgetNSols(scip); ++i)
+      if (!adoption(scip, sols[i], d))
+         return false;
+   return true;
 }
 static SCIP_DECL_PRESOLINIT(reset)
 {
@@ -1023,7 +1029,7 @@ static SCIP_DECL_PRESOLINITPRE(prepare)
    return SCIP_OKAY;
 }
 // A later incumbent below the installed paid bound contradicts its
-// allowances: report a contract failure. Original units survive restarts.
+// allowances: report a contract failure.
 static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
 {
    if (!d->acted || sol == nullptr)
@@ -1063,40 +1069,44 @@ static SCIP_DECL_EVENTEXEC(publish)
    // bound into the node. Compare both, in transformed minimization units.
    double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
    double internal = 0;
-   bool transported = false, registered = false, compatible = false;
+   bool transported = false, covered = false, compatible = false;
    try
    {
       // d->bound is outward in original units, so objsense * d->bound is a
       // valid exact lower bound in original minimized units.
       d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
       transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
-      // Register the adoption check before the incumbent guard, so that the
-      // guard and the check together cover every stored solution.
-      registered = transported && SCIPadoptionPremisesHold(scip, d->feastol, FALSE) &&
-                   SCIPaddAdoptionCheck(scip, adoption, d);
-      compatible = registered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+      if (transported && SCIPisGT(scip, internal, current))
+      {
+         covered = storedSolutionsCovered(scip, d);
+         compatible = covered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+      }
    }
    catch (...)
    {
-      transported = compatible = false; // refuse; nothing was installed
+      transported = false; // refuse; nothing was installed
    }
    if (!transported)
       SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
-   else if (!registered)
-      SCIPinfoMessage(scip, nullptr, "fractional bound refused: changed tolerances or no adoption check\n");
-   else if (!compatible)
-      SCIPinfoMessage(scip, nullptr,
-                      "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
-                      d->bound);
    else if (SCIPisGT(scip, internal, current))
    {
-      // Install the outward transformed value; SCIPupdateLocalDualbound
-      // would retransform in floating point and could round inward.
-      SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
-      d->acted = true;
+      if (!covered)
+         SCIPinfoMessage(scip, nullptr, "fractional bound refused: changed tolerances or uncovered stored solution\n");
+      else if (!compatible)
+         SCIPinfoMessage(scip, nullptr,
+                         "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
+                         d->bound);
+      else if (!SCIPaddAdoptionCheck(scip, adoption, d))
+         SCIPinfoMessage(scip, nullptr, "fractional bound refused: cannot enforce adoption check\n");
+      else
+      {
+         // Keep this tree: a restart would pass the bound through SCIP's
+         // ordinary floating-point objective conversions.
+         scip->fractionalboundactive = TRUE;
+         d->acted = true;
+         SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
+      }
    }
-   if (!d->acted)
-      SCIPremoveAdoptionCheck(scip, adoption, d);
    SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
                    d->visits, d->acted ? 1 : 0);
    SCIPinfoMessage(scip, nullptr,
@@ -1109,7 +1119,7 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
    if (!d->enabled || !d->ready)
       return SCIP_OKAY;
-   // Audit every later incumbent, also after a restart that keeps the bound.
+   // Audit later incumbents while the bound is in use.
    d->audited = true;
    SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
    if (d->published)
@@ -1121,6 +1131,12 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
 static SCIP_DECL_EVENTEXITSOL(stopEvents)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
+   if (scip->fractionalboundactive)
+   {
+      scip->fractionalboundactive = FALSE;
+      d->acted = false;
+      SCIPremoveAdoptionCheck(scip, adoption, d);
+   }
    if (d->audited)
    {
       d->audited = false;
@@ -1148,7 +1164,6 @@ extern "C" SCIP_RETCODE SCIPincludePresolFractional(SCIP *scip)
                                     SCIP_PRESOLTIMING_FAST, execute, reinterpret_cast<SCIP_PRESOLDATA *>(d)));
    SCIP_CALL(SCIPsetPresolFree(scip, p, destroy));
    SCIP_CALL(SCIPsetPresolInit(scip, p, reset));
-   SCIP_CALL(SCIPsetPresolExit(scip, p, release));
    SCIP_CALL(SCIPsetPresolInitpre(scip, p, prepare));
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &h, "fractional-root", "publish certified original-space root bound",
                                        publish, reinterpret_cast<SCIP_EVENTHDLRDATA *>(d)));

@@ -221,17 +221,6 @@ static SCIP_DECL_EVENTEXITSOL(seedStop)
        SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, SCIPfindEventhdlr(scip, "native-bound"), nullptr, -1));
    return stopEvents(scip, eventhdlr);
 }
-static int initialvisits;
-static int restartPreparations;
-static SCIP_DECL_PRESOLINITPRE(restartPrepare)
-{
-   ++restartPreparations;
-   // The test seeds the independent certificate before the first solve. Real
-   // restarted presolve must reach the production attempted-guard afterward.
-   if (restartPreparations > 1)
-      return prepare(scip, presol);
-   return SCIP_OKAY;
-}
 static SCIP_DECL_EVENTEXEC(observe)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "fractional-root")));
@@ -255,19 +244,7 @@ static SCIP_DECL_EVENTEXEC(observe)
       return SCIP_OKAY;
    }
    if (restartcheck)
-   {
-      require(d->attempted && d->visits == initialvisits, "restart does not repeat recognition");
-      if (observed > 0)
-      {
-         require(!d->caught, "restart does not resubscribe or republish");
-         require(SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? SCIPgetLocalDualbound(scip) >= sent - 1e-7
-                                                                 : SCIPgetLocalDualbound(scip) <= sent + 1e-7,
-                 "restart retains original-unit bound");
-         ++observed;
-         return SCIP_OKAY;
-      }
       ok(SCIPrestartSolve(scip));
-   }
    std::fprintf(stderr, "publication sent=%.17g seen=%.17g cutoff=%.17g\n", sent, SCIPgetLocalDualbound(scip),
                 SCIPgetCutoffbound(scip));
    if (SCIPisInfinity(scip, std::abs(SCIPgetLocalDualbound(scip))))
@@ -312,7 +289,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    ok(SCIPaddOrigObjoffset(s, 500));
    ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
-   ok(SCIPsetLongintParam(s, "limits/nodes", restart ? 100 : 1));
+   ok(SCIPsetLongintParam(s, "limits/nodes", 1));
    if (restart)
       ok(SCIPsetIntParam(s, "presolving/maxrestarts", 1));
    std::vector<SCIP_VAR *> vs;
@@ -363,7 +340,6 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    d->ready = true;
    d->feastol = SCIPfeastol(s);
    d->attempted = true;
-   d->visits = initialvisits = 17;
    restartcheck = restart;
    if (pseudo)
       sent = maximize ? 510 : 490;
@@ -386,8 +362,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    // This test owns the independently supplied bound; recognition tests above
    // exercise the certificate. Do not recompute it in presolve here.
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
-   restartPreparations = 0;
-   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), restart ? restartPrepare : nullptr));
+   ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
    SCIP_EVENTHDLR *h;
    ok(SCIPincludeEventhdlrBasic(s, &h, "observer", "publication observer", observe, nullptr));
    ok(SCIPsetEventhdlrInitsol(s, h, observeStart));
@@ -395,9 +370,18 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    observed = 0;
    checkscale = !tiny;
    ok(SCIPsolve(s));
-   require(observed == (restart ? 2 : 1) && d->published, "one publication, including restart");
+   require(observed == 1 && d->published, "one root publication");
    if (restart)
-      require(restartPreparations == 2, "production preparation guard reached on restart");
+   {
+      require(d->acted && SCIPgetNRuns(s) == 1 && SCIPgetStatus(s) == SCIP_STATUS_NODELIMIT,
+              "restart requested at the root was suppressed");
+      require(SCIPfreeSolve(s, TRUE) == SCIP_INVALIDCALL && SCIPgetStage(s) == SCIP_STAGE_SOLVING,
+              "explicit restart cannot save the bound");
+      ok(SCIPrestartSolve(s));
+      ok(SCIPsetLongintParam(s, "limits/nodes", 100));
+      ok(SCIPsolve(s));
+      require(SCIPgetNRuns(s) == 1, "resume keeps the original tree");
+   }
    restartcheck = false;
    weakcheck = crosscheck = pseudocheck = false;
    if (cutoff)
@@ -471,15 +455,11 @@ static void laterIncumbent(bool maximize)
 // installed, it must not be stored; stored, it would be a contract failure.
 static bool presolvedoffered = false;
 static SCIP_Bool presolvedaccepted = FALSE, originalaccepted = TRUE, presolvedstored = TRUE;
-static SCIP_DECL_HEUREXEC(offerPresolvedOnly)
+static SCIP_SOL *presolvedOnlySolution(SCIP *scip, SCIP_HEUR *heur, int nbinaries)
 {
-   *result = SCIP_DIDNOTRUN;
-   if (SCIPgetDepth(scip) != 0 || presolvedoffered)
-      return SCIP_OKAY;
-   presolvedoffered = true;
    SCIP_VAR *u, *v;
-   SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "u"), &u));
-   SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "v"), &v));
+   ok(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "u"), &u));
+   ok(SCIPgetTransformedVar(scip, SCIPfindVar(scip, "v"), &v));
    require(SCIPvarIsActive(u) && SCIPvarIsActive(v), "row variables stay active");
    // Premise: presolve divided the stored row by 2.
    int normalized = 0;
@@ -499,21 +479,31 @@ static SCIP_DECL_HEUREXEC(offerPresolvedOnly)
    }
    require(normalized == 1, "presolved row found");
    SCIP_SOL *sol;
-   SCIP_CALL(SCIPcreateSol(scip, &sol, heur));
-   for (int j = 0; j < 2; ++j)
+   ok(SCIPcreateSol(scip, &sol, heur));
+   for (int j = 0; j < nbinaries; ++j)
    {
       SCIP_VAR *b;
-      SCIP_CALL(SCIPgetTransformedVar(scip, SCIPfindVar(scip, ("b" + std::to_string(j)).c_str()), &b));
-      SCIP_CALL(SCIPsetSolVal(scip, sol, b, 1));
+      ok(SCIPgetTransformedVar(scip, SCIPfindVar(scip, ("b" + std::to_string(j)).c_str()), &b));
+      ok(SCIPsetSolVal(scip, sol, b, 1));
    }
-   SCIP_CALL(SCIPsetSolVal(scip, sol, u, 9e-7));
-   SCIP_CALL(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolvedaccepted));
-   SCIP_CALL(SCIPcheckSolOrig(scip, sol, &originalaccepted, FALSE, TRUE));
+   ok(SCIPsetSolVal(scip, sol, u, 9e-7));
+   ok(SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolvedaccepted));
+   ok(SCIPcheckSolOrig(scip, sol, &originalaccepted, FALSE, TRUE));
+   require(presolvedaccepted && !originalaccepted, "point passes presolved checks only");
+   return sol;
+}
+static SCIP_DECL_HEUREXEC(offerPresolvedOnly)
+{
+   *result = SCIP_DIDNOTRUN;
+   if (SCIPgetDepth(scip) != 0 || presolvedoffered)
+      return SCIP_OKAY;
+   presolvedoffered = true;
+   SCIP_SOL *sol = presolvedOnlySolution(scip, heur, 2);
    SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolvedstored));
    *result = presolvedstored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
-static void presolvedOnlyPoint()
+static void presolvedOnlyPoint(bool storedBeforePublication)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "presolved only"));
@@ -558,14 +548,29 @@ static void presolvedOnlyPoint()
    d->bound = 502 - 6e-4;
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
    ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
-   SCIP_HEUR *heur;
-   ok(SCIPincludeHeurBasic(s, &heur, "presolved-only", "presolved-only point after publication", 'p', 1000000, 1, 0,
-                           -1, SCIP_HEURTIMING_BEFORENODE, FALSE, offerPresolvedOnly, nullptr));
+   if (storedBeforePublication)
+   {
+      ok(SCIPpresolve(s));
+      SCIP_SOL *sol = presolvedOnlySolution(s, nullptr, 3);
+      double internal;
+      require(SCIPpaidBoundTransport(s, q(d->bound), &internal), "test bound transports");
+      SCIP_Bool stored;
+      ok(SCIPaddSolFree(s, &sol, &stored));
+      require(stored && SCIPpaidBoundIncumbentsCompatible(s, internal, q(d->bound)),
+              "stored presolved-only point passes the objective comparisons");
+   }
+   else
+   {
+      SCIP_HEUR *heur;
+      ok(SCIPincludeHeurBasic(s, &heur, "presolved-only", "presolved-only point after publication", 'p',
+                              1000000, 1, 0, -1, SCIP_HEURTIMING_BEFORENODE, FALSE, offerPresolvedOnly, nullptr));
+   }
    SCIPsetMessagehdlrQuiet(s, TRUE);
    ok(SCIPsolve(s));
-   require(d->published && d->acted && d->failures == 0, "bound installed, no contract failure");
-   require(presolvedoffered && presolvedaccepted && !originalaccepted && !presolvedstored,
-           "presolved-only point refused after publication");
+   require(d->published && d->acted != storedBeforePublication && d->failures == 0,
+           "a stored presolved-only point prevents publication");
+   if (!storedBeforePublication)
+      require(presolvedoffered && !presolvedstored, "presolved-only point refused after publication");
    require(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && SCIPgetPrimalbound(s) >= d->bound, "optimal above the bound");
    ok(SCIPfree(&s));
 }
@@ -662,7 +667,8 @@ int main()
       crossdelta = 1;
       laterIncumbent(false);
       laterIncumbent(true);
-      presolvedOnlyPoint();
+      presolvedOnlyPoint(false);
+      presolvedOnlyPoint(true);
       publication(false, 0, true);
       publication(true, 0, true);
       resetBetweenProblems();
