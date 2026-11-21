@@ -2,7 +2,9 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include "scip/presol_nuclear.h"
+#include "scip/solution_adoption.h"
 #include "scip/nuclear_certificate.hpp"
+#include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
 #include "scip/expr_sum.h"
@@ -56,7 +58,9 @@ static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
    return SCIPinterruptSolve(scip);
 }
 static double offered = 0;
-// Store an unchecked solution with the given carrier value at the root.
+static bool offerOriginal = false;
+static bool offerStored = false;
+// Submit an unchecked solution with the given carrier value at the root.
 static SCIP_DECL_HEUREXEC(offerCarrier)
 {
    *result = SCIP_DIDNOTRUN;
@@ -64,12 +68,16 @@ static SCIP_DECL_HEUREXEC(offerCarrier)
       return SCIP_OKAY;
    SCIP_SOL *sol = nullptr;
    SCIP_Bool stored = FALSE;
-   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
+   if (offerOriginal)
+      SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
+   else
+      SCIP_CALL(SCIPcreateSol(scip, &sol, heur));
    for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
       if (std::string(SCIPvarGetName(SCIPgetOrigVars(scip)[i])) == "lambda")
          SCIP_CALL(SCIPsetSolVal(scip, sol, SCIPgetOrigVars(scip)[i], offered));
    offered = 0;
    SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+   offerStored = stored;
    *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
@@ -187,7 +195,9 @@ int main(int argc, char **argv)
          SCIP_VAR *tr = nullptr;
          CALL(SCIPgetTransformedVar(s, v, &tr));
          CHECK(SCIPvarGetUbGlobal(tr) < 1.3);
+         CHECK(SCIPgetNAdoptionChecks(s) == 1);
          CALL(SCIPfreeTransform(s));
+         CHECK(SCIPgetNAdoptionChecks(s) == 0);
          CHECK(SCIPisInfinity(s, SCIPvarGetUbOriginal(v)));
       }
       CALL(SCIPchgVarObj(s, v, -.5));
@@ -255,8 +265,7 @@ int main(int argc, char **argv)
       CHECK(tr && SCIPvarGetUbGlobal(tr) < 1.3);
       CALL(SCIPfree(&s));
    }
-   // Incumbent guard: a stored solution above the cap refuses the bound,
-   // and a stored solution below it leaves the bound in place.
+   // A pre-existing solution can be outside the covered set even below the cap.
    for (double factor : {1 + 0x1p-40, 0.5})
    {
       SCIP *s = load(std::string(argv[1]) + "/f2.cip");
@@ -268,7 +277,7 @@ int main(int argc, char **argv)
       CALL(SCIPnuclearRecognize(s, &v, &cap));
       CHECK(v != nullptr);
       CALL(SCIPtransformProb(s));
-      CALL(SCIPnuclearArm(s, v, cap));
+      CALL(SCIPnuclearArm(s, v, cap, SCIPfeastol(s)));
       SCIP_SOL *sol = nullptr;
       SCIP_Bool stored = FALSE;
       CALL(SCIPcreateOrigSol(s, &sol, nullptr));
@@ -279,26 +288,82 @@ int main(int argc, char **argv)
       SCIP_VAR *tr = nullptr;
       CALL(SCIPgetTransformedVar(s, v, &tr));
       // Other fast presolvers may tighten lambda in the same round, but not to the cap.
-      if (factor > 1)
-         CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
-      else
-         CHECK(SCIPvarGetUbGlobal(tr) == cap);
+      CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
+      CHECK(SCIPgetNAdoptionChecks(s) == 0);
       CALL(SCIPfree(&s));
    }
-   // Audit: a later solution above the installed cap stops the solve as a
-   // contract failure; one below it does not.
-   for (double carrier : {1e6, 0.5})
+   for (bool relative : {false, true})
+   {
+      SCIP *s = load(std::string(argv[1]) + "/f2.cip");
+      SCIP_PRESOL *stop = nullptr;
+      CALL(SCIPincludePresolBasic(s, &stop, "stop_after_nuclear", "test presolve interruption", 9000000, -1,
+                                  SCIP_PRESOLTIMING_FAST, stopAfterNuclear, nullptr));
+      SCIP_VAR *v = nullptr;
+      double cap = 0, paid = SCIPfeastol(s);
+      CALL(SCIPnuclearRecognize(s, &v, &cap));
+      CHECK(v != nullptr);
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, v, cap, paid));
+      if (relative)
+         CALL(SCIPsetBoolParam(s, "constraints/linear/checkrelmaxabs", TRUE));
+      else
+         CALL(SCIPsetRealParam(s, "numerics/feastol", 2 * paid));
+      CALL(SCIPpresolve(s));
+      SCIP_VAR *tr = nullptr;
+      CALL(SCIPgetTransformedVar(s, v, &tr));
+      CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
+      CHECK(SCIPgetNAdoptionChecks(s) == 0);
+      CALL(SCIPfree(&s));
+   }
+   // Neither unchecked storage route can introduce a point outside the original rows.
+   for (bool original : {false, true})
    {
       SCIP *s = load(std::string(argv[1]) + "/f2.cip");
       CALL(SCIPsetLongintParam(s, "limits/nodes", 1));
       SCIP_HEUR *heur = nullptr;
       CALL(SCIPincludeHeurBasic(s, &heur, "offer-carrier", "test solution after the cap", 'o', 1000000, 1, 0, -1,
                                 SCIP_HEURTIMING_BEFORENODE, FALSE, offerCarrier, nullptr));
-      offered = carrier;
-      SCIP_RETCODE rc = SCIPsolve(s);
-      SCIP_VAR *tr = SCIPfindVar(s, "t_lambda");
-      CHECK(tr == nullptr || SCIPvarGetUbGlobal(tr) < 1.3);
-      CHECK(carrier > 1.3 ? rc == SCIP_INVALIDDATA : rc == SCIP_OKAY);
+      offered = 1e6;
+      offerOriginal = original;
+      offerStored = true;
+      CALL(SCIPsolve(s));
+      CHECK(offered == 0 && !offerStored);
+      CHECK(SCIPgetNAdoptionChecks(s) == 1);
+      CALL(SCIPfree(&s));
+   }
+   {
+      // Inject an understated cap. The point passes source adoption and lies
+      // within the transformed bound's tolerance, but must fail the exact audit.
+      SCIP *s = nullptr;
+      CALL(SCIPcreate(&s));
+      CALL(SCIPincludeDefaultPlugins(s));
+      CALL(SCIPcreateProbBasic(s, "audit-cap"));
+      CALL(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+      CALL(SCIPsetIntParam(s, "presolving/maxrounds", 1));
+      CALL(SCIPsetIntParam(s, "presolving/nuclear/maxrounds", -1));
+      CALL(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_VAR *v = nullptr, *y = nullptr;
+      CALL(SCIPcreateVarBasic(s, &v, "lambda", 0., 10., -1., SCIP_VARTYPE_CONTINUOUS));
+      CALL(SCIPaddVar(s, v));
+      CALL(SCIPcreateVarBasic(s, &y, "y", 0., 1., 0., SCIP_VARTYPE_CONTINUOUS));
+      CALL(SCIPaddVar(s, y));
+      SCIP_VAR *vars[] = {v, y};
+      SCIP_Real coefs[] = {1., 1.};
+      SCIP_CONS *cons = nullptr;
+      CALL(SCIPcreateConsBasicLinear(s, &cons, "sum", 2, vars, coefs, 0.5, 1.5));
+      CALL(SCIPaddCons(s, cons));
+      CALL(SCIPreleaseCons(s, &cons));
+      SCIP_HEUR *heur = nullptr;
+      CALL(SCIPincludeHeurBasic(s, &heur, "offer-carrier", "test solution after the cap", 'o', 1000000, 1, 0, -1,
+                                SCIP_HEURTIMING_BEFORENODE, FALSE, offerCarrier, nullptr));
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, v, 1., SCIPfeastol(s)));
+      offered = 1. + 0.5 * SCIPfeastol(s);
+      offerOriginal = false;
+      CHECK(SCIPsolve(s) == SCIP_INVALIDDATA);
+      CHECK(offered == 0);
+      CALL(SCIPreleaseVar(s, &y));
+      CALL(SCIPreleaseVar(s, &v));
       CALL(SCIPfree(&s));
    }
    for (const char *file : {"alias-flux", "alias-fuel", "alias-shared", "alias-average", "fresh-only", "fresh-mixed", "edge-eigen", "edge-copy", "edge-copy-refuse"})

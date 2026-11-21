@@ -9,9 +9,11 @@ solutions, reference bounds and calibration values are never inputs.
 The feature certifies a containing upper bound on the terminal eigenvalue whose
 negative is minimized. It retains every original row and tightens only the
 transformed carrier with a checked unit-scale, zero-offset original mapping.
-It preserves points accepted by the original checker with containing allowances;
-it does not change SCIP's ordinary transformed-space solution checker. Already
-transformed entry and sub-SCIPs do not capture a certificate.
+Before tightening it checks the paid feasibility tolerance and registers the
+original-model adoption check for both storage and node enforcement. It checks
+the original feasibility of previously stored solutions and compares all stored
+carrier values with the cap exactly. Already transformed entry and sub-SCIPs
+do not capture a certificate.
 Selector aliases in physical or average roles refuse. Every F3 node requires
 exactly one fresh selector, including fresh-only nodes. No additional rows are added.
 Publication uses only variable-bound tightening, not the presolve
