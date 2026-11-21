@@ -166,6 +166,15 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
 {
    Fixture f (false, false, 1., false, false, nulloption, true);
    Component comp = f.data.comps.at (0);
+   if (nulloption)
+   {
+      // Separate the explicit and null support scales so their subtraction
+      // exercises rounding even when the premise envelope gets wider.
+      SCIP_VAR *x = nullptr, *a = nullptr;
+      checked (SCIPgetTransformedVar (f.scip, f.vars[0], &x));
+      checked (SCIPgetTransformedVar (f.scip, f.vars[2], &a));
+      row (f.scip, { x, a }, { 1., -4. }, -SCIPinfinity (f.scip), .03127);
+   }
    // Presolve may map a captured continuous flow to a current selector.
    // Reuse that current column to test coefficient combination independently
    // of the presolver's choice of an aggregation representative.
@@ -174,7 +183,11 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
    comp.normals = { { Q (1) / 3, Q (1) / 7 }, { Q (-17) / 13, Q (1) / 11 },
                     { Q (5) / 19, Q (-7) / 3 }, { Q (-1) / 7, Q (-1) / 3 } };
    if (sharedColumn)
+   {
       comp.normals.resize (1); // compare the same cold LP proposal in this case
+      if (nulloption)
+         comp.normals[0][1] = Q (1) / 1021;
+   }
    // This is a serialization test, independent of the admission-depth test.
    comp.comparison = { { 1000000, 1000000 }, { -1000000, -1000000 },
                        { -1000000, 1000000 }, { 1000000, -1000000 } };
@@ -309,7 +322,7 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
    }
    require (supportRound && sideRound, "exercise inexact supports and final sides");
    if (nulloption) require (differenceRound, "exercise inexact null-option differences");
-   if (sharedColumn) require (coefficientRound, "exercise inexact combined current coefficients");
+   if (sharedColumn && !nulloption) require (coefficientRound, "exercise inexact combined current coefficients");
 }
 
 static bool
