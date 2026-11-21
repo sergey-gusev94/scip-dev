@@ -1,4 +1,5 @@
 /* Native acceptance and publication tests. Link against SCIP with this main. */
+#undef NDEBUG
 #include "locationallocation_fixture.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -505,16 +506,9 @@ static SCIP_DECL_HEUREXEC (submitLateSolution)
       }
    return SCIP_OKAY;
 }
-static void
-presolvedOnlyPoint ()
+static SCIP_SOL *
+crossingPoint (SCIP *scip, Data &d, const std::vector<SCIP_VAR *> &vars)
 {
-   Data d = toy ();
-   objectiveRows.clear ();
-   for (size_t j = 0; j < d.rows.size (); ++j)
-      for (auto &term : d.rows[j].p)
-         if (term.first.size () == 1 && d.objective.count (term.first[0]))
-            objectiveRows.push_back (j);
-   assert (objectiveRows.size () == 6);
    Work work (30);
    Structure s (d, work);
    work.stage (50000000);
@@ -523,23 +517,6 @@ presolvedOnlyPoint ()
    work.stage (500000000);
    auto p = partitions (s, f, a.capacity);
    auto point = witness (s, p);
-   std::vector<SCIP_VAR *> vars;
-   SCIP *scip = nativeModel (d, vars);
-   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
-   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
-   LateSolution late;
-   SCIP_HEUR *heur = nullptr;
-   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
-   ok (SCIPincludeHeurBasic (scip, &heur, "test-late-crossing", "submit a point just below the paid floor",
-                             'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitLateSolution,
-                             reinterpret_cast<SCIP_HEURDATA *> (&late)));
-   SCIP_PRESOL *helper = nullptr;
-   rescaled = false;
-   ok (SCIPincludePresolBasic (scip, &helper, "test-rescale-rows", "test", 100000000, 1, SCIP_PRESOLTIMING_FAST,
-                               rescaleObjectiveRows, nullptr));
-   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
-   ok (SCIPpresolve (scip));
-   assert (rescaled);
    SCIP_CONS *floorcons = SCIPfindCons (scip, "location_allocation_floor");
    assert (floorcons);
    double paid = SCIPgetLhsLinear (scip, floorcons);
@@ -592,22 +569,90 @@ presolvedOnlyPoint ()
    assert (activity < Q (paid) && activity > Q (paid) - Q (SCIPfeastol (scip)));
    ok (SCIPcheckSol (scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &presolved));
    assert (presolved);
-   late.sol = sol;
-   // Keep the installed floor but skip the exact-optimum closure at solve initialization.
-   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", FALSE));
-   assert (SCIPsolve (scip) == SCIP_INVALIDDATA);
-   assert (late.stored && late.sol == nullptr);
+   ok (SCIPcheckSolOrig (scip, sol, &original, FALSE, TRUE));
+   assert (!original);
+   return sol;
+}
+struct PresolveCrossing
+{
+   Data &model;
+   const std::vector<SCIP_VAR *> &vars;
+   SCIP_Bool stored = FALSE;
+};
+static SCIP_DECL_PRESOLEXEC (submitPresolveCrossing)
+{
+   auto &crossing = *reinterpret_cast<PresolveCrossing *> (SCIPpresolGetData (presol));
+   SCIP_SOL *sol = crossingPoint (scip, crossing.model, crossing.vars);
+   SCIP_CALL (SCIPtrySolFree (scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &crossing.stored));
+   *result = SCIP_DIDNOTFIND;
+   return SCIP_OKAY;
+}
+static void
+presolvedOnlyPoint (bool duringPresolve)
+{
+   Data d = toy ();
+   objectiveRows.clear ();
+   for (size_t j = 0; j < d.rows.size (); ++j)
+      for (auto &term : d.rows[j].p)
+         if (term.first.size () == 1 && d.objective.count (term.first[0]))
+            objectiveRows.push_back (j);
+   assert (objectiveRows.size () == 6);
+   std::vector<SCIP_VAR *> vars;
+   SCIP *scip = nativeModel (d, vars);
+   ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", TRUE));
+   ok (SCIPsetPresolving (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   LateSolution late;
+   SCIP_HEUR *heur = nullptr;
+   ok (SCIPsetHeuristics (scip, SCIP_PARAMSETTING_OFF, TRUE));
+   ok (SCIPincludeHeurBasic (scip, &heur, "test-late-crossing", "submit a point just below the paid floor",
+                             'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitLateSolution,
+                             reinterpret_cast<SCIP_HEURDATA *> (&late)));
+   SCIP_PRESOL *helper = nullptr;
+   rescaled = false;
+   ok (SCIPincludePresolBasic (scip, &helper, "test-rescale-rows", "test", 100000000, 1, SCIP_PRESOLTIMING_FAST,
+                               rescaleObjectiveRows, nullptr));
+   ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
+   PresolveCrossing crossing{d, vars};
+   if (duringPresolve)
+      {
+         SCIP_PRESOL *submitter = nullptr;
+         ok (SCIPincludePresolBasic (scip, &submitter, "test-presolve-crossing",
+                                     "submit a point just below the floor during presolve", 0, 1,
+                                     SCIP_PRESOLTIMING_FAST, submitPresolveCrossing,
+                                     reinterpret_cast<SCIP_PRESOLDATA *> (&crossing)));
+      }
+
+   SCIP_RETCODE code = SCIPpresolve (scip);
+   assert (rescaled);
+   if (duringPresolve)
+      {
+         assert (code == SCIP_INVALIDDATA);
+         assert (crossing.stored);
+      }
+   else
+      {
+         ok (code);
+         late.sol = crossingPoint (scip, d, vars);
+         // Keep the floor but skip the exact-optimum closure at solve initialization.
+         ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", FALSE));
+         code = SCIPsolve (scip);
+         assert (code == SCIP_INVALIDDATA);
+         assert (late.stored && late.sol == nullptr);
+      }
    assert (SCIPgetStatus (scip) == SCIP_STATUS_UNKNOWN);
-   assert (SCIPsolve (scip) == SCIP_INVALIDDATA);
+   code = SCIPsolve (scip);
+   assert (code == SCIP_INVALIDDATA);
    ok (SCIPfree (&scip));
 }
+
 int
 main ()
 {
    optionalNoiseModeRefuses ();
    nearToleranceAndGuard ();
    nearToleranceAndGuard (40, true);
-   presolvedOnlyPoint ();
+   presolvedOnlyPoint (false);
+   presolvedOnlyPoint (true);
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();

@@ -28,7 +28,7 @@ flags = [
     *shlex.split(
         re.search(
             r"^CXX_INCLUDES = (.*)$",
-            (build / "src/CMakeFiles/scip.dir/flags.make").read_text(),
+            (build / "src/CMakeFiles/libscip.dir/flags.make").read_text(),
             re.M,
         )[1]
     ),
@@ -304,3 +304,6 @@ if not a.baseline:
 
 if not a.baseline:
     print(run([output, "--fixed-safety", source.parent / "conditioned.cip"]), end="")
+
+if not a.baseline:
+    print(run([output, "--audit-floor", source.parent / "carrier.cip"]), end="")
