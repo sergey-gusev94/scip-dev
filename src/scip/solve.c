@@ -4360,12 +4360,13 @@ SCIP_Bool restartAllowed(
    /**@todo enable certification for restarts */
    return set->nactivepricers == 0 && !set->reopt_enable
       && ( set->presol_maxrestarts == -1 || stat->nruns <= set->presol_maxrestarts )
-      && !(set->exact_enable) && !SCIPpumpFloorsActive(set->scip);
+      && !(set->exact_enable) && !set->scip->fractionalboundactive && !SCIPpumpFloorsActive(set->scip);
 }
 #else
 #define restartAllowed(set,stat)             ((set)->nactivepricers == 0 && !set->reopt_enable \
                                                 && ((set)->presol_maxrestarts == -1 || (stat)->nruns <= (set)->presol_maxrestarts)) \
-                                                && (!set->exact_enable) && !SCIPpumpFloorsActive((set)->scip)
+                                                && (!set->exact_enable) && !(set)->scip->fractionalboundactive \
+                                                && !SCIPpumpFloorsActive((set)->scip)
 #endif
 
 /** solves the focus node */

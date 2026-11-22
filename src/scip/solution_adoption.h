@@ -10,8 +10,10 @@
  * every route (add, try, the free and exact variants), only if every registered check accepts it. The stored
  * solutions, and so the primal bound, then lie in the set the certificate covers.
  *
- * A check is registered before the feature's incumbent guard compares the bound with the stored solutions, and
- * stays registered until the transformed problem is freed.
+ * A feature registers its check before installing the result it protects. Reductions derived from the result
+ * can outlive the search tree, so the feature keeps the check registered until the transformed problem is freed.
+ * The registry checks solutions at storage time. If a result requires the same check on previously stored
+ * solutions, the feature runs it on those solutions before installation, as ratio objectives does.
  *
  * Refusing to store a solution is not enough on its own: when enforcement accepts a node's solution, SCIP closes
  * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint

@@ -1708,9 +1708,10 @@ SCIP_RETCODE freeSolve(
       scip->stat->inrestart = TRUE;
 
       /* copy the current dual bound into the problem data structure such that it can be used initialize the new search
-       * tree
+       * tree. Transport through the floating-point objective map could strengthen an active fractional bound.
        */
-      SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
+      if( !scip->fractionalboundactive )
+         SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
    }
 
    /* remove focus from the current focus node */
@@ -2747,8 +2748,8 @@ SCIP_RETCODE SCIPsolve(
    SCIP_CALL( SCIPinterruptLP(scip, FALSE) );
 
    /* automatic restarting loop */
-   /* no restart while certified pump rows are in use; see restartAllowed() in solve.c */
-   restart = scip->stat->userrestart && !SCIPpumpFloorsActive(scip);
+   /* Honor the same certificate restart guards when resuming an interrupted solve. */
+   restart = scip->stat->userrestart && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
 
    do
    {
