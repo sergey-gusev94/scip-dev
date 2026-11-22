@@ -203,13 +203,13 @@ void plugins(SCIP* scip)
       /* This root-bound audit subscribes in INITSOL, after this presolve proof.
        * It checks later incumbents but cannot add a row, bound, or solution. */
       "exclusiveregions",
-      /* Nuclear's audit also subscribes in INITSOL, only after its cap was
-       * installed, and only reads later solutions. */
+      /* Nuclear subscribes after installing its cap and audits later solutions. */
       "nuclear-audit",
-      /* Facility Lagrangian's audit also subscribes in INITSOL, only to
-       * SOLFOUND, and only counts and reports later incumbents that cross
-       * its paid bound. */
+      /* Facility Lagrangian subscribes in INITSOL and audits later incumbents. */
       "facilitylagrangian",
+      /* These audits subscribe after installing a checked floor row. They read
+       * stored solutions and can request a solve stop on an audit failure. */
+      "location-allocation", "partitionpatterns",
       /* Onehotfloorcheck only audits incumbents and never changes a domain. */
       "onehotfloorcheck", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
