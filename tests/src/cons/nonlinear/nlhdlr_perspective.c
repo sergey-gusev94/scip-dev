@@ -266,6 +266,7 @@ Test(nlhdlrperspective, detectandfree1, .init = setup, .fini = teardown)
    SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
+   ownerdata->enfos[0]->nlhdlrexprdata = NULL;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPABELOW;
    ownerdata->enfos[1]->nlhdlr = nlhdlr;
 
@@ -332,6 +333,7 @@ Test(nlhdlrperspective, detectandfree2, .init = setup, .fini = teardown)
    SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
+   ownerdata->enfos[0]->nlhdlrexprdata = NULL;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPABELOW;
    ownerdata->enfos[1]->nlhdlr = nlhdlr;
 
@@ -400,6 +402,7 @@ Test(nlhdlrperspective, detectandfree3, .init = setup, .fini = teardown)
    SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
+   ownerdata->enfos[0]->nlhdlrexprdata = NULL;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPAABOVE;
    ownerdata->enfos[1]->nlhdlr = nlhdlr;
 

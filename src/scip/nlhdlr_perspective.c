@@ -30,6 +30,7 @@
 
 #include "scip/nlhdlr_perspective.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/nlhdlr_convex.h"
 #include "scip/scip_sol.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/nlhdlr.h"
@@ -1904,10 +1905,16 @@ SCIP_DECL_NLHDLRDETECT(nlhdlrDetectPerspective)
    for( i = 0; i < SCIPgetExprNEnfosNonlinear(expr); ++i )
    {
       SCIP_NLHDLR* nlhdlr2;
+      SCIP_NLHDLREXPRDATA* nlhdlr2exprdata;
       SCIP_NLHDLR_METHOD nlhdlr2participates;
       SCIP_Bool sepabelowusesactivity;
       SCIP_Bool sepaaboveusesactivity;
-      SCIPgetExprEnfoDataNonlinear(expr, i, &nlhdlr2, NULL, &nlhdlr2participates, &sepabelowusesactivity, &sepaaboveusesactivity, NULL);
+      SCIPgetExprEnfoDataNonlinear(expr, i, &nlhdlr2, &nlhdlr2exprdata, &nlhdlr2participates, &sepabelowusesactivity, &sepaaboveusesactivity, NULL);
+
+      /* Perspective processing rewrites the row beyond the termwise proof's
+       * checked path. Keep this expression on the convex handler's direct path. */
+      if( SCIPusesTermwiseProofConvex(nlhdlr2, nlhdlr2exprdata) )
+         return SCIP_OKAY;
 
       if( (nlhdlr2participates & SCIP_NLHDLR_METHOD_SEPABOTH) == 0 )
          continue;
