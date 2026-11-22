@@ -140,10 +140,13 @@ int main() {
    assert(refused.status == LD_REFUSED && point[0] == 99);
 #if defined(__SSE2__)
    auto control = _mm_getcsr();
-   _mm_setcsr(control | (1u << 15) | (1u << 6));
-   ld_minimize(&in, &refused);
-   _mm_setcsr(control);
-   assert(refused.status == LD_REFUSED && point[0] == 99);
+   // Change MXCSR alone, leaving the C library's x87 rounding mode unchanged.
+   for (unsigned mode : {0x2000u, 0x4000u, 0x6000u, 0x8000u, 0x40u}) {
+      _mm_setcsr((control & ~0xE040u) | mode);
+      ld_minimize(&in, &refused);
+      _mm_setcsr(control);
+      assert(refused.status == LD_REFUSED && point[0] == 99);
+   }
 #endif
    // A host number cannot become a pruning incumbent. old_lower controls
    // admission only, even when it is inconsistent with this source problem.

@@ -9,7 +9,25 @@
 #include <vector>
 #include <initializer_list>
 
-static void acceptedPoint(bool noise)
+static SCIP_DECL_PRESOLEXITPRE(submitBelowPublishedOptimum)
+{
+   SCIP_SOL* best=SCIPgetBestSol(scip);
+   cr_assert_not_null(best);
+   cr_assert_eq(SCIPgetSolOrigObj(scip,best),3.0);
+   SCIP_SOL* crossing=nullptr;
+   SCIP_CALL( SCIPcreateOrigSol(scip,&crossing,nullptr) );
+   for(int j=0;j<SCIPgetNOrigVars(scip);++j)
+   {
+      SCIP_VAR* var=SCIPgetOrigVars(scip)[j];
+      SCIP_CALL( SCIPsetSolVal(scip,crossing,var,SCIPgetSolVal(scip,best,var)-SCIPvarGetObj(var)) );
+   }
+   SCIP_Bool stored=FALSE;
+   SCIP_CALL( SCIPaddSolFree(scip,&crossing,&stored) );
+   cr_assert(stored);
+   return SCIP_OKAY;
+}
+
+static void acceptedPoint(bool noise, bool audit=false)
 {
    SCIP* s=nullptr;
    SCIP_CALL( SCIPcreate(&s) );
@@ -35,11 +53,20 @@ static void acceptedPoint(bool noise)
       SCIP_CALL( SCIPcreateExprVar(s,&v[i],x[i],nullptr,nullptr) );nodes.push_back(v[i]);
    }
    const int indices[4][2]={{0,1},{2,3},{0,2},{1,3}};
+   const int arcIndices[4][2]={{0,1},{0,2},{1,3},{2,3}};
    for(int k=0;k<4;++k) {
-      SCIP_VAR* vars[]={x[indices[k][0]],x[indices[k][1]]};
+      const auto& rowvars=audit ? arcIndices[k] : indices[k];
+      SCIP_VAR* vars[]={x[rowvars[0]],x[rowvars[1]]};
       double cap=noise && k>=2?1125899906842624.0:1;
       double coefficients[]={k<2?1:cap,1};SCIP_CONS* row=nullptr;
-      SCIP_CALL( SCIPcreateConsBasicLinear(s,&row,"row",2,vars,coefficients,k<2?1:-SCIPinfinity(s),cap) );
+      double lhs=k<2?1:-SCIPinfinity(s), rhs=cap;
+      if(audit)
+      {
+         coefficients[0]=k==0 ? 1 : -1;
+         coefficients[1]=k==3 ? -1 : 1;
+         lhs=rhs=k==0 ? 1 : k==3 ? -1 : 0;
+      }
+      SCIP_CALL( SCIPcreateConsBasicLinear(s,&row,"row",2,vars,coefficients,lhs,rhs) );
       SCIP_CALL( SCIPaddCons(s,row) );SCIP_CALL( SCIPreleaseCons(s,&row) );
    }
    auto sum=[&](std::initializer_list<SCIP_EXPR*> children,std::initializer_list<double> coefficients) {
@@ -55,24 +82,38 @@ static void acceptedPoint(bool noise)
    auto grouped=product(sum({v[0],v[1]},{}),sum({v[2],v[3]},{}));
    auto expanded=sum({sum({ac,ad},{}),sum({bc,bd},{})},{});
    const double A=4503599627370495.0;
-   auto root=noise?sum({ad,bc,v[4]},{1,1,-1}):sum({ad,bc,grouped,expanded,v[4]},{1,1,A,-A,-1});
+   auto root=audit ? sum({v[0],v[1],v[2],v[3],ac,bd,v[4]},{2,5,3,1,2,-3,-1})
+      : noise ? sum({ad,bc,v[4]},{1,1,-1}) : sum({ad,bc,grouped,expanded,v[4]},{1,1,A,-A,-1});
    SCIP_CONS* cost=nullptr;
    SCIP_CALL( SCIPcreateConsBasicNonlinear(s,&cost,"cost",root,-SCIPinfinity(s),0) );
    SCIP_CALL( SCIPaddCons(s,cost) );SCIP_CALL( SCIPreleaseCons(s,&cost) );
-   const double r=5.713745924566696e-7, t=7.812407764289671e-7;
-   double point[]={1-r,r,t,1-t,.25};
-   if(noise) {point[0]=point[2]=1;point[1]=point[3]=point[4]=0;}
-   SCIP_SOL* solution=nullptr;SCIP_Bool feasible=FALSE;
-   SCIP_CALL( SCIPcreateOrigSol(s,&solution,nullptr) );
-   for(int i=0;i<5;++i)SCIP_CALL( SCIPsetSolVal(s,solution,x[i],point[i]) );
-   SCIP_CALL( SCIPcheckSolOrig(s,solution,&feasible,FALSE,TRUE) );
-   cr_assert(feasible,"the regression point must be accepted by the native original checker");
-   SCIP_CALL( SCIPfreeSol(s,&solution) );
-   SCIP_CALL( SCIPpresolve(s) );SCIP_VAR* z=nullptr;
-   SCIP_CALL( SCIPgetTransformedVar(s,x[4],&z) );
-   cr_assert(SCIPvarGetLbGlobal(z)<=point[4]);
-   cr_assert(SCIPgetDualbound(s)<=point[4]);
-   cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(s,"onehotfloor")),0);
+   if(audit)
+   {
+      SCIP_PRESOL* observer=nullptr;
+      SCIP_CALL( SCIPincludePresolBasic(s,&observer,"onehot-audit-fixture","submit a crossing after publication",
+            0,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr) );
+      SCIP_CALL( SCIPsetPresolExitpre(s,observer,submitBelowPublishedOptimum) );
+      SCIP_RETCODE code=SCIPpresolve(s);
+      cr_assert_eq(code,SCIP_INVALIDDATA);
+      cr_assert_eq(SCIPgetStatus(s),SCIP_STATUS_UNKNOWN);
+   }
+   else
+   {
+      const double r=5.713745924566696e-7, t=7.812407764289671e-7;
+      double point[]={1-r,r,t,1-t,.25};
+      if(noise) {point[0]=point[2]=1;point[1]=point[3]=point[4]=0;}
+      SCIP_SOL* solution=nullptr;SCIP_Bool feasible=FALSE;
+      SCIP_CALL( SCIPcreateOrigSol(s,&solution,nullptr) );
+      for(int i=0;i<5;++i)SCIP_CALL( SCIPsetSolVal(s,solution,x[i],point[i]) );
+      SCIP_CALL( SCIPcheckSolOrig(s,solution,&feasible,FALSE,TRUE) );
+      cr_assert(feasible,"the regression point must be accepted by the native original checker");
+      SCIP_CALL( SCIPfreeSol(s,&solution) );
+      SCIP_CALL( SCIPpresolve(s) );SCIP_VAR* z=nullptr;
+      SCIP_CALL( SCIPgetTransformedVar(s,x[4],&z) );
+      cr_assert(SCIPvarGetLbGlobal(z)<=point[4]);
+      cr_assert(SCIPgetDualbound(s)<=point[4]);
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(s,"onehotfloor")),0);
+   }
    for(auto& e:nodes)SCIP_CALL( SCIPreleaseExpr(s,&e) );
    for(auto& variable:x)SCIP_CALL( SCIPreleaseVar(s,&variable) );
    SCIP_CALL( SCIPfree(&s) );
@@ -80,3 +121,4 @@ static void acceptedPoint(bool noise)
 }
 Test(onehot_source, noise_branch) { acceptedPoint(true); }
 Test(onehot_source, nested_cancellation) { acceptedPoint(false); }
+Test(onehot_source, crossing_after_publication) { acceptedPoint(false,true); }

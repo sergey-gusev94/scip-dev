@@ -3,6 +3,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
+#include "scip/floor_audit.hpp"
 #include "scip/locationallocation_core.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
@@ -241,6 +242,7 @@ struct SCIP_PresolData
 {
    SCIP_Bool enabled = TRUE;
    Plan plan;
+   scip_floor::Audit audit{ "location-allocation" };
 };
 namespace
 {
@@ -334,6 +336,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
          SCIP_Bool relmax = FALSE;
          SCIP_CALL (SCIPgetBoolParam (scip, "constraints/linear/checkrelmaxabs", &relmax));
          need (!relmax, "checkrelmaxabs");
+         need (!SCIPisReoptEnabled (scip), "reoptimization");
          need (SCIPgetSubscipDepth (scip) == 0 && !SCIPisExact (scip), "solve mode");
          double limit;
          SCIP_CALL (SCIPgetRealParam (scip, "limits/time", &limit));
@@ -408,22 +411,6 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                vs.push_back (variables[t.first]);
                coefficients.push_back (1.);
             }
-         // Incumbent guard: no stored solution may lie below the floor, by its
-         // exact row activity or its objective value.
-         for (int k = 0; k < SCIPgetNSols (scip); ++k)
-            {
-               SCIP_SOL *sol = SCIPgetSols (scip)[k];
-               Q activity = 0;
-               for (auto v : vs)
-                  {
-                     double x = SCIPgetSolVal (scip, sol, v);
-                     need (std::isfinite (x), "incumbent below paid floor");
-                     activity += Q (x);
-                  }
-               double value = SCIPgetSolOrigObj (scip, sol);
-               need (activity >= Q (paid) && std::isfinite (value) && Q (value) >= Q (paid),
-                     "incumbent below paid floor");
-            }
          // The floor is a checked row of the model, added while the presolved
          // rows still equal the original rows (readModel). As a reduction it
          // removes no point the original checks accept, and SCIP's later
@@ -440,9 +427,19 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
             need (SCIPgetVarsLinear (scip, cons.value)[j] == vs[j]
                       && SCIPgetValsLinear (scip, cons.value)[j] == 1.,
                   "stored floor");
+         need (data->audit.snapshot (scip, cons.value), "floor audit mapping");
+         // Compare every stored solution with the floor before installing it.
+         for (int k = 0; k < SCIPgetNSols (scip); ++k)
+            {
+               SCIP_SOL *sol = SCIPgetSols (scip)[k];
+               double value = SCIPgetSolOrigObj (scip, sol);
+               need (data->audit.accepts (scip, sol) && std::isfinite (value) && value >= paid,
+                     "incumbent below paid floor");
+            }
          need (std::chrono::duration<double> (std::chrono::steady_clock::now () - start).count () <= budget,
                "publication deadline");
          SCIP_CALL (SCIPaddCons (scip, cons.value));
+         SCIP_CALL (data->audit.arm (scip));
          plan.paid = paid;
          plan.acted = true;
          if (candidate.value)
@@ -573,6 +570,7 @@ SCIPincludePresolLocationallocation (SCIP *scip)
    SCIP_CALL (SCIPsetPresolFree (scip, presol, freeLocation));
    SCIP_CALL (SCIPsetPresolInit (scip, presol, initLocation));
    SCIP_CALL (SCIPsetPresolInitpre (scip, presol, prepareLocation));
+   SCIP_CALL (data->audit.include (scip));
    SCIP_CALL (SCIPaddBoolParam (scip, "presolving/locationallocation/enabled",
                                 "enable certified location-allocation floors", &data->enabled, FALSE, TRUE,
                                 nullptr, nullptr));

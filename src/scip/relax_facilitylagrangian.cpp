@@ -1,6 +1,7 @@
 /** Root Lagrangian certificates for concave facility assignment models.
  * LP computations propose prices; exact dyadic arithmetic certifies them.
  */
+#include "scip/fp_environment.hpp"
 #include "scip/relax_facilitylagrangian.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
@@ -14,15 +15,12 @@
 #include "lpi/lpi.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
-#include <cfenv>
-#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #if defined(__GLIBC__) && defined(__x86_64__)
 #include <gnu/libc-version.h>
-#include <xmmintrin.h>
 #endif
 #include <map>
 #include <set>
@@ -231,8 +229,7 @@ static bool powPlatform()
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
    unsigned major=0,minor=0;
    if(std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)!=2 || major!=2 || minor<34 || minor>39) return false;
-   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
-      && FLT_EVAL_METHOD==0 && std::fegetround()==FE_TONEAREST && (_mm_getcsr()&0x8040)==0;
+   return scip_fp::binary64Environment();
 #else
    return false;
 #endif
@@ -1274,6 +1271,7 @@ struct SCIP_RelaxData
    std::vector<double> prices;
    double seconds=0;
    int witnessrefusals=0, duplicatewitnesses=0, rejectedwitnesses=0;
+   // Last returned bound for publication diagnostics; the audit maps paid afresh.
    double lastpublished=-SCIP_REAL_MAX;
    bool closed=false; int publications=0;
    // Paid bound in original units, its allowance, the feasibility tolerance
@@ -1298,7 +1296,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    // and no certificate of an earlier problem may reach this one.
    data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0; data->seconds=0;
    if(!data->enabled) return SCIP_OKAY;
-   if(SCIPisExact(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
+   if(SCIPisExact(scip) || SCIPisReoptEnabled(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
    double limit; SCIP_CALL(SCIPgetRealParam(scip,"limits/time",&limit));
    data->work.end=start+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(10.0,0.2*std::max(0.0,limit-SCIPgetSolvingTime(scip)))));
@@ -1465,43 +1463,64 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
    if(data->valid && data->paidok && !data->closed)
    {
       // SCIP's original-to-transformed map, with outward arithmetic, the
-      // adoption check that keeps every later stored solution in the original
-      // model's accepted set, then the incumbent guard against every stored
-      // solution.
+      // incumbent guard against every stored solution, and the adoption check
+      // that keeps later stored solutions in the original model's accepted set.
+      // Recheck stored solutions since SCIP can re-price them without an event.
+      double published=std::numeric_limits<double>::quiet_NaN();
+      bool accepted=false;
       try {
-         double published=originalBoundToInternal(scip,data->paid);
+         published=originalBoundToInternal(scip,data->paid);
+         accepted=paidGuard(scip,data->paid,published);
+      } catch(...) { }
+      if(!accepted)
+      {
+         if(data->publications>0)
+         {
+            SCIPmarkBoundAuditFailed(scip);
+            ++data->contractfailures;
+            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure root_guard transformed_paid=%.17g\n",published);
+         }
+         if(++data->guardrefusals==1)
+            SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused paid=%.17g\n",published);
+      }
+      else
+      {
          if(!SCIPadoptionPremisesHold(scip,data->paidfeastol,FALSE) || !SCIPaddAdoptionCheck(scip,facilityAdoption,data))
          {
             if(++data->guardrefusals==1)
                SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused reason=adoption\n");
          }
-         else if(paidGuard(scip,data->paid,published))
-         { *lowerbound=published; data->lastpublished=published; ++data->publications; *result=SCIP_SUCCESS; }
          else
-         {
-            if(data->publications==0) SCIPremoveAdoptionCheck(scip,facilityAdoption,data);
-            if(++data->guardrefusals==1)
-               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused paid=%.17g\n",published);
-         }
-      } catch(const std::exception&) { } catch(...) { }
+         { *lowerbound=published; data->lastpublished=published; ++data->publications; *result=SCIP_SUCCESS; }
+      }
    }
    return SCIP_OKAY;
 }
 // Every later stored solution is compared with the published paid bound, in
-// both objective units. A crossing
-// contradicts the allowance and is reported as a contract failure.
+// both objective units. A crossing contradicts the allowance and stops the solve.
 static SCIP_DECL_EVENTEXEC(eventExecFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* sol=SCIPeventGetSol(event);
-   if(data!=nullptr && sol!=nullptr && data->paidok && data->publications>0 && !data->closed
-      && (facility::Q(SCIPgetSolOrigObj(scip,sol))<data->paid
-         || facility::Q(SCIPgetSolTransObj(scip,sol))<facility::Q(data->lastpublished)))
+   if(data==nullptr || sol==nullptr || !data->paidok || data->publications==0 || data->closed)
+      return SCIP_OKAY;
+
+   double original=SCIPgetSolOrigObj(scip,sol), transformed=SCIPgetSolTransObj(scip,sol);
+   double paid=std::numeric_limits<double>::quiet_NaN(), published=paid;
+   try
    {
-      ++data->contractfailures;
-      SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g transformed_incumbent=%.17g transformed_paid=%.17g\n",
-         SCIPgetSolOrigObj(scip,sol),facility::down(data->paid),SCIPgetSolTransObj(scip,sol),data->lastpublished);
+      paid=facility::down(data->paid);
+      published=facility::originalBoundToInternal(scip,data->paid);
+      if(std::isfinite(original) && std::isfinite(transformed)
+         && facility::Q(original)>=data->paid && transformed>=published)
+         return SCIP_OKAY;
    }
+   catch(...) { }
+
+   SCIPmarkBoundAuditFailed(scip);
+   ++data->contractfailures;
+   SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] contract_failure incumbent=%.17g paid=%.17g transformed_incumbent=%.17g transformed_paid=%.17g\n",
+      original,paid,transformed,published);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
@@ -1510,10 +1529,10 @@ static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
    // Audit whenever this transform captured a model or kept a paid, unclosed
    // certificate, the only cases in which the relaxator can publish, even if
    // the switch changes later.
-   if(data->structure!=nullptr || (data->paidok && !data->closed)) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
+   if(data->filterpos<0 && (data->structure!=nullptr || (data->paidok && !data->closed))) SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,&data->filterpos));
    return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTEXITSOL(eventExitsolFacility)
+static SCIP_DECL_EVENTEXIT(eventExitFacility)
 {
    auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
    // The drop follows the stored subscription, not the current switch.
@@ -1529,7 +1548,7 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
    auto data=new SCIP_RelaxData; SCIP_RELAX* relax=nullptr; SCIP_EVENTHDLR* eventhdlr=nullptr;
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip,&eventhdlr,"facilitylagrangian","facility Lagrangian later-incumbent audit",eventExecFacility,reinterpret_cast<SCIP_EVENTHDLRDATA*>(data)));
    SCIP_CALL(SCIPsetEventhdlrInitsol(scip,eventhdlr,eventInitsolFacility));
-   SCIP_CALL(SCIPsetEventhdlrExitsol(scip,eventhdlr,eventExitsolFacility));
+   SCIP_CALL(SCIPsetEventhdlrExit(scip,eventhdlr,eventExitFacility));
    SCIP_CALL(SCIPincludeRelaxBasic(scip,&relax,"facilitylagrangian","certified concave facility pattern master",2,0,relaxExecFacility,data));
    SCIP_CALL(SCIPsetRelaxInit(scip,relax,relaxInitFacility));
    SCIP_CALL(SCIPsetRelaxExit(scip,relax,relaxExitFacility));

@@ -1368,6 +1368,7 @@ SCIP_RETCODE SCIPsetCreate(
 
    (*set)->trimlosscells_enabled = FALSE;
    (*set)->trimlosscellsplugin = NULL;
+   (*set)->boundauditfailed = FALSE;
    (*set)->nadoptionchecks = 0;
    (*set)->nadoptionrefusals = 0;
    (*set)->nextpluginidx = 0;

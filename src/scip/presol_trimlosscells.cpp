@@ -2,6 +2,7 @@
  * Recognition owns every source variable and row. Original checks remain
  * effective at every incumbent adoption, including after aggregation.
  */
+#include "scip/fp_environment.hpp"
 #include "scip/presol_trimlosscells.h"
 #include "scip/paid_bound_publication.h"
 #include "scip/solution_adoption.h"
@@ -12,13 +13,10 @@
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <chrono>
-#include <cfenv>
-#include <cfloat>
 #include <cstdlib>
 #include <limits>
 #if defined(__GLIBC__) && defined(__x86_64__)
 #include <gnu/libc-version.h>
-#include <xmmintrin.h>
 #endif
 #include <cmath>
 #include <cstdint>
@@ -111,8 +109,7 @@ bool platformState()
       return false;
    long minor = std::strtol(end + 1, &end, 10);
    return major == 2 && minor >= 34 && minor <= 39 && *end == 0 &&
-          std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53 &&
-          FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && (_mm_getcsr() & 0x8040) == 0;
+          scip_fp::binary64Environment();
 #else
    return false;
 #endif

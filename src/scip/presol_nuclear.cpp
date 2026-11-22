@@ -1,5 +1,6 @@
 /* Nuclear reload peaking bound: original stored rows, three reload grammars,
  * and containing native acceptance allowances. */
+#include "scip/fp_environment.hpp"
 #include "scip/presol_nuclear.h"
 #include "scip/nuclear_certificate.hpp"
 #include "scip/cons_linear.h"
@@ -8,7 +9,6 @@
 #include "scip/pub_presol.h"
 #include "scip/solution_adoption.h"
 #include "lpi/lpi.h"
-#include <cfenv>
 #include <deque>
 #include <memory>
 #include <set>
@@ -1114,7 +1114,7 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
 #ifdef __FAST_MATH__
       throw Refuse("fast math");
 #endif
-      require(std::numeric_limits<double>::is_iec559 && std::fegetround() == FE_TONEAREST,
+      require(scip_fp::binary64Environment(),
               "rounding platform");
       volatile double tiny = std::numeric_limits<double>::denorm_min(),
                       normal = std::numeric_limits<double>::min();

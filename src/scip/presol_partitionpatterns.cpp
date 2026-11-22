@@ -513,7 +513,8 @@ SCIP_DECL_PRESOLINIT(initPatterns) {
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLINITPRE(initprePatterns) {
-   auto &p = SCIPpresolGetData(presol)->plan;
+   auto *data = SCIPpresolGetData(presol);
+   auto &p = data->plan;
    if (!p.enabled || p.attempted)
       return SCIP_OKAY;
    p.attempted = true;
@@ -626,24 +627,25 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
             SCIP_CALL(SCIPreleaseCons(scip, &cons));
             throw Refusal("stored bound row changed");
          }
-         // A paid bound must not cut off a stored solution: one below it would show the allowance short.
-         bool cutsoff = false;
+         // A violation by a stored solution would contradict the paid allowance.
          try {
-            for (int s = 0; s < SCIPgetNSols(scip) && !cutsoff; ++s) {
+            if (!data->audit.snapshot(scip, cons))
+               throw Refusal("floor audit mapping");
+            for (int k = 0; k < SCIPgetNSols(scip); ++k) {
                Q activity(0);
                for (const auto &e : storedrow)
-                  activity += exact(e.second) * exact(SCIPgetSolVal(scip, SCIPgetSols(scip)[s], e.first));
-               cutsoff = activity < exact(lower);
+                  activity += exact(e.second) * exact(SCIPgetSolVal(scip, SCIPgetSols(scip)[k], e.first));
+               if (activity < exact(lower))
+                  throw Refusal("incumbent below paid bound");
             }
-         } catch (const Refusal &) {
-            cutsoff = true;
-         }
-         if (cutsoff) {
+         } catch (...) {
             SCIP_CALL(SCIPreleaseCons(scip, &cons));
-            throw Refusal("incumbent below paid bound");
+            throw;
          }
-         SCIP_CALL(SCIPaddCons(scip, cons));
+         SCIP_RETCODE code = SCIPaddCons(scip, cons);
          SCIP_CALL(SCIPreleaseCons(scip, &cons));
+         SCIP_CALL(code);
+         SCIP_CALL(data->audit.arm(scip));
          p.acted = true;
          p.outcome = proof.target ? "bound-target" : "bound-L";
       }
@@ -746,6 +748,7 @@ SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP *scip) {
    SCIP_CALL(SCIPsetPresolInit(scip, p, initPatterns));
    SCIP_CALL(SCIPsetPresolInitpre(scip, p, initprePatterns));
    SCIP_CALL(SCIPsetPresolExitpre(scip, p, exitprePatterns));
+   SCIP_CALL(data->audit.include(scip));
    // SCIP parameters use SCIP_Bool storage, which is unsigned int on supported builds.
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/partitionpatterns/enabled",
                               "enable certified partition pattern proof", &data->enabled, FALSE, TRUE,
