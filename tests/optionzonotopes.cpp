@@ -166,6 +166,15 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
 {
    Fixture f (false, false, 1., false, false, nulloption, true);
    Component comp = f.data.comps.at (0);
+   if (nulloption)
+   {
+      // Separate the explicit and null support scales so their subtraction
+      // exercises rounding even when the premise envelope gets wider.
+      SCIP_VAR *x = nullptr, *a = nullptr;
+      checked (SCIPgetTransformedVar (f.scip, f.vars[0], &x));
+      checked (SCIPgetTransformedVar (f.scip, f.vars[2], &a));
+      row (f.scip, { x, a }, { 1., -4. }, -SCIPinfinity (f.scip), .03127);
+   }
    // Presolve may map a captured continuous flow to a current selector.
    // Reuse that current column to test coefficient combination independently
    // of the presolver's choice of an aggregation representative.
@@ -174,7 +183,11 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
    comp.normals = { { Q (1) / 3, Q (1) / 7 }, { Q (-17) / 13, Q (1) / 11 },
                     { Q (5) / 19, Q (-7) / 3 }, { Q (-1) / 7, Q (-1) / 3 } };
    if (sharedColumn)
+   {
       comp.normals.resize (1); // compare the same cold LP proposal in this case
+      if (nulloption)
+         comp.normals[0][1] = Q (1) / 1021;
+   }
    // This is a serialization test, independent of the admission-depth test.
    comp.comparison = { { 1000000, 1000000 }, { -1000000, -1000000 },
                        { -1000000, 1000000 }, { 1000000, -1000000 } };
@@ -308,8 +321,10 @@ checkExactEnvelopeRounding (bool nulloption, bool sharedColumn = false)
          }
    }
    require (supportRound && sideRound, "exercise inexact supports and final sides");
+   // The null option tests rounding when subtracting its support from
+   // each explicit option. The all-explicit case tests coefficient merging.
    if (nulloption) require (differenceRound, "exercise inexact null-option differences");
-   if (sharedColumn) require (coefficientRound, "exercise inexact combined current coefficients");
+   if (sharedColumn && !nulloption) require (coefficientRound, "exercise inexact combined current coefficients");
 }
 
 static bool
@@ -377,19 +392,96 @@ currentRowRegressions ()
    for (size_t i = 0; i < absEnvelope.A.size (); ++i)
    {
       auto &a = absEnvelope.A[i];
-      if (a[absEnvelope.index.at (tx)] == 1 && absEnvelope.b[i] < exact (1e-5)
+      if (a[absEnvelope.index.at (tx)] == 1
           && std::count_if (a.begin (), a.end (), [](const std::pair<const int, Q> &v) { return v.second != 0; }) == 1)
       {
          absoluteFound = true;
-         require (absEnvelope.b[i] >= exact (residual), "absolute allowance retains epsilon");
+         Q ratio = absEnvelope.eps / (1 - absEnvelope.eps);
+         Q mag = absEnvelope.hi[absEnvelope.index.at (tx)];
+         Q nu = Q (24) / Q (Z (1) << 53);
+         Q eval = nu * mag / (1 - nu) + Q (24) / Q (Z (1) << 1074);
+         require (absEnvelope.b[i] == 3 * absEnvelope.epsn + 2 * ratio * mag + eval,
+                  "exact allowance covers checking, deletion and loose substitution");
       }
    }
    require (absoluteFound, "absolute boundary row captured");
+   SCIP_VAR *ta = nullptr, *tb = nullptr;
+   checked (SCIPgetTransformedVar (absolute.scip, absolute.vars[2], &ta));
+   checked (SCIPgetTransformedVar (absolute.scip, absolute.vars[3], &tb));
+   row (absolute.scip, { ta, tb }, { 2.0000000005, 1. }, -SCIPinfinity (absolute.scip), 2.);
+   Work skipWork;
+   for (const auto &r : nativeRows (absolute.scip, skipWork))
+      require (!r.form.a.count (ta) || r.form.a.at (ta) != exact (2.0000000005),
+               "skip the row whose coefficient changes on LP conversion");
    auto cuts = absolute.cuts ();
-   require (!cuts.empty (), "absolute-profile native certificate");
+   require (!cuts.empty (), "certify options after skipping the unstable row");
    for (auto &cut : cuts)
       require (absolute.activity (cut, near) <= exact (cut.rhs),
                "absolute-check accepted point containment");
+}
+
+struct LooseSubstitution
+{
+   SCIP_CONS *original;
+   SCIP_VAR *x, *y;
+   bool checked = false;
+};
+
+SCIP_DECL_HEUREXEC (checkLooseSubstitution)
+{
+   auto &test = *reinterpret_cast<LooseSubstitution *> (SCIPheurGetData (heur));
+   *result = SCIP_DIDNOTRUN;
+   SCIP_CONS *current = nullptr;
+   SCIP_CALL (SCIPgetTransformedCons (scip, test.original, &current));
+   require (SCIPvarGetStatus (test.x) == SCIP_VARSTATUS_LOOSE, "continuous variable is still loose");
+   SCIP_CALL (SCIPcreateRowLinear (scip, current));
+   auto *lp = SCIPgetRowLinear (scip, current);
+   require (SCIProwGetNNonz (lp) == 1 && SCIPcolGetVar (SCIProwGetCols (lp)[0]) == test.y,
+            "LP row omits the loose continuous column");
+   require (SCIProwGetConstant (lp) == 0., "zero substitution constant is omitted");
+   test.checked = true;
+   return SCIPinterruptSolve (scip);
+}
+
+static void
+looseSubstitutionRegression ()
+{
+   Fixture f (false, false, 1., true);
+   checked (SCIPchgVarUbGlobal (f.scip, f.vars[0], 5e-10));
+   row (f.scip, { f.vars[0], f.vars[2] }, { 1e6, 1. }, -SCIPinfinity (f.scip), 1.);
+   LooseSubstitution test{SCIPgetOrigConss (f.scip)[SCIPgetNOrigConss (f.scip) - 1], nullptr, nullptr};
+   checked (SCIPsetIntParam (f.scip, "presolving/maxrounds", 0));
+   SCIP_HEUR *heur = nullptr;
+   checked (SCIPincludeHeurBasic (f.scip, &heur, "checkLooseSubstitution", "inspect an LP row before solving",
+                                  'T', 1000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE,
+                                  checkLooseSubstitution, reinterpret_cast<SCIP_HEURDATA *> (&test)));
+   checked (SCIPtransformProb (f.scip));
+   SCIP_VAR *x = nullptr, *y = nullptr;
+   checked (SCIPgetTransformedVar (f.scip, f.vars[0], &x));
+   checked (SCIPgetTransformedVar (f.scip, f.vars[2], &y));
+   Work work;
+   auto rows = nativeRows (f.scip, work);
+   auto e = envelope (f.scip, rows, { expand (f.scip, x, work), expand (f.scip, y, work) }, {}, work);
+   bool found = false;
+   for (size_t i = 0; i < e.A.size (); ++i)
+   {
+      const auto &a = e.A[i];
+      if (a.size () != 2 || !a.count (e.index.at (x)) || a.at (e.index.at (x)) != 1000000
+          || !a.count (e.index.at (y)) || a.at (e.index.at (y)) != 1)
+         continue;
+      Q ratio = e.eps / (1 - e.eps);
+      Q mag = 1000000 * e.hi[e.index.at (x)] + e.hi[e.index.at (y)];
+      Q nu = Q (32) / Q (Z (1) << 53);
+      Q eval = nu * mag / (1 - nu) + Q (32) / Q (Z (1) << 1074);
+      Q old = e.epsn + ratio * (mag + 1000000 + e.hi[e.index.at (y)]) + eval;
+      require (e.b[i] - 1 == old + e.epsn * 1000001, "charge the omitted loose column");
+      found = true;
+   }
+   require (found, "capture the stable near-fixed row");
+   test.x = x;
+   test.y = y;
+   checked (SCIPsolve (f.scip));
+   require (test.checked, "inspect the native LP row in the solving stage");
 }
 
 SCIP_DECL_PRESOLEXEC (aggregationRegression)
@@ -749,6 +841,7 @@ checkSetcoverPublication ()
       checked (SCIPreleaseCons (tinyFixture.scip, &cons));
    }
    checked (SCIPsetRealParam (tinyFixture.scip, "numerics/feastol", 1e-17));
+   require (!SCIPpremiseLPChecks (tinyFixture.scip), "epsilon above feastol refuses");
    Work tiny;
    for (auto &r : nativeRows (tinyFixture.scip, tiny))
       require (r.kind != RowKind::Packing && r.kind != RowKind::Partitioning,
@@ -950,6 +1043,7 @@ main ()
       }
       require (unbounded, "a vertex list is not a compactness certificate");
       currentRowRegressions ();
+      looseSubstitutionRegression ();
       checkAggregation ();
       checkSelectorTypes ();
       checkStopAndLPBudgets ();

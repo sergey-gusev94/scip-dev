@@ -3,6 +3,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/cons_setppc.h"
+#include "scip/premise_lp.h"
 #include "scip/cons_varbound.h"
 #include "scip/exclusive_regions.hpp"
 #include "scip/pub_expr.h"
@@ -83,13 +84,11 @@ struct Capture
    std::unordered_map<SCIP_EXPR *, int> expressions;
    std::vector<std::pair<int, Q>> nonlinear;
    Q epsilon, eta;
-   Capture(SCIP *s, Work &w) : scip(s), work(w), epsilon(number(SCIPfeastol(s))), eta(epsilon)
+   Capture(SCIP *s, Work &w) : scip(s), work(w), epsilon(number(SCIPfeastol(s))),
+                              eta(epsilon + Q(1) / Q(Int(1) << 50))
    {
       require(platform_ok(), "unverified floating evaluation platform");
       require(epsilon > 0 && epsilon < Q(1) / 4, "feasibility tolerance");
-      SCIP_Bool relative = FALSE;
-      SCIP_CALL_ABORT(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative));
-      require(!relative, "largest-term feasibility scale");
       require(SCIPgetNVars(scip) <= 20000 && SCIPgetNConss(scip) <= 20000, "capture size");
       require(SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE && SCIPgetNActivePricers(scip) == 0 &&
                   SCIPgetNActiveBenders(scip) == 0 && !SCIPisReoptEnabled(scip),
@@ -201,40 +200,52 @@ struct Capture
       if (value != 0)
          r.a[i] = number(value);
    }
-   Q linear_error(const Row &r)
+   void sides(Row &r, double lo, double hi, int covering = 0)
    {
-      Q magnitude = 0;
+      require(!std::isnan(lo) && !std::isnan(hi), "nonfinite side");
+      Q magnitude = 0, displacement = 0, substitution = 0;
+      Q rowepsilon = number(SCIPepsilon(scip));
       for (const auto &t : r.a)
       {
          work.poll();
-         magnitude += absq(t.second) * box[t.first].magnitude();
+         Q m = box[t.first].magnitude(), a = absq(t.second);
+         magnitude += a * m;
+         displacement += a * relative_allowance(m, epsilon);
+         // LP construction can substitute the global lower bound of a loose
+         // continuous column and drop its small constant contribution.
+         if (!SCIPvarIsIntegral(variables[t.first]))
+            substitution += rowepsilon * (a + 1);
       }
-      return gridhi((Q(r.a.size() + 2) / Q(Int(1) << 50)) * magnitude + Q(1) / Q(Int(1) << 128));
-   }
-   void sides(Row &r, double lo, double hi, bool nonlinear_row = false)
-   {
-      require(!std::isnan(lo) && !std::isnan(hi), "nonfinite side");
+      Q error = (Q(2 * r.a.size() + 4) / Q(Int(1) << 50)) * magnitude + Q(1) / Q(Int(1) << 128);
+      require(magnitude + error < number(SCIPinfinity(scip)), "clipped linear activity");
+      auto allowance = [&](const Q &side, const Q &tail) {
+         Q checked = relative_allowance(side, epsilon) + tail;
+         Q deleted = rowepsilon + relative_allowance(maxq(absq(side), magnitude), epsilon)
+                   + displacement;
+         return gridhi(maxq(checked, deleted) + error + substitution);
+      };
       r.haslo = !SCIPisInfinity(scip, -lo);
       r.hashi = !SCIPisInfinity(scip, hi);
       if (r.haslo)
       {
          r.lo = number(lo);
-         r.allowlo = (nonlinear_row ? epsilon : relative_allowance(r.lo, epsilon)) + linear_error(r);
+         r.allowlo = allowance(r.lo, covering * relative_allowance(1, epsilon));
       }
       if (r.hashi)
       {
          r.hi = number(hi);
-         r.allowhi = (nonlinear_row ? epsilon : relative_allowance(r.hi, epsilon)) + linear_error(r);
+         r.allowhi = allowance(r.hi, 0);
       }
       require(r.haslo || r.hashi, "finite row side");
    }
    void readrows()
    {
+      require(SCIPpremiseLPChecks(scip), "unsupported affine acceptance settings");
       for (int i = 0; i < SCIPgetNConss(scip); ++i)
       {
          work.poll();
          SCIP_CONS *c = SCIPgetConss(scip)[i];
-         if (!SCIPconsIsActive(c) || !SCIPconsIsEnabled(c) || !SCIPconsIsChecked(c) || SCIPconsIsLocal(c) ||
+         if (!SCIPconsIsActive(c) || !SCIPconsIsEnabled(c) || !SCIPconsIsChecked(c) || !SCIPconsIsEnforced(c) || SCIPconsIsLocal(c) ||
              SCIPconsIsModifiable(c) || SCIPconsIsDynamic(c) || SCIPconsIsRemovable(c) ||
              SCIPconsIsDeleted(c))
             continue;
@@ -244,8 +255,11 @@ struct Capture
          {
             int n = SCIPgetNVarsLinear(scip, c);
             require(n <= 20000, "row size");
+            const auto *values = SCIPgetValsLinear(scip, c);
+            if (!SCIPpremiseRowLPStable(scip, n, values))
+               continue;
             for (int k = 0; k < n; ++k)
-               coefficient(r, SCIPgetVarsLinear(scip, c)[k], SCIPgetValsLinear(scip, c)[k]);
+               coefficient(r, SCIPgetVarsLinear(scip, c)[k], values[k]);
             sides(r, SCIPgetLhsLinear(scip, c), SCIPgetRhsLinear(scip, c));
             rows.push_back(r);
          }
@@ -253,17 +267,23 @@ struct Capture
          {
             int n = SCIPgetNVarsSetppc(scip, c);
             require(n <= 20000, "row size");
+            SCIP_SETPPCTYPE type = SCIPgetTypeSetppc(scip, c);
+            if (type != SCIP_SETPPCTYPE_COVERING && SCIPisFeasLE(scip, 1.0 + 2.0 * SCIPfeastol(scip), 1.0))
+               continue;
             for (int k = 0; k < n; ++k)
                coefficient(r, SCIPgetVarsSetppc(scip, c)[k], 1);
-            SCIP_SETPPCTYPE type = SCIPgetTypeSetppc(scip, c);
             sides(r, type == SCIP_SETPPCTYPE_PACKING ? -SCIPinfinity(scip) : 1,
-                  type == SCIP_SETPPCTYPE_COVERING ? SCIPinfinity(scip) : 1);
+                  type == SCIP_SETPPCTYPE_COVERING ? SCIPinfinity(scip) : 1,
+                  type == SCIP_SETPPCTYPE_COVERING ? n : 0);
             rows.push_back(r);
          }
          else if (std::strcmp(kind, "varbound") == 0)
          {
+            double value = SCIPgetVbdcoefVarbound(scip, c);
+            if (!SCIPpremiseRowLPStable(scip, 1, &value))
+               continue;
             coefficient(r, SCIPgetVarVarbound(scip, c), 1);
-            coefficient(r, SCIPgetVbdvarVarbound(scip, c), SCIPgetVbdcoefVarbound(scip, c));
+            coefficient(r, SCIPgetVbdvarVarbound(scip, c), value);
             sides(r, SCIPgetLhsVarbound(scip, c), SCIPgetRhsVarbound(scip, c));
             rows.push_back(r);
          }
