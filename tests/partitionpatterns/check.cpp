@@ -100,7 +100,7 @@ static SCIP_DECL_HEUREXEC(submitFloorCrossings) {
    return SCIP_OKAY;
 }
 
-static void auditFloor(SCIP* scip, const char* path) {
+static void auditFloor(SCIP* scip, const char* path, bool beforePublication) {
    int warnings = 0;
    SCIP_MESSAGEHDLR* messages = nullptr;
    SCIP_CALL_ABORT(SCIPmessagehdlrCreate(&messages, FALSE, nullptr, FALSE, countAuditWarning,
@@ -115,8 +115,29 @@ static void auditFloor(SCIP* scip, const char* path) {
    SCIP_CALL_ABORT(SCIPincludeHeurBasic(scip, &heur, "floorcrossings", "submit two stored floor crossings",
       'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitFloorCrossings, nullptr));
    SCIP_CALL_ABORT(SCIPreadProb(scip, path, nullptr));
-   SCIP_CALL_ABORT(SCIPpresolve(scip));
    auto& data = *SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"));
+   if (beforePublication) {
+      SCIP_VAR* carrier = SCIPfindVar(scip, "t");
+      // Keep the unchecked point's objective finite while its carrier is unavailable.
+      SCIP_CALL_ABORT(SCIPchgVarObj(scip, carrier, .25));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, carrier, &carrier));
+      SCIP_SOL* sol = nullptr;
+      SCIP_CALL_ABORT(SCIPcreateSol(scip, &sol, nullptr));
+      SCIP_CALL_ABORT(SCIPsetSolVal(scip, sol, carrier, SCIPinfinity(scip)));
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL_ABORT(SCIPaddSolFree(scip, &sol, &stored));
+      require(stored && SCIPisInfinity(scip, SCIPgetSolVal(scip, SCIPgetBestSol(scip), carrier)),
+              "SCIP did not store the unavailable coordinate");
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      require(!data.plan.acted && SCIPfindCons(scip, "partitionpatterns_bound") == nullptr,
+              "a stored point with unavailable activity must prevent installing the floor");
+      require(data.plan.reason == "incumbent below paid bound or activity unavailable");
+      SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+      SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, nullptr));
+      return;
+   }
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
    require(data.plan.acted && (data.plan.outcome == "bound-L" || data.plan.outcome == "bound-target"));
    std::cout << "outcome=" << data.plan.outcome << "\n";
    SCIP_SOL* unavailable = nullptr;
@@ -158,7 +179,7 @@ int main(int argc, char **argv) {
 #endif
    } else if (argc > 2 && std::string(argv[1]) == "--audit-floor") {
 #ifdef PARTITION_CANDIDATE
-      auditFloor(scip, argv[2]);
+      auditFloor(scip, argv[2], argc > 3 && std::string(argv[3]) == "before-publication");
 #endif
    } else if (argc > 2 && std::string(argv[1]) == "--fixed-safety") {
 #ifdef PARTITION_CANDIDATE
@@ -245,7 +266,7 @@ int main(int argc, char **argv) {
             require(plan.acted && plan.outcome == "proof-finish");
          else
             require(!plan.acted && plan.reason == (mode == "incumbent" ? "incumbent below optimum"
-                                                                         : "incumbent below paid bound"));
+                                                                         : "incumbent below paid bound or activity unavailable"));
       } else {
          SCIP_CALL_ABORT(SCIPsolve(scip));
          require(!plan.acted);

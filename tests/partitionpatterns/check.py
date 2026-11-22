@@ -307,3 +307,4 @@ if not a.baseline:
 
 if not a.baseline:
     print(run([output, "--audit-floor", source.parent / "carrier.cip"]), end="")
+    print(run([output, "--audit-floor", source.parent / "carrier.cip", "before-publication"]), end="")
