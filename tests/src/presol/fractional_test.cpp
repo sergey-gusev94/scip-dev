@@ -114,6 +114,19 @@ static void imported()
       ok(SCIPfree(&s));
    }
 }
+static void refusesReoptimization()
+{
+   SCIP *s = fresh();
+   std::string path = std::string(FRACTIONAL_TEST_DATA) + "/fractional_min.nl";
+   ok(SCIPreadProb(s, path.c_str(), nullptr));
+   ok(SCIPsetBoolParam(s, "presolving/fractional/enabled", TRUE));
+   ok(SCIPenableReoptimization(s, TRUE));
+   ok(SCIPsolve(s));
+   auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(SCIPfindPresol(s, "fractional")));
+   require(!d->attempted && !d->published && SCIPgetNAdoptionChecks(s) == 0,
+           "reoptimization skips ratio certification and publication");
+   ok(SCIPfree(&s));
+}
 static void acceptedPremise(bool nonlinearrow)
 {
    SCIP *s = fresh();
@@ -724,6 +737,7 @@ int main()
       residuals();
       carriers();
       imported();
+      refusesReoptimization();
       acceptedPremise(false);
       acceptedPremise(true);
       cancellation();

@@ -1000,7 +1000,7 @@ static SCIP_DECL_PRESOLINIT(reset)
 static SCIP_DECL_PRESOLINITPRE(prepare)
 {
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(presol));
-   if (!d->enabled || d->attempted)
+   if (!d->enabled || d->attempted || SCIPisReoptEnabled(scip))
       return SCIP_OKAY;
    d->attempted = true;
    auto start = Clock::now();
