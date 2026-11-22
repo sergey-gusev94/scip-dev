@@ -3,6 +3,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/cons_varbound.h"
+#include "scip/expr_exp.h"
 #include "scip/expr_log.h"
 #include "scip/nlhdlr_convex.h"
 #include "scip/pub_misc_rowprep.h"
@@ -78,16 +79,19 @@ static void integrated_regression(void)
    CALL(SCIPreleaseVar(s,&x)); CALL(SCIPreleaseVar(s,&t)); CALL(SCIPreleaseVar(s,&z)); CALL(SCIPfree(&s));
 }
 
-static void perspective_regression(void)
+static void perspective_regression(SCIP_Bool termwise)
 {
    SCIP* s = NULL;
    SCIP_VAR* inputs[2] = {NULL, NULL};
    SCIP_VAR* binary = NULL;
    SCIP_VAR* value = NULL;
+   SCIP_VAR* expvalue = NULL;
    SCIP_CONS* cons = NULL;
+   SCIP_CONS* expcons = NULL;
    SCIP_CONS* transformed;
    SCIP_EXPR* expr = NULL;
    SCIP_EXPR* logexpr = NULL;
+   SCIP_EXPR* expexpr = NULL;
    SCIP_NLHDLR* convex;
    SCIP_NLHDLR* perspective;
    SCIP_CONSHDLR* nonlinear;
@@ -95,7 +99,7 @@ static void perspective_regression(void)
    CALL(SCIPcreate(&s));
    CALL(SCIPincludeDefaultPlugins(s));
    CALL(SCIPcreateProbBasic(s, "on-off log product"));
-   CALL(SCIPsetBoolParam(s, "nlhdlr/convex/termwise", TRUE));
+   CALL(SCIPsetBoolParam(s, "nlhdlr/convex/termwise", termwise));
    CALL(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
    CALL(SCIPsetIntParam(s, "presolving/maxrounds", 1));
    CALL(SCIPsetIntParam(s, "constraints/varbound/maxprerounds", 1));
@@ -120,6 +124,15 @@ static void perspective_regression(void)
    CALL(SCIPparseExpr(s, &expr, "log(<x>*<t>)-<v>", NULL, NULL, NULL));
    CALL(SCIPcreateConsBasicNonlinear(s, &cons, "hypograph", expr, 0.0, SCIPinfinity(s)));
    CALL(SCIPaddCons(s, cons));
+   CALL(SCIPreleaseExpr(s, &expr));
+
+   /* Ordinary convex expression using the same on-off bounds. */
+   CALL(SCIPcreateVarBasic(s, &expvalue, "v2", 0.0, 100.0, 0.0, SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, expvalue));
+   CALL(SCIPparseExpr(s, &expr, "exp(<x>)-<v2>", NULL, NULL, NULL));
+   CALL(SCIPcreateConsBasicNonlinear(s, &expcons, "epigraph", expr, -SCIPinfinity(s), 0.0));
+   CALL(SCIPaddCons(s, expcons));
+   CALL(SCIPreleaseExpr(s, &expr));
    CALL(SCIPsolve(s));
 
    CALL(SCIPgetTransformedCons(s, cons, &transformed));
@@ -134,14 +147,27 @@ static void perspective_regression(void)
    nonlinear = SCIPfindConshdlr(s, "nonlinear");
    convex = SCIPfindNlhdlrNonlinear(nonlinear, "convex");
    perspective = SCIPfindNlhdlrNonlinear(nonlinear, "perspective");
-   CHECK(SCIPusesTermwiseProofConvex(convex, SCIPgetNlhdlrExprDataNonlinear(convex, logexpr)));
-   CHECK(SCIPgetNlhdlrExprDataNonlinear(perspective, logexpr) == NULL);
+   CHECK(SCIPusesTermwiseProofConvex(convex, SCIPgetNlhdlrExprDataNonlinear(convex, logexpr)) == termwise);
+   CHECK((SCIPgetNlhdlrExprDataNonlinear(perspective, logexpr) == NULL) == termwise);
 
-   CALL(SCIPreleaseExpr(s, &expr));
+   CALL(SCIPgetTransformedCons(s, expcons, &transformed));
+   root = SCIPgetExprNonlinear(transformed);
+   for( int j = 0; j < SCIPexprGetNChildren(root); ++j )
+   {
+      SCIP_EXPR* child = SCIPexprGetChildren(root)[j];
+      if( SCIPisExprExp(s, child) )
+         expexpr = child;
+   }
+   CHECK(expexpr != NULL);
+   CHECK(!SCIPusesTermwiseProofConvex(convex, SCIPgetNlhdlrExprDataNonlinear(convex, expexpr)));
+   CHECK(SCIPgetNlhdlrExprDataNonlinear(perspective, expexpr) != NULL);
+
+   CALL(SCIPreleaseCons(s, &expcons));
    CALL(SCIPreleaseCons(s, &cons));
    CALL(SCIPreleaseVar(s, &inputs[0]));
    CALL(SCIPreleaseVar(s, &inputs[1]));
    CALL(SCIPreleaseVar(s, &value));
+   CALL(SCIPreleaseVar(s, &expvalue));
    CALL(SCIPreleaseVar(s, &binary));
    CALL(SCIPfree(&s));
 }
@@ -374,7 +400,8 @@ int main(void)
    producer_budget_regression();
    conversion_regression();
    integrated_regression();
-   perspective_regression();
+   perspective_regression(TRUE);
+   perspective_regression(FALSE);
    puts("termwise exact certificates and checked rows: passed");
    return 0;
 }
