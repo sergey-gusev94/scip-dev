@@ -200,7 +200,7 @@ CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>
 /** Same glibc pow premise as integer-energy. */
 bool powLibrary()
 {
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) && defined(__x86_64__)
    unsigned major=0, minor=0;
    return std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)==2 && major==2 && minor>=34 && minor<=39;
 #else
@@ -410,6 +410,9 @@ void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long lo
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
+#if !defined(__x86_64__)
+   throw Decline();
+#endif
    Source result;
    result.feastol = exact(SCIPfeastol(scip),work);
    int count = SCIPgetNOrigVars(scip);
