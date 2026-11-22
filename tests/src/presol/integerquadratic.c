@@ -4,6 +4,10 @@
 #include "include/scip_test.h"
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
+
 static SCIP* scip;
 static void setup(void)
 {
@@ -55,6 +59,32 @@ Test(integerquadratic,dyadic_coefficients)
    cr_assert_float_eq(SCIPgetPrimalbound(scip),-4.6,1e-6);
    cr_assert_eq(fixings(),2);
 }
+#if defined(__x86_64__)
+static void requireStandardArithmetic(unsigned int bits)
+{
+   unsigned int saved;
+   SCIP_RETCODE result;
+   model();
+   saved = _mm_getcsr();
+   _mm_setcsr(saved | bits);
+   result = SCIPpresolve(scip);
+   _mm_setcsr(saved);
+   SCIP_CALL_ABORT( result );
+   cr_assert_eq(fixings(),0);
+}
+Test(integerquadratic,flush_to_zero_declines)
+{
+   requireStandardArithmetic(0x8000);
+}
+Test(integerquadratic,denormals_are_zero_declines)
+{
+   requireStandardArithmetic(0x0040);
+}
+Test(integerquadratic,round_down_declines)
+{
+   requireStandardArithmetic(0x2000);
+}
+#endif
 Test(integerquadratic,original_row_excludes_box_minimum)
 {
    model();
@@ -777,6 +807,52 @@ Test(integerquadratic,relative_violation_beyond_margin_excludes)
    cr_assert_eq(SCIPgetStatus(scip),SCIP_STATUS_OPTIMAL);
    cr_assert_eq(fixings(),1);
    cr_assert_float_eq(SCIPgetPrimalbound(scip),0.390625,1e-6);
+}
+/* The exact row is x <= 2. Native evaluation loses x in (2^63 + x) - 2^63. */
+Test(integerquadratic,cancelling_original_row_declines)
+{
+   SCIP_EXPR* x;
+   SCIP_EXPR* inner;
+   SCIP_EXPR* outer;
+   SCIP_CONS* cons;
+   SCIP_SOL* point;
+   SCIP_Bool feasible;
+   decimalRow("[linear] <control>: <x> <= 5;");
+   SCIP_CALL_ABORT( SCIPcreateExprVar(scip,&x,SCIPfindVar(scip,"x"),NULL,NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&inner,1,&x,NULL,0x1p63,NULL,NULL) );
+   SCIP_CALL_ABORT( SCIPcreateExprSum(scip,&outer,1,&inner,NULL,-0x1p63,NULL,NULL) );
+   SCIP_CALL_ABORT( SCIPcreateConsBasicNonlinear(scip,&cons,"cancelling",outer,-SCIPinfinity(scip),2) );
+   SCIP_CALL_ABORT( SCIPaddCons(scip,cons) );
+   SCIP_CALL_ABORT( SCIPreleaseCons(scip,&cons) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&outer) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&inner) );
+   SCIP_CALL_ABORT( SCIPreleaseExpr(scip,&x) );
+
+   SCIP_CALL_ABORT( SCIPcreateOrigSol(scip,&point,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,point,SCIPfindVar(scip,"x"),3) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,point,SCIPfindVar(scip,"e"),0.140625) );
+   SCIP_CALL_ABORT( SCIPcheckSolOrig(scip,point,&feasible,FALSE,TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL_ABORT( SCIPfreeSol(scip,&point) );
+
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
+}
+/* SCIP clamps the activity at x=3 to 1e20 and accepts the point. */
+Test(integerquadratic,clamped_linear_activity_declines)
+{
+   SCIP_SOL* point;
+   SCIP_Bool feasible;
+   decimalRow("[linear] <restriction>: 4e19<x> <= 9.9999995e19;");
+   SCIP_CALL_ABORT( SCIPcreateOrigSol(scip,&point,NULL) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,point,SCIPfindVar(scip,"x"),3) );
+   SCIP_CALL_ABORT( SCIPsetSolVal(scip,point,SCIPfindVar(scip,"e"),0.140625) );
+   SCIP_CALL_ABORT( SCIPcheckSolOrig(scip,point,&feasible,FALSE,TRUE) );
+   cr_assert(feasible);
+   SCIP_CALL_ABORT( SCIPfreeSol(scip,&point) );
+
+   SCIP_CALL_ABORT( SCIPpresolve(scip) );
+   cr_assert_eq(fixings(),0);
 }
 /* min e with 2^27 (x^2 - x) <= e has the exact optimum 0 at x in {0,1}. SCIP accepts x = 2^-21, which is
  * integral within tolerance, with e = 2^-15 - 64. Fixing x at the exact winner would cut that point off. */
