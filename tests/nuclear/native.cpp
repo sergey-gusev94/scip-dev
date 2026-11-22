@@ -115,7 +115,7 @@ void repeatedPadding(SCIP *s, int rows)
    CALL(SCIPreleaseExpr(s, &leaf));
    CALL(SCIPreleaseVar(s, &z));
 }
-static SCIP *carrierModel(SCIP_VARTYPE type, double upper, SCIP_VAR **carrier)
+static SCIP *carrierModel(SCIP_VARTYPE type, double upper, SCIP_VAR **carrier, double lower = 0.)
 {
    SCIP *s = nullptr;
    CALL(SCIPcreate(&s));
@@ -126,7 +126,7 @@ static SCIP *carrierModel(SCIP_VARTYPE type, double upper, SCIP_VAR **carrier)
    CALL(SCIPsetIntParam(s, "presolving/nuclear/maxrounds", -1));
    CALL(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_VAR *y = nullptr;
-   CALL(SCIPcreateVarBasic(s, carrier, "lambda", 0., upper, -1., type));
+   CALL(SCIPcreateVarBasic(s, carrier, "lambda", lower, upper, -1., type));
    CALL(SCIPaddVar(s, *carrier));
    CALL(SCIPcreateVarBasic(s, &y, "y", 0., 1., 0., SCIP_VARTYPE_CONTINUOUS));
    CALL(SCIPaddVar(s, y));
@@ -379,6 +379,21 @@ int main(int argc, char **argv)
       CALL(SCIPpresolve(s));
       CALL(SCIPgetTransformedVar(s, v, &tr));
       CHECK(SCIPvarGetUbGlobal(tr) == upper);
+      checkNoAdoption(s);
+      CALL(SCIPreleaseVar(s, &v));
+      CALL(SCIPfree(&s));
+   }
+   {
+      SCIP_VAR *v = nullptr, *tr = nullptr;
+      const double lb = -1., ub = 5e-10, cap = 0.;
+      SCIP *s = carrierModel(SCIP_VARTYPE_CONTINUOUS, ub, &v, lb);
+      // Crossing zero counts as an improvement, but tightening also tests equality.
+      CHECK(SCIPisUbBetter(s, cap, lb, ub) && SCIPisEQ(s, ub, cap));
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, v, cap, SCIPfeastol(s)));
+      CALL(SCIPpresolve(s));
+      CALL(SCIPgetTransformedVar(s, v, &tr));
+      CHECK(SCIPvarGetUbGlobal(tr) == ub);
       checkNoAdoption(s);
       CALL(SCIPreleaseVar(s, &v));
       CALL(SCIPfree(&s));

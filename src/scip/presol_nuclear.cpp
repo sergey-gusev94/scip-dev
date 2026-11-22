@@ -1223,7 +1223,7 @@ static bool canInstallNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
       SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr, "nuclear bound REFUSE: integral carrier\n");
       return false;
    }
-   if (!SCIPisUbBetter(scip, d->cap, lb, ub))
+   if (SCIPisEQ(scip, ub, d->cap) || !SCIPisUbBetter(scip, d->cap, lb, ub))
       return false;
    if (!SCIPadoptionPremisesHold(scip, d->paidfeastol, FALSE))
    {
