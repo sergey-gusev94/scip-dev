@@ -1156,7 +1156,7 @@ static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
                    std::min(SCIPvarGetUbGlobal(var), value));
   return SCIPsetSolVal(scip, sol, var, value);
 }
-static bool canComplete(SCIP_VAR *physical) {
+static bool activeOrFixed(SCIP_VAR *physical) {
   auto status = SCIPvarGetStatus(physical);
   return status == SCIP_VARSTATUS_COLUMN || status == SCIP_VARSTATUS_LOOSE ||
          status == SCIP_VARSTATUS_FIXED;
@@ -1168,7 +1168,7 @@ static bool physicalDependsOnAuxiliary(const SCIP_PresolData &d) {
   // live representatives before changing any solution value.
   std::vector<SCIP_VAR *> pending;
   for (auto v : d.physical)
-    if (!canComplete(v))
+    if (!activeOrFixed(v))
       pending.push_back(v);
   std::set<SCIP_VAR *> seen;
   while (!pending.empty()) {
@@ -1228,7 +1228,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
     SCIP_CALL(SCIPunlinkSol(scip, sol));
   }
   for (unsigned j = 0; j < d->logs.size(); ++j)
-    if (d->logs[j] && canComplete(d->physical[j])) {
+    if (d->logs[j]) {
       double x = SCIPgetSolVal(scip, sol, d->physical[j]);
       if (x <= 0 || !std::isfinite(x) || x == SCIP_UNKNOWN)
         return SCIP_OKAY;
@@ -1238,10 +1238,6 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
       SCIP_CALL(setOwned(scip, sol, d->logs[j], u));
     }
   for (auto &t : d->tables) {
-    if (!canComplete(d->physical[t.target]) ||
-        std::any_of(t.sourcebits.begin(), t.sourcebits.end(),
-                    [&](int j) { return !canComplete(d->physical[j]); }))
-      continue;
     int mask = 0;
     if (!t.sourcebits.empty()) {
       for (unsigned h = 0; h < t.sourcebits.size(); ++h) {
