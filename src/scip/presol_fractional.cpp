@@ -1061,7 +1061,8 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
    SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=%d later_incumbent=1\n",
                    d->failures);
    d->acted = false;
-   return SCIP_INVALIDDATA;
+   SCIPmarkBoundAuditFailed(scip);
+   return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(publish)
 {

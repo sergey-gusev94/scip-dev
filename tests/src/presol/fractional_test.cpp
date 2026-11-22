@@ -503,6 +503,10 @@ static void laterIncumbent(bool maximize, bool rounded = false)
    SCIPsetMessagehdlrQuiet(s, TRUE);
    require(SCIPsolve(s) == SCIP_INVALIDDATA && d->published && d->failures == 1,
            "later incumbent below bound is a contract failure");
+   require(SCIPgetStatus(s) == SCIP_STATUS_UNKNOWN, "a failed audit leaves the solve inconclusive");
+   require(SCIPgetBestSol(s) != nullptr && SCIPgetSolTransObj(s, SCIPgetBestSol(s)) < d->transformed,
+           "the crossing incumbent remains stored");
+   require(SCIPsolve(s) == SCIP_INVALIDDATA && d->failures == 1, "a failed audit prevents resuming the solve");
    ok(SCIPfree(&s));
 }
 // The row 2u - 2v <= 0 is presolved to u - v <= 0, whose check accepts
