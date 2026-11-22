@@ -23,8 +23,10 @@
 #include <new>
 #include <string>
 #include <vector>
-#if defined(__GLIBC__) && defined(__x86_64__)
+#if defined(__GLIBC__)
 #include <gnu/libc-version.h>
+#endif
+#if defined(__x86_64__)
 #include <xmmintrin.h>
 #endif
 
@@ -199,14 +201,23 @@ CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>
    return result;
 }
 
-/** Binary64 arithmetic and the same glibc pow premise as integer-energy. */
+/** Binary64 arithmetic with round-to-nearest and gradual underflow. */
 bool standardRowArithmetic()
 {
-#if defined(__GLIBC__) && defined(__x86_64__) && !defined(__FAST_MATH__)
-   unsigned major=0, minor=0;
-   return std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)==2 && major==2 && minor>=34 && minor<=39
-      && std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
+#if defined(__x86_64__) && !defined(__FAST_MATH__)
+   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
       && FLT_EVAL_METHOD==0 && std::fegetround()==FE_TONEAREST && (_mm_getcsr() & 0xe040)==0;
+#else
+   return false;
+#endif
+}
+
+/** Same glibc pow premise as integer-energy. */
+bool powLibrary()
+{
+#if defined(__GLIBC__)
+   unsigned major=0, minor=0;
+   return std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)==2 && major==2 && minor>=34 && minor<=39;
 #else
    return false;
 #endif
@@ -225,7 +236,7 @@ const Rational TINY(1, Integer(1) << 1074);
 Rational roundUp(const Rational& value, Work& work)
 {
    double upper=value.convert_to<double>();
-   if( exact(upper,work)<value ) upper=std::nextafter(upper,INFINITY);
+   while( exact(upper,work)<value ) upper=std::nextafter(upper,INFINITY);
    return exact(upper,work);
 }
 
@@ -277,12 +288,13 @@ Enclosure expressionError(SCIP* scip, SCIP_EXPR* expr, const std::vector<SCIP_VA
       Enclosure base=expressionError(scip,children[0],variables,box,work,depth+1);
       double exponent=SCIPgetExponentExprPow(expr);
       if( exponent==0.0 ) return {1,0};
-      // Same pow error premise as the integer-energy row check.
+      if( !powLibrary() ) throw Decline();
       if( exponent==1.0 ) return accumulate(base,{1,0},true,work,64*UNIT);
       if( exponent==2.0 ) return accumulate(base,base,true,work,64*UNIT);
       throw Decline();
    }
    bool sum=SCIPisExprSum(scip,expr);
+   if( !sum && !SCIPisExprProduct(scip,expr) ) throw Decline();
    Enclosure result=rowConstant(sum ? SCIPgetConstantExprSum(expr) : SCIPgetCoefExprProduct(expr),work);
    for( int i=0; i<SCIPexprGetNChildren(expr); ++i )
    {
@@ -305,6 +317,8 @@ Rational rowEvaluationError(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_
          rowCoordinate(SCIPgetVarsLinear(scip,cons)[j],variables,box,work),true,work);
       result=accumulate(result,term,false,work);
    }
+   // SCIP clamps linear activity at its infinity value before comparing it to the side.
+   if( result.magnitude+result.error >= exact(SCIPinfinity(scip),work) ) throw Decline();
    return result.error;
 }
 
@@ -338,7 +352,7 @@ struct Source
    std::vector<long long> lower, upper;
    Polynomial objective;
    std::vector<SidedRow> rows;
-   Rational feastol;
+   Rational feastol, integrality;
    std::vector<Polynomial> sourceinequalities; // Includes both sides and the carrier row.
    SCIP_VAR* carrier=nullptr;
    Polynomial carrierbody;
@@ -447,9 +461,15 @@ Source source(SCIP* scip, Work& work)
    if( n < 1 || n > 10 ) throw Decline();
    std::vector<SCIP_VAR*> all = result.variables;
    if( carrier != nullptr ) all.push_back(carrier);
+   long long largest=0;
+   for( int i=0; i<n; ++i )
+      largest=std::max({largest,std::abs(result.lower[i]),std::abs(result.upper[i])});
+   /* An accepted integer value x satisfies x - floor(x + tau) <= tau in
+    * binary64, so its distance to an integer is at most iota. */
+   result.integrality=result.feastol*(1+2*UNIT)+UNIT*(largest+1);
    std::vector<Rational> box;
    for( int i=0; i<n; ++i )
-      box.push_back(std::max(std::abs(result.lower[i]),std::abs(result.upper[i]))+result.feastol);
+      box.push_back(std::max(std::abs(result.lower[i]),std::abs(result.upper[i]))+result.integrality);
    Rational sign = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
    add(result.objective, {}, work.checked(sign*exact(SCIPgetOrigObjoffset(scip),work)), work);
    for( int i=0; i<n; ++i ) add(result.objective, {i}, work.checked(sign*exact(SCIPvarGetObj(all[i]),work)), work);
@@ -553,7 +573,7 @@ std::vector<Rational> minimize(const Source& input, Work& work)
    }
    Rational continuous=evaluate(input.objective,center,work);
    // Exactly satisfied: accept. Otherwise exclude only what the solver cannot accept.
-   // It takes a coordinate within feastol of the integer (the shift bound) and a row
+   // It takes a coordinate within the integrality allowance of the integer and a row
    // within feastol*magnitude (the relative SCIPisFeasLE, the widest default row check),
    // with slack for the comparison arithmetic. Include movement and evaluation error
    // both in the violation and in the magnitude used by the comparison.
@@ -564,7 +584,7 @@ std::vector<Rational> minimize(const Source& input, Work& work)
       {
          Rational activity=evaluate(row.activity,point,work);
          if( activity<=row.side ) continue;
-         Rational error=shiftBound(row.activity,point,input.feastol,work)+row.evaluationerror;
+         Rational error=shiftBound(row.activity,point,input.integrality,work)+row.evaluationerror;
          Rational magnitude=std::max({Rational(1),Rational(abs(activity)+error),Rational(abs(row.side))});
          Rational margin=work.checked(2*input.feastol*magnitude+error+TINY);
          if( work.checked(activity-row.side) > margin ) return false;
