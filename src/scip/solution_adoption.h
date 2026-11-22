@@ -21,7 +21,8 @@
  * a priority below the handlers that can reject a solution. The first registration adds one constraint of this
  * handler to the transformed problem (it stays, and does nothing once no check is registered); before that the
  * handler is inactive. Pedigree lifting, nuclear root bounds, and log-space monomials register before presolve
- * ends when they act. SCIP then skips symmetry handling and component decomposition for the whole solve.
+ * ends when they act. SCIP then skips component decomposition and, with the default timing after presolve,
+ * symmetry handling. If symmetry is computed before presolve, nuclear and log-space register too late to skip it.
  * The constraint also disables symmetry handling in sub-SCIP copies and in presolve after a restart. Features
  * check their tolerance premises before installing a bound. A premise changed later is detected at the next
  * check, which stops the solve with the node open. A refused solution never closes or
