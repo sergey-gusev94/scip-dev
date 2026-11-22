@@ -12,7 +12,7 @@
 #include "scip/struct_cons.h"
 #include "scip/struct_presol.h"
 #include "scip/struct_prop.h"
-#include <cfenv>
+#include "scip/fp_environment.hpp"
 #include <memory>
 namespace pd = pedigreedeep;
 // After this insertion no ordinary presolve round remains. Inspect callback
@@ -546,7 +546,7 @@ static SCIP_DECL_PRESOLINITPRE(captureDeep) {
   data->done = true;
   auto start = std::chrono::steady_clock::now();
   try {
-    if (std::fegetround() != FE_TONEAREST || SCIPisExact(scip) ||
+    if (!scip_fp::binary64Environment() || SCIPisExact(scip) ||
         SCIPgetNActivePricers(scip) > 0 || SCIPgetNActiveBenders(scip) > 0)
       throw pd::Refuse("unsupported native arithmetic mode");
     SCIP_Bool reopt;

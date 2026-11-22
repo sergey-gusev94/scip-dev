@@ -9,11 +9,10 @@
  * enclosure of its square before it is used as an upper endpoint. */
 #include <algorithm>
 #include <array>
-#include <cfenv>
+#include "fp_environment.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -79,16 +78,7 @@ inline double rootup( double x )
 }
 inline bool arithmetic_contract()
 {
-   // Volatile operations plus bit checks test FTZ and DAZ at runtime; a
-   // constant-folded product or floating comparison of denormals would not.
-   volatile double normal = std::numeric_limits<double>::min(), half = 0.5;
-   volatile double tiny = std::numeric_limits<double>::denorm_min(), two = 2.0;
-   double a = normal * half, b = tiny * two;
-   std::uint64_t abits = 0, bbits = 0;
-   std::memcpy( &abits, &a, sizeof( a ) );
-   std::memcpy( &bbits, &b, sizeof( b ) );
-   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53 &&
-          std::fegetround() == FE_TONEAREST && abits == UINT64_C( 0x0008000000000000 ) && bbits == 2;
+   return scip_fp::binary64Environment();
 }
 using Vector = std::vector<double>;
 using Direction = std::vector<std::int64_t>;

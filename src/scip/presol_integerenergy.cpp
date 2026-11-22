@@ -46,6 +46,7 @@
  * ignores the bounds. The feature also refuses whenever SCIP holds a solution.
  */
 
+#include "scip/fp_environment.hpp"
 #include "scip/presol_integerenergy.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
@@ -57,8 +58,6 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cassert>
-#include <cfenv>
-#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -69,7 +68,6 @@
 #include <vector>
 #if defined(__GLIBC__) && defined(__x86_64__)
 #include <gnu/libc-version.h>
-#include <xmmintrin.h>
 #endif
 
 namespace
@@ -509,8 +507,7 @@ bool powPlatform()
    unsigned minor = 0;
    if( std::sscanf(gnu_get_libc_version(), "%u.%u", &major, &minor) != 2 || major != 2 || minor < 34 || minor > 39 )
       return false;
-   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53
-      && FLT_EVAL_METHOD == 0 && std::fegetround() == FE_TONEAREST && (_mm_getcsr() & 0x8040) == 0;
+   return scip_fp::binary64Environment();
 #else
    return false;
 #endif

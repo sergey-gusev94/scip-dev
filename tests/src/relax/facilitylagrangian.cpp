@@ -3,6 +3,9 @@
  */
 #include "scip/relax_facilitylagrangian.cpp"
 #include "scip/scipdefplugins.h"
+#include "scip/pub_heur.h"
+#include "scip/pub_presol.h"
+#include "scip/pub_relax.h"
 #include <iostream>
 #include <random>
 
@@ -182,14 +185,153 @@ static SCIP* nativeFixture(ServiceFixture& f)
    for(auto& e:children) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
    return scip;
 }
-static bool restarted=false;
+enum class AuditCase { RestartValid, RestartCrossing, SearchCrossing };
+struct AuditFixture
+{
+   AuditCase mode;
+   ServiceFixture& model;
+   facility::Witness witness;
+   bool restarted=false, submitted=false;
+};
+
+static SCIP_RETCODE submitAuditPoint(SCIP* scip, AuditFixture& fixture)
+{
+   using namespace facility;
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   check(state->publications==1 && state->paidok && !state->closed);
+   check(!fixture.submitted);
+   SCIP_SOL* sol=nullptr;
+   SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
+   for(int v=0;v<(int)fixture.model.d.vars.size();++v)
+      SCIP_CALL(SCIPsetSolVal(scip,sol,fixture.model.d.vars[v],down(fixture.witness.point[v])));
+   SCIP_VAR* carrier=fixture.model.d.vars[fixture.model.carrier];
+   SCIP_Bool stored=FALSE;
+   if(fixture.mode==AuditCase::RestartValid)
+   {
+      SCIP_CALL(SCIPsetSolVal(scip,sol,carrier,up(fixture.witness.submittedupper
+         -fixture.model.d.linear[fixture.model.y]-2)));
+      double transformed=SCIPgetSolTransObj(scip,sol);
+      check(Q(SCIPgetSolOrigObj(scip,sol))>=state->paid);
+      check(transformed>=originalBoundToInternal(scip,state->paid) && transformed<state->lastpublished);
+      SCIP_CALL(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored));
+   }
+   else
+   {
+      // Inject a point through an unchecked route to exercise the audit
+      // independently of the original-model adoption check.
+      SCIPremoveAdoptionCheck(scip,facilityAdoption,state);
+      SCIP_CALL(SCIPsetSolVal(scip,sol,carrier,-100.0));
+      check(Q(SCIPgetSolOrigObj(scip,sol))<state->paid);
+      SCIP_CALL(SCIPaddSolFree(scip,&sol,&stored));
+   }
+   check(stored);
+   fixture.submitted=true;
+   return SCIP_OKAY;
+}
+
 static SCIP_DECL_RELAXEXEC(restartFixture)
 {
    *result=SCIP_DIDNOTRUN;
+   auto& fixture=*reinterpret_cast<AuditFixture*>(SCIPrelaxGetData(relax));
    auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
-   if(state->valid && !restarted) { restarted=true; SCIP_CALL(SCIPrestartSolve(scip)); SCIP_CALL(SCIPinterruptSolve(scip)); *result=SCIP_SUSPENDED; }
+   if(state->publications==0 || fixture.restarted || fixture.submitted)
+      return SCIP_OKAY;
+   if(fixture.mode==AuditCase::SearchCrossing)
+      return submitAuditPoint(scip,fixture);
+   fixture.restarted=true;
+   SCIP_CALL(SCIPrestartSolve(scip));
+   SCIP_CALL(SCIPinterruptSolve(scip));
+   *result=SCIP_SUSPENDED;
    return SCIP_OKAY;
 }
+
+static SCIP_DECL_PRESOLEXEC(restartPresolve)
+{
+   *result=SCIP_DIDNOTFIND;
+   auto& fixture=*reinterpret_cast<AuditFixture*>(SCIPpresolGetData(presol));
+   if(SCIPgetNRuns(scip)!=2 || fixture.submitted)
+      return SCIP_OKAY;
+   if(fixture.mode==AuditCase::RestartCrossing)
+      return submitAuditPoint(scip,fixture);
+   SCIP_VAR* opening=nullptr;
+   SCIP_CALL(SCIPgetTransformedVar(scip,fixture.model.d.vars[fixture.model.y],&opening));
+   SCIP_Bool infeasible=FALSE, fixed=FALSE;
+   double offset=SCIPgetTransObjoffset(scip);
+   SCIP_CALL(SCIPfixVar(scip,opening,1.0,&infeasible,&fixed));
+   check(fixed && !infeasible && SCIPgetTransObjoffset(scip)>offset);
+   ++*nfixedvars;
+   *result=SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_HEUREXEC(secondRoot)
+{
+   *result=SCIP_DIDNOTRUN;
+   auto& fixture=*reinterpret_cast<AuditFixture*>(SCIPheurGetData(heur));
+   if(SCIPgetNRuns(scip)==2 && !fixture.submitted)
+   {
+      SCIP_CALL(submitAuditPoint(scip,fixture));
+      *result=SCIP_FOUNDSOL;
+   }
+   return SCIP_OKAY;
+}
+
+static void auditRegressions()
+{
+   using namespace facility;
+   for(AuditCase mode:{AuditCase::RestartValid,AuditCase::RestartCrossing,AuditCase::SearchCrossing})
+   {
+      ServiceFixture f(false);
+      f.d.linear[f.y]=100;
+      f.d.roots[f.aggregate].first=Q(1)/10;
+      f.d.ub[f.aggregate]=5;
+      Work work; work.end=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+      Structure structure(f.d,work);
+      auto& options=structure.blocks[0].options;
+      auto option=std::find_if(options.begin(),options.end(),[](const auto& o) { return o.ell==6 && o.nu==0; });
+      check(option!=options.end());
+      AuditFixture fixture{mode,f,witness(structure,{{0,int(option-options.begin()),{0,1},0}})};
+      SCIP* scip=nativeFixture(f);
+      check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
+      check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+      check(SCIPsetIntParam(scip,"presolving/maxrounds",1)==SCIP_OKAY);
+      check(SCIPsetIntParam(scip,"presolving/maxrestarts",2)==SCIP_OKAY);
+      check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+      SCIP_RELAX* restart=nullptr;
+      check(SCIPincludeRelaxBasic(scip,&restart,"restartfixture","exercise the audit after publication",1,0,
+         restartFixture,reinterpret_cast<SCIP_RELAXDATA*>(&fixture))==SCIP_OKAY);
+      if(mode!=AuditCase::SearchCrossing)
+      {
+         SCIP_PRESOL* presol=nullptr;
+         check(SCIPincludePresolBasic(scip,&presol,"restartpresolve","exercise the audit in restart presolve",0,2,
+            SCIP_PRESOLTIMING_FAST,restartPresolve,reinterpret_cast<SCIP_PRESOLDATA*>(&fixture))==SCIP_OKAY);
+      }
+      if(mode==AuditCase::RestartValid)
+      {
+         SCIP_HEUR* heur=nullptr;
+         check(SCIPincludeHeurBasic(scip,&heur,"secondroot","submit a valid point after the offset changes",'x',
+            100000000,1,0,0,SCIP_HEURTIMING_BEFORENODE,FALSE,secondRoot,
+            reinterpret_cast<SCIP_HEURDATA*>(&fixture))==SCIP_OKAY);
+      }
+      SCIP_RETCODE code=SCIPsolve(scip);
+      if(code==SCIP_OKAY && SCIPgetStatus(scip)==SCIP_STATUS_USERINTERRUPT)
+         code=SCIPsolve(scip);
+      check(fixture.submitted && fixture.restarted==(mode!=AuditCase::SearchCrossing));
+      auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      if(mode==AuditCase::RestartValid)
+      {
+         check(code==SCIP_OKAY && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
+         check(state->publications>=2 && state->contractfailures==0);
+      }
+      else
+      {
+         check(code==SCIP_INVALIDDATA && SCIPgetStatus(scip)==SCIP_STATUS_UNKNOWN);
+         check(state->contractfailures==1);
+      }
+      check(SCIPfree(&scip)==SCIP_OKAY);
+   }
+}
+
 static void serviceRegressions()
 {
    using namespace facility;
@@ -290,19 +432,6 @@ static void serviceRegressions()
    // sqrt(delta) near zero, about 1e-3 per root at unit scale.
    check(state->paidok && state->paid<state->bound && state->bound-state->paid<Q(1)/20);
    check(state->guardrefusals==0 && state->contractfailures==0);
-   check(SCIPfree(&scip)==SCIP_OKAY);
-   ServiceFixture capped(false); capped.d.roots[capped.aggregate].first=Q(1)/10; capped.d.ub[capped.aggregate]=5;
-   scip=nativeFixture(capped);
-   check(SCIPsetIntParam(scip,"presolving/maxrestarts",2)==SCIP_OKAY);
-   check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
-   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
-   SCIP_RELAX* restart=nullptr;
-   check(SCIPincludeRelaxBasic(scip,&restart,"restartfixture","restart after a bound-only publication",1,0,restartFixture,nullptr)==SCIP_OKAY);
-   check(SCIPsolve(scip)==SCIP_OKAY);
-   state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
-   if(SCIPgetStatus(scip)==SCIP_STATUS_USERINTERRUPT) check(SCIPsolve(scip)==SCIP_OKAY);
-   std::cerr<<"restart test requested="<<restarted<<" runs="<<SCIPgetNRuns(scip)<<" publications="<<state->publications<<std::endl;
-   check(restarted && SCIPgetNRuns(scip)>=2 && state->publications>=2);
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
 
@@ -467,9 +596,8 @@ static SCIP_DECL_RELAXEXEC(toggleFacility)
 }
 // The switch changes between transform, INITSOL and the root, on a model the
 // relaxator captures when its switch is on at transform. The audit follows the
-// capture. Turned on at the root without a capture, EXITSOL must not drop a
-// subscription that was never made; turned off, it must still drop the one
-// that was made.
+// capture. Turned on at the root without a capture, there is no
+// subscription. A subscription persists until the transformation is freed.
 static void subscriptionRegression()
 {
    // Switch at transform, at INITSOL, and at the root.
@@ -490,10 +618,10 @@ static void subscriptionRegression()
       check(SCIPsolve(scip)==SCIP_OKAY);
       check(toggled && subscribed==(bool)c[0] && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
       check(SCIPfreeSolve(scip,FALSE)==SCIP_OKAY);
-      // No SOLFOUND subscription of the audit survives the solve.
-      SCIP_EVENTHDLR* audit=SCIPfindEventhdlr(scip,"facilitylagrangian");
-      check(audit!=nullptr);
-      check(SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,audit,nullptr,-1)==SCIP_INVALIDDATA);
+      auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      check((state->filterpos>=0)==(bool)c[0]);
+      check(SCIPfreeTransform(scip)==SCIP_OKAY);
+      check(state->filterpos<0);
       check(SCIPfree(&scip)==SCIP_OKAY);
    }
 }
@@ -743,6 +871,7 @@ int main()
    check(SCIPfree(&scip)==SCIP_OKAY);
    cutoffRegression();
    serviceRegressions();
+   auditRegressions();
    incumbentRegressions();
    carrierErrorRegression();
    subscriptionRegression();

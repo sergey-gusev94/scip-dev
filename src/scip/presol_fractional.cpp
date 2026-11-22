@@ -3,6 +3,7 @@
  * Certified common-denominator bounds. The LP supplies multiplier proposals;
  * exact rational residual evaluation supplies the bound. Original rows remain.
  */
+#include "scip/fp_environment.hpp"
 #include "scip/presol_fractional.h"
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
@@ -13,7 +14,6 @@
 #include "scip/solution_adoption.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
-#include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -450,7 +450,7 @@ struct Packet
    }
    void read()
    {
-      if (!std::numeric_limits<double>::is_iec559 || std::fegetround() != FE_TONEAREST)
+      if (!scip_fp::binary64Environment())
          throw Refuse(__LINE__);
       SCIP_Bool relative = FALSE;
       if (SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) != SCIP_OKAY || relative)
