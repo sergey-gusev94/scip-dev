@@ -26,6 +26,7 @@
 #endif
 #include <cstring>
 #include <map>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1213,7 +1214,12 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   if (d->logs.empty() || SCIPsolIsOriginal(sol) ||
       SCIPsolIsPartial(sol))
     return SCIP_OKAY;
-  auto physicalReps = physicalRepresentatives(*d);
+  std::set<SCIP_VAR *> physicalReps;
+  try {
+    physicalReps = physicalRepresentatives(*d);
+  } catch (const std::bad_alloc &) {
+    return SCIP_NOMEMORY;
+  }
   // Original-space candidates are checked against original
   // variables/constraints only. Transformed candidates need the feature-owned
   // columns, even if a heuristic omitted them.
