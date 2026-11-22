@@ -276,6 +276,43 @@ static SCIP_DECL_HEUREXEC(secondRoot)
    return SCIP_OKAY;
 }
 
+static SCIP_DECL_RELAXEXEC(storeUncoveredPoint)
+{
+   *result=SCIP_DIDNOTRUN;
+   auto& model=*reinterpret_cast<ServiceFixture*>(SCIPrelaxGetData(relax));
+   if(SCIPgetDepth(scip)!=0 || SCIPgetNSols(scip)!=0)
+      return SCIP_OKAY;
+   SCIP_SOL* sol=nullptr;
+   SCIP_CALL(SCIPcreateOrigSol(scip,&sol,nullptr));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,model.d.vars[model.y],0.5));
+   SCIP_CALL(SCIPsetSolVal(scip,sol,model.d.vars[model.carrier],1000.0));
+   SCIP_Bool stored=FALSE;
+   SCIP_CALL(SCIPaddSolFree(scip,&sol,&stored));
+   check(stored);
+   return SCIP_OKAY;
+}
+
+static void storedAdoptionRegression()
+{
+   using namespace facility;
+   ServiceFixture f(false);
+   f.d.linear[f.y]=100;
+   f.d.roots[f.aggregate].first=Q(1)/10;
+   f.d.ub[f.aggregate]=5;
+   SCIP* scip=nativeFixture(f);
+   check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
+   check(SCIPsetLongintParam(scip,"limits/nodes",1)==SCIP_OKAY);
+   SCIP_RELAX* injector=nullptr;
+   check(SCIPincludeRelaxBasic(scip,&injector,"uncoveredpoint","store a point above the paid bound",3,0,
+      storeUncoveredPoint,reinterpret_cast<SCIP_RELAXDATA*>(&f))==SCIP_OKAY);
+   check(SCIPsolve(scip)==SCIP_OKAY);
+   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   check(state->paidok && state->storedadoptionrefusals>0 && state->publications==0);
+   check(SCIPgetNAdoptionChecks(scip)==0);
+   check(SCIPfree(&scip)==SCIP_OKAY);
+}
+
 static void auditRegressions()
 {
    using namespace facility;
@@ -872,6 +909,7 @@ int main()
    cutoffRegression();
    serviceRegressions();
    auditRegressions();
+   storedAdoptionRegression();
    incumbentRegressions();
    carrierErrorRegression();
    subscriptionRegression();

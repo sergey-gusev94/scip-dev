@@ -1277,7 +1277,7 @@ struct SCIP_RelaxData
    // Paid bound in original units, its allowance, the feasibility tolerance
    // the allowance pays for, and guard counters.
    bool paidok=false; facility::Q paid=0,allowed=0; double paidfeastol=0; std::string paidreason;
-   int guardrefusals=0,contractfailures=0;
+   int guardrefusals=0,storedadoptionrefusals=0,contractfailures=0;
    // SOLFOUND filter position of the audit, or -1 without a subscription.
    int filterpos=-1;
 };
@@ -1295,6 +1295,7 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
    // Reset even when disabled: the switch may be turned on before the root,
    // and no certificate of an earlier problem may reach this one.
    data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0; data->seconds=0;
+   data->storedadoptionrefusals=0;
    if(!data->enabled) return SCIP_OKAY;
    if(SCIPisExact(scip) || SCIPisReoptEnabled(scip) || SCIPgetSubscipDepth(scip)>0) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
@@ -1485,7 +1486,20 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
       }
       else
       {
-         if(!SCIPadoptionPremisesHold(scip,data->paidfeastol,FALSE) || !SCIPaddAdoptionCheck(scip,facilityAdoption,data))
+         bool adopt=SCIPadoptionPremisesHold(scip,data->paidfeastol,FALSE);
+         if(adopt)
+         {
+            for(int i=0;i<SCIPgetNSols(scip);++i)
+            {
+               if(facilityAdoption(scip,SCIPgetSols(scip)[i],data))
+                  continue;
+               adopt=false;
+               ++data->storedadoptionrefusals;
+               SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] stored_adoption_refusals=%d\n",data->storedadoptionrefusals);
+               break;
+            }
+         }
+         if(!adopt || !SCIPaddAdoptionCheck(scip,facilityAdoption,data))
          {
             if(++data->guardrefusals==1)
                SCIPinfoMessage(scip,nullptr,"[facility-lagrangian] guard=refused reason=adoption\n");
