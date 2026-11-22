@@ -1,5 +1,5 @@
 /* Nuclear reload peaking bound: original stored rows, three reload grammars,
- * and containing native acceptance allowances. No new constraints are added. */
+ * and containing native acceptance allowances. */
 #include "scip/fp_environment.hpp"
 #include "scip/presol_nuclear.h"
 #include "scip/nuclear_certificate.hpp"
@@ -7,6 +7,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
+#include "scip/solution_adoption.h"
 #include "lpi/lpi.h"
 #include <deque>
 #include <memory>
@@ -1068,12 +1069,17 @@ struct SCIP_PresolData
    SCIP_VAR *orig;
    SCIP_VAR *trans;
    double cap;
+   double paidfeastol;
    // Audit of later solutions against an installed cap. A solution checked
    // in original space is not checked against the tightened transformed bound.
    SCIP_VAR *audit;
    double auditcap;
    bool caught;
 };
+static SCIP_Bool adoptNuclear(SCIP *scip, SCIP_SOL *sol, void *data)
+{
+   return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<SCIP_PRESOLDATA *>(data)->paidfeastol, FALSE);
+}
 static SCIP_RETCODE releaseAudit(SCIP *scip, SCIP_PRESOLDATA *d)
 {
    if (d->audit)
@@ -1110,6 +1116,7 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
 #endif
       require(scip_fp::binary64Environment(),
               "rounding platform");
+      require(!SCIPisReoptEnabled(scip), "reoptimization");
       volatile double tiny = std::numeric_limits<double>::denorm_min(),
                       normal = std::numeric_limits<double>::min();
       require(tiny * 2 != 0 && tiny / tiny == 1 && normal / 2 != 0, "gradual underflow");
@@ -1159,7 +1166,7 @@ SCIP_RETCODE SCIPnuclearRecognize(SCIP *scip, SCIP_VAR **target, SCIP_Real *cap)
                    matched ? 1 : 0, std::max(0., SCIPgetSolvingTime(scip) - start));
    return SCIP_OKAY;
 }
-SCIP_RETCODE SCIPnuclearArm(SCIP *scip, SCIP_VAR *orig, SCIP_Real cap)
+SCIP_RETCODE SCIPnuclearArm(SCIP *scip, SCIP_VAR *orig, SCIP_Real cap, SCIP_Real paidfeastol)
 {
    SCIP_PRESOL *p = SCIPfindPresol(scip, "nuclear");
    if (!p)
@@ -1177,6 +1184,7 @@ SCIP_RETCODE SCIPnuclearArm(SCIP *scip, SCIP_VAR *orig, SCIP_Real cap)
    SCIP_CALL(SCIPcaptureVar(scip, trans));
    d->trans = trans;
    d->cap = cap;
+   d->paidfeastol = paidfeastol;
    return SCIP_OKAY;
 }
 SCIP_Bool SCIPnuclearEnabled(SCIP *scip)
@@ -1186,8 +1194,10 @@ SCIP_Bool SCIPnuclearEnabled(SCIP *scip)
 }
 static SCIP_DECL_PRESOLEXIT(exitNuclear)
 {
-   SCIP_CALL(releaseAudit(scip, SCIPpresolGetData(presol)));
-   return releaseNuclear(scip, SCIPpresolGetData(presol));
+   auto *d = SCIPpresolGetData(presol);
+   SCIPremoveAdoptionCheck(scip, adoptNuclear, d);
+   SCIP_CALL(releaseAudit(scip, d));
+   return releaseNuclear(scip, d);
 }
 static SCIP_DECL_PRESOLFREE(freeNuclear)
 {
@@ -1201,6 +1211,39 @@ static SCIP_DECL_PRESOLFREE(freeNuclear)
 static SCIP_DECL_PRESOLCOPY(copyNuclear)
 {
    return SCIPincludePresolNuclear(scip);
+}
+static bool canInstallNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
+{
+   const double lb = SCIPvarGetLbGlobal(d->trans), ub = SCIPvarGetUbGlobal(d->trans);
+   // Do not infer a cutoff across another bound's acceptance band.
+   if (d->cap < lb)
+      return false;
+   if (SCIPadjustedVarUb(scip, d->trans, d->cap) != d->cap)
+   {
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr, "nuclear bound REFUSE: integral carrier\n");
+      return false;
+   }
+   if (!SCIPisUbBetter(scip, d->cap, lb, ub))
+      return false;
+   if (!SCIPadoptionPremisesHold(scip, d->paidfeastol, FALSE))
+   {
+      SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr, "nuclear bound REFUSE: changed tolerances\n");
+      return false;
+   }
+   // Earlier solutions predate the adoption check and must pass it too.
+   for (int i = 0; i < SCIPgetNSols(scip); ++i)
+   {
+      SCIP_SOL *sol = SCIPgetSols(scip)[i];
+      double value = SCIPgetSolVal(scip, sol, d->orig);
+      if (!std::isfinite(value) || value > d->cap || !adoptNuclear(scip, sol, d))
+      {
+         SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr,
+                         "nuclear bound REFUSE: stored solution fails original checks or exceeds cap %.17g\n",
+                         d->cap);
+         return false;
+      }
+   }
+   return true;
 }
 static SCIP_DECL_PRESOLEXEC(execNuclear)
 {
@@ -1219,37 +1262,30 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
       if (back == d->orig && a == 1 && b == 0)
       {
          *result = SCIP_DIDNOTFIND;
-         SCIP_Bool infeasible = FALSE, tightened = FALSE;
-         // Incumbent guard: the cap holds for every accepted point, so a
-         // stored solution above it contradicts the allowances. Compare
-         // exactly and refuse; never cap the bound at the incumbent.
-         bool compatible = true;
-         for (int i = 0; i < SCIPgetNSols(scip) && compatible; ++i)
+         if (canInstallNuclear(scip, d))
          {
-            double value = SCIPgetSolVal(scip, SCIPgetSols(scip)[i], d->trans);
-            compatible = std::isfinite(value) && value <= d->cap;
-         }
-         if (!compatible)
-            SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr,
-                            "nuclear bound REFUSE: stored solution above cap %.17g\n", d->cap);
-         // Do not infer a cutoff across another bound's acceptance band.
-         else if (d->cap >= SCIPvarGetLbGlobal(d->trans))
-         {
-            if (d->cap < SCIPvarGetUbGlobal(d->trans))
+            if (!SCIPaddAdoptionCheck(scip, adoptNuclear, d))
+               SCIPverbMessage(scip, SCIP_VERBLEVEL_HIGH, nullptr, "nuclear bound REFUSE: no adoption check\n");
+            else
             {
+               SCIP_Bool infeasible = FALSE, tightened = FALSE;
                SCIP_CALL(SCIPtightenVarUbGlobal(scip, d->trans, d->cap, FALSE, &infeasible, &tightened));
-               acted = acted || tightened || infeasible;
+               acted = tightened || infeasible;
                if (infeasible)
                   *result = SCIP_CUTOFF;
                else if (tightened)
                {
                   ++*nchgbds;
                   *result = SCIP_SUCCESS;
-                  SCIP_CALL(releaseAudit(scip, d));
-                  SCIP_CALL(SCIPcaptureVar(scip, d->trans));
-                  d->audit = d->trans;
+                  SCIP_CALL(SCIPcaptureVar(scip, d->orig));
+                  d->audit = d->orig;
                   d->auditcap = d->cap;
+                  SCIP_EVENTHDLR *h = SCIPfindEventhdlr(scip, "nuclear-audit");
+                  SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, h, nullptr, nullptr));
+                  d->caught = true;
                }
+               if (!acted)
+                  SCIPremoveAdoptionCheck(scip, adoptNuclear, d);
             }
          }
       }
@@ -1266,33 +1302,18 @@ static SCIP_DECL_EVENTEXEC(auditNuclear)
    SCIP_SOL *sol = SCIPeventGetSol(event);
    if (!d->audit || !sol)
       return SCIP_OKAY;
-   // SCIP's relative bound check accepts the tightened bound within
-   // feastol * max(1, |cap|) / (1 - feastol); only a value beyond that band
-   // comes from a route that skipped the bound, which the cap's derivation
-   // says cannot hold an accepted point.
-   // An original-space solution is never checked against the tightened
-   // transformed bound, so it is compared exactly, as before installation.
-   double value = SCIPgetSolVal(scip, sol, d->audit), tau = SCIPfeastol(scip);
-   double band = SCIPsolIsOriginal(sol) ? 0.0 : 2 * tau * std::max(1.0, std::fabs(d->auditcap)) / (1 - tau);
-   if (value <= d->auditcap + band)
+   // Adoption requires the original checks paid for by the certificate.
+   // The transformed bound's own tolerance does not enlarge the certified cap.
+   double value = SCIPgetSolVal(scip, sol, d->audit);
+   if (std::isfinite(value) && value <= d->auditcap)
       return SCIP_OKAY;
    SCIPwarningMessage(scip, "nuclear-root-bounds: later solution with carrier %.17g above published cap %.17g; "
                             "contract failure\n", value, d->auditcap);
    SCIPinfoMessage(scip, nullptr, "[nuclear] contract_failures=1 later_incumbent=1\n");
-   SCIP_CALL(releaseAudit(scip, d));
-   return SCIP_INVALIDDATA;
-}
-static SCIP_DECL_EVENTINITSOL(auditStart)
-{
-   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
-   if (d->audit)
-   {
-      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
-      d->caught = true;
-   }
+   SCIPmarkBoundAuditFailed(scip);
    return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTEXITSOL(auditStop)
+static SCIP_DECL_EVENTEXIT(auditStop)
 {
    auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
    if (d->caught)
@@ -1312,6 +1333,7 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    d->enabled = TRUE;
    d->orig = d->trans = d->audit = nullptr;
    d->cap = d->auditcap = 0;
+   d->paidfeastol = 0;
    d->caught = false;
    SCIP_RETCODE rc = SCIPincludePresolBasic(scip, &p, "nuclear", "containing nuclear reload peaking cap",
                                             10000000, -1, SCIP_PRESOLTIMING_FAST, execNuclear, d);
@@ -1326,8 +1348,7 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    SCIP_EVENTHDLR *h = nullptr;
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &h, "nuclear-audit", "audit later solutions against the cap",
                                        auditNuclear, reinterpret_cast<SCIP_EVENTHDLRDATA *>(d)));
-   SCIP_CALL(SCIPsetEventhdlrInitsol(scip, h, auditStart));
-   SCIP_CALL(SCIPsetEventhdlrExitsol(scip, h, auditStop));
+   SCIP_CALL(SCIPsetEventhdlrExit(scip, h, auditStop));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/nuclear/enabled",
                               "enable containing original nuclear reload peaking bound", &d->enabled, FALSE,
                               TRUE, nullptr, nullptr));

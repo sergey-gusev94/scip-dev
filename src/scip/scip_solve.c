@@ -2505,15 +2505,17 @@ SCIP_RETCODE SCIPpresolve(
       {
          SCIP_VAR* nuclearvar = NULL;
          SCIP_Real nuclearcap = 0.0;
+         SCIP_Real nuclearfeastol = 0.0;
          if( SCIPnuclearEnabled(scip) )
          {
+            nuclearfeastol = SCIPfeastol(scip);
             SCIP_CALL( SCIPnuclearRecognize(scip, &nuclearvar, &nuclearcap) );
          }
          /* The borrowed original pointer remains problem-owned across this synchronous transform. */
          SCIP_CALL( SCIPtransformProb(scip) );
          if( nuclearvar != NULL )
          {
-            SCIP_CALL( SCIPnuclearArm(scip, nuclearvar, nuclearcap) );
+            SCIP_CALL( SCIPnuclearArm(scip, nuclearvar, nuclearcap, nuclearfeastol) );
          }
       }
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);

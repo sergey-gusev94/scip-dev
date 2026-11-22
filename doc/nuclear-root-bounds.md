@@ -9,9 +9,15 @@ solutions, reference bounds and calibration values are never inputs.
 The feature certifies a containing upper bound on the terminal eigenvalue whose
 negative is minimized. It retains every original row and tightens only the
 transformed carrier with a checked unit-scale, zero-offset original mapping.
-It preserves points accepted by the original checker with containing allowances;
-it does not change SCIP's ordinary transformed-space solution checker. Already
-transformed entry and sub-SCIPs do not capture a certificate.
+Before registering the original-model adoption check, the presolver checks the
+paid feasibility tolerance and verifies that stored solutions pass the original
+checks and respect the cap. It refuses a tightening if SCIP would round the cap
+or treat the improvement as insignificant. The check covers storage and node
+enforcement. Its registration in the first presolve round disables symmetry
+handling and component decomposition. The audit compares every subsequent
+stored carrier value with the cap exactly, from installation until SCIP frees the
+transformed problem. Recognition requires original problem entry with
+reoptimization disabled and excludes sub-SCIPs.
 Selector aliases in physical or average roles refuse. Every F3 node requires
 exactly one fresh selector, including fresh-only nodes. No additional rows are added.
 Publication uses only variable-bound tightening, not the presolve
