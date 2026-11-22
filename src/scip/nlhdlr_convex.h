@@ -46,6 +46,10 @@ SCIP_EXPORT
 SCIP_Bool SCIPvalidateTermwiseRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr,
    SCIP_VAR* auxvar, SCIP_ROWPREP* rowprep);
 
+/** whether the convex handler's expression data owns a termwise proof */
+SCIP_EXPORT
+SCIP_Bool SCIPusesTermwiseProofConvex(SCIP_NLHDLR* nlhdlr, SCIP_NLHDLREXPRDATA* exprdata);
+
 /** includes convex nonlinear handler in nonlinear constraint handler
  *
  * @ingroup NlhdlrIncludes

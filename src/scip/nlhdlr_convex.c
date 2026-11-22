@@ -2824,6 +2824,12 @@ SCIP_RETCODE SCIPhasExprCurvature(
    return SCIP_OKAY;
 }
 
+SCIP_Bool SCIPusesTermwiseProofConvex(SCIP_NLHDLR* nlhdlr, SCIP_NLHDLREXPRDATA* exprdata)
+{
+   return exprdata != NULL && strcmp(SCIPnlhdlrGetName(nlhdlr), CONVEX_NLHDLR_NAME) == 0
+      && exprdata->termwiseproof != NULL;
+}
+
 /* Final row cleanup may scale or change coefficients. The joint certificate
  * validates the actual row against its already verified support before it is
  * admitted to the LP. Other handlers and the default-off path are unchanged. */
