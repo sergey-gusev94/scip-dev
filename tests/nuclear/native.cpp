@@ -60,6 +60,18 @@ static SCIP_DECL_PRESOLEXEC(stopAfterNuclear)
 static double offered = 0;
 static bool offerOriginal = false;
 static bool offerStored = false;
+static SCIP_DECL_PRESOLEXEC(offerCarrierDuringPresolve)
+{
+   *result = SCIP_DIDNOTFIND;
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL(SCIPcreateSol(scip, &sol, nullptr));
+   SCIP_CALL(SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "lambda"), offered));
+   offered = 0;
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
+   CHECK(stored);
+   return SCIP_OKAY;
+}
 // Submit an unchecked solution with the given carrier value at the root.
 static SCIP_DECL_HEUREXEC(offerCarrier)
 {
@@ -102,6 +114,36 @@ void repeatedPadding(SCIP *s, int rows)
    }
    CALL(SCIPreleaseExpr(s, &leaf));
    CALL(SCIPreleaseVar(s, &z));
+}
+static SCIP *carrierModel(SCIP_VARTYPE type, double upper, SCIP_VAR **carrier)
+{
+   SCIP *s = nullptr;
+   CALL(SCIPcreate(&s));
+   CALL(SCIPincludeDefaultPlugins(s));
+   CALL(SCIPcreateProbBasic(s, "carrier-cap"));
+   CALL(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   CALL(SCIPsetIntParam(s, "presolving/maxrounds", 1));
+   CALL(SCIPsetIntParam(s, "presolving/nuclear/maxrounds", -1));
+   CALL(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_VAR *y = nullptr;
+   CALL(SCIPcreateVarBasic(s, carrier, "lambda", 0., upper, -1., type));
+   CALL(SCIPaddVar(s, *carrier));
+   CALL(SCIPcreateVarBasic(s, &y, "y", 0., 1., 0., SCIP_VARTYPE_CONTINUOUS));
+   CALL(SCIPaddVar(s, y));
+   SCIP_VAR *vars[] = {*carrier, y};
+   SCIP_Real coefs[] = {1., 1.};
+   SCIP_CONS *cons = nullptr;
+   CALL(SCIPcreateConsBasicLinear(s, &cons, "sum", 2, vars, coefs, 0.5, 1.5));
+   CALL(SCIPaddCons(s, cons));
+   CALL(SCIPreleaseCons(s, &cons));
+   CALL(SCIPreleaseVar(s, &y));
+   return s;
+}
+
+static void checkNoAdoption(SCIP *s)
+{
+   CHECK(SCIPgetNAdoptionChecks(s) == 0);
+   CHECK(SCIPconshdlrGetNConss(SCIPfindConshdlr(s, "adoption")) == 0);
 }
 int main(int argc, char **argv)
 {
@@ -251,7 +293,19 @@ int main(int argc, char **argv)
       double cap = 0;
       CALL(SCIPnuclearRecognize(s, &target, &cap));
       CHECK(target && terminal > 1.2 && cap >= terminal);
-      CALL(SCIPfreeSol(s, &sol));
+      SCIP_PRESOL *stop = nullptr;
+      CALL(SCIPincludePresolBasic(s, &stop, "stop_after_nuclear", "test presolve interruption", 9000000, -1,
+                                  SCIP_PRESOLTIMING_FAST, stopAfterNuclear, nullptr));
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, target, cap, SCIPfeastol(s)));
+      SCIP_Bool stored = FALSE;
+      CALL(SCIPaddSolFree(s, &sol, &stored));
+      CHECK(stored && SCIPgetNSols(s) == 1);
+      CALL(SCIPpresolve(s));
+      SCIP_VAR *tr = nullptr;
+      CALL(SCIPgetTransformedVar(s, target, &tr));
+      CHECK(SCIPvarGetUbGlobal(tr) == cap);
+      CHECK(SCIPgetNAdoptionChecks(s) == 1);
       CALL(SCIPfree(&s));
    }
    {
@@ -289,7 +343,7 @@ int main(int argc, char **argv)
       CALL(SCIPgetTransformedVar(s, v, &tr));
       // Other fast presolvers may tighten lambda in the same round, but not to the cap.
       CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
-      CHECK(SCIPgetNAdoptionChecks(s) == 0);
+      checkNoAdoption(s);
       CALL(SCIPfree(&s));
    }
    for (bool relative : {false, true})
@@ -312,7 +366,34 @@ int main(int argc, char **argv)
       SCIP_VAR *tr = nullptr;
       CALL(SCIPgetTransformedVar(s, v, &tr));
       CHECK(SCIPvarGetUbGlobal(tr) > 1.3);
-      CHECK(SCIPgetNAdoptionChecks(s) == 0);
+      checkNoAdoption(s);
+      CALL(SCIPfree(&s));
+   }
+   for (bool integral : {false, true})
+   {
+      SCIP_VAR *v = nullptr, *tr = nullptr;
+      double upper = integral ? 10. : 1.25;
+      SCIP *s = carrierModel(integral ? SCIP_VARTYPE_INTEGER : SCIP_VARTYPE_CONTINUOUS, upper, &v);
+      CALL(SCIPtransformProb(s));
+      CALL(SCIPnuclearArm(s, v, integral ? 1.25 : 1.2, SCIPfeastol(s)));
+      CALL(SCIPpresolve(s));
+      CALL(SCIPgetTransformedVar(s, v, &tr));
+      CHECK(SCIPvarGetUbGlobal(tr) == upper);
+      checkNoAdoption(s);
+      CALL(SCIPreleaseVar(s, &v));
+      CALL(SCIPfree(&s));
+   }
+   {
+      SCIP *s = nullptr;
+      CALL(SCIPcreate(&s));
+      CALL(SCIPincludeDefaultPlugins(s));
+      CALL(SCIPsetBoolParam(s, "reoptimization/enable", TRUE));
+      CALL(SCIPsetRealParam(s, "limits/memory", 4096));
+      CALL(SCIPreadProb(s, (std::string(argv[1]) + "/f2.cip").c_str(), nullptr));
+      CALL(SCIPpresolve(s));
+      SCIP_VAR *tr = SCIPfindVar(s, "lambda");
+      CHECK(tr && SCIPvarGetUbGlobal(tr) > 1.3);
+      checkNoAdoption(s);
       CALL(SCIPfree(&s));
    }
    // Neither unchecked storage route can introduce a point outside the original rows.
@@ -331,38 +412,31 @@ int main(int argc, char **argv)
       CHECK(SCIPgetNAdoptionChecks(s) == 1);
       CALL(SCIPfree(&s));
    }
+   for (bool duringPresolve : {false, true})
    {
       // Inject an understated cap. The point passes source adoption and lies
       // within the transformed bound's tolerance, but must fail the exact audit.
-      SCIP *s = nullptr;
-      CALL(SCIPcreate(&s));
-      CALL(SCIPincludeDefaultPlugins(s));
-      CALL(SCIPcreateProbBasic(s, "audit-cap"));
-      CALL(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
-      CALL(SCIPsetIntParam(s, "presolving/maxrounds", 1));
-      CALL(SCIPsetIntParam(s, "presolving/nuclear/maxrounds", -1));
-      CALL(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
-      SCIP_VAR *v = nullptr, *y = nullptr;
-      CALL(SCIPcreateVarBasic(s, &v, "lambda", 0., 10., -1., SCIP_VARTYPE_CONTINUOUS));
-      CALL(SCIPaddVar(s, v));
-      CALL(SCIPcreateVarBasic(s, &y, "y", 0., 1., 0., SCIP_VARTYPE_CONTINUOUS));
-      CALL(SCIPaddVar(s, y));
-      SCIP_VAR *vars[] = {v, y};
-      SCIP_Real coefs[] = {1., 1.};
-      SCIP_CONS *cons = nullptr;
-      CALL(SCIPcreateConsBasicLinear(s, &cons, "sum", 2, vars, coefs, 0.5, 1.5));
-      CALL(SCIPaddCons(s, cons));
-      CALL(SCIPreleaseCons(s, &cons));
-      SCIP_HEUR *heur = nullptr;
-      CALL(SCIPincludeHeurBasic(s, &heur, "offer-carrier", "test solution after the cap", 'o', 1000000, 1, 0, -1,
-                                SCIP_HEURTIMING_BEFORENODE, FALSE, offerCarrier, nullptr));
+      SCIP_VAR *v = nullptr;
+      SCIP *s = carrierModel(SCIP_VARTYPE_CONTINUOUS, 10., &v);
+      if (duringPresolve)
+      {
+         SCIP_PRESOL *presol = nullptr;
+         CALL(SCIPincludePresolBasic(s, &presol, "offer-carrier", "test solution after the cap", 9000000, -1,
+                                     SCIP_PRESOLTIMING_FAST, offerCarrierDuringPresolve, nullptr));
+      }
+      else
+      {
+         SCIP_HEUR *heur = nullptr;
+         CALL(SCIPincludeHeurBasic(s, &heur, "offer-carrier", "test solution after the cap", 'o', 1000000, 1, 0, -1,
+                                   SCIP_HEURTIMING_BEFORENODE, FALSE, offerCarrier, nullptr));
+      }
       CALL(SCIPtransformProb(s));
       CALL(SCIPnuclearArm(s, v, 1., SCIPfeastol(s)));
       offered = 1. + 0.5 * SCIPfeastol(s);
       offerOriginal = false;
       CHECK(SCIPsolve(s) == SCIP_INVALIDDATA);
+      CHECK(SCIPgetStatus(s) == SCIP_STATUS_UNKNOWN);
       CHECK(offered == 0);
-      CALL(SCIPreleaseVar(s, &y));
       CALL(SCIPreleaseVar(s, &v));
       CALL(SCIPfree(&s));
    }
