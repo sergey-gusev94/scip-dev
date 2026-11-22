@@ -19,6 +19,7 @@
 #include "scip/expr_product.h"
 #include "scip/expr_pow.h"
 #include "scip/neighborhoodtours_rational.hpp"
+#include "scip/solution_adoption.h"
 #include <cstring>
 #include <map>
 #include <set>
@@ -848,7 +849,8 @@ static SCIP_DECL_EVENTEXEC( rootexit )
          SCIPinfoMessage( scip, nullptr, "[neighborhoodtours] contract_failures=%d later_incumbent=1\n",
                           data->failures );
          data->audited = false;
-         return SCIP_INVALIDDATA;
+         SCIPmarkBoundAuditFailed( scip );
+         return SCIP_OKAY;
       }
       return SCIP_OKAY;
    }

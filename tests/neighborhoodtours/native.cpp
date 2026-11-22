@@ -394,12 +394,11 @@ int main( int argc, char **argv )
       event.data.sol = sol;
       SCIPsetMessagehdlrQuiet( s, TRUE );
       data->audited = true;
-      data->installed = SCIPgetSolTransObj( s, sol ) + 1;
-      CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_INVALIDDATA && !data->audited );
-      data->audited = true;
       data->installed = SCIPgetSolTransObj( s, sol );
       CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_OKAY && data->audited );
-      data->audited = false;
+      data->installed += 1;
+      CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_OKAY && !data->audited );
+      CHECK( SCIPsolve( s ) == SCIP_INVALIDDATA && SCIPgetStatus( s ) == SCIP_STATUS_UNKNOWN );
    }
    call( SCIPfreeSol( s, &sol ) );
    call( SCIPfree( &s ) );

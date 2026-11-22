@@ -8,6 +8,7 @@
 #include "scip/exclusive_regions.hpp"
 #include "scip/pub_expr.h"
 #include "scip/scipdefplugins.h"
+#include "scip/solution_adoption.h"
 #include "scip/fp_environment.hpp"
 #include <cstring>
 #include <functional>
@@ -925,7 +926,8 @@ static SCIP_DECL_EVENTEXEC(eventExecExclusiveRegions)
              SCIPgetSolOrigObj(scip, sol), data->floor);
          SCIPinfoMessage(scip, nullptr, "[exclusive-region-points] contract_failures=%d later_incumbent=1\n",
                          data->failures);
-         return SCIP_INVALIDDATA;
+         SCIPmarkBoundAuditFailed(scip);
+         return SCIP_OKAY;
       }
       // BESTSOLFOUND runs before the native cutoff bound is changed. A paid
       // bound must never close this gap. Its epsilon remains fixed until teardown.
@@ -934,6 +936,7 @@ static SCIP_DECL_EVENTEXEC(eventExecExclusiveRegions)
          data->failed = true;
          SCIPwarningMessage(
              scip, "exclusive-region-points: refusing a paid-bound completion before cutoff update\n");
+         SCIPmarkBoundAuditFailed(scip);
          return SCIP_INVALIDDATA;
       }
    }
