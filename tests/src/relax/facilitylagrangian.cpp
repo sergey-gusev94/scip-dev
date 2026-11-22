@@ -4,6 +4,7 @@
 #include "scip/relax_facilitylagrangian.cpp"
 #include "scip/scipdefplugins.h"
 #include "scip/pub_heur.h"
+#include "scip/pub_message.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_relax.h"
 #include <iostream>
@@ -185,7 +186,7 @@ static SCIP* nativeFixture(ServiceFixture& f)
    for(auto& e:children) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
    return scip;
 }
-enum class AuditCase { RestartValid, RestartCrossing, SearchCrossing };
+enum class AuditCase { RestartValid, RestartCrossing, SearchCrossing, RootGuardCrossing };
 struct AuditFixture
 {
    AuditCase mode;
@@ -233,9 +234,23 @@ static SCIP_DECL_RELAXEXEC(restartFixture)
 {
    *result=SCIP_DIDNOTRUN;
    auto& fixture=*reinterpret_cast<AuditFixture*>(SCIPrelaxGetData(relax));
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto facilityrelax=SCIPfindRelax(scip,"facilitylagrangian");
+   auto state=SCIPrelaxGetData(facilityrelax);
    if(state->publications==0 || fixture.restarted || fixture.submitted)
       return SCIP_OKAY;
+   if(fixture.mode==AuditCase::RootGuardCrossing)
+   {
+      check(state->filterpos>=0);
+      SCIP_CALL(eventExitFacility(scip,SCIPfindEventhdlr(scip,"facilitylagrangian")));
+      SCIP_CALL(submitAuditPoint(scip,fixture));
+      check(state->contractfailures==0);
+      SCIP_Real bound;
+      SCIP_RESULT guardresult;
+      // Exercise the next root check without generating another solution event.
+      SCIP_CALL(relaxExecFacility(scip,facilityrelax,&bound,&guardresult));
+      check(guardresult==SCIP_DIDNOTRUN && state->publications==1);
+      return SCIP_OKAY;
+   }
    if(fixture.mode==AuditCase::SearchCrossing)
       return submitAuditPoint(scip,fixture);
    fixture.restarted=true;
@@ -313,10 +328,17 @@ static void storedAdoptionRegression()
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
 
+static SCIP_DECL_MESSAGEINFO(captureAuditLog)
+{
+   if(msg)
+      *reinterpret_cast<std::string*>(SCIPmessagehdlrGetData(messagehdlr))+=msg;
+}
+
 static void auditRegressions()
 {
    using namespace facility;
-   for(AuditCase mode:{AuditCase::RestartValid,AuditCase::RestartCrossing,AuditCase::SearchCrossing})
+   for(AuditCase mode:{AuditCase::RestartValid,AuditCase::RestartCrossing,AuditCase::SearchCrossing,
+                      AuditCase::RootGuardCrossing})
    {
       ServiceFixture f(false);
       f.d.linear[f.y]=100;
@@ -329,6 +351,15 @@ static void auditRegressions()
       check(option!=options.end());
       AuditFixture fixture{mode,f,witness(structure,{{0,int(option-options.begin()),{0,1},0}})};
       SCIP* scip=nativeFixture(f);
+      std::string messages;
+      if(mode==AuditCase::RootGuardCrossing)
+      {
+         SCIP_MESSAGEHDLR* handler=nullptr;
+         check(SCIPmessagehdlrCreate(&handler,FALSE,nullptr,FALSE,nullptr,nullptr,captureAuditLog,nullptr,
+            reinterpret_cast<SCIP_MESSAGEHDLRDATA*>(&messages))==SCIP_OKAY);
+         check(SCIPsetMessagehdlr(scip,handler)==SCIP_OKAY);
+         check(SCIPmessagehdlrRelease(&handler)==SCIP_OKAY);
+      }
       check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
       check(SCIPsetPresolving(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
       check(SCIPsetIntParam(scip,"presolving/maxrounds",1)==SCIP_OKAY);
@@ -337,7 +368,8 @@ static void auditRegressions()
       SCIP_RELAX* restart=nullptr;
       check(SCIPincludeRelaxBasic(scip,&restart,"restartfixture","exercise the audit after publication",1,0,
          restartFixture,reinterpret_cast<SCIP_RELAXDATA*>(&fixture))==SCIP_OKAY);
-      if(mode!=AuditCase::SearchCrossing)
+      const bool expectsRestart=mode==AuditCase::RestartValid || mode==AuditCase::RestartCrossing;
+      if(expectsRestart)
       {
          SCIP_PRESOL* presol=nullptr;
          check(SCIPincludePresolBasic(scip,&presol,"restartpresolve","exercise the audit in restart presolve",0,2,
@@ -353,7 +385,7 @@ static void auditRegressions()
       SCIP_RETCODE code=SCIPsolve(scip);
       if(code==SCIP_OKAY && SCIPgetStatus(scip)==SCIP_STATUS_USERINTERRUPT)
          code=SCIPsolve(scip);
-      check(fixture.submitted && fixture.restarted==(mode!=AuditCase::SearchCrossing));
+      check(fixture.submitted && fixture.restarted==expectsRestart);
       auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
       if(mode==AuditCase::RestartValid)
       {
@@ -364,6 +396,8 @@ static void auditRegressions()
       {
          check(code==SCIP_INVALIDDATA && SCIPgetStatus(scip)==SCIP_STATUS_UNKNOWN);
          check(state->contractfailures==1);
+         if(mode==AuditCase::RootGuardCrossing)
+            check(messages.find("[facility-lagrangian] contract_failure root_guard")!=std::string::npos);
       }
       check(SCIPfree(&scip)==SCIP_OKAY);
    }
