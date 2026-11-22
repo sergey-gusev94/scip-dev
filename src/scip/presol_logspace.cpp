@@ -909,16 +909,7 @@ void nonlin(SCIP *s, const std::string &name, SCIP_EXPR *e, double rhs) {
 void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
   SCIP *s = p.scip;
   int n = p.vars.size();
-  d->physical.resize(n);
   d->logs.resize(n, nullptr);
-  for (int j = 0; j < n; ++j) {
-    SCIP_VAR *v = nullptr;
-    LS_CALL(SCIPgetTransformedVar(s, p.vars[j], &v));
-    if (SCIPvarGetStatus(v) != SCIP_VARSTATUS_LOOSE &&
-        SCIPvarGetStatus(v) != SCIP_VARSTATUS_COLUMN)
-      throw Refuse();
-    d->physical[j] = v;
-  }
   // prepare() has enclosed every log endpoint and directed conversion used
   // below. After the first object is added, emit must not throw Refuse; API
   // failures propagate as SCIP_RETCODE rather than reporting a clean refusal.
@@ -1072,12 +1063,14 @@ SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
 static SCIP_DECL_PRESOLEXEC(exec) {
   auto d = SCIPpresolGetData(presol);
   *result = SCIP_DIDNOTRUN;
-  if (!d->enabled || d->done || SCIPisExact(scip) || SCIPisReoptEnabled(scip))
+  if (!d->enabled || d->done || SCIPisExact(scip))
     return SCIP_OKAY;
   d->done = true;
   double start = SCIPgetSolvingTime(scip);
   bool matched = false, acted = false;
   try {
+    if (SCIPisReoptEnabled(scip))
+      throw Refuse();
     checkPlatform();
     Plan p(scip);
     SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs",
@@ -1086,12 +1079,15 @@ static SCIP_DECL_PRESOLEXEC(exec) {
     auto rows = prepare(p);
     matched = true;
     // Validate every original -> transformed map before adding any object.
+    std::vector<SCIP_VAR *> physical;
+    physical.reserve(p.vars.size());
     for (auto v : p.vars) {
       SCIP_VAR *t = nullptr;
       SCIP_CALL(SCIPgetTransformedVar(scip, v, &t));
       if (SCIPvarGetStatus(t) != SCIP_VARSTATUS_LOOSE &&
           SCIPvarGetStatus(t) != SCIP_VARSTATUS_COLUMN)
         throw Refuse();
+      physical.push_back(t);
     }
     d->feastol = p.tol;
     d->allowrelmaxabs = p.relmaxabs;
@@ -1105,6 +1101,7 @@ static SCIP_DECL_PRESOLEXEC(exec) {
     int before = SCIPgetNConss(scip);
     if (!SCIPaddAdoptionCheck(scip, adoption, d))
       throw Refuse();
+    d->physical = std::move(physical);
     emit(p, rows, d);
     acted = true;
     *result = SCIP_SUCCESS;
@@ -1159,6 +1156,54 @@ static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
                    std::min(SCIPvarGetUbGlobal(var), value));
   return SCIPsetSolVal(scip, sol, var, value);
 }
+static bool canComplete(SCIP_VAR *physical) {
+  auto status = SCIPvarGetStatus(physical);
+  return status == SCIP_VARSTATUS_COLUMN || status == SCIP_VARSTATUS_LOOSE ||
+         status == SCIP_VARSTATUS_FIXED;
+}
+
+static bool physicalDependsOnAuxiliary(const SCIP_PresolData &d) {
+  // An auxiliary may represent a physical column from a different table or
+  // even one without a log. Follow each inactive physical column to its
+  // live representatives before changing any solution value.
+  std::vector<SCIP_VAR *> pending;
+  for (auto v : d.physical)
+    if (!canComplete(v))
+      pending.push_back(v);
+  std::set<SCIP_VAR *> seen;
+  while (!pending.empty()) {
+    auto v = pending.back();
+    pending.pop_back();
+    if (!seen.insert(v).second)
+      continue;
+    switch (SCIPvarGetStatus(v)) {
+    case SCIP_VARSTATUS_AGGREGATED:
+      pending.push_back(SCIPvarGetAggrVar(v));
+      break;
+    case SCIP_VARSTATUS_MULTAGGR: {
+      auto vars = SCIPvarGetMultaggrVars(v);
+      int count = SCIPvarGetMultaggrNVars(v);
+      for (int j = 0; j < count; ++j)
+        pending.push_back(vars[j]);
+      break;
+    }
+    case SCIP_VARSTATUS_NEGATED:
+      pending.push_back(SCIPvarGetNegationVar(v));
+      break;
+    case SCIP_VARSTATUS_LOOSE:
+    case SCIP_VARSTATUS_COLUMN:
+      if (std::find(d.owned.begin(), d.owned.end(), v) != d.owned.end())
+        return true;
+      break;
+    case SCIP_VARSTATUS_FIXED:
+      break;
+    default:
+      return true;
+    }
+  }
+  return false;
+}
+
 extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   auto presol = SCIPfindPresol(scip, "logspace");
   if (!presol)
@@ -1166,6 +1211,8 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   auto d = SCIPpresolGetData(presol);
   if (d->logs.empty() || SCIPsolIsOriginal(sol) ||
       SCIPsolIsPartial(sol))
+    return SCIP_OKAY;
+  if (physicalDependsOnAuxiliary(*d))
     return SCIP_OKAY;
   // Original-space candidates are checked against original
   // variables/constraints only. Transformed candidates need the feature-owned
@@ -1181,7 +1228,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
     SCIP_CALL(SCIPunlinkSol(scip, sol));
   }
   for (unsigned j = 0; j < d->logs.size(); ++j)
-    if (d->logs[j]) {
+    if (d->logs[j] && canComplete(d->physical[j])) {
       double x = SCIPgetSolVal(scip, sol, d->physical[j]);
       if (x <= 0 || !std::isfinite(x) || x == SCIP_UNKNOWN)
         return SCIP_OKAY;
@@ -1191,6 +1238,10 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
       SCIP_CALL(setOwned(scip, sol, d->logs[j], u));
     }
   for (auto &t : d->tables) {
+    if (!canComplete(d->physical[t.target]) ||
+        std::any_of(t.sourcebits.begin(), t.sourcebits.end(),
+                    [&](int j) { return !canComplete(d->physical[j]); }))
+      continue;
     int mask = 0;
     if (!t.sourcebits.empty()) {
       for (unsigned h = 0; h < t.sourcebits.size(); ++h) {

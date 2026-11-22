@@ -179,6 +179,39 @@ def test_accepted_premises_have_containing_log_allowances(tmp_path):
     assert result.stdout.count("name=logspace applicable=1 acted=1") == 2
 
 
+@pytest.mark.parametrize("mode", ["restart", "reoptimization", "aggregation", "objective-aggregation"])
+def test_logspace_presolve_lifecycle(tmp_path, mode):
+    harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
+    if not harness:
+        pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
+    m = Model()
+    m.hideOutput()
+    if mode in ("aggregation", "objective-aggregation"):
+        b = m.addVar("b", "B")
+        q = m.addVar("q", "B")
+        n = m.addVar("n", lb=1, ub=2)
+        v = m.addVar("v", lb=1, ub=4)
+        t = m.addVar("t", lb=0)
+        m.addCons(n == 1 + b)
+        m.addCons(n * v**0.6 <= t)
+        m.setObjective(q + t)
+    else:
+        x = m.addVar("x", "I", lb=1, ub=5)
+        y = m.addVar("y", lb=1, ub=5)
+        m.addCons(x * y >= 3.5)
+        m.setObjective(3 * x + 2 * y)
+    path = tmp_path / f"{mode}.cip"
+    m.writeProblem(str(path))
+    result = subprocess.run(
+        [WRAPPER, "30", harness, str(path), mode],
+        capture_output=True, text=True, timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("name=logspace applicable=1 acted=1") == (mode != "reoptimization")
+    if mode == "reoptimization":
+        assert "name=logspace applicable=0 acted=0" in result.stdout
+
+
 def test_adoption_checks_source_after_presolve_fixes_an_auxiliary(tmp_path):
     harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
     if not harness:

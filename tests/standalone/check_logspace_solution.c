@@ -44,6 +44,57 @@ static SCIP_DECL_PRESOLEXEC(fixAux)
    return SCIP_OKAY;
 }
 
+static SCIP_VAR* findFeatureBit(SCIP* scip)
+{
+   for( int i = 0; i < SCIPgetNVars(scip); ++i )
+   {
+      SCIP_VAR* var = SCIPgetVars(scip)[i];
+      if( strncmp(SCIPvarGetName(var), "logspace_bit_", 13) == 0 )
+         return var;
+   }
+   return NULL;
+}
+
+static SCIP_DECL_PRESOLEXEC(aggregateOntoBit)
+{
+   SCIP_VAR* q;
+   SCIP_VAR* bit = findFeatureBit(scip);
+   SCIP_Bool infeasible;
+   SCIP_Bool redundant;
+   SCIP_Bool aggregated;
+
+   if( bit == NULL )
+      return SCIP_ERROR;
+   if( strcmp(SCIPpresolGetName(presol), "aggregateSourceBit") == 0 )
+   {
+      SCIP_VAR* b;
+      SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "b"), &b) );
+      SCIP_CALL( SCIPaggregateVars(scip, b, bit, 1.0, -1.0, 0.0, &infeasible, &redundant, &aggregated) );
+      if( infeasible || !aggregated || SCIPvarGetStatus(b) != SCIP_VARSTATUS_AGGREGATED )
+         return SCIP_ERROR;
+      ++*naggrvars;
+   }
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "q"), &q) );
+   SCIP_CALL( SCIPaggregateVars(scip, q, bit, 1.0, -1.0, 0.0, &infeasible, &redundant, &aggregated) );
+   if( infeasible || !aggregated || SCIPvarGetStatus(q) != SCIP_VARSTATUS_AGGREGATED )
+      return SCIP_ERROR;
+   ++*naggrvars;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTINITSOL(pauseFirstRun)
+{
+   if( SCIPgetNRuns(scip) == 1 )
+      return SCIPsetLongintParam(scip, "limits/nodes", 0);
+   return SCIP_OKAY;
+}
+
+static SCIP_DECL_EVENTEXEC(noEvent)
+{
+   return SCIP_OKAY;
+}
+
 int main(int argc, char** argv)
 {
    SCIP* scip = NULL;
@@ -67,6 +118,74 @@ int main(int argc, char** argv)
    CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
    CALL( SCIPreadProb(scip, argv[1], NULL) );
+   if( argc == 3 && strcmp(argv[2], "reoptimization") == 0 )
+   {
+      CALL( SCIPenableReoptimization(scip, TRUE) );
+      CALL( SCIPpresolve(scip) );
+      CHECK(SCIPgetNAdoptionChecks(scip) == 0);
+      CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) == 0);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
+   if( argc == 3 && strcmp(argv[2], "restart") == 0 )
+   {
+      SCIP_EVENTHDLR* handler = NULL;
+      CALL( SCIPincludeEventhdlrBasic(scip, &handler, "pauseFirstRun", "pause before the first node",
+         noEvent, NULL) );
+      CALL( SCIPsetEventhdlrInitsol(scip, handler, pauseFirstRun) );
+      CALL( SCIPsolve(scip) );
+      CHECK(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
+      CHECK(SCIPgetNRuns(scip) == 1);
+      CHECK(SCIPgetNAdoptionChecks(scip) == 1);
+      CHECK(SCIPfindCons(scip, "logspace_row_0") != NULL);
+      CALL( SCIPrestartSolve(scip) );
+      CALL( SCIPsetLongintParam(scip, "limits/nodes", -1) );
+      CALL( SCIPsolve(scip) );
+      CHECK(SCIPgetNRuns(scip) == 2);
+      CHECK(SCIPgetNAdoptionChecks(scip) == 1);
+      CHECK(SCIPfindCons(scip, "logspace_row_0") != NULL);
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
+   if( argc == 3 && (strcmp(argv[2], "aggregation") == 0 || strcmp(argv[2], "objective-aggregation") == 0) )
+   {
+      SCIP_Bool aggregatesourcebit = strcmp(argv[2], "aggregation") == 0;
+      SCIP_PRESOL* presol = NULL;
+      SCIP_VAR* bit;
+      SCIP_VAR* b = SCIPfindVar(scip, "b");
+      SCIP_VAR* measured = aggregatesourcebit ? b : SCIPfindVar(scip, "q");
+      SCIP_Real physical;
+      SCIP_Real objective;
+      SCIP_Real completedphysical;
+      SCIP_Real completedobjective;
+      CALL( SCIPsetBoolParam(scip, "presolving/donotaggr", FALSE) );
+      CALL( SCIPincludePresolBasic(scip, &presol,
+         aggregatesourcebit ? "aggregateSourceBit" : "aggregateObjectiveColumn", "exercise reverse aggregation",
+         9999999, 1, SCIP_PRESOLTIMING_FAST, aggregateOntoBit, NULL) );
+      CALL( SCIPpresolve(scip) );
+      bit = findFeatureBit(scip);
+      CHECK(bit != NULL);
+      CALL( SCIPcreateSol(scip, &sol, NULL) );
+      CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "n"), 2.0) );
+      CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "v"), 1.0) );
+      CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "t"), 3.0) );
+      if( !aggregatesourcebit )
+         CALL( SCIPsetSolVal(scip, sol, b, 1.0) );
+      CALL( SCIPsetSolVal(scip, sol, bit, 1.0 - SCIPfeastol(scip) / 2.0) );
+      physical = SCIPgetSolVal(scip, sol, measured);
+      objective = SCIPgetSolOrigObj(scip, sol);
+      CHECK(physical == 1.0 - SCIPfeastol(scip) / 2.0);
+      CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      completedphysical = SCIPgetSolVal(scip, sol, measured);
+      completedobjective = SCIPgetSolOrigObj(scip, sol);
+      if( completedphysical != physical || completedobjective != objective )
+         fprintf(stderr, "completion changed physical value %.17g to %.17g and objective %.17g to %.17g\n",
+            physical, completedphysical, objective, completedobjective);
+      CHECK(completedphysical == physical && completedobjective == objective);
+      CALL( SCIPfreeSol(scip, &sol) );
+      CALL( SCIPfree(&scip) );
+      return 0;
+   }
    if( argc == 3 && strcmp(argv[2], "adoption") == 0 )
    {
       SCIP_PRESOL* presol = NULL;
