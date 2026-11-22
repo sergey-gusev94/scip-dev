@@ -1705,18 +1705,13 @@ SCIP_RETCODE freeSolve(
    /* mark that we are currently restarting */
    if( restart )
    {
-      /* A saved dual bound would cross SCIP's floating-point objective map twice. */
-      if( scip->fractionalboundactive )
-      {
-         SCIPerrorMessage("cannot preserve the solve data while a fractional root bound is in use\n");
-         return SCIP_INVALIDCALL;
-      }
       scip->stat->inrestart = TRUE;
 
       /* copy the current dual bound into the problem data structure such that it can be used initialize the new search
-       * tree
+       * tree. Transport through the floating-point objective map could strengthen an active fractional bound.
        */
-      SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
+      if( !scip->fractionalboundactive )
+         SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
    }
 
    /* remove focus from the current focus node */

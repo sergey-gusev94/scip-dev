@@ -201,6 +201,8 @@ static int observed;
 static double sent;
 static bool checkscale;
 static bool restartcheck = false;
+static bool newtreecheck = false;
+static double installedbound;
 static bool weakcheck = false, crosscheck = false, pseudocheck = false;
 static double crossdelta = 1;
 static double nativebound;
@@ -228,11 +230,24 @@ static SCIP_DECL_EVENTEXEC(observe)
       return SCIP_OKAY;
    require(SCIPgetStage(scip) == SCIP_STAGE_SOLVING, "solving-stage root only");
    require(d->published, "real publisher ran before observer");
+   if (newtreecheck)
+   {
+      require(!d->acted && !d->caught, "new tree does not publish a ratio bound");
+      require(SCIPgetLocalLowerbound(scip) < installedbound, "new tree does not inherit the old dual bound");
+      ++observed;
+      return SCIP_OKAY;
+   }
+   if (restartcheck && observed == 0)
+      ok(SCIPrestartSolve(scip));
    if (weakcheck || crosscheck || pseudocheck)
    {
       require(!d->acted, "weak or crossing certificate does not act");
       if (weakcheck)
-         require(std::abs(SCIPgetLocalDualbound(scip) - nativebound) < 1e-7, "stronger native bound retained");
+      {
+         if (observed == 0)
+            require(std::abs(SCIPgetLocalDualbound(scip) - nativebound) < 1e-7, "stronger native bound retained");
+         require(d->caught == (observed == 0), "publication is attempted only in the first tree");
+      }
       if (pseudocheck)
       {
          require(SCIPisGT(scip, SCIPgetPseudoObjval(scip), SCIPgetLocalLowerbound(scip)),
@@ -243,8 +258,6 @@ static SCIP_DECL_EVENTEXEC(observe)
       ++observed;
       return SCIP_OKAY;
    }
-   if (restartcheck)
-      ok(SCIPrestartSolve(scip));
    std::fprintf(stderr, "publication sent=%.17g seen=%.17g cutoff=%.17g\n", sent, SCIPgetLocalDualbound(scip),
                 SCIPgetCutoffbound(scip));
    if (SCIPisInfinity(scip, std::abs(SCIPgetLocalDualbound(scip))))
@@ -261,6 +274,7 @@ static SCIP_DECL_EVENTEXEC(observe)
       double installed = SCIPgetLocalLowerbound(scip);
       require(q(installed) <= exact && q(std::nextafter(installed, INFINITY)) > exact,
               "installed transformed bound is outward and tight");
+      installedbound = installed;
    }
    if (checkscale)
    {
@@ -289,7 +303,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    ok(SCIPaddOrigObjoffset(s, 500));
    ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
-   ok(SCIPsetLongintParam(s, "limits/nodes", 1));
+   ok(SCIPsetLongintParam(s, "limits/nodes", restart ? 2 : 1));
    if (restart)
       ok(SCIPsetIntParam(s, "presolving/maxrestarts", 1));
    std::vector<SCIP_VAR *> vs;
@@ -370,17 +384,42 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    observed = 0;
    checkscale = !tiny;
    ok(SCIPsolve(s));
-   require(observed == 1 && d->published, "one root publication");
-   if (restart)
+   require(observed == (restart && weak ? 2 : 1) && d->published, "expected root focus events");
+   if (restart && weak)
+   {
+      require(SCIPgetNRuns(s) == 2 && !d->acted && SCIPgetNAdoptionChecks(s) == 0,
+              "a weak bound neither blocks the restart nor registers an adoption check");
+   }
+   else if (restart)
    {
       require(d->acted && SCIPgetNRuns(s) == 1 && SCIPgetStatus(s) == SCIP_STATUS_NODELIMIT,
               "restart requested at the root was suppressed");
-      require(SCIPfreeSolve(s, TRUE) == SCIP_INVALIDCALL && SCIPgetStage(s) == SCIP_STAGE_SOLVING,
-              "explicit restart cannot save the bound");
+      double rootbound = SCIPnodeGetLowerbound(SCIPgetRootNode(s));
       ok(SCIPrestartSolve(s));
-      ok(SCIPsetLongintParam(s, "limits/nodes", 100));
+      ok(SCIPsetLongintParam(s, "limits/nodes", 3));
       ok(SCIPsolve(s));
-      require(SCIPgetNRuns(s) == 1, "resume keeps the original tree");
+      require(SCIPgetNRuns(s) == 1 && d->acted && SCIPgetStatus(s) == SCIP_STATUS_NODELIMIT,
+              "resume keeps the original tree with the bound active");
+      require(rootbound >= installedbound && SCIPnodeGetLowerbound(SCIPgetRootNode(s)) == rootbound,
+              "resume keeps the root bound");
+      ok(SCIPfreeSolve(s, TRUE));
+      require(SCIPgetStage(s) == SCIP_STAGE_TRANSFORMED && !s->fractionalboundactive &&
+                 SCIPgetNAdoptionChecks(s) == 1,
+              "explicit restart frees the tree and keeps the adoption check");
+      newtreecheck = true;
+      ok(SCIPsolve(s));
+      require(observed == 2 && !d->acted, "explicit restart focuses a new root without publication");
+      newtreecheck = false;
+   }
+   else if (!weak && !cross && !pseudo && !cutoff)
+   {
+      require(d->acted && s->fractionalboundactive && SCIPgetNAdoptionChecks(s) == 1,
+              "the published bound has an adoption check");
+      ok(SCIPfreeSolve(s, FALSE));
+      require(!s->fractionalboundactive && SCIPgetNAdoptionChecks(s) == 1,
+              "the adoption check outlives the tree");
+      ok(SCIPfreeTransform(s));
+      require(SCIPgetNAdoptionChecks(s) == 0, "freeing the transformed problem removes the adoption check");
    }
    restartcheck = false;
    weakcheck = crosscheck = pseudocheck = false;
@@ -389,6 +428,7 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
               "at/beyond cutoff closes through SCIP");
    ok(SCIPfree(&s));
 }
+static constexpr double largeOffset = 0x1p53;
 // Offer the true optimum at the root, after the bound was installed.
 static SCIP_DECL_HEUREXEC(offerOptimum)
 {
@@ -398,31 +438,50 @@ static SCIP_DECL_HEUREXEC(offerOptimum)
    bool maximize = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MAXIMIZE;
    SCIP_SOL *sol;
    SCIP_Bool stored = FALSE;
-   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
+   bool rounded = SCIPgetOrigObjoffset(scip) == largeOffset;
+   if (rounded)
+      SCIP_CALL(SCIPcreateSol(scip, &sol, heur));
+   else
+      SCIP_CALL(SCIPcreateOrigSol(scip, &sol, heur));
    for (int j = 0; j < (maximize ? 1 : 2); ++j)
-      SCIP_CALL(SCIPsetSolVal(scip, sol, SCIPfindVar(scip, ("b" + std::to_string(j)).c_str()), 1));
+   {
+      SCIP_VAR *var = SCIPfindVar(scip, ("b" + std::to_string(j)).c_str());
+      if (rounded)
+         SCIP_CALL(SCIPgetTransformedVar(scip, var, &var));
+      SCIP_CALL(SCIPsetSolVal(scip, sol, var, 1));
+   }
+   if (rounded)
+   {
+      require(SCIPgetLocalLowerbound(scip) == 4 && SCIPgetSolTransObj(scip, sol) == 3,
+              "later solution is below the installed transformed bound");
+      require(SCIPgetSolOrigObj(scip, sol) == largeOffset + 4,
+              "the original-unit objective rounds to the certified bound");
+   }
    SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
    *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
 // A bound installed with no incumbent, later contradicted by an incumbent,
 // is reported as a contract failure and stops the solve.
-static void laterIncumbent(bool maximize)
+static void laterIncumbent(bool maximize, bool rounded = false)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "later incumbent"));
    ok(SCIPsetObjsense(s, maximize ? SCIP_OBJSENSE_MAXIMIZE : SCIP_OBJSENSE_MINIMIZE));
-   ok(SCIPaddOrigObjoffset(s, 500));
+   ok(SCIPaddOrigObjoffset(s, rounded ? largeOffset : 500));
    ok(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
    ok(SCIPsetPresolving(s, SCIP_PARAMSETTING_OFF, TRUE));
+   if (rounded)
+      // Let the candidate reach the audit before the injected bound propagates.
+      ok(SCIPsetIntParam(s, "propagating/maxroundsroot", 0));
    ok(SCIPsetIntParam(s, "display/verblevel", 0));
    std::vector<SCIP_VAR *> vs;
    std::vector<double> a(3, 1);
    for (int j = 0; j < 3; ++j)
    {
       std::string name = "b" + std::to_string(j);
-      addvar(s, name.c_str(), 0, 1, 1, SCIP_VARTYPE_BINARY);
+      addvar(s, name.c_str(), 0, 1, rounded && j > 0 ? 2 : 1, SCIP_VARTYPE_BINARY);
       vs.push_back(SCIPfindVar(s, name.c_str()));
    }
    SCIP_CONS *c;
@@ -435,7 +494,7 @@ static void laterIncumbent(bool maximize)
    d->ready = true;
    d->feastol = SCIPfeastol(s);
    d->attempted = true;
-   d->bound = maximize ? 500.5 : 503; // beyond the optimum 501 (max) or 502 (min)
+   d->bound = rounded ? largeOffset + 4 : (maximize ? 500.5 : 503);
    ok(SCIPsetPresolInit(s, SCIPfindPresol(s, "fractional"), nullptr));
    ok(SCIPsetPresolInitpre(s, SCIPfindPresol(s, "fractional"), nullptr));
    SCIP_HEUR *heur;
@@ -667,10 +726,12 @@ int main()
       crossdelta = 1;
       laterIncumbent(false);
       laterIncumbent(true);
+      laterIncumbent(false, true);
       presolvedOnlyPoint(false);
       presolvedOnlyPoint(true);
       publication(false, 0, true);
       publication(true, 0, true);
+      publication(false, 0, true, true);
       resetBetweenProblems();
       for (bool m : {false, true})
          for (int c = 0; c < 3; ++c)

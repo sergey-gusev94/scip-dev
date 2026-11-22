@@ -954,6 +954,7 @@ struct Data
    bool ready = false, published = false, caught = false, attempted = false, acted = false, audited = false;
    double bound = 0, seconds = 0;
    double feastol = 0; // feasibility tolerance the certificate's allowances pay for
+   double transformed = 0; // installed bound in transformed minimization units
    Q minimized = 0;    // installed bound in original minimized units
    int failures = 0;
    long visits = 0;
@@ -979,6 +980,11 @@ static bool storedSolutionsCovered(SCIP *scip, Data *d)
       if (!adoption(scip, sols[i], d))
          return false;
    return true;
+}
+static SCIP_DECL_PRESOLEXIT(release)
+{
+   SCIPremoveAdoptionCheck(scip, adoption, SCIPpresolGetData(presol));
+   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINIT(reset)
 {
@@ -1034,11 +1040,12 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
 {
    if (!d->acted || sol == nullptr)
       return SCIP_OKAY;
-   double value = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sol);
-   bool below = !std::isfinite(value);
+   double original = SCIPgetSolOrigObj(scip, sol);
+   double transformed = SCIPgetSolTransObj(scip, sol);
+   bool below = !std::isfinite(transformed) || transformed < d->transformed || !std::isfinite(original);
    try
    {
-      below = below || q(value) < d->minimized;
+      below = below || int(SCIPgetObjsense(scip)) * q(original) < d->minimized;
    }
    catch (...)
    {
@@ -1048,9 +1055,9 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
       return SCIP_OKAY;
    ++d->failures;
    SCIPwarningMessage(scip,
-                      "fractional-homogenization: later incumbent %.17g below published bound %.17g; "
-                      "contract failure\n",
-                      SCIPgetSolOrigObj(scip, sol), d->bound);
+                      "fractional-homogenization: later incumbent crosses the published bound "
+                      "(transformed %.17g vs %.17g, original %.17g vs %.17g)\n",
+                      transformed, d->transformed, original, d->bound);
    SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=%d later_incumbent=1\n",
                    d->failures);
    d->acted = false;
@@ -1063,6 +1070,7 @@ static SCIP_DECL_EVENTEXEC(publish)
       return audit(scip, d, SCIPeventGetSol(event));
    if (!d->enabled || !d->ready || d->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
+   auto start = Clock::now();
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
    // NODEFOCUSED precedes SCIP's copy of the domain (pseudo-objective)
@@ -1104,14 +1112,16 @@ static SCIP_DECL_EVENTEXEC(publish)
          // ordinary floating-point objective conversions.
          scip->fractionalboundactive = TRUE;
          d->acted = true;
+         d->transformed = internal;
          SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
       }
    }
    SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
                    d->visits, d->acted ? 1 : 0);
+   double seconds = std::chrono::duration<double>(Clock::now() - start).count();
    SCIPinfoMessage(scip, nullptr,
-                   "[feature] name=fractional-homogenization applicable=1 acted=%d seconds=0.000000\n",
-                   d->acted ? 1 : 0);
+                   "[feature] name=fractional-homogenization applicable=1 acted=%d seconds=%.6f\n",
+                   d->acted ? 1 : 0, seconds);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(startEvents)
@@ -1131,12 +1141,8 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
 static SCIP_DECL_EVENTEXITSOL(stopEvents)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
-   if (scip->fractionalboundactive)
-   {
-      scip->fractionalboundactive = FALSE;
-      d->acted = false;
-      SCIPremoveAdoptionCheck(scip, adoption, d);
-   }
+   scip->fractionalboundactive = FALSE;
+   d->acted = false;
    if (d->audited)
    {
       d->audited = false;
@@ -1164,6 +1170,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolFractional(SCIP *scip)
                                     SCIP_PRESOLTIMING_FAST, execute, reinterpret_cast<SCIP_PRESOLDATA *>(d)));
    SCIP_CALL(SCIPsetPresolFree(scip, p, destroy));
    SCIP_CALL(SCIPsetPresolInit(scip, p, reset));
+   SCIP_CALL(SCIPsetPresolExit(scip, p, release));
    SCIP_CALL(SCIPsetPresolInitpre(scip, p, prepare));
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &h, "fractional-root", "publish certified original-space root bound",
                                        publish, reinterpret_cast<SCIP_EVENTHDLRDATA *>(d)));
