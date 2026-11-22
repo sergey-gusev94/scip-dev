@@ -587,8 +587,10 @@ static SCIP_DECL_PRESOLEXEC (submitPresolveCrossing)
    *result = SCIP_DIDNOTFIND;
    return SCIP_OKAY;
 }
+enum class CrossingTime { Presolve, Search, BetweenSolves };
+
 static void
-presolvedOnlyPoint (bool duringPresolve)
+presolvedOnlyPoint (CrossingTime time)
 {
    Data d = toy ();
    objectiveRows.clear ();
@@ -613,7 +615,7 @@ presolvedOnlyPoint (bool duringPresolve)
                                rescaleObjectiveRows, nullptr));
    ok (SCIPsetIntParam (scip, "presolving/maxrounds", 1));
    PresolveCrossing crossing{d, vars};
-   if (duringPresolve)
+   if (time == CrossingTime::Presolve)
       {
          SCIP_PRESOL *submitter = nullptr;
          ok (SCIPincludePresolBasic (scip, &submitter, "test-presolve-crossing",
@@ -624,7 +626,7 @@ presolvedOnlyPoint (bool duringPresolve)
 
    SCIP_RETCODE code = SCIPpresolve (scip);
    assert (rescaled);
-   if (duringPresolve)
+   if (time == CrossingTime::Presolve)
       {
          assert (code == SCIP_INVALIDDATA);
          assert (crossing.stored);
@@ -635,6 +637,14 @@ presolvedOnlyPoint (bool duringPresolve)
          late.sol = crossingPoint (scip, d, vars);
          // Keep the floor but skip the exact-optimum closure at solve initialization.
          ok (SCIPsetBoolParam (scip, "presolving/locationallocation/enabled", FALSE));
+         if (time == CrossingTime::BetweenSolves)
+            {
+               ok (SCIPsetLongintParam (scip, "limits/nodes", 0));
+               ok (SCIPsolve (scip));
+               assert (SCIPgetStatus (scip) == SCIP_STATUS_NODELIMIT);
+               ok (SCIPtrySolFree (scip, &late.sol, FALSE, TRUE, TRUE, TRUE, TRUE, &late.stored));
+               assert (late.stored && SCIPgetStatus (scip) == SCIP_STATUS_NODELIMIT);
+            }
          code = SCIPsolve (scip);
          assert (code == SCIP_INVALIDDATA);
          assert (late.stored && late.sol == nullptr);
@@ -651,8 +661,9 @@ main ()
    optionalNoiseModeRefuses ();
    nearToleranceAndGuard ();
    nearToleranceAndGuard (40, true);
-   presolvedOnlyPoint (false);
-   presolvedOnlyPoint (true);
+   presolvedOnlyPoint (CrossingTime::Search);
+   presolvedOnlyPoint (CrossingTime::Presolve);
+   presolvedOnlyPoint (CrossingTime::BetweenSolves);
    nonidentityMapRefuses ();
    gcdScaledRowRefuses ();
    aggregatedRowRefuses ();

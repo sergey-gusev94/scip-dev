@@ -2483,7 +2483,10 @@ SCIP_RETCODE SCIPpresolve(
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
    if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
       return SCIP_INVALIDDATA;
+   }
 
    SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
@@ -2705,7 +2708,10 @@ SCIP_RETCODE SCIPsolve(
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
    if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
       return SCIP_INVALIDDATA;
+   }
 
    SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
