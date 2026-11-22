@@ -2749,7 +2749,8 @@ SCIP_RETCODE SCIPsolve(
 
    /* automatic restarting loop */
    /* Honor the same certificate restart guards when resuming an interrupted solve. */
-   restart = scip->stat->userrestart && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
+   restart = scip->set->stage == SCIP_STAGE_SOLVING && scip->stat->userrestart
+      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
 
    do
    {

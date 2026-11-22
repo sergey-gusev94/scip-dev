@@ -295,7 +295,7 @@ static SCIP_DECL_EVENTEXITSOL(observeStop)
    return SCIP_OKAY;
 }
 static void publication(bool maximize, int cutoff, bool restart = false, bool weak = false, bool cross = false,
-                        bool pseudo = false)
+                        bool pseudo = false, bool freeBeforeResume = false)
 {
    SCIP *s = fresh();
    ok(SCIPcreateProbBasic(s, "publication"));
@@ -389,6 +389,18 @@ static void publication(bool maximize, int cutoff, bool restart = false, bool we
    {
       require(SCIPgetNRuns(s) == 2 && !d->acted && SCIPgetNAdoptionChecks(s) == 0,
               "a weak bound neither blocks the restart nor registers an adoption check");
+   }
+   else if (restart && freeBeforeResume)
+   {
+      require(d->acted && SCIPgetNRuns(s) == 1 && SCIPgetStatus(s) == SCIP_STATUS_NODELIMIT,
+              "restart requested at the root was suppressed");
+      ok(SCIPfreeSolve(s, FALSE));
+      require(SCIPgetStage(s) == SCIP_STAGE_TRANSFORMED && !s->fractionalboundactive,
+              "explicit teardown removed the tree and ratio bound");
+      newtreecheck = true;
+      ok(SCIPsolve(s));
+      require(observed == 2 && !d->acted, "solve after teardown focuses a new root without publication");
+      newtreecheck = false;
    }
    else if (restart)
    {
@@ -735,6 +747,7 @@ int main()
       presolvedOnlyPoint(true);
       publication(false, 0, true);
       publication(true, 0, true);
+      publication(false, 0, true, false, false, false, true);
       publication(false, 0, true, true);
       resetBetweenProblems();
       for (bool m : {false, true})
