@@ -11,14 +11,20 @@
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/fp_environment.hpp"
 #include "scip/optimum_publication.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 #include <map>
 #include <new>
 #include <string>
 #include <vector>
+#if defined(__GLIBC__)
+#include <gnu/libc-version.h>
+#endif
 
 namespace
 {
@@ -191,11 +197,122 @@ CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>
    return result;
 }
 
+/** Same glibc pow premise as integer-energy. */
+bool powLibrary()
+{
+#if defined(__GLIBC__) && defined(__x86_64__)
+   unsigned major=0, minor=0;
+   return std::sscanf(gnu_get_libc_version(),"%u.%u",&major,&minor)==2 && major==2 && minor>=34 && minor<=39;
+#else
+   return false;
+#endif
+}
+
+/** Bounds on the exact magnitude and the binary64 evaluation error on a box. */
+struct Enclosure
+{
+   Rational magnitude, error;
+};
+
+const Rational UNIT(1, Integer(1) << 53);
+const Rational TINY(1, Integer(1) << 1074);
+
+/** Round up to keep the rationals small across a long chain of operations. */
+Rational roundUp(const Rational& value, Work& work)
+{
+   double upper=value.convert_to<double>();
+   while( exact(upper,work)<value ) upper=std::nextafter(upper,INFINITY);
+   return exact(upper,work);
+}
+
+Enclosure accumulate(const Enclosure& a, const Enclosure& b, bool multiply, Work& work,
+   const Rational& unit=UNIT)
+{
+   Rational magnitude, propagation, computed;
+   if( multiply )
+   {
+      magnitude=a.magnitude*b.magnitude;
+      propagation=a.magnitude*b.error+b.magnitude*a.error+a.error*b.error;
+      computed=magnitude+propagation;
+   }
+   else
+   {
+      magnitude=a.magnitude+b.magnitude;
+      propagation=a.error+b.error;
+      computed=magnitude+propagation;
+   }
+   if( computed>Rational(std::numeric_limits<double>::max())/2 ) throw Decline();
+   return {roundUp(magnitude,work),roundUp(propagation+unit*computed+TINY,work)};
+}
+
+Enclosure rowConstant(double value, Work& work)
+{
+   return {abs(exact(value,work)),0};
+}
+
+Enclosure rowCoordinate(SCIP_VAR* var, const std::vector<SCIP_VAR*>& variables,
+   const std::vector<Rational>& box, Work& work)
+{
+   work.tick();
+   auto found=std::find(variables.begin(),variables.end(),var);
+   if( found==variables.end() ) throw Decline();
+   return {box[found-variables.begin()],0};
+}
+
+/** Follow the original handler's sum and product order before collecting any terms. */
+Enclosure expressionError(SCIP* scip, SCIP_EXPR* expr, const std::vector<SCIP_VAR*>& variables,
+   const std::vector<Rational>& box, Work& work, int depth=0)
+{
+   work.tick();
+   if( depth>64 ) throw Decline();
+   if( SCIPisExprValue(scip,expr) ) return rowConstant(SCIPgetValueExprValue(expr),work);
+   if( SCIPisExprVar(scip,expr) ) return rowCoordinate(SCIPgetVarExprVar(expr),variables,box,work);
+   SCIP_EXPR** children=SCIPexprGetChildren(expr);
+   if( SCIPisExprPower(scip,expr) )
+   {
+      Enclosure base=expressionError(scip,children[0],variables,box,work,depth+1);
+      double exponent=SCIPgetExponentExprPow(expr);
+      if( exponent==0.0 ) return {1,0};
+      if( !powLibrary() ) throw Decline();
+      if( exponent==1.0 ) return accumulate(base,{1,0},true,work,64*UNIT);
+      if( exponent==2.0 ) return accumulate(base,base,true,work,64*UNIT);
+      throw Decline();
+   }
+   bool sum=SCIPisExprSum(scip,expr);
+   if( !sum && !SCIPisExprProduct(scip,expr) ) throw Decline();
+   Enclosure result=rowConstant(sum ? SCIPgetConstantExprSum(expr) : SCIPgetCoefExprProduct(expr),work);
+   for( int i=0; i<SCIPexprGetNChildren(expr); ++i )
+   {
+      Enclosure child=expressionError(scip,children[i],variables,box,work,depth+1);
+      if( sum ) child=accumulate(rowConstant(SCIPgetCoefsExprSum(expr)[i],work),child,true,work);
+      result=accumulate(result,child,!sum,work);
+   }
+   return result;
+}
+
+Rational rowEvaluationError(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>& variables,
+   const std::vector<Rational>& box, Work& work)
+{
+   if( std::string(SCIPconshdlrGetName(SCIPconsGetHdlr(cons)))=="nonlinear" )
+      return expressionError(scip,SCIPgetExprNonlinear(cons),variables,box,work).error;
+   Enclosure result{0,0};
+   for( int j=0; j<SCIPgetNVarsLinear(scip,cons); ++j )
+   {
+      Enclosure term=accumulate(rowConstant(SCIPgetValsLinear(scip,cons)[j],work),
+         rowCoordinate(SCIPgetVarsLinear(scip,cons)[j],variables,box,work),true,work);
+      result=accumulate(result,term,false,work);
+   }
+   // SCIP clamps linear activity at its infinity value before comparing it to the side.
+   if( result.magnitude+result.error >= exact(SCIPinfinity(scip),work) ) throw Decline();
+   return result.error;
+}
+
 /** One side of a source row: activity <= side. */
 struct SidedRow
 {
    Polynomial activity;
    Rational side;
+   Rational evaluationerror;
 };
 
 /** Bounds how far a row of degree at most two, all that capture admits, can move
@@ -220,7 +337,7 @@ struct Source
    std::vector<long long> lower, upper;
    Polynomial objective;
    std::vector<SidedRow> rows;
-   Rational feastol;
+   Rational feastol, integrality;
    std::vector<Polynomial> sourceinequalities; // Includes both sides and the carrier row.
    SCIP_VAR* carrier=nullptr;
    Polynomial carrierbody;
@@ -293,10 +410,13 @@ void requireSearchedRange(SCIP* scip,double lb,double ub,long long lower,long lo
 /** Supports a direct linear objective or one free continuous objective carrier. */
 Source source(SCIP* scip, Work& work)
 {
+#if !defined(__x86_64__)
+   throw Decline();
+#endif
    Source result;
    result.feastol = exact(SCIPfeastol(scip),work);
    int count = SCIPgetNOrigVars(scip);
-   if( SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
+   if( !scip_fp::binary64Environment() || SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
    requireDefaultRowChecks(scip);
    requireOrdinaryHandlers(scip,work);
@@ -329,6 +449,15 @@ Source source(SCIP* scip, Work& work)
    if( n < 1 || n > 10 ) throw Decline();
    std::vector<SCIP_VAR*> all = result.variables;
    if( carrier != nullptr ) all.push_back(carrier);
+   long long largest=0;
+   for( int i=0; i<n; ++i )
+      largest=std::max({largest,std::abs(result.lower[i]),std::abs(result.upper[i])});
+   /* An accepted integer value x satisfies x - floor(x + tau) <= tau in
+    * binary64, so its distance to an integer is at most iota. */
+   result.integrality=result.feastol*(1+2*UNIT)+UNIT*(largest+1);
+   std::vector<Rational> box;
+   for( int i=0; i<n; ++i )
+      box.push_back(std::max(std::abs(result.lower[i]),std::abs(result.upper[i]))+result.integrality);
    Rational sign = SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE ? 1 : -1;
    add(result.objective, {}, work.checked(sign*exact(SCIPgetOrigObjoffset(scip),work)), work);
    for( int i=0; i<n; ++i ) add(result.objective, {i}, work.checked(sign*exact(SCIPvarGetObj(all[i]),work)), work);
@@ -376,8 +505,10 @@ Source source(SCIP* scip, Work& work)
       }
       else
       {
-         if( !SCIPisInfinity(scip,rhs) ) result.rows.push_back({poly,exact(rhs,work)});
-         if( !SCIPisInfinity(scip,-lhs) ) result.rows.push_back({scale(poly,-1,work),work.checked(-exact(lhs,work))});
+         if( SCIPisInfinity(scip,rhs) && SCIPisInfinity(scip,-lhs) ) continue;
+         Rational error=rowEvaluationError(scip,cons,result.variables,box,work);
+         if( !SCIPisInfinity(scip,rhs) ) result.rows.push_back({poly,exact(rhs,work),error});
+         if( !SCIPisInfinity(scip,-lhs) ) result.rows.push_back({scale(poly,-1,work),work.checked(-exact(lhs,work)),error});
       }
    }
    if( !carrierfound ) throw Decline();
@@ -430,10 +561,10 @@ std::vector<Rational> minimize(const Source& input, Work& work)
    }
    Rational continuous=evaluate(input.objective,center,work);
    // Exactly satisfied: accept. Otherwise exclude only what the solver cannot accept.
-   // It takes a coordinate within feastol of the integer (the shift bound) and a row
+   // It takes a coordinate within the integrality allowance of the integer and a row
    // within feastol*magnitude (the relative SCIPisFeasLE, the widest default row check),
-   // so it rejects every violation above their sum. Doubling the row term leaves slack
-   // for its floating-point evaluation. Anything smaller refuses the whole attempt.
+   // with slack for the comparison arithmetic. Include movement and evaluation error
+   // both in the violation and in the magnitude used by the comparison.
    auto feasible = [&](const std::vector<Rational>& point)
    {
       bool withinmargin=false;
@@ -441,8 +572,9 @@ std::vector<Rational> minimize(const Source& input, Work& work)
       {
          Rational activity=evaluate(row.activity,point,work);
          if( activity<=row.side ) continue;
-         Rational magnitude=std::max({Rational(1),Rational(abs(activity)),Rational(abs(row.side))});
-         Rational margin=work.checked(2*input.feastol*magnitude+shiftBound(row.activity,point,input.feastol,work));
+         Rational error=shiftBound(row.activity,point,input.integrality,work)+row.evaluationerror;
+         Rational magnitude=std::max({Rational(1),Rational(abs(activity)+error),Rational(abs(row.side))});
+         Rational margin=work.checked(2*input.feastol*magnitude+error+TINY);
          if( work.checked(activity-row.side) > margin ) return false;
          withinmargin=true;
       }

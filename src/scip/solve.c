@@ -123,6 +123,10 @@ SCIP_Bool SCIPsolveIsStopped(
    /* increase the number of calls to this method */
    SCIPstatIncrement(stat, set, nisstoppedcalls);
 
+   /* A solution event must finish before we unwind the solve. Check this before the gap test. */
+   if( set->boundauditfailed )
+      return TRUE;
+
    /* in case lowerbound >= upperbound, we do not want to terminate with SCIP_STATUS_GAPLIMIT but with the ordinary
     * SCIP_STATUS_OPTIMAL/INFEASIBLE/...
     */
@@ -4356,12 +4360,13 @@ SCIP_Bool restartAllowed(
    /**@todo enable certification for restarts */
    return set->nactivepricers == 0 && !set->reopt_enable
       && ( set->presol_maxrestarts == -1 || stat->nruns <= set->presol_maxrestarts )
-      && !(set->exact_enable) && !SCIPpumpFloorsActive(set->scip);
+      && !(set->exact_enable) && !set->scip->fractionalboundactive && !SCIPpumpFloorsActive(set->scip);
 }
 #else
 #define restartAllowed(set,stat)             ((set)->nactivepricers == 0 && !set->reopt_enable \
                                                 && ((set)->presol_maxrestarts == -1 || (stat)->nruns <= (set)->presol_maxrestarts)) \
-                                                && (!set->exact_enable) && !SCIPpumpFloorsActive((set)->scip)
+                                                && (!set->exact_enable) && !(set)->scip->fractionalboundactive \
+                                                && !SCIPpumpFloorsActive((set)->scip)
 #endif
 
 /** solves the focus node */

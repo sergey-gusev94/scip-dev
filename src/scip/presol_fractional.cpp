@@ -3,6 +3,7 @@
  * Certified common-denominator bounds. The LP supplies multiplier proposals;
  * exact rational residual evaluation supplies the bound. Original rows remain.
  */
+#include "scip/fp_environment.hpp"
 #include "scip/presol_fractional.h"
 #include "lpi/lpi.h"
 #include "scip/cons_linear.h"
@@ -11,9 +12,9 @@
 #include "scip/scipdefplugins.h"
 #include "scip/paid_bound_publication.h"
 #include "scip/solution_adoption.h"
+#include "scip/struct_scip.h"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
-#include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -450,7 +451,7 @@ struct Packet
    }
    void read()
    {
-      if (!std::numeric_limits<double>::is_iec559 || std::fegetround() != FE_TONEAREST)
+      if (!scip_fp::binary64Environment())
          throw Refuse(__LINE__);
       SCIP_Bool relative = FALSE;
       if (SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs", &relative) != SCIP_OKAY || relative)
@@ -953,6 +954,7 @@ struct Data
    bool ready = false, published = false, caught = false, attempted = false, acted = false, audited = false;
    double bound = 0, seconds = 0;
    double feastol = 0; // feasibility tolerance the certificate's allowances pay for
+   double transformed = 0; // installed bound in transformed minimization units
    Q minimized = 0;    // installed bound in original minimized units
    int failures = 0;
    long visits = 0;
@@ -968,6 +970,16 @@ static SCIP_DECL_PRESOLEXEC(execute)
 static SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr)
 {
    return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<Data *>(ptr)->feastol, FALSE);
+}
+static bool storedSolutionsCovered(SCIP *scip, Data *d)
+{
+   if (!SCIPadoptionPremisesHold(scip, d->feastol, FALSE))
+      return false;
+   SCIP_SOL **sols = SCIPgetSols(scip);
+   for (int i = 0; i < SCIPgetNSols(scip); ++i)
+      if (!adoption(scip, sols[i], d))
+         return false;
+   return true;
 }
 static SCIP_DECL_PRESOLEXIT(release)
 {
@@ -988,7 +1000,7 @@ static SCIP_DECL_PRESOLINIT(reset)
 static SCIP_DECL_PRESOLINITPRE(prepare)
 {
    auto *d = reinterpret_cast<Data *>(SCIPpresolGetData(presol));
-   if (!d->enabled || d->attempted)
+   if (!d->enabled || d->attempted || SCIPisReoptEnabled(scip))
       return SCIP_OKAY;
    d->attempted = true;
    auto start = Clock::now();
@@ -1023,16 +1035,17 @@ static SCIP_DECL_PRESOLINITPRE(prepare)
    return SCIP_OKAY;
 }
 // A later incumbent below the installed paid bound contradicts its
-// allowances: report a contract failure. Original units survive restarts.
+// allowances: report a contract failure.
 static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
 {
    if (!d->acted || sol == nullptr)
       return SCIP_OKAY;
-   double value = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, sol);
-   bool below = !std::isfinite(value);
+   double original = SCIPgetSolOrigObj(scip, sol);
+   double transformed = SCIPgetSolTransObj(scip, sol);
+   bool below = !std::isfinite(transformed) || transformed < d->transformed || !std::isfinite(original);
    try
    {
-      below = below || q(value) < d->minimized;
+      below = below || int(SCIPgetObjsense(scip)) * q(original) < d->minimized;
    }
    catch (...)
    {
@@ -1042,13 +1055,14 @@ static SCIP_RETCODE audit(SCIP *scip, Data *d, SCIP_SOL *sol)
       return SCIP_OKAY;
    ++d->failures;
    SCIPwarningMessage(scip,
-                      "fractional-homogenization: later incumbent %.17g below published bound %.17g; "
-                      "contract failure\n",
-                      SCIPgetSolOrigObj(scip, sol), d->bound);
+                      "fractional-homogenization: later incumbent crosses the published bound "
+                      "(transformed %.17g vs %.17g, original %.17g vs %.17g)\n",
+                      transformed, d->transformed, original, d->bound);
    SCIPinfoMessage(scip, nullptr, "[fractional-homogenization] contract_failures=%d later_incumbent=1\n",
                    d->failures);
    d->acted = false;
-   return SCIP_INVALIDDATA;
+   SCIPmarkBoundAuditFailed(scip);
+   return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXEC(publish)
 {
@@ -1057,51 +1071,58 @@ static SCIP_DECL_EVENTEXEC(publish)
       return audit(scip, d, SCIPeventGetSol(event));
    if (!d->enabled || !d->ready || d->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
+   auto start = Clock::now();
    assert(SCIPgetStage(scip) == SCIP_STAGE_SOLVING);
    d->published = true;
    // NODEFOCUSED precedes SCIP's copy of the domain (pseudo-objective)
    // bound into the node. Compare both, in transformed minimization units.
    double current = std::max(SCIPgetLocalLowerbound(scip), SCIPgetPseudoObjval(scip));
    double internal = 0;
-   bool transported = false, registered = false, compatible = false;
+   bool transported = false, covered = false, compatible = false;
    try
    {
       // d->bound is outward in original units, so objsense * d->bound is a
       // valid exact lower bound in original minimized units.
       d->minimized = Q(int(SCIPgetObjsense(scip))) * q(d->bound);
       transported = SCIPpaidBoundTransport(scip, d->minimized, &internal);
-      // Register the adoption check before the incumbent guard, so that the
-      // guard and the check together cover every stored solution.
-      registered = transported && SCIPadoptionPremisesHold(scip, d->feastol, FALSE) &&
-                   SCIPaddAdoptionCheck(scip, adoption, d);
-      compatible = registered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+      if (transported && SCIPisGT(scip, internal, current))
+      {
+         covered = storedSolutionsCovered(scip, d);
+         compatible = covered && SCIPpaidBoundIncumbentsCompatible(scip, internal, d->minimized);
+      }
    }
    catch (...)
    {
-      transported = compatible = false; // refuse; nothing was installed
+      transported = false; // refuse; nothing was installed
    }
    if (!transported)
       SCIPinfoMessage(scip, nullptr, "fractional bound refused: no outward transformed bound\n");
-   else if (!registered)
-      SCIPinfoMessage(scip, nullptr, "fractional bound refused: changed tolerances or no adoption check\n");
-   else if (!compatible)
-      SCIPinfoMessage(scip, nullptr,
-                      "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
-                      d->bound);
    else if (SCIPisGT(scip, internal, current))
    {
-      // Install the outward transformed value; SCIPupdateLocalDualbound
-      // would retransform in floating point and could round inward.
-      SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
-      d->acted = true;
+      if (!covered)
+         SCIPinfoMessage(scip, nullptr, "fractional bound refused: changed tolerances or uncovered stored solution\n");
+      else if (!compatible)
+         SCIPinfoMessage(scip, nullptr,
+                         "fractional bound refused: original-unit bound %.17g crosses a stored incumbent\n",
+                         d->bound);
+      else if (!SCIPaddAdoptionCheck(scip, adoption, d))
+         SCIPinfoMessage(scip, nullptr, "fractional bound refused: cannot enforce adoption check\n");
+      else
+      {
+         // Keep this tree: a restart would pass the bound through SCIP's
+         // ordinary floating-point objective conversions.
+         scip->fractionalboundactive = TRUE;
+         d->acted = true;
+         d->transformed = internal;
+         SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
+      }
    }
-   if (!d->acted)
-      SCIPremoveAdoptionCheck(scip, adoption, d);
    SCIPinfoMessage(scip, nullptr, "fractional certified original bound=%.17g visits=%ld used=%d\n", d->bound,
                    d->visits, d->acted ? 1 : 0);
+   double seconds = std::chrono::duration<double>(Clock::now() - start).count();
    SCIPinfoMessage(scip, nullptr,
-                   "[feature] name=fractional-homogenization applicable=1 acted=%d seconds=0.000000\n",
-                   d->acted ? 1 : 0);
+                   "[feature] name=fractional-homogenization applicable=1 acted=%d seconds=%.6f\n",
+                   d->acted ? 1 : 0, seconds);
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(startEvents)
@@ -1109,7 +1130,7 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
    if (!d->enabled || !d->ready)
       return SCIP_OKAY;
-   // Audit every later incumbent, also after a restart that keeps the bound.
+   // Audit later incumbents while the bound is in use.
    d->audited = true;
    SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, nullptr));
    if (d->published)
@@ -1121,6 +1142,8 @@ static SCIP_DECL_EVENTINITSOL(startEvents)
 static SCIP_DECL_EVENTEXITSOL(stopEvents)
 {
    auto *d = reinterpret_cast<Data *>(SCIPeventhdlrGetData(eventhdlr));
+   scip->fractionalboundactive = FALSE;
+   d->acted = false;
    if (d->audited)
    {
       d->audited = false;

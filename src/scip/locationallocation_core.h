@@ -4,7 +4,7 @@
 #define SCIP_LOCATIONALLOCATION_CORE_H
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
-#include <cfenv>
+#include "fp_environment.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -71,12 +71,7 @@ struct Work
               + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                   std::chrono::duration<double> (seconds)))
    {
-      need (std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits == 53
-                && std::fegetround () == FE_TONEAREST,
-            "arithmetic mode");
-#ifdef __FAST_MATH__
-      throw Refuse ("unsafe reassociation");
-#endif
+      need (scip_fp::binary64Environment (), "arithmetic mode");
    }
    void
    charge (uint64_t n = 1)

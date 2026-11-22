@@ -6,6 +6,7 @@
 #include "scip/struct_scip.h"
 #ifdef PARTITION_CANDIDATE
 #include "scip/cons_linear.h"
+#include "scip/pub_message.h"
 #include "scip/partition_scip_adapter.hpp"
 #include "scip/presol_partitionpatterns.h"
 using namespace partitionpatterns;
@@ -53,11 +54,108 @@ static SCIP_Bool supplyIncumbent(SCIP *scip, double value, bool checked) {
 }
 #endif
 static int assertions = 0;
-static void require(bool value) {
+static void require(bool value, const char* message = "partition regression failed") {
    ++assertions;
    if (!value)
-      throw std::runtime_error("partition regression failed");
+      throw std::runtime_error(message);
 }
+#ifdef PARTITION_CANDIDATE
+static SCIP_DECL_MESSAGEWARNING(countAuditWarning) {
+   auto& warnings = *reinterpret_cast<int*>(SCIPmessagehdlrGetData(messagehdlr));
+   if (msg && std::string(msg).find("stored solution below the certified floor") != std::string::npos)
+      ++warnings;
+}
+
+static SCIP_DECL_HEUREXEC(submitFloorCrossings) {
+   SCIP_CONS* floor = SCIPfindCons(scip, "partitionpatterns_bound");
+   require(floor != nullptr, "installed floor was not found");
+   SCIP_VAR* carrier = SCIPfindVar(scip, "t");
+   require(carrier != nullptr, "carrier was not found");
+   SCIP_CALL(SCIPgetTransformedVar(scip, carrier, &carrier));
+   double coefficient = 0;
+   for (int j = 0; j < SCIPgetNVarsLinear(scip, floor); ++j)
+      if (SCIPgetVarsLinear(scip, floor)[j] == carrier)
+         coefficient = SCIPgetValsLinear(scip, floor)[j];
+   require(coefficient > 0, "installed floor has no positive carrier coefficient");
+   double side = SCIPgetLhsLinear(scip, floor);
+   SCIP_SOL* best = nullptr;
+   for (double fraction : {0.5, 0.25}) {
+      SCIP_SOL* sol = nullptr;
+      SCIP_CALL(SCIPcreateSol(scip, &sol, heur));
+      double value = (side - fraction * SCIPfeastol(scip)) / coefficient;
+      SCIP_CALL(SCIPsetSolVal(scip, sol, carrier, value));
+      require(exact(coefficient)*exact(value) < exact(side), "point did not cross the floor exactly");
+      SCIP_RESULT checked = SCIP_DIDNOTRUN;
+      SCIP_CALL(SCIPcheckCons(scip, floor, sol, TRUE, TRUE, FALSE, &checked));
+      require(checked == SCIP_FEASIBLE, "crossing was outside the floor tolerance");
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+      require(stored, "SCIP did not store the crossing");
+      if (best)
+         require(SCIPgetBestSol(scip) == best, "the second crossing became the best solution");
+      else
+         best = SCIPgetBestSol(scip);
+   }
+   *result = SCIP_FOUNDSOL;
+   return SCIP_OKAY;
+}
+
+static void auditFloor(SCIP* scip, const char* path, bool beforePublication) {
+   int warnings = 0;
+   SCIP_MESSAGEHDLR* messages = nullptr;
+   SCIP_CALL_ABORT(SCIPmessagehdlrCreate(&messages, FALSE, nullptr, FALSE, countAuditWarning,
+      nullptr, nullptr, nullptr, reinterpret_cast<SCIP_MESSAGEHDLRDATA*>(&warnings)));
+   SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, messages));
+   SCIP_CALL_ABORT(SCIPmessagehdlrRelease(&messages));
+   SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/partitionpatterns/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/partitionpatterns/searchlimit", 0));
+   SCIP_HEUR* heur = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeHeurBasic(scip, &heur, "floorcrossings", "submit two stored floor crossings",
+      'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitFloorCrossings, nullptr));
+   SCIP_CALL_ABORT(SCIPreadProb(scip, path, nullptr));
+   auto& data = *SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"));
+   if (beforePublication) {
+      SCIP_VAR* carrier = SCIPfindVar(scip, "t");
+      // Keep the unchecked point's objective finite while its carrier is unavailable.
+      SCIP_CALL_ABORT(SCIPchgVarObj(scip, carrier, .25));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      SCIP_CALL_ABORT(SCIPgetTransformedVar(scip, carrier, &carrier));
+      SCIP_SOL* sol = nullptr;
+      SCIP_CALL_ABORT(SCIPcreateSol(scip, &sol, nullptr));
+      SCIP_CALL_ABORT(SCIPsetSolVal(scip, sol, carrier, SCIPinfinity(scip)));
+      SCIP_Bool stored = FALSE;
+      SCIP_CALL_ABORT(SCIPaddSolFree(scip, &sol, &stored));
+      require(stored && SCIPisInfinity(scip, SCIPgetSolVal(scip, SCIPgetBestSol(scip), carrier)),
+              "SCIP did not store the unavailable coordinate");
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      require(!data.plan.acted && SCIPfindCons(scip, "partitionpatterns_bound") == nullptr,
+              "a stored point with unavailable activity must prevent installing the floor");
+      require(data.plan.reason == "incumbent below paid bound or activity unavailable");
+      SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+      SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, nullptr));
+      return;
+   }
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   require(data.plan.acted && (data.plan.outcome == "bound-L" || data.plan.outcome == "bound-target"));
+   std::cout << "outcome=" << data.plan.outcome << "\n";
+   SCIP_SOL* unavailable = nullptr;
+   SCIP_CALL_ABORT(SCIPcreateOrigSol(scip, &unavailable, nullptr));
+   SCIP_CALL_ABORT(SCIPsetSolVal(scip, unavailable, SCIPfindVar(scip, "t"), SCIPinfinity(scip)));
+   require(!data.audit.accepts(scip, unavailable), "the audit accepted a SCIP infinity value");
+   SCIP_CALL_ABORT(SCIPfreeSol(scip, &unavailable));
+   // Relax only the presolved carrier row so SCIP can store the test points.
+   SCIP_CONS* epigraph = SCIPfindCons(scip, "c4");
+   require(epigraph != nullptr && SCIPconsIsTransformed(epigraph), "transformed epigraph was not found");
+   SCIP_CALL_ABORT(SCIPchgLhsLinear(scip, epigraph, 0.49));
+   SCIP_RETCODE code = SCIPsolve(scip);
+   require(code == SCIP_INVALIDDATA && SCIPgetStatus(scip) == SCIP_STATUS_UNKNOWN, "the floor audit did not stop the solve");
+   require(warnings == 2, "expected both the best and non-best crossings to be audited");
+   SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+   SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, nullptr));
+}
+#endif
 static std::vector<std::string> order(SCIP *scip) {
    std::vector<std::string> names;
    auto p = SCIPgetPresols(scip);
@@ -78,6 +176,10 @@ int main(int argc, char **argv) {
       SCIP_Bool applicable;
       SCIP_CALL_ABORT(SCIPpartitionpatternsScan(scip, &applicable));
       std::cout << "applicable=" << applicable << "\n";
+#endif
+   } else if (argc > 2 && std::string(argv[1]) == "--audit-floor") {
+#ifdef PARTITION_CANDIDATE
+      auditFloor(scip, argv[2], argc > 3 && std::string(argv[3]) == "before-publication");
 #endif
    } else if (argc > 2 && std::string(argv[1]) == "--fixed-safety") {
 #ifdef PARTITION_CANDIDATE
@@ -164,7 +266,7 @@ int main(int argc, char **argv) {
             require(plan.acted && plan.outcome == "proof-finish");
          else
             require(!plan.acted && plan.reason == (mode == "incumbent" ? "incumbent below optimum"
-                                                                         : "incumbent below paid bound"));
+                                                                         : "incumbent below paid bound or activity unavailable"));
       } else {
          SCIP_CALL_ABORT(SCIPsolve(scip));
          require(!plan.acted);

@@ -394,8 +394,8 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
          for (SCIP_VAR *v : all)
             call(SCIPsetSolVal(s, sol, v, 0));
          SCIP_Bool stored = FALSE;
-         SCIP_RETCODE code = SCIPaddSol(s, sol, &stored);
-         verify(code == SCIP_INVALIDDATA);
+         call(SCIPaddSol(s, sol, &stored));
+         verify(stored && SCIPsolve(s) == SCIP_INVALIDDATA && SCIPgetStatus(s) == SCIP_STATUS_UNKNOWN);
          call(SCIPfreeSol(s, &sol));
       }
       call(SCIPfreeTransform(s));

@@ -2,6 +2,7 @@
 #ifndef SCIP_PARTITION_SCIP_ADAPTER_HPP
 #define SCIP_PARTITION_SCIP_ADAPTER_HPP
 
+#include "scip/floor_audit.hpp"
 #include "scip/partition_certificate.hpp"
 #include "scip/scip.h"
 #include <string>
@@ -59,5 +60,6 @@ struct SCIP_PresolData {
    SCIP_Bool enabled = TRUE;
    int searchlimit = 200000000;
    partitionpatterns::scipadapter::Plan plan;
+   scip_floor::Audit audit{"partitionpatterns"};
 };
 #endif

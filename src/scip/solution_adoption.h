@@ -10,17 +10,22 @@
  * every route (add, try, the free and exact variants), only if every registered check accepts it. The stored
  * solutions, and so the primal bound, then lie in the set the certificate covers.
  *
- * A check is registered before the feature's incumbent guard compares the bound with the stored solutions, and
- * stays registered until the transformed problem is freed.
+ * A feature registers its check before installing the result it protects. Reductions derived from the result
+ * can outlive the search tree, so the feature keeps the check registered until the transformed problem is freed.
+ * The registry checks solutions at storage time. If a result requires the same check on previously stored
+ * solutions, the feature runs it on those solutions before installation, as ratio objectives does.
  *
  * Refusing to store a solution is not enough on its own: when enforcement accepts a node's solution, SCIP closes
  * the node as a feasible leaf, and a refused solution would take the node's region with it. The constraint
  * handler "adoption" (included with the default plugins) therefore runs the registered checks in enforcement, at
  * a priority below the handlers that can reject a solution. The first registration adds one constraint of this
  * handler to the transformed problem (it stays, and does nothing once no check is registered); before that the
- * handler is inactive. Symmetry handling is installed at the end of presolve, before any registration; the
- * constraint turns it off only in sub-SCIP copies and in a presolve after a restart (a speed cost only). Features check their tolerance premises before installing a bound; a premise changed later is
- * detected at the next check, which stops the solve with the node open. A refused solution never closes or
+ * handler is inactive. Pedigree lifting, nuclear root bounds, and log-space monomials register before presolve
+ * ends when they act. SCIP then skips component decomposition and, with the default timing after presolve,
+ * symmetry handling. If symmetry is computed before presolve, nuclear and log-space register too late to skip it.
+ * The constraint also disables symmetry handling in sub-SCIP copies and in presolve after a restart. Features
+ * check their tolerance premises before installing a bound. A premise changed later is detected at the next
+ * check, which stops the solve with the node open. A refused solution never closes or
  * cuts off its node: SCIP branches on unfixed integer variables; otherwise the handler stops the solve with the
  * node kept open, so its lower bound stays in the reported dual bound and the solve claims no optimality.
  */
@@ -112,6 +117,13 @@ SCIP_RETCODE SCIPsetAdoptionEnforce(
    SCIP_SET*             set,                /**< global SCIP settings */
    SCIP_SOL*             sol,                /**< enforced relaxation solution, or NULL */
    SCIP_RESULT*          result              /**< result of the enforcement */
+   );
+
+/** Records a bound audit failure from a solution event. SCIP stops after the event and returns
+ *  SCIP_INVALIDDATA from the solve. The failure persists until the transformed problem is freed. */
+SCIP_EXPORT
+void SCIPmarkBoundAuditFailed(
+   SCIP*                 scip                /**< global SCIP data structure */
    );
 
 /** calls every registered final hook; returns the first error */

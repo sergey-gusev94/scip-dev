@@ -2,6 +2,8 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include "scip/pub_presol.h"
+#include "scip/cons_linear.h"
+#include <math.h>
 #include "scip/presol_binaryaliases.h"
 #include "include/scip_test.h"
 
@@ -134,6 +136,47 @@ Test(binaryaliases, field_margin_below_integrality_allowance_declines)
    cr_assert(accepted);
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(reductions(), 0);
+}
+/* Both routes must include the value that rounds up in SCIP's floor test.
+ * The model coefficients put each strict margin between the old and new
+ * thresholds at feastol = 1e-8. */
+static void checkFloorBoundary(SCIP_Real y, SCIP_Real z, SCIP_Real carrier)
+{
+   SCIP_SOL* sol;
+   SCIP_Bool accepted = FALSE;
+   SCIP_Real tau = SCIPfeastol(scip);
+   SCIP_Real x = 1.0 - tau;
+   cr_assert(1.0 - x > tau + ldexp(tau, -30));
+   cr_assert(SCIPisFeasIntegral(scip, x));
+   SCIP_CALL( SCIPcreateOrigSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[0], x) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[1], y) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[2], z) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, vars[3], carrier) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &accepted, FALSE, FALSE) );
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+   cr_assert(accepted);
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(reductions(), 0);
+}
+Test(binaryaliases, endpoint_margin_includes_floor_rounding)
+{
+   SCIP_CONS* cons;
+   SCIP_Real small = 0x1.602ff7p-25;
+   SCIP_Real coefs[] = { -(1.0 + small), 1.0, small };
+   SCIP_CALL( SCIPsetRealParam(scip, "numerics/feastol", 1e-8) );
+   SCIP_CALL( SCIPcreateConsBasicLinear(scip, &cons, "link", 3, vars, coefs, 0.0, 0.0) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   addcons("[nonlinear] <obj>: <x0>*<x1> - <w> <= 0;");
+   SCIP_Real boundary = 1.0 - SCIPfeastol(scip);
+   checkFloorBoundary(boundary, boundary, boundary * boundary);
+}
+Test(binaryaliases, quadratic_margin_includes_floor_rounding)
+{
+   SCIP_CALL( SCIPsetRealParam(scip, "numerics/feastol", 1e-8) );
+   addcons("[nonlinear] <obj>: 3.00000149e-8*<x0> + <x0>*<x1> - <w> <= 0;");
+   checkFloorBoundary(0.0, 0.0, 3.00000149e-8);
 }
 /* Endpoint activity error counts raw entries: 2^53 x3 - 2^53 x3 cancels in the
  * merged row but makes SCIP accept x0 = 1, x1 = x2 = 0, x3 = 1. */

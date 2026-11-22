@@ -796,6 +796,8 @@ set(scipheaders
     scip/presol_integerquadratic.h
     scip/presol_partitionpatterns.h
     scip/partition_certificate.hpp
+    scip/fp_environment.hpp
+    scip/floor_audit.hpp
     scip/partition_scip_adapter.hpp
     scip/presol_rectanglelayouts.h
     scip/presol_milp.h

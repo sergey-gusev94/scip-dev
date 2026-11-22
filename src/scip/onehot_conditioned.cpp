@@ -10,8 +10,9 @@
 #include "scip/expr_product.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_event.h"
+#include "scip/solution_adoption.h"
 #include "scip/optimum_publication.h"
-#include <cfenv>
+#include "scip/fp_environment.hpp"
 #include <cmath>
 #include <chrono>
 #include <unordered_map>
@@ -24,40 +25,29 @@ struct Audit
 {
    std::optional<double> bound;
    unsigned below = 0;
-   bool caught = false;
+   int filterpos = -1;
 };
 static SCIP_DECL_EVENTEXEC(auditIncumbent)
 {
    auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
-   SCIP_SOL* solution = SCIPgetBestSol(scip);
-   if( audit->bound && solution && *audit->bound > SCIPgetSolOrigObj(scip,solution) )
+   SCIP_SOL* solution = SCIPeventGetSol(event);
+   if( audit->bound && solution && !(SCIPgetSolOrigObj(scip,solution) >= *audit->bound) )
    {
       ++audit->below;
       SCIP_Bool original = FALSE;
-      SCIP_CALL( SCIPcheckSolOrig(scip,solution,&original,FALSE,TRUE) );
+      SCIPmarkBoundAuditFailed(scip);
+      (void)SCIPcheckSolOrig(scip,solution,&original,FALSE,TRUE);
       SCIPinfoMessage(scip,nullptr,"[onehotfloor] below_bound_incumbents=%u original_ok=%d completion_credit=0\n",
          audit->below,int(original));
-   }
-   return SCIP_OKAY;
-}
-static SCIP_DECL_EVENTINIT(initAudit)
-{
-   auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
-   audit->bound.reset(); audit->below = 0;
-   SCIP_Bool enabled = FALSE;
-   SCIP_CALL( SCIPgetBoolParam(scip,"presolving/onehotfloor/enabled",&enabled) );
-   if( enabled )
-   {
-      SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,nullptr) );
-      audit->caught = true;
    }
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXIT(exitAudit)
 {
    auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr));
-   if( audit->caught ) SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_BESTSOLFOUND,eventhdlr,nullptr,-1) );
-   audit->caught = false;
+   if( audit->filterpos >= 0 )
+      SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_SOLFOUND,eventhdlr,nullptr,audit->filterpos) );
+   *audit = Audit{};
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTFREE(freeAudit)
@@ -225,7 +215,6 @@ extern "C" SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip)
    SCIP_EVENTHDLR* handler = nullptr;
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&handler,"onehotfloorcheck","audit late incumbents below an original scalar",
       auditIncumbent,reinterpret_cast<SCIP_EVENTHDLRDATA*>(new Audit())) );
-   SCIP_CALL( SCIPsetEventhdlrInit(scip,handler,initAudit) );
    SCIP_CALL( SCIPsetEventhdlrExit(scip,handler,exitAudit) );
    SCIP_CALL( SCIPsetEventhdlrFree(scip,handler,freeAudit) );
    return SCIP_OKAY;
@@ -240,7 +229,8 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
    uint64_t nodes = 0; int omitted = 0;
    try
    {
-      if( std::fegetround() != FE_TONEAREST ) throw ca::Refusal("rounding mode");
+      if( SCIPisReoptEnabled(scip) ) throw ca::Refusal("reoptimization");
+      if( !scip_fp::binary64Environment() ) throw ca::Refusal("floating-point environment");
       if( SCIPgetObjsense(scip) != SCIP_OBJSENSE_MINIMIZE || SCIPgetOrigObjoffset(scip) != 0
          || SCIPgetOrigObjscale(scip) != 1 || SCIPgetNActivePricers(scip) != 0 ) throw ca::Refusal("objective/pricer");
       double remaining = 60;
@@ -408,8 +398,11 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool* solved, 
       if( SCIPisStopped(scip) || SCIPgetTransObjoffset(scip) != 0 || SCIPgetTransObjscale(scip) != 1
          || !SCIPoptimumPublicationAllowed(scip,value,witness,witness != nullptr) || !matches(witness) )
          throw ca::Refusal("exact optimum publication guard");
+      SCIP_EVENTHDLR* handler = SCIPfindEventhdlr(scip,"onehotfloorcheck");
+      auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(handler));
+      if( audit->filterpos < 0 )
+         SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_SOLFOUND,handler,nullptr,&audit->filterpos) );
       SCIP_CALL( SCIPupdateLocalDualbound(scip,value) );
-      auto* audit = reinterpret_cast<Audit*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip,"onehotfloorcheck")));
       audit->bound = value;
       completed = true; acted = true; *solved = TRUE;
       SCIPinfoMessage(scip,nullptr,"[onehotfloor] attainer_stored=%d\n",int(stored || witness != nullptr));

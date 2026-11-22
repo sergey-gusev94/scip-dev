@@ -262,8 +262,8 @@ Test(nlhdlrperspective, detectandfree1, .init = setup, .fini = teardown)
    /* for a sum, detect wants another (non default) nlhdlr to have detected; pretend that convex has detected */
    ownerdata = SCIPexprGetOwnerData(expr);
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &ownerdata->enfos, 2) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[0]) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[0]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPABELOW;
@@ -328,8 +328,8 @@ Test(nlhdlrperspective, detectandfree2, .init = setup, .fini = teardown)
    /* detect wants another nlhdlr to have detected; pretend that convex has detected */
    ownerdata = SCIPexprGetOwnerData(expr);
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &ownerdata->enfos, 2) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[0]) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[0]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPABELOW;
@@ -396,8 +396,8 @@ Test(nlhdlrperspective, detectandfree3, .init = setup, .fini = teardown)
    /* detect wants another nlhdlr to have detected; pretend that convex has detected */
    ownerdata = SCIPexprGetOwnerData(expr);
    SCIP_CALL( SCIPallocBlockMemoryArray(scip, &ownerdata->enfos, 2) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[0]) );
-   SCIP_CALL( SCIPallocBlockMemory(scip, &ownerdata->enfos[1]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[0]) );
+   SCIP_CALL( SCIPallocClearBlockMemory(scip, &ownerdata->enfos[1]) );
    ownerdata->nenfos = 2;
    ownerdata->enfos[0]->nlhdlr = nlhdlr_conv;
    ownerdata->enfos[0]->nlhdlrparticipation = SCIP_NLHDLR_METHOD_SEPAABOVE;

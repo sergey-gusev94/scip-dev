@@ -176,11 +176,18 @@ SCIP_RETCODE SCIPsetAdoptionEnforce(
    return SCIP_OKAY;
 }
 
+void SCIPmarkBoundAuditFailed(
+   SCIP*                 scip
+   )
+{
+   scip->set->boundauditfailed = TRUE;
+}
+
 SCIP_RETCODE SCIPsetAdoptionFinal(
    SCIP_SET*             set
    )
 {
-   SCIP_RETCODE first = SCIP_OKAY;
+   SCIP_RETCODE first = set->boundauditfailed ? SCIP_INVALIDDATA : SCIP_OKAY;
    int i;
 
    /* every hook runs; the first error is returned */
