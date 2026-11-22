@@ -11,11 +11,10 @@
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/fp_environment.hpp"
 #include "scip/optimum_publication.h"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
-#include <cfenv>
-#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -25,9 +24,6 @@
 #include <vector>
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
-#endif
-#if defined(__x86_64__)
-#include <xmmintrin.h>
 #endif
 
 namespace
@@ -199,17 +195,6 @@ CapturedRow captureRow(SCIP* scip, SCIP_CONS* cons, const std::vector<SCIP_VAR*>
    }
    else throw Decline();
    return result;
-}
-
-/** Binary64 arithmetic with round-to-nearest and gradual underflow. */
-bool standardRowArithmetic()
-{
-#if defined(__x86_64__) && !defined(__FAST_MATH__)
-   return std::numeric_limits<double>::is_iec559 && std::numeric_limits<double>::digits==53
-      && FLT_EVAL_METHOD==0 && std::fegetround()==FE_TONEAREST && (_mm_getcsr() & 0xe040)==0;
-#else
-   return false;
-#endif
 }
 
 /** Same glibc pow premise as integer-energy. */
@@ -428,7 +413,7 @@ Source source(SCIP* scip, Work& work)
    Source result;
    result.feastol = exact(SCIPfeastol(scip),work);
    int count = SCIPgetNOrigVars(scip);
-   if( !standardRowArithmetic() || SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
+   if( !scip_fp::binary64Environment() || SCIPisExact(scip) || count < 1 || count > 11 || SCIPgetNOrigConss(scip) > 24 || SCIPgetNActivePricers(scip) != 0
       || SCIPgetNActiveBenders(scip) != 0 ) throw Decline();
    requireDefaultRowChecks(scip);
    requireOrdinaryHandlers(scip,work);
