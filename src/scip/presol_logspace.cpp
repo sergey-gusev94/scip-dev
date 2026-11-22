@@ -9,6 +9,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include "scip/scipdefplugins.h"
+#include "scip/solution_adoption.h"
 #include "lowdim/interval.hpp"
 #include <algorithm>
 #include <boost/multiprecision/cpp_int.hpp>
@@ -50,6 +51,8 @@ struct LSCode {
 struct SCIP_PresolData {
   SCIP_Bool enabled = TRUE;
   bool done = false;
+  double feastol = 0.0;
+  SCIP_Bool allowrelmaxabs = FALSE;
   std::vector<SCIP_VAR *> physical, logs, owned;
   struct Table {
     std::vector<SCIP_VAR *> weights;
@@ -65,6 +68,7 @@ struct Plan {
   SCIP *scip;
   int work = 0, visits = 0;
   double tol;
+  SCIP_Bool relmaxabs = FALSE;
   std::vector<SCIP_VAR *> vars;
   std::map<SCIP_VAR *, int> index;
   std::vector<double> low, high, ulo, uhi;
@@ -411,10 +415,7 @@ void read(Plan &p) {
           int i = a->first.begin()->first, j = b->first.begin()->first;
           if (p.low[i] <= 0)
             continue;
-          SCIP_Bool rel = FALSE;
-          SCIP_CALL_ABORT(SCIPgetBoolParam(
-              p.scip, "constraints/linear/checkrelmaxabs", &rel));
-          Q eps = Q(64) * DBL_EPSILON + (rel ? Q(p.tol) : Q(0));
+          Q eps = Q(64) * DBL_EPSILON + (p.relmaxabs ? Q(p.tol) : Q(0));
           Q val = ((1 - eps) * a->second * Q(p.low[i]) - Q(p.tol)) /
                   ((1 + eps) * (-b->second));
           p.low[j] = std::max(p.low[j], down(val));
@@ -460,10 +461,7 @@ void read(Plan &p) {
       }
       // Decoder acceptance includes coefficient-weighted evaluation error.
       // Solve its unknown |count| contribution before building log tubes.
-      SCIP_Bool relative = FALSE;
-      SCIP_CALL_ABORT(SCIPgetBoolParam(
-          p.scip, "constraints/linear/checkrelmaxabs", &relative));
-      Q beta = Q(128) * DBL_EPSILON + (relative ? Q(p.tol) : Q(0));
+      Q beta = Q(128) * DBL_EPSILON + (p.relmaxabs ? Q(p.tol) : Q(0));
       Q scale = abs(code.offset) + (1 + Q(p.tol)) * sum;
       Q T = Q(p.tol) / (1 - Q(p.tol)) *
             std::max(Q(1), Q(abs(code.offset * cj))) / abs(cj);
@@ -670,10 +668,7 @@ struct RowPlan {
 std::pair<Q, Q> sourceAllowance(Plan &p, const LSRow &row) {
   Q beta = p.epsilon, allowance = Q(p.tol);
   if (row.linear) {
-    SCIP_Bool relative = FALSE;
-    SCIP_CALL_ABORT(SCIPgetBoolParam(
-        p.scip, "constraints/linear/checkrelmaxabs", &relative));
-    if (relative)
+    if (p.relmaxabs)
       beta += Q(p.tol);
     allowance = Q(p.tol) / (1 - Q(p.tol)) *
                 std::max(Q(1), Q(abs(Q(row.side))));
@@ -1070,10 +1065,14 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
       }
   }
 }
+SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
+  const auto *d = static_cast<const SCIP_PresolData *>(ptr);
+  return SCIPadoptionAcceptedByOriginal(scip, sol, d->feastol, d->allowrelmaxabs);
+}
 static SCIP_DECL_PRESOLEXEC(exec) {
   auto d = SCIPpresolGetData(presol);
   *result = SCIP_DIDNOTRUN;
-  if (!d->enabled || d->done || SCIPisExact(scip))
+  if (!d->enabled || d->done || SCIPisExact(scip) || SCIPisReoptEnabled(scip))
     return SCIP_OKAY;
   d->done = true;
   double start = SCIPgetSolvingTime(scip);
@@ -1081,6 +1080,8 @@ static SCIP_DECL_PRESOLEXEC(exec) {
   try {
     checkPlatform();
     Plan p(scip);
+    SCIP_CALL(SCIPgetBoolParam(scip, "constraints/linear/checkrelmaxabs",
+                             &p.relmaxabs));
     read(p);
     auto rows = prepare(p);
     matched = true;
@@ -1092,7 +1093,18 @@ static SCIP_DECL_PRESOLEXEC(exec) {
           SCIPvarGetStatus(t) != SCIP_VARSTATUS_COLUMN)
         throw Refuse();
     }
+    d->feastol = p.tol;
+    d->allowrelmaxabs = p.relmaxabs;
+    if (!SCIPadoptionPremisesHold(scip, d->feastol, d->allowrelmaxabs))
+      throw Refuse();
+    for (int i = 0; i < SCIPgetNSols(scip); ++i)
+      if (!adoption(scip, SCIPgetSols(scip)[i], d))
+        throw Refuse();
+    // Install before subsequent presolve uses the rows. Early registration
+    // disables symmetry detection and component decomposition.
     int before = SCIPgetNConss(scip);
+    if (!SCIPaddAdoptionCheck(scip, adoption, d))
+      throw Refuse();
     emit(p, rows, d);
     acted = true;
     *result = SCIP_SUCCESS;
@@ -1109,6 +1121,7 @@ static SCIP_DECL_PRESOLEXEC(exec) {
 }
 static SCIP_DECL_PRESOLEXIT(exitpresol) {
   auto d = SCIPpresolGetData(presol);
+  SCIPremoveAdoptionCheck(scip, adoption, d);
   for (auto &v : d->owned)
     SCIP_CALL(SCIPreleaseVar(scip, &v));
   d->owned.clear();
@@ -1139,8 +1152,7 @@ extern "C" SCIP_RETCODE SCIPincludePresolLogspace(SCIP *scip) {
 }
 static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
                              double value) {
-  // Presolve can dual-fix a redundant log column. Preserve that value and
-  // never let auxiliary bounds reject an otherwise original-checked point.
+  // A fixed transformed column already has a value in SCIP.
   if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED)
     return SCIP_OKAY;
   value = std::max(SCIPvarGetLbGlobal(var),
@@ -1152,7 +1164,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   if (!presol)
     return SCIP_OKAY;
   auto d = SCIPpresolGetData(presol);
-  if (!d->enabled || d->logs.empty() || SCIPsolIsOriginal(sol) ||
+  if (d->logs.empty() || SCIPsolIsOriginal(sol) ||
       SCIPsolIsPartial(sol))
     return SCIP_OKAY;
   // Original-space candidates are checked against original

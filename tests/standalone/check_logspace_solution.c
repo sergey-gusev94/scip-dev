@@ -1,5 +1,6 @@
 /* Exercise transformed solutions with omitted auxiliary columns. */
 #include <fenv.h>
+#include <math.h>
 #if defined(__x86_64__)
 #include <xmmintrin.h>
 #endif
@@ -10,6 +11,7 @@
 #include "scip/pub_presol.h"
 #include "scip/cons_linear.h"
 #include "scip/pub_cons.h"
+#include "scip/solution_adoption.h"
 
 #define CALL(x) do { if( (x) != SCIP_OKAY ) return 1; } while(0)
 #define CHECK(x) do { if( !(x) ) { fprintf(stderr, "failed: %s at line %d\n", #x, __LINE__); return 2; } } while(0)
@@ -17,9 +19,31 @@ static double physicalValue(SCIP_VAR* var, const char* mode)
 {
    const char* name = SCIPvarGetName(var);
    if( mode == NULL || strcmp(mode, "repeated") == 0 || strcmp(mode, "unchecked") == 0 || strcmp(mode, "modifiable") == 0 ) return 2.0;
+   if( strcmp(mode, "adoption") == 0 ) return strcmp(name, "z") == 0 ? 0.0 : 2.0;
    if( strcmp(mode, "linear") == 0 ) return strcmp(name, "t") == 0 ? 1000000.5 : 1.0;
    return strcmp(name, "x") == 0 ? 1.5e-6 : strcmp(name, "y") == 0 ? 2e-6 : 1.0;
 }
+
+/* Exercise a transformed bound and a fixed auxiliary after logspace runs. */
+static SCIP_DECL_PRESOLEXEC(fixAux)
+{
+   SCIP_VAR* z;
+   SCIP_VAR* logvar = SCIPfindVar(scip, "logspace_u_0_0");
+   SCIP_Bool infeasible;
+   SCIP_Bool fixed;
+   if( logvar == NULL )
+      return SCIP_ERROR;
+   SCIP_CALL( SCIPgetTransformedVar(scip, SCIPfindVar(scip, "z"), &z) );
+   SCIP_CALL( SCIPchgVarLb(scip, z, 0.0) );
+   SCIP_CALL( SCIPdelCons(scip, SCIPfindCons(scip, "source-singleton")) );
+   SCIP_CALL( SCIPfixVar(scip, logvar, log(2.0) - 1e-8, &infeasible, &fixed) );
+   if( infeasible || !fixed )
+      return SCIP_ERROR;
+   ++*nfixedvars;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+
 int main(int argc, char** argv)
 {
    SCIP* scip = NULL;
@@ -43,6 +67,12 @@ int main(int argc, char** argv)
    CALL( SCIPsetIntParam(scip, "presolving/maxrounds", 1) );
    CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
    CALL( SCIPreadProb(scip, argv[1], NULL) );
+   if( argc == 3 && strcmp(argv[2], "adoption") == 0 )
+   {
+      SCIP_PRESOL* presol = NULL;
+      CALL( SCIPincludePresolBasic(scip, &presol, "fixAux", "exercise auxiliary fixing",
+         9999999, 1, SCIP_PRESOLTIMING_FAST, fixAux, NULL) );
+   }
    if( argc == 3 && (strcmp(argv[2], "unchecked") == 0 || strcmp(argv[2], "modifiable") == 0) )
    {
       SCIP_CONS* cons = NULL;
@@ -131,8 +161,25 @@ int main(int argc, char** argv)
    }
    CALL( SCIPcheckSol(scip, sol, TRUE, TRUE, TRUE, TRUE, TRUE, &feasible) );
    CHECK(feasible);
+   if( argc == 3 && strcmp(argv[2], "adoption") == 0 )
+   {
+      SCIP_VAR* z = SCIPfindVar(scip, "z");
+      SCIP_Bool stored = FALSE;
+      CALL( SCIPsetSolVal(scip, sol, z, -5e-7) );
+      CALL( SCIPcheckSol(scip, sol, TRUE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+      CHECK(feasible);
+      CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+      CHECK(!feasible); /* The original singleton tests 10*z, the live bound tests z. */
+      CALL( SCIPaddSol(scip, sol, &stored) );
+      CHECK(!stored);
+      CALL( SCIPsetSolVal(scip, sol, z, 0.0) );
+      CALL( SCIPaddSol(scip, sol, &stored) );
+      CHECK(stored);
+      CHECK(SCIPgetNAdoptionChecks(scip) == 1);
+   }
    CALL( SCIPfreeSol(scip, &sol) );
    CALL( SCIPfreeTransform(scip) );
+   CHECK(SCIPgetNAdoptionChecks(scip) == 0);
    CALL( SCIPpresolve(scip) );
    CHECK(SCIPpresolGetNAddConss(SCIPfindPresol(scip, "logspace")) > 0);
    CALL( SCIPfree(&scip) );

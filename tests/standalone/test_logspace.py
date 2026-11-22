@@ -179,6 +179,29 @@ def test_accepted_premises_have_containing_log_allowances(tmp_path):
     assert result.stdout.count("name=logspace applicable=1 acted=1") == 2
 
 
+def test_adoption_checks_source_after_presolve_fixes_an_auxiliary(tmp_path):
+    harness = os.environ.get("SCIP_LOGSPACE_HARNESS")
+    if not harness:
+        pytest.skip("set SCIP_LOGSPACE_HARNESS to the linked API test")
+    m = Model()
+    m.hideOutput()
+    x = m.addVar("x", lb=1, ub=5)
+    y = m.addVar("y", lb=1, ub=5)
+    z = m.addVar("z", lb=-1, ub=1)
+    m.addCons(x * y >= 3.5)
+    m.addCons(10 * z >= 0, name="source-singleton")
+    m.setObjective(3 * x + 2 * y + z)
+    path = tmp_path / "adoption.cip"
+    m.writeProblem(str(path))
+    result = subprocess.run(
+        [WRAPPER, "30", harness, str(path), "adoption"],
+        capture_output=True,
+        text=True,
+        timeout=35,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_direct_integer_table_includes_smallest_positive_interpretation(tmp_path):
     m = Model()
     m.hideOutput()
