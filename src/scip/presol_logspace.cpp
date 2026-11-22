@@ -1148,9 +1148,10 @@ extern "C" SCIP_RETCODE SCIPincludePresolLogspace(SCIP *scip) {
   return SCIP_OKAY;
 }
 static SCIP_RETCODE setOwned(SCIP *scip, SCIP_SOL *sol, SCIP_VAR *var,
-                             double value) {
-  // A fixed transformed column already has a value in SCIP.
-  if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED)
+                             double value,
+                             const std::set<SCIP_VAR *> &physicalReps) {
+  // Keep values that SCIP fixed or used to compute a physical coordinate.
+  if (SCIPvarGetStatus(var) == SCIP_VARSTATUS_FIXED || physicalReps.count(var))
     return SCIP_OKAY;
   value = std::max(SCIPvarGetLbGlobal(var),
                    std::min(SCIPvarGetUbGlobal(var), value));
@@ -1162,7 +1163,7 @@ static bool activeOrFixed(SCIP_VAR *physical) {
          status == SCIP_VARSTATUS_FIXED;
 }
 
-static bool physicalDependsOnAuxiliary(const SCIP_PresolData &d) {
+static std::set<SCIP_VAR *> physicalRepresentatives(const SCIP_PresolData &d) {
   // An auxiliary may represent a physical column from a different table or
   // even one without a log. Follow each inactive physical column to its
   // live representatives before changing any solution value.
@@ -1171,6 +1172,7 @@ static bool physicalDependsOnAuxiliary(const SCIP_PresolData &d) {
     if (!activeOrFixed(v))
       pending.push_back(v);
   std::set<SCIP_VAR *> seen;
+  std::set<SCIP_VAR *> representatives;
   while (!pending.empty()) {
     auto v = pending.back();
     pending.pop_back();
@@ -1192,16 +1194,15 @@ static bool physicalDependsOnAuxiliary(const SCIP_PresolData &d) {
       break;
     case SCIP_VARSTATUS_LOOSE:
     case SCIP_VARSTATUS_COLUMN:
-      if (std::find(d.owned.begin(), d.owned.end(), v) != d.owned.end())
-        return true;
+      representatives.insert(v);
       break;
     case SCIP_VARSTATUS_FIXED:
       break;
     default:
-      return true;
+      return {d.owned.begin(), d.owned.end()};
     }
   }
-  return false;
+  return representatives;
 }
 
 extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
@@ -1212,8 +1213,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   if (d->logs.empty() || SCIPsolIsOriginal(sol) ||
       SCIPsolIsPartial(sol))
     return SCIP_OKAY;
-  if (physicalDependsOnAuxiliary(*d))
-    return SCIP_OKAY;
+  auto physicalReps = physicalRepresentatives(*d);
   // Original-space candidates are checked against original
   // variables/constraints only. Transformed candidates need the feature-owned
   // columns, even if a heuristic omitted them.
@@ -1235,7 +1235,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
       double u = std::log(x);
       for (int k = 0; k < 8; ++k)
         u = std::nextafter(u, -INFINITY);
-      SCIP_CALL(setOwned(scip, sol, d->logs[j], u));
+      SCIP_CALL(setOwned(scip, sol, d->logs[j], u, physicalReps));
     }
   for (auto &t : d->tables) {
     int mask = 0;
@@ -1244,12 +1244,13 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
         int bit = int(
             std::round(SCIPgetSolVal(scip, sol, d->physical[t.sourcebits[h]])));
         mask |= (bit != 0) << h;
-        SCIP_CALL(setOwned(scip, sol, t.bits[h], bit));
+        SCIP_CALL(setOwned(scip, sol, t.bits[h], bit, physicalReps));
       }
     } else
       mask = int(std::round(SCIPgetSolVal(scip, sol, d->physical[t.target])));
     for (unsigned h = 0; h < t.weights.size(); ++h)
-      SCIP_CALL(setOwned(scip, sol, t.weights[h], t.masks[h] == mask ? 1 : 0));
+      SCIP_CALL(setOwned(scip, sol, t.weights[h], t.masks[h] == mask ? 1 : 0,
+                         physicalReps));
   }
   return SCIP_OKAY;
 }

@@ -152,6 +152,7 @@ int main(int argc, char** argv)
       SCIP_Bool aggregatesourcebit = strcmp(argv[2], "aggregation") == 0;
       SCIP_PRESOL* presol = NULL;
       SCIP_VAR* bit;
+      SCIP_VAR* logvar;
       SCIP_VAR* b = SCIPfindVar(scip, "b");
       SCIP_VAR* measured = aggregatesourcebit ? b : SCIPfindVar(scip, "q");
       SCIP_Real physical;
@@ -165,6 +166,8 @@ int main(int argc, char** argv)
       CALL( SCIPpresolve(scip) );
       bit = findFeatureBit(scip);
       CHECK(bit != NULL);
+      logvar = SCIPfindVar(scip, "logspace_u_2_0");
+      CHECK(logvar != NULL);
       CALL( SCIPcreateSol(scip, &sol, NULL) );
       CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "n"), 2.0) );
       CALL( SCIPsetSolVal(scip, sol, SCIPfindVar(scip, "v"), 1.0) );
@@ -182,6 +185,7 @@ int main(int argc, char** argv)
          fprintf(stderr, "completion changed physical value %.17g to %.17g and objective %.17g to %.17g\n",
             physical, completedphysical, objective, completedobjective);
       CHECK(completedphysical == physical && completedobjective == objective);
+      CHECK(SCIPisFeasEQ(scip, SCIPgetSolVal(scip, sol, logvar), log(2.0)));
       CALL( SCIPfreeSol(scip, &sol) );
       CALL( SCIPfree(&scip) );
       return 0;
