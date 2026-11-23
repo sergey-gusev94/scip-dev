@@ -421,8 +421,10 @@ add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
 
 # Two C++ definitions of one SCIP_* plugin data struct break the one-definition rule; the
-# linker then keeps one constructor for all of them. The check reads the git checkout.
+# linker then keeps one constructor for all of them. The check scans the C++ plugin sources
+# and headers that git lists; outside a git checkout it is skipped.
 add_test(NAME cxx-type-names COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/check_cxx_type_names.sh ${PROJECT_SOURCE_DIR})
+set_tests_properties(cxx-type-names PROPERTIES SKIP_RETURN_CODE 77)
 # The solver must start and exit. On a build with assertions this catches plugin
 # registration errors and wrong constructors that run at startup.
 add_test(NAME start-quit COMMAND $<TARGET_FILE:scip> -c quit)
