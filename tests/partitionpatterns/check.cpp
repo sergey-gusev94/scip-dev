@@ -225,7 +225,11 @@ int main(int argc, char **argv) {
       if (sol)
          SCIPfreeSol(scip, &sol);
       require(!feasible);
-      SCIP_CALL_ABORT(SCIPchgVarLbGlobal(scip, source.vars[source.carrier], -SCIPinfinity(scip)));
+      // SCIP does not allow relaxing a global bound of the transformed problem; transform it again instead.
+      SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      Budget again(10);
+      source = read(scip, again);
       SCIP_CONS *extra = nullptr;
       SCIP_VAR *v = source.vars[0];
       double a = 1;
