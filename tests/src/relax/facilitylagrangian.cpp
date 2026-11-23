@@ -18,7 +18,7 @@ static SCIP_DECL_RELAXEXEC(fixAssignmentByCutoff)
    using namespace facility;
    *result=SCIP_DIDNOTRUN;
    if(cutoffseen) return SCIP_OKAY;
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->structure!=nullptr);
    auto& structure=*state->structure;
    // The known incumbent has objective 2, equal to this fixture's exact
@@ -84,7 +84,7 @@ static void cutoffRegression()
    for(int i:{0,2,4,6}) check(SCIPsetSolVal(scip,sol,vv[i],1)==SCIP_OKAY);
    SCIP_Bool stored=FALSE; check(SCIPaddSolFree(scip,&sol,&stored)==SCIP_OKAY); check(stored);
    check(SCIPsolve(scip)==SCIP_OKAY); check(cutoffseen);
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian")); check(state->valid);
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian")); check(state->valid);
    for(auto& v:vv) check(SCIPreleaseVar(scip,&v)==SCIP_OKAY);
    check(SCIPfree(&scip)==SCIP_OKAY);
 }
@@ -198,7 +198,7 @@ struct AuditFixture
 static SCIP_RETCODE submitAuditPoint(SCIP* scip, AuditFixture& fixture)
 {
    using namespace facility;
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->publications==1 && state->paidok && !state->closed);
    check(!fixture.submitted);
    SCIP_SOL* sol=nullptr;
@@ -235,7 +235,7 @@ static SCIP_DECL_RELAXEXEC(restartFixture)
    *result=SCIP_DIDNOTRUN;
    auto& fixture=*reinterpret_cast<AuditFixture*>(SCIPrelaxGetData(relax));
    auto facilityrelax=SCIPfindRelax(scip,"facilitylagrangian");
-   auto state=SCIPrelaxGetData(facilityrelax);
+   auto state=facilityData(facilityrelax);
    if(state->publications==0 || fixture.restarted || fixture.submitted)
       return SCIP_OKAY;
    if(fixture.mode==AuditCase::RootGuardCrossing)
@@ -322,7 +322,7 @@ static void storedAdoptionRegression()
    check(SCIPincludeRelaxBasic(scip,&injector,"uncoveredpoint","store a point above the paid bound",3,0,
       storeUncoveredPoint,reinterpret_cast<SCIP_RELAXDATA*>(&f))==SCIP_OKAY);
    check(SCIPsolve(scip)==SCIP_OKAY);
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->paidok && state->storedadoptionrefusals>0 && state->publications==0);
    check(SCIPgetNAdoptionChecks(scip)==0);
    check(SCIPfree(&scip)==SCIP_OKAY);
@@ -386,7 +386,7 @@ static void auditRegressions()
       if(code==SCIP_OKAY && SCIPgetStatus(scip)==SCIP_STATUS_USERINTERRUPT)
          code=SCIPsolve(scip);
       check(fixture.submitted && fixture.restarted==expectsRestart);
-      auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
       if(mode==AuditCase::RestartValid)
       {
          check(code==SCIP_OKAY && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
@@ -491,7 +491,7 @@ static void serviceRegressions()
    check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
    check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
    check(SCIPsolve(scip)==SCIP_OKAY);
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->closed && state->valid && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
    check(abs(Q(SCIPgetPrimalbound(scip))-state->bound)<=Q(SCIPepsilon(scip)));
    int fixed=0,multi=0;
@@ -578,7 +578,7 @@ static void incumbentRegressions()
       check(SCIPtrySolFree(scip,&sol,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
       double supplied=SCIPgetSolOrigObj(scip,SCIPgetBestSol(scip));
       check(SCIPsolve(scip)==SCIP_OKAY);
-      auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      auto data=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
       check(data->valid && data->paidok && data->guardrefusals==0 && data->contractfailures==0);
       if(scenario==0) check(Q(supplied)<data->bound-Q(1)/1000000000);
       if(scenario==3) check(Q(supplied)<data->bound-Q(1)/2);
@@ -644,7 +644,7 @@ static void carrierErrorRegression()
    for(auto e:{expr,root,se,h,te}) check(SCIPreleaseExpr(scip,&e)==SCIP_OKAY);
    // The accepted point is not supplied, so the relaxator publishes first.
    check(SCIPsolve(scip)==SCIP_OKAY);
-   auto data=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto data=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    std::cerr<<"carrier test valid="<<data->valid<<" paidok="<<data->paidok<<" bound="<<down(data->bound)+A<<" paid="<<down(data->paid)+A<<" guardrefusals="<<data->guardrefusals<<std::endl;
    // SCIP accepts z = y = s = 1, t = -A (objective -A), so no published bound
    // may exceed -A.
@@ -661,7 +661,7 @@ static SCIP_DECL_RELAXEXEC(toggleFacility)
 {
    *result=SCIP_DIDNOTRUN;
    if(toggled) return SCIP_OKAY;
-   subscribed=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"))->filterpos>=0;
+   subscribed=facilityData(SCIPfindRelax(scip,"facilitylagrangian"))->filterpos>=0;
    SCIP_CALL(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",toggleto)); toggled=true;
    return SCIP_OKAY;
 }
@@ -689,7 +689,7 @@ static void subscriptionRegression()
       check(SCIPsolve(scip)==SCIP_OKAY);
       check(toggled && subscribed==(bool)c[0] && SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);
       check(SCIPfreeSolve(scip,FALSE)==SCIP_OKAY);
-      auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+      auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
       check((state->filterpos>=0)==(bool)c[0]);
       check(SCIPfreeTransform(scip)==SCIP_OKAY);
       check(state->filterpos<0);
@@ -708,7 +708,7 @@ static void staleCertificateRegression()
    check(SCIPsetBoolParam(scip,"relaxing/facilitylagrangian/enabled",TRUE)==SCIP_OKAY);
    check(SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE)==SCIP_OKAY);
    check(SCIPsolve(scip)==SCIP_OKAY);
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->valid && state->paidok && !state->closed && state->publications>0);
    check(SCIPfreeProb(scip)==SCIP_OKAY);
    check(SCIPcreateProbBasic(scip,"cover")==SCIP_OKAY);
@@ -749,7 +749,7 @@ static SCIP_DECL_RELAXEXEC(offerPresolvedOnly)
 {
    using namespace facility;
    *result=SCIP_DIDNOTRUN;
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    if(scaledoffered || state->publications==0) return SCIP_OKAY;
    scaledoffered=true;
    auto& f=*scaledfixture;
@@ -823,7 +823,7 @@ static void presolvedOnlyRegression()
    SCIP_Bool stored=FALSE;
    check(SCIPtrySolFree(scip,&incumbent,FALSE,TRUE,TRUE,TRUE,TRUE,&stored)==SCIP_OKAY); check(stored);
    check(SCIPsolve(scip)==SCIP_OKAY);
-   auto state=SCIPrelaxGetData(SCIPfindRelax(scip,"facilitylagrangian"));
+   auto state=facilityData(SCIPfindRelax(scip,"facilitylagrangian"));
    check(state->paidok && !state->closed && state->publications>0 && state->contractfailures==0);
    check(scaledoffered && scaledpresolved && !scaledoriginal && !scaledstored);
    check(SCIPgetStatus(scip)==SCIP_STATUS_OPTIMAL);

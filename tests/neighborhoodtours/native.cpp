@@ -164,7 +164,7 @@ struct PublicationObservation
 };
 static void observeBeforePublication( SCIP *scip, PublicationObservation *observation )
 {
-   auto data = SCIPsepaGetData( SCIPfindSepa( scip, "neighborhoodtours" ) );
+   auto data = toursData( SCIPfindSepa( scip, "neighborhoodtours" ) );
    observation->premature |= data->acted || data->lastrun >= 0 || data->publicationlpiterations >= 0;
 }
 static SCIP_DECL_SEPAEXECLP( observeSeparation )
@@ -195,7 +195,7 @@ static SCIP_DECL_EVENTEXEC( observeBranching )
    {
       auto observation = reinterpret_cast<PublicationObservation *>( SCIPeventhdlrGetData( eventhdlr ) );
       ++observation->branchcalls;
-      auto data = SCIPsepaGetData( SCIPfindSepa( scip, "neighborhoodtours" ) );
+      auto data = toursData( SCIPfindSepa( scip, "neighborhoodtours" ) );
       observation->actedatbranch = data->acted;
       if( data->acted )
       {
@@ -279,7 +279,7 @@ static void reflectionPresolve( bool enabled, const char *filename = nullptr, do
    call( SCIPsetIntParam( s, "parallel/maxnthreads", 1 ) );
    call( SCIPsetIntParam( s, "lp/threads", 1 ) );
    call( SCIPtransformProb( s ) );
-   auto data = SCIPsepaGetData( SCIPfindSepa( s, "neighborhoodtours" ) );
+   auto data = toursData( SCIPfindSepa( s, "neighborhoodtours" ) );
    // EVENTINIT has run, so the enabled handler is already subscribed.
    CHECK( ( data->filter >= 0 ) == enabled );
    CHECK( refused( s ) );
@@ -387,7 +387,7 @@ int main( int argc, char **argv )
    // A later incumbent below the published bound is a contract failure; one
    // at the bound is not.
    {
-      auto *data = SCIPsepaGetData( SCIPfindSepa( s, "neighborhoodtours" ) );
+      auto *data = toursData( SCIPfindSepa( s, "neighborhoodtours" ) );
       SCIP_EVENTHDLR *handler = SCIPfindEventhdlr( s, "neighborhoodtours" );
       SCIP_EVENT event;
       event.eventtype = SCIP_EVENTTYPE_BESTSOLFOUND;
@@ -561,7 +561,7 @@ int main( int argc, char **argv )
       call( SCIPsetLongintParam( s, "limits/nodes", 1 ) );
       call( SCIPsetRealParam( s, "limits/time", 10 ) );
       call( SCIPsolve( s ) );
-      auto data = SCIPsepaGetData( SCIPfindSepa( s, "neighborhoodtours" ) );
+      auto data = toursData( SCIPfindSepa( s, "neighborhoodtours" ) );
       std::cerr << "publication fixture parallel=" << parallel << " reason=" << data->refusal
                 << " LP=" << data->publicationlpiterations << std::endl;
       bool acts = !parallel && primalcheck;
