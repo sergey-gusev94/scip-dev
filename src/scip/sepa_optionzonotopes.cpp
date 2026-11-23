@@ -4,6 +4,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_varbound.h"
+#include "scip/interrupt.h"
 #include "scip/lp.h" /* Restore run-local lifetime after sepastore's root promotion. */
 #include "scip/option_hull.hpp"
 #include "scip/premise_lp.h"
@@ -56,12 +57,25 @@ checked (SCIP_RETCODE r)
    if (r != SCIP_OKAY)
       throw Refusal ("native API");
 }
+/* The capture runs in the init-presolve stage. There, with a stored solution, upstream SCIPisStopped() calls
+ * SCIPgetGap(), which this stage does not allow (a stage error in debug builds). Outside the stages from
+ * presolving to solved, only the interrupt flags and the time limit are read. */
+bool
+stopped (SCIP *scip)
+{
+   SCIP_STAGE stage = SCIPgetStage (scip);
+   if (stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED)
+      return SCIPisStopped (scip) != FALSE;
+   double limit = SCIPinfinity (scip);
+   return SCIPisSolveInterrupted (scip) || SCIPinterrupted ()
+          || (SCIPgetRealParam (scip, "limits/time", &limit) == SCIP_OKAY && SCIPgetSolvingTime (scip) >= limit);
+}
 void
 watchStop (SCIP *scip, Work &w)
 {
    if (!w.stop)
    {
-      w.stop = [] (void *p) { return SCIPisStopped (static_cast<SCIP *> (p)) != FALSE; };
+      w.stop = [] (void *p) { return stopped (static_cast<SCIP *> (p)); };
       w.stopdata = scip;
    }
    w.checkpoint ();
