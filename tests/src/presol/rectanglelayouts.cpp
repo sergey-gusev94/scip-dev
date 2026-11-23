@@ -43,12 +43,36 @@ static SCIP_DECL_EVENTEXITSOL(dropBestSol)
 {
    return SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, -1);
 }
+/* Kind 14: the witness is stored after the root node-focus event, not while it is being dispatched.
+ * Storing inside that dispatch nests a solution event on the same global event filter, which SCIP
+ * does not allow. */
+static bool sawBest = false, focusSawBest = false, focused = false;
+static SCIP_DECL_EVENTEXEC(recordOrder)
+{
+   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_BESTSOLFOUND)
+      sawBest = true;
+   else if (SCIPgetDepth(scip) == 0)
+   {
+      focused = true;
+      focusSawBest = sawBest;
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(catchOrder)
+{
+   return SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND | SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr);
+}
+static SCIP_DECL_EVENTEXITSOL(dropOrder)
+{
+   return SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND | SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1);
+}
 /* Base, zero linear costs, offset transport, incumbent guard, source replay,
  * extra row, objective on a binary, a ranged premise, large-epsilon guard,
  * large-epsilon completion, stored-incumbent-only activity, and an incumbent
  * inside the epsilon band below the optimum that stays best over the witness,
- * the certified witness already stored before solving, and an interruption
- * while the witness is stored. */
+ * the certified witness already stored before solving, an interruption
+ * while the witness is stored, and the witness stored after the root
+ * node-focus event. */
 static void nativeLayout(int kind)
 {
    SCIP *s = nullptr;
@@ -76,6 +100,14 @@ static void nativeLayout(int kind)
       check(SCIPsetEventhdlrInitsol(s, event, catchBestSol) == SCIP_OKAY);
       check(SCIPsetEventhdlrExitsol(s, event, dropBestSol) == SCIP_OKAY);
    }
+   if (kind == 14)
+   {
+      SCIP_EVENTHDLR *event = nullptr;
+      check(SCIPincludeEventhdlrBasic(s, &event, "record-order", "test storage outside event dispatch",
+                                     recordOrder, nullptr) == SCIP_OKAY);
+      check(SCIPsetEventhdlrInitsol(s, event, catchOrder) == SCIP_OKAY);
+      check(SCIPsetEventhdlrExitsol(s, event, dropOrder) == SCIP_OKAY);
+   }
    if (kind == 10)
    {
       SCIP_EVENTHDLR *event = nullptr;
@@ -83,6 +115,9 @@ static void nativeLayout(int kind)
                                      tightenEpsilon, nullptr) == SCIP_OKAY);
       check(SCIPsetEventhdlrInitsol(s, event, catchBestSol) == SCIP_OKAY);
       check(SCIPsetEventhdlrExitsol(s, event, dropBestSol) == SCIP_OKAY);
+      /* The root goes on to separate with epsilon 1e-20, and SCIP's MIR code asserts on that
+       * (cuts.c). This case tests only the publication decision, so it separates no cuts. */
+      check(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE) == SCIP_OKAY);
    }
    SCIP_VAR *x[9];
    for (int i = 0; i < 9; ++i)
@@ -187,7 +222,9 @@ static void nativeLayout(int kind)
       check(SCIPfreeSol(s, &start) == SCIP_OKAY);
    }
    check(SCIPsolve(s) == SCIP_OKAY);
-   if (kind <= 2 || kind == 9 || kind == 12)
+   if (kind == 14)
+      check(focused && sawBest && !focusSawBest);
+   if (kind <= 2 || kind == 9 || kind == 12 || kind == 14)
    {
       check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL);
       double expected = kind == 1 ? 10 : 22.0 / 3 + (kind == 2 ? 13 : 0);
@@ -299,7 +336,7 @@ int main()
    Budget interrupted(5);
    interrupted.stopped = []() { return true; };
    check(!search(cover, interrupted).complete);
-   for (int kind = 0; kind < 14; ++kind)
+   for (int kind = 0; kind < 15; ++kind)
       nativeLayout(kind);
    return 0;
 }
