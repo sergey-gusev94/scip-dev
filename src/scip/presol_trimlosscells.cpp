@@ -8,6 +8,7 @@
 #include "scip/solution_adoption.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/interrupt.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
 #include <algorithm>
@@ -44,6 +45,18 @@ struct Limit : Refusal
    using Refusal::Refusal;
 };
 Q absq(const Q &x) { return x < 0 ? -x : x; }
+/* The presolve hook runs in the init-presolve stage. There, with a stored solution, upstream SCIPisStopped()
+ * calls SCIPgetGap(), which this stage does not allow (a stage error in debug builds); with limits/primal or
+ * limits/dual set before the transformation it reads bounds that do not exist yet. Outside the stages from
+ * presolving to solved, only the interrupt flags and the time limit are read. */
+static bool stopped(SCIP *scip)
+{
+   SCIP_STAGE stage = SCIPgetStage(scip);
+   if (stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED)
+      return SCIPisStopped(scip);
+   return SCIPisSolveInterrupted(scip) || SCIPinterrupted() ||
+          (scip->set->istimelimitfinite && SCIPgetSolvingTime(scip) >= scip->set->limit_time);
+}
 struct Budget
 {
    std::uint64_t work = 0, nodes = 0, domains = 0, reserve = 0, nextcheck = 0;
@@ -71,7 +84,7 @@ struct Budget
    }
    void check()
    {
-      if (solver != nullptr && SCIPisStopped(solver))
+      if (solver != nullptr && stopped(solver))
          throw Refusal("cancelled");
       if (seconds() >= share)
          throw Limit("time budget");
