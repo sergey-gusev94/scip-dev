@@ -5,6 +5,7 @@
 #include "scip/nuclear_certificate.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/interrupt.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/solution_adoption.h"
@@ -49,7 +50,15 @@ struct Context
       work.clock = [](void *p)
       {
          SCIP *s = static_cast<SCIP *>(p);
-         return SCIPisStopped(s) ? 1e100 : SCIPgetSolvingTime(s);
+         /* The recognizer runs before the problem is transformed. Upstream SCIPisStopped() then reads the
+          * primal and dual bounds of the transformed problem when limits/primal or limits/dual is set, which
+          * do not exist yet (a null dereference in release builds), and with a stored solution it calls
+          * SCIPgetGap() before the stages that allow it.
+          * Until presolving starts, only the interrupt flags are read; the deadline still bounds the work. */
+         bool stopped = SCIPgetStage(s) >= SCIP_STAGE_PRESOLVING && SCIPgetStage(s) <= SCIP_STAGE_SOLVED
+                            ? SCIPisStopped(s)
+                            : SCIPisSolveInterrupted(s) || SCIPinterrupted();
+         return stopped ? 1e100 : SCIPgetSolvingTime(s);
       };
       double limit;
       require(SCIPgetRealParam(s, "limits/time", &limit) == SCIP_OKAY, "time limit");
