@@ -52,6 +52,7 @@
 #include "scip/nodesel.h"
 #include "scip/pricer.h"
 #include "scip/presol_trimlosscells.h"
+#include "scip/presol_rectanglelayouts.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -4459,6 +4460,12 @@ SCIP_RETCODE solveNode(
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
+   }
+   /* Rectangle layouts stores its witness here, outside any event dispatch; the hook returns at once unless
+    * the feature is enabled and a certificate is pending. */
+   if( actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
    }
 
 
