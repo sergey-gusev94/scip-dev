@@ -38,10 +38,12 @@ extern "C" {
 #define SCIPincludeEventhdlrDualgap testIncludeEventhdlrDualgap
 #define SCIPdualGapRoot testDualGapRoot
 #define SCIPdualGapScan testDualGapScan
+#define SCIPdualGapFocus testDualGapFocus
 #include "../src/scip/event_dualgap.cpp"
 #undef SCIPincludeEventhdlrDualgap
 #undef SCIPdualGapRoot
 #undef SCIPdualGapScan
+#undef SCIPdualGapFocus
 
 static void require(bool v, const char *text) {
    if (!v) {

@@ -33,6 +33,8 @@ struct DualGapData {
    std::vector<SCIP_VAR *> variables;
    SCIP_VAR *carrier = nullptr;
    bool root = false, deferred = false, caught = false, ready = false, setupDeferred = false;
+   // Set by the node-focus handler; the node solve runs the deferred search (SCIPdualGapFocus).
+   bool deferRequested = false;
    unsigned submissionSkipped = 0, fixingSkipped = 0;
    double seconds = 0, reported = 0, feastol = 0;
    std::string refusal, submissionRefusal, fixingRefusal, publicationRefusal;
@@ -1268,7 +1270,10 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
        !acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
    if (!state.deferred && !state.engine->finished && SCIPgetNTotalNodes(scip) >= 4096) {
-      SCIP_CALL(runDeferred(scip, state));
+      // The deferred search may store a solution. Storing here would dispatch a solution event inside
+      // this node-focus dispatch on the same global event filter, which SCIP does not allow. The node
+      // solve calls SCIPdualGapFocus right after this dispatch, for the same node.
+      state.deferRequested = true;
    } else if (std::isfinite(state.external) && state.scale == SCIPgetTransObjscale(scip) &&
               state.offset == SCIPgetTransObjoffset(scip) && state.external > SCIPgetLocalDualbound(scip)) {
       double start = now();
@@ -1289,6 +1294,13 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
       state.seconds += now() - start;
    }
    return SCIP_OKAY;
+}
+SCIP_RETCODE SCIPdualGapFocus(SCIP *scip) {
+   auto *state = data(scip);
+   if (state == nullptr || !state->deferRequested)
+      return SCIP_OKAY;
+   state->deferRequested = false;
+   return runDeferred(scip, *state);
 }
 SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
    *changed = FALSE;
