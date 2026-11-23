@@ -4,6 +4,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include "scip/floor_audit.hpp"
+#include "scip/interrupt.h"
 #include "scip/locationallocation_core.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
@@ -12,6 +13,19 @@
 using namespace locationallocation;
 namespace
 {
+/* The floor is prepared in the init-presolve stage. There, with a stored solution, upstream SCIPisStopped()
+ * calls SCIPgetGap(), which this stage does not allow (a stage error in debug builds). Outside the stages from
+ * presolving to solved, only the interrupt flags and the time limit are read. */
+bool
+stopped (SCIP *scip)
+{
+   SCIP_STAGE stage = SCIPgetStage (scip);
+   if (stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED)
+      return SCIPisStopped (scip) != FALSE;
+   double limit = SCIPinfinity (scip);
+   return SCIPisSolveInterrupted (scip) || SCIPinterrupted ()
+          || (SCIPgetRealParam (scip, "limits/time", &limit) == SCIP_OKAY && SCIPgetSolvingTime (scip) >= limit);
+}
 struct ExprValue
 {
    Poly p;
@@ -407,7 +421,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                      plan.reason = e.what ();
                   }
             }
-         need (!SCIPisStopped (scip), "stopped");
+         need (!stopped (scip), "stopped");
          std::vector<SCIP_VAR *> vs;
          std::vector<double> coefficients;
          for (auto t : source.objective)
