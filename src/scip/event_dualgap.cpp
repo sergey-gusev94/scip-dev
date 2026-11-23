@@ -33,8 +33,10 @@ struct DualGapData {
    std::vector<SCIP_VAR *> variables;
    SCIP_VAR *carrier = nullptr;
    bool root = false, deferred = false, caught = false, ready = false, setupDeferred = false;
-   // Set by the node-focus handler; the node solve runs the deferred search (SCIPdualGapFocus).
+   // Set by the node-focus handler for the focused node (number deferNode); the node solve consumes the
+   // request and runs the deferred search (SCIPdualGapFocus).
    bool deferRequested = false;
+   SCIP_Longint deferNode = -1;
    unsigned submissionSkipped = 0, fixingSkipped = 0;
    double seconds = 0, reported = 0, feastol = 0;
    std::string refusal, submissionRefusal, fixingRefusal, publicationRefusal;
@@ -1256,9 +1258,18 @@ static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
    state.seconds += now() - start;
    return SCIP_OKAY;
 }
+/** The switch and the solve state under which the node-focus handler acts. */
+static bool focusAllowed(SCIP *scip) {
+   return scip->set->dualgap_enabled && !SCIPinProbing(scip) && !SCIPinDive(scip) &&
+          !SCIPinRepropagation(scip) && !SCIPgetNActivePricers(scip) && !SCIPgetNActiveBenders(scip);
+}
+/** The premises of the deferred search, other than the node count. */
+static bool deferrable(SCIP *scip, const DualGapData &state) {
+   return state.engine && state.root && (state.ready || state.setupDeferred) && acceptanceUnchanged(scip, state) &&
+          !state.deferred && !state.engine->finished;
+}
 static SCIP_DECL_EVENTEXEC(execDualgap) {
-   if (!scip->set->dualgap_enabled || SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
-       SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
+   if (!focusAllowed(scip))
       return SCIP_OKAY;
    auto &state = *data(scip);
    if (state.adopting && state.contractFailures == 0 && !acceptanceUnchanged(scip, state)) {
@@ -1269,11 +1280,12 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
    if (!state.engine || !state.root || (!state.ready && !state.setupDeferred) ||
        !acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
-   if (!state.deferred && !state.engine->finished && SCIPgetNTotalNodes(scip) >= 4096) {
+   if (deferrable(scip, state) && SCIPgetNTotalNodes(scip) >= 4096) {
       // The deferred search may store a solution. Storing here would dispatch a solution event inside
       // this node-focus dispatch on the same global event filter, which SCIP does not allow. The node
-      // solve calls SCIPdualGapFocus right after this dispatch, for the same node.
+      // solve calls SCIPdualGapFocus after all node-focus handlers and before native work on this node.
       state.deferRequested = true;
+      state.deferNode = SCIPnodeGetNumber(SCIPeventGetNode(event));
    } else if (std::isfinite(state.external) && state.scale == SCIPgetTransObjscale(scip) &&
               state.offset == SCIPgetTransObjoffset(scip) && state.external > SCIPgetLocalDualbound(scip)) {
       double start = now();
@@ -1299,7 +1311,14 @@ SCIP_RETCODE SCIPdualGapFocus(SCIP *scip) {
    auto *state = data(scip);
    if (state == nullptr || !state->deferRequested)
       return SCIP_OKAY;
+   // Consume the request whatever happens next: it belongs to the node whose focus event made it. A later
+   // node-focus handler may have switched the feature off or changed the acceptance settings, so the
+   // premises are read again; a refused request leaves the deferred search unspent.
    state->deferRequested = false;
+   SCIP_NODE *node = SCIPgetFocusNode(scip);
+   if (node == nullptr || SCIPnodeGetNumber(node) != state->deferNode || !focusAllowed(scip) ||
+       !deferrable(scip, *state))
+      return SCIP_OKAY;
    return runDeferred(scip, *state);
 }
 SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {

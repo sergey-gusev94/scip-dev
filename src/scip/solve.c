@@ -4463,11 +4463,9 @@ SCIP_RETCODE solveNode(
    {
       SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
    }
-   /* Dual-gap budgets runs a search requested by its node-focus handler here, outside any event dispatch. */
-   if( set->dualgap_enabled )
-   {
-      SCIP_CALL( SCIPdualGapFocus(set->scip) );
-   }
+   /* Dual-gap budgets runs a search requested by its node-focus handler here, after all node-focus handlers and
+    * outside any event dispatch. It is called whatever the switch, so that a request is always consumed. */
+   SCIP_CALL( SCIPdualGapFocus(set->scip) );
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
