@@ -36,6 +36,11 @@ SCIP_DECL_PRESOLINITPRE(changePremise) {
    SCIP_CALL(SCIPchgRhsLinear(scip, transformed, .25));
    return SCIP_OKAY;
 }
+/* The premise-mutation presolver acts only in INITPRE; SCIP requires an exec callback. */
+SCIP_DECL_PRESOLEXEC(noChange) {
+   *result = SCIP_DIDNOTRUN;
+   return SCIP_OKAY;
+}
 /* Stores e0 = value, every other variable zero, before presolving. A checked point passes SCIP's
  * own check; an unchecked one stands for any stored point below a paid bound. */
 static SCIP_Bool supplyIncumbent(SCIP *scip, double value, bool checked) {
@@ -248,7 +253,7 @@ int main(int argc, char **argv) {
       else if (!incumbent) {
          SCIP_PRESOL *changer = nullptr;
          SCIP_CALL_ABORT(SCIPincludePresolBasic(scip, &changer, "changer", "test premise mutation",
-                                                200000001, 0, SCIP_PRESOLTIMING_FAST, nullptr,
+                                                200000001, 0, SCIP_PRESOLTIMING_FAST, noChange,
                                                 nullptr));
          SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip, changer, mode == "invalid" ? invalidWinner : changePremise));
       }
@@ -542,6 +547,9 @@ int main(int argc, char **argv) {
       std::cout << "\n";
       SCIP_Bool valid;
       SCIP *copy = nullptr;
+      // SCIPcopyPlugins needs a problem in the source; without --order-file there is none yet.
+      if (SCIPgetStage(scip) == SCIP_STAGE_INIT)
+         SCIP_CALL_ABORT(SCIPcreateProbBasic(scip, "order"));
       SCIP_CALL_ABORT(SCIPcreate(&copy));
       SCIP_CALL_ABORT(SCIPcopyPlugins(scip, copy, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
                                       TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE,
