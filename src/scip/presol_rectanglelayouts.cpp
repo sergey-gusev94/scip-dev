@@ -808,18 +808,15 @@ static SCIP_DECL_PRESOLCOPY(copyRectanglelayouts)
 } // namespace
 /* Called by the node solve at the root, outside any event dispatch, so storing the witness may raise
  * solution events. An earlier version stored it from a node-focus event handler, which nests a solution
- * event inside the node-focus dispatch on the same filter. */
+ * event inside the node-focus dispatch on the same filter. The publication consumes the pending certificate
+ * before it checks the switch, so a certificate refused at the first root attempt is never used when an
+ * interrupted root is resumed. */
 extern "C" SCIP_RETCODE SCIPexecuteRectanglelayoutsRoot(SCIP *scip)
 {
    SCIP_PRESOL *presol = SCIPfindPresol(scip, "rectanglelayouts");
-   if (presol == nullptr)
+   if (presol == nullptr || SCIPpresolGetData(presol) == nullptr)
       return SCIP_OKAY;
-   auto *data = reinterpret_cast<Pending *>(SCIPpresolGetData(presol));
-   SCIP_Bool enabled = FALSE;
-   SCIP_CALL(SCIPgetBoolParam(scip, "presolving/rectanglelayouts/enabled", &enabled));
-   if (data == nullptr || !enabled || !data->ready)
-      return SCIP_OKAY;
-   return publishRectanglelayouts(scip, data);
+   return publishRectanglelayouts(scip, reinterpret_cast<Pending *>(SCIPpresolGetData(presol)));
 }
 extern "C" SCIP_RETCODE SCIPincludePresolRectanglelayouts(SCIP *scip)
 {

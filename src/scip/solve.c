@@ -4457,6 +4457,12 @@ SCIP_RETCODE solveNode(
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
 
+   /* Rectangle layouts stores its witness here, outside any event dispatch; the hook returns at once unless a
+    * certificate is pending. It runs before the trim-loss hook, as its former node-focus handler did. */
+   if( actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
+   }
    /* Dual-gap budgets runs a search requested by its node-focus handler here, outside any event dispatch. */
    if( set->dualgap_enabled )
    {
@@ -4465,12 +4471,6 @@ SCIP_RETCODE solveNode(
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
-   }
-   /* Rectangle layouts stores its witness here, outside any event dispatch; the hook returns at once unless
-    * the feature is enabled and a certificate is pending. */
-   if( actdepth == 0 )
-   {
-      SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
    }
 
 
