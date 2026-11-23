@@ -1050,8 +1050,9 @@ static MasterResult master(Structure& s, int maxiterations=1000)
    lpicall(SCIPlpiSetIntpar(lp.p,SCIP_LPPAR_LPITLIM,1000000));
    int J=(int)s.blocks.size(),K=s.K;
    std::vector<double> sides(J+K,1);
-   lpicall(SCIPlpiLoadColLP(lp.p,SCIP_OBJSEN_MINIMIZE,0,nullptr,nullptr,nullptr,nullptr,
-      J+K,sides.data(),sides.data(),nullptr,0,nullptr,nullptr,nullptr));
+   // Rows only: the LP is empty and already minimizes, and SCIPlpiLoadColLP
+   // requires non-null column arrays even for zero columns.
+   lpicall(SCIPlpiAddRows(lp.p,J+K,sides.data(),sides.data(),nullptr,0,nullptr,nullptr,nullptr));
    std::vector<Pattern> cols; std::set<std::tuple<int,int,std::vector<int>>> seen;
    auto add=[&](int j,int oi,std::vector<int> S) {
       std::sort(S.begin(),S.end());
