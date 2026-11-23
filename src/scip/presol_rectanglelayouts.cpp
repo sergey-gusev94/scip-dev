@@ -575,7 +575,7 @@ struct Capture
 
 struct Pending
 {
-   bool ready = false, caught = false;
+   bool ready = false;
    Q lower = 0, value = 0;
    std::vector<SCIP_VAR *> vars;
    std::vector<double> point;
@@ -600,9 +600,8 @@ struct Pending
       remaining = 0;
    }
 };
-static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
+static SCIP_RETCODE publishRectanglelayouts(SCIP *scip, Pending *data)
 {
-   auto *data = reinterpret_cast<Pending *>(SCIPeventhdlrGetData(eventhdlr));
    if (!data->ready || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
    data->ready = false;
@@ -723,37 +722,20 @@ static SCIP_DECL_EVENTEXEC(publishRectanglelayouts)
                    acted || published ? 1 : 0, seconds);
    return retcode;
 }
-static SCIP_DECL_EVENTINITSOL(startRectanglelayouts)
+static SCIP_DECL_PRESOLINITPRE(initpreRectanglelayouts)
 {
-   auto *data = reinterpret_cast<Pending *>(SCIPeventhdlrGetData(eventhdlr));
-   if (data->ready)
-   {
-      SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
-      data->caught = true;
-   }
+   reinterpret_cast<Pending *>(SCIPpresolGetData(presol))->clear();
    return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTEXITSOL(stopRectanglelayouts)
+static SCIP_DECL_PRESOLEXIT(exitRectanglelayouts)
 {
-   auto *data = reinterpret_cast<Pending *>(SCIPeventhdlrGetData(eventhdlr));
-   if (data->caught)
-   {
-      SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
-      data->caught = false;
-   }
-   data->clear();
+   reinterpret_cast<Pending *>(SCIPpresolGetData(presol))->clear();
    return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTEXIT(exitRectanglelayouts)
+static SCIP_DECL_PRESOLFREE(freeRectanglelayouts)
 {
-   auto *data = reinterpret_cast<Pending *>(SCIPeventhdlrGetData(eventhdlr));
-   data->clear();
-   return SCIP_OKAY;
-}
-static SCIP_DECL_EVENTFREE(freeRectanglelayouts)
-{
-   delete reinterpret_cast<Pending *>(SCIPeventhdlrGetData(eventhdlr));
-   SCIPeventhdlrSetData(eventhdlr, nullptr);
+   delete reinterpret_cast<Pending *>(SCIPpresolGetData(presol));
+   SCIPpresolSetData(presol, nullptr);
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC(execRectanglelayouts)
@@ -770,8 +752,7 @@ static SCIP_DECL_PRESOLEXEC(execRectanglelayouts)
    bool applicable = false;
    int maps = 0, qps = 0;
    *result = SCIP_DIDNOTFIND;
-   auto *data =
-       reinterpret_cast<Pending *>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "rectanglelayouts")));
+   auto *data = reinterpret_cast<Pending *>(SCIPpresolGetData(presol));
    data->clear();
    try
    {
@@ -825,21 +806,29 @@ static SCIP_DECL_PRESOLCOPY(copyRectanglelayouts)
    return SCIP_OKAY;
 }
 } // namespace
+/* Called by the node solve at the root, outside any event dispatch, so storing the witness may raise
+ * solution events. An earlier version stored it from a node-focus event handler, which nests a solution
+ * event inside the node-focus dispatch on the same filter. The publication consumes the pending certificate
+ * before it checks the switch, so a certificate refused at the first root attempt is never used when an
+ * interrupted root is resumed. */
+extern "C" SCIP_RETCODE SCIPexecuteRectanglelayoutsRoot(SCIP *scip)
+{
+   SCIP_PRESOL *presol = SCIPfindPresol(scip, "rectanglelayouts");
+   if (presol == nullptr || SCIPpresolGetData(presol) == nullptr)
+      return SCIP_OKAY;
+   return publishRectanglelayouts(scip, reinterpret_cast<Pending *>(SCIPpresolGetData(presol)));
+}
 extern "C" SCIP_RETCODE SCIPincludePresolRectanglelayouts(SCIP *scip)
 {
-   SCIP_EVENTHDLR *eventhdlr = nullptr;
    auto *data = new Pending();
-   SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &eventhdlr, "rectanglelayouts",
-                                       "publish checked layout proof at root", publishRectanglelayouts,
-                                       reinterpret_cast<SCIP_EVENTHDLRDATA *>(data)));
-   SCIP_CALL(SCIPsetEventhdlrFree(scip, eventhdlr, freeRectanglelayouts));
-   SCIP_CALL(SCIPsetEventhdlrExit(scip, eventhdlr, exitRectanglelayouts));
-   SCIP_CALL(SCIPsetEventhdlrInitsol(scip, eventhdlr, startRectanglelayouts));
-   SCIP_CALL(SCIPsetEventhdlrExitsol(scip, eventhdlr, stopRectanglelayouts));
    SCIP_PRESOL *presol = nullptr;
    SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "rectanglelayouts",
                                     "certified fixed-separation rectangle layout search", 400000000, 1,
-                                    SCIP_PRESOLTIMING_FAST, execRectanglelayouts, nullptr));
+                                    SCIP_PRESOLTIMING_FAST, execRectanglelayouts,
+                                    reinterpret_cast<SCIP_PRESOLDATA *>(data)));
+   SCIP_CALL(SCIPsetPresolInitpre(scip, presol, initpreRectanglelayouts));
+   SCIP_CALL(SCIPsetPresolExit(scip, presol, exitRectanglelayouts));
+   SCIP_CALL(SCIPsetPresolFree(scip, presol, freeRectanglelayouts));
    SCIP_CALL(SCIPsetPresolCopy(scip, presol, copyRectanglelayouts));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/rectanglelayouts/enabled",
                               "enable certified fixed-separation layout search", nullptr, FALSE, TRUE,

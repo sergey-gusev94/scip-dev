@@ -56,10 +56,15 @@ SCIP_RETCODE checkWinner(SCIP *scip, const Source &source, const std::vector<Q> 
 } // namespace scipadapter
 } // namespace partitionpatterns
 
-struct SCIP_PresolData {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct PartitionpatternsData {
    SCIP_Bool enabled = TRUE;
    int searchlimit = 200000000;
    partitionpatterns::scipadapter::Plan plan;
    scip_floor::Audit audit{"partitionpatterns"};
 };
+inline PartitionpatternsData *partitionpatternsData(SCIP_PRESOL *presol) {
+   return reinterpret_cast<PartitionpatternsData *>(SCIPpresolGetData(presol));
+}
 #endif

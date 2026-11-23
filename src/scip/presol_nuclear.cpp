@@ -5,6 +5,7 @@
 #include "scip/nuclear_certificate.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/interrupt.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/solution_adoption.h"
@@ -49,7 +50,15 @@ struct Context
       work.clock = [](void *p)
       {
          SCIP *s = static_cast<SCIP *>(p);
-         return SCIPisStopped(s) ? 1e100 : SCIPgetSolvingTime(s);
+         /* The recognizer runs before the problem is transformed. Upstream SCIPisStopped() then reads the
+          * primal and dual bounds of the transformed problem when limits/primal or limits/dual is set, which
+          * do not exist yet (a null dereference in release builds), and with a stored solution it calls
+          * SCIPgetGap() before the stages that allow it.
+          * Until presolving starts, only the interrupt flags are read; the deadline still bounds the work. */
+         bool stopped = SCIPgetStage(s) >= SCIP_STAGE_PRESOLVING && SCIPgetStage(s) <= SCIP_STAGE_SOLVED
+                            ? SCIPisStopped(s)
+                            : SCIPisSolveInterrupted(s) || SCIPinterrupted();
+         return stopped ? 1e100 : SCIPgetSolvingTime(s);
       };
       double limit;
       require(SCIPgetRealParam(s, "limits/time", &limit) == SCIP_OKAY, "time limit");
@@ -1061,9 +1070,9 @@ Q proposedBound(Context &ctx, Certificate &cert)
    }
    return best;
 }
-} // namespace
-
-struct SCIP_PresolData
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct NuclearData
 {
    SCIP_Bool enabled;
    SCIP_VAR *orig;
@@ -1076,11 +1085,17 @@ struct SCIP_PresolData
    double auditcap;
    bool caught;
 };
+NuclearData *nuclearData(SCIP_PRESOL *presol)
+{
+   return reinterpret_cast<NuclearData *>(SCIPpresolGetData(presol));
+}
+} // namespace
+
 static SCIP_Bool adoptNuclear(SCIP *scip, SCIP_SOL *sol, void *data)
 {
-   return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<SCIP_PRESOLDATA *>(data)->paidfeastol, FALSE);
+   return SCIPadoptionAcceptedByOriginal(scip, sol, static_cast<NuclearData *>(data)->paidfeastol, FALSE);
 }
-static SCIP_RETCODE releaseAudit(SCIP *scip, SCIP_PRESOLDATA *d)
+static SCIP_RETCODE releaseAudit(SCIP *scip, NuclearData *d)
 {
    if (d->audit)
    {
@@ -1088,7 +1103,7 @@ static SCIP_RETCODE releaseAudit(SCIP *scip, SCIP_PRESOLDATA *d)
    }
    return SCIP_OKAY;
 }
-static SCIP_RETCODE releaseNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
+static SCIP_RETCODE releaseNuclear(SCIP *scip, NuclearData *d)
 {
    if (d->trans)
    {
@@ -1171,7 +1186,7 @@ SCIP_RETCODE SCIPnuclearArm(SCIP *scip, SCIP_VAR *orig, SCIP_Real cap, SCIP_Real
    SCIP_PRESOL *p = SCIPfindPresol(scip, "nuclear");
    if (!p)
       return SCIP_OKAY;
-   auto *d = SCIPpresolGetData(p);
+   auto *d = nuclearData(p);
    SCIP_CALL(releaseNuclear(scip, d));
    if (!orig)
       return SCIP_OKAY;
@@ -1190,18 +1205,18 @@ SCIP_RETCODE SCIPnuclearArm(SCIP *scip, SCIP_VAR *orig, SCIP_Real cap, SCIP_Real
 SCIP_Bool SCIPnuclearEnabled(SCIP *scip)
 {
    SCIP_PRESOL *p = SCIPfindPresol(scip, "nuclear");
-   return p && SCIPpresolGetData(p)->enabled;
+   return p && nuclearData(p)->enabled;
 }
 static SCIP_DECL_PRESOLEXIT(exitNuclear)
 {
-   auto *d = SCIPpresolGetData(presol);
+   auto *d = nuclearData(presol);
    SCIPremoveAdoptionCheck(scip, adoptNuclear, d);
    SCIP_CALL(releaseAudit(scip, d));
    return releaseNuclear(scip, d);
 }
 static SCIP_DECL_PRESOLFREE(freeNuclear)
 {
-   auto *d = SCIPpresolGetData(presol);
+   auto *d = nuclearData(presol);
    SCIP_CALL(releaseAudit(scip, d));
    SCIP_CALL(releaseNuclear(scip, d));
    SCIPfreeBlockMemory(scip, &d);
@@ -1212,7 +1227,7 @@ static SCIP_DECL_PRESOLCOPY(copyNuclear)
 {
    return SCIPincludePresolNuclear(scip);
 }
-static bool canInstallNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
+static bool canInstallNuclear(SCIP *scip, NuclearData *d)
 {
    const double lb = SCIPvarGetLbGlobal(d->trans), ub = SCIPvarGetUbGlobal(d->trans);
    // Do not infer a cutoff across another bound's acceptance band.
@@ -1247,7 +1262,7 @@ static bool canInstallNuclear(SCIP *scip, SCIP_PRESOLDATA *d)
 }
 static SCIP_DECL_PRESOLEXEC(execNuclear)
 {
-   auto *d = SCIPpresolGetData(presol);
+   auto *d = nuclearData(presol);
    *result = SCIP_DIDNOTRUN;
    if (!d->trans)
       return SCIP_OKAY;
@@ -1298,7 +1313,7 @@ static SCIP_DECL_PRESOLEXEC(execNuclear)
 // report a contract failure and stop.
 static SCIP_DECL_EVENTEXEC(auditNuclear)
 {
-   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
+   auto *d = reinterpret_cast<NuclearData *>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL *sol = SCIPeventGetSol(event);
    if (!d->audit || !sol)
       return SCIP_OKAY;
@@ -1315,7 +1330,7 @@ static SCIP_DECL_EVENTEXEC(auditNuclear)
 }
 static SCIP_DECL_EVENTEXIT(auditStop)
 {
-   auto *d = reinterpret_cast<SCIP_PRESOLDATA *>(SCIPeventhdlrGetData(eventhdlr));
+   auto *d = reinterpret_cast<NuclearData *>(SCIPeventhdlrGetData(eventhdlr));
    if (d->caught)
    {
       SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr, -1));
@@ -1328,7 +1343,7 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    if (SCIPgetStage(scip) != SCIP_STAGE_INIT && SCIPgetStage(scip) != SCIP_STAGE_PROBLEM)
       return SCIP_INVALIDCALL;
    SCIP_PRESOL *p = nullptr;
-   SCIP_PRESOLDATA *d = nullptr;
+   NuclearData *d = nullptr;
    SCIP_CALL(SCIPallocBlockMemory(scip, &d));
    d->enabled = TRUE;
    d->orig = d->trans = d->audit = nullptr;
@@ -1336,7 +1351,8 @@ SCIP_RETCODE SCIPincludePresolNuclear(SCIP *scip)
    d->paidfeastol = 0;
    d->caught = false;
    SCIP_RETCODE rc = SCIPincludePresolBasic(scip, &p, "nuclear", "containing nuclear reload peaking cap",
-                                            10000000, -1, SCIP_PRESOLTIMING_FAST, execNuclear, d);
+                                            10000000, -1, SCIP_PRESOLTIMING_FAST, execNuclear,
+                                            reinterpret_cast<SCIP_PRESOLDATA *>(d));
    if (rc != SCIP_OKAY)
    {
       SCIPfreeBlockMemory(scip, &d);

@@ -590,7 +590,10 @@ static bool mainAvailable(SCIP* scip) {
    return activeMain==nullptr || activeMain==scip || SCIPgetStage(activeMain)==SCIP_STAGE_SOLVED;
 }
 
-struct SCIP_SepaData {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_SepaData in the program would break the one-definition rule.
+namespace {
+struct SharedserviceData {
    bool main=false;
    bool replay=false;
    struct Saved {Row row;double side;SCIP_VAR* service;const Group* group;};
@@ -604,8 +607,12 @@ struct SCIP_SepaData {
    std::set<Row,RowLess> seen;
    Parser premiseWork;
 };
+SharedserviceData* sharedserviceData(SCIP_SEPA* sepa) {
+   return reinterpret_cast<SharedserviceData*>(SCIPsepaGetData(sepa));
+}
+}
 
-static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
+static SCIP_RETCODE releaseGroups(SCIP* scip, SharedserviceData* data) {
    data->saved.clear();
    data->seen.clear();
    for(auto& group:data->groups) for(auto& premise:group.premises) {
@@ -619,7 +626,7 @@ static SCIP_RETCODE releaseGroups(SCIP* scip, SCIP_SEPADATA* data) {
 }
 
 static SCIP_DECL_SEPAINITSOL(initsolSharedservice) {
-   auto d=SCIPsepaGetData(sepa);
+   auto d=sharedserviceData(sepa);
    if(!d->main && d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip)) {
       d->main=true;activeMain=scip;
    }
@@ -627,7 +634,7 @@ static SCIP_DECL_SEPAINITSOL(initsolSharedservice) {
    return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAINIT(initSharedservice) {
-   auto d=SCIPsepaGetData(sepa);
+   auto d=sharedserviceData(sepa);
    d->main=d->enabled && SCIPgetSubscipDepth(scip)==0 && mainAvailable(scip);
    if(d->main) activeMain=scip;
    // A new transformed problem cannot replay rows owning the old columns.
@@ -635,7 +642,7 @@ static SCIP_DECL_SEPAINIT(initSharedservice) {
    SCIP_CALL( releaseGroups(scip,d) ); d->tried=false; d->rounds=0; d->rows=0; d->seconds=0.0;d->premiseWork=Parser();d->groups.clear();d->seen.clear();return SCIP_OKAY;
 }
 static SCIP_DECL_SEPAEXIT(exitSharedservice) {
-   auto d=SCIPsepaGetData(sepa);
+   auto d=sharedserviceData(sepa);
    if(d->enabled && d->main) SCIPinfoMessage(scip,nullptr,"[feature] name=%s applicable=%d acted=%d seconds=%.6f\n",d->conditionalonly?"shared-service-conditional":"shared-service-perspective",(!d->groups.empty() || d->rows>0),d->rows>0,d->seconds);
    SCIP_CALL( releaseGroups(scip,d) );
    if(activeMain==scip) activeMain=nullptr;
@@ -643,12 +650,12 @@ static SCIP_DECL_SEPAEXIT(exitSharedservice) {
 }
 static SCIP_DECL_SEPAFREE(freeSharedservice) {
    if(activeMain==scip) activeMain=nullptr;
-   SCIP_CALL( releaseGroups(scip,SCIPsepaGetData(sepa)) );
-   delete SCIPsepaGetData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;
+   SCIP_CALL( releaseGroups(scip,sharedserviceData(sepa)) );
+   delete sharedserviceData(sepa);SCIPsepaSetData(sepa,nullptr);return SCIP_OKAY;
 }
 static SCIP_DECL_SEPACOPY(copySharedservice) {return SCIPincludeSepaSharedservice(scip);}
 static SCIP_DECL_SEPAEXECLP(execSharedservice) {
-   auto d=SCIPsepaGetData(sepa);*result=SCIP_DIDNOTRUN;
+   auto d=sharedserviceData(sepa);*result=SCIP_DIDNOTRUN;
    if(!d->enabled || !d->main || SCIPgetDepth(scip)!=0 || SCIPgetSubscipDepth(scip)!=0 || ((d->rounds>=16 || d->rows>=128) && !d->replay) || SCIPisExact(scip)) return SCIP_OKAY;
    if(!SCIPpremiseLPChecks(scip)) return SCIP_OKAY;
    auto start=std::chrono::steady_clock::now();
@@ -732,8 +739,8 @@ static SCIP_DECL_SEPAEXECLP(execSharedservice) {
 }
 
 SCIP_RETCODE SCIPincludeSepaSharedservice(SCIP* scip) {
-   SCIP_SEPA* sepa=nullptr;auto data=new SCIP_SepaData;
-   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"sharedservice","exclusive shared-service perspective cuts",100000,0,1.0,FALSE,FALSE,execSharedservice,nullptr,data) );
+   SCIP_SEPA* sepa=nullptr;auto data=new SharedserviceData;
+   SCIP_CALL( SCIPincludeSepaBasic(scip,&sepa,"sharedservice","exclusive shared-service perspective cuts",100000,0,1.0,FALSE,FALSE,execSharedservice,nullptr,reinterpret_cast<SCIP_SEPADATA*>(data)) );
    SCIP_CALL( SCIPsetSepaInit(scip,sepa,initSharedservice) );
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,initsolSharedservice) );
    SCIP_CALL( SCIPsetSepaExit(scip,sepa,exitSharedservice) );

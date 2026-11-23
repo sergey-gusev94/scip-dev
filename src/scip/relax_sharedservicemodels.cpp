@@ -440,16 +440,21 @@ Q internal(SCIP *scip, const Q &v) {
    require(scale > 0, "objective-scale");
    return (v - Q(SCIPgetOrigObjoffset(scip))) / scale - Q(SCIPgetTransObjoffset(scip));
 }
-} // namespace
-
-struct SCIP_RelaxData {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_RelaxData in the program would break the one-definition rule.
+struct ServiceModelsData {
    SCIP_Bool enabled = TRUE;
    bool tried = false;
    double gate = 0;
    std::unique_ptr<Source> source;
 };
+ServiceModelsData *serviceModelsData(SCIP_RELAX *relax) {
+   return reinterpret_cast<ServiceModelsData *>(SCIPrelaxGetData(relax));
+}
+} // namespace
+
 static SCIP_DECL_RELAXINIT(initServiceModels) {
-   auto d = SCIPrelaxGetData(relax);
+   auto d = serviceModelsData(relax);
    d->tried = false;
    d->gate = 0;
    d->source.reset();
@@ -464,7 +469,7 @@ static SCIP_DECL_RELAXINIT(initServiceModels) {
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXEXIT(exitServiceModels) {
-   auto d = SCIPrelaxGetData(relax);
+   auto d = serviceModelsData(relax);
    bool applicable = d->source != nullptr;
    auto start = std::chrono::steady_clock::now();
    d->source.reset();
@@ -478,12 +483,12 @@ static SCIP_DECL_RELAXEXIT(exitServiceModels) {
 }
 
 static SCIP_DECL_RELAXFREE(freeServiceModels) {
-   delete SCIPrelaxGetData(relax);
+   delete serviceModelsData(relax);
    SCIPrelaxSetData(relax, nullptr);
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXEXEC(execServiceModels) {
-   auto d = SCIPrelaxGetData(relax);
+   auto d = serviceModelsData(relax);
    *result = SCIP_DIDNOTRUN;
    if (!d->enabled || d->tried || SCIPgetDepth(scip) != 0 || SCIPgetSubscipDepth(scip) > 0)
       return SCIP_OKAY;
@@ -629,10 +634,10 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
 }
 SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
    SCIP_RELAX *r = nullptr;
-   auto d = new SCIP_RelaxData;
+   auto d = new ServiceModelsData;
    SCIP_CALL(SCIPincludeRelaxBasic(scip, &r, "sharedservicemodels",
                                    "exact station-pattern objective certificates", 1000000, 0,
-                                   execServiceModels, d));
+                                   execServiceModels, reinterpret_cast<SCIP_RELAXDATA *>(d)));
    SCIP_CALL(SCIPsetRelaxInit(scip, r, initServiceModels));
    SCIP_CALL(SCIPsetRelaxExit(scip, r, exitServiceModels));
    SCIP_CALL(SCIPsetRelaxFree(scip, r, freeServiceModels));

@@ -43,12 +43,61 @@ static SCIP_DECL_EVENTEXITSOL(dropBestSol)
 {
    return SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, -1);
 }
+/* Kinds 14 and 15: the witness is stored after the root node-focus event, not while it is being dispatched,
+ * and before native root work. Storing inside that dispatch nests a solution event on the same global event
+ * filter, which SCIP does not allow. The order check relies on the test handler being called after any
+ * handler of the solver in the node-focus dispatch; an assertion build checks nesting directly. Kind 16
+ * interrupts at the first root focus, while the feature is switched off, and resumes with it switched on and
+ * without a node limit, so the resumed solve processes the root again. */
+static bool sawBest = false, focusSawBest = false, focused = false, bestBeforeNativeWork = false;
+static bool interruptAtFocus = false;
+static double bestPoint[9];
+static SCIP_VAR **orderVars = nullptr;
+static SCIP_DECL_EVENTEXEC(recordOrder)
+{
+   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_BESTSOLFOUND)
+   {
+      SCIP_SOL *best = SCIPeventGetSol(event);
+      if (!sawBest)
+      {
+         /* The witness is the first solution of the solve, it comes from no heuristic, and the root has
+          * solved no LP yet. */
+         bestBeforeNativeWork = SCIPgetNSolsFound(scip) == 1 && SCIPsolGetHeur(best) == nullptr &&
+                                SCIPgetNLPs(scip) == 0;
+         for (int i = 0; i < 9; ++i)
+            bestPoint[i] = SCIPgetSolVal(scip, best, orderVars[i]);
+      }
+      sawBest = true;
+   }
+   else if (SCIPgetDepth(scip) == 0)
+   {
+      focused = true;
+      focusSawBest = sawBest;
+      if (interruptAtFocus)
+      {
+         interruptAtFocus = false;
+         return SCIPinterruptSolve(scip);
+      }
+   }
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(catchOrder)
+{
+   return SCIPcatchEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND | SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr);
+}
+static SCIP_DECL_EVENTEXITSOL(dropOrder)
+{
+   return SCIPdropEvent(scip, SCIP_EVENTTYPE_BESTSOLFOUND | SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1);
+}
 /* Base, zero linear costs, offset transport, incumbent guard, source replay,
  * extra row, objective on a binary, a ranged premise, large-epsilon guard,
  * large-epsilon completion, stored-incumbent-only activity, and an incumbent
  * inside the epsilon band below the optimum that stays best over the witness,
- * the certified witness already stored before solving, and an interruption
- * while the witness is stored. */
+ * the certified witness already stored before solving, an interruption
+ * while the witness is stored, the witness stored after the root
+ * node-focus event and before native root work (also with root
+ * propagation and heuristics off), and a certificate refused at an
+ * interrupted root that is not used when the solve resumes. */
 static void nativeLayout(int kind)
 {
    SCIP *s = nullptr;
@@ -76,6 +125,22 @@ static void nativeLayout(int kind)
       check(SCIPsetEventhdlrInitsol(s, event, catchBestSol) == SCIP_OKAY);
       check(SCIPsetEventhdlrExitsol(s, event, dropBestSol) == SCIP_OKAY);
    }
+   if (kind >= 14)
+   {
+      sawBest = focusSawBest = focused = bestBeforeNativeWork = false;
+      interruptAtFocus = kind == 16;
+      orderVars = nullptr;
+      SCIP_EVENTHDLR *event = nullptr;
+      check(SCIPincludeEventhdlrBasic(s, &event, "record-order", "test storage outside event dispatch",
+                                     recordOrder, nullptr) == SCIP_OKAY);
+      check(SCIPsetEventhdlrInitsol(s, event, catchOrder) == SCIP_OKAY);
+      check(SCIPsetEventhdlrExitsol(s, event, dropOrder) == SCIP_OKAY);
+   }
+   if (kind == 15)
+   {
+      check(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE) == SCIP_OKAY);
+      check(SCIPsetIntParam(s, "propagating/maxroundsroot", 0) == SCIP_OKAY);
+   }
    if (kind == 10)
    {
       SCIP_EVENTHDLR *event = nullptr;
@@ -83,6 +148,9 @@ static void nativeLayout(int kind)
                                      tightenEpsilon, nullptr) == SCIP_OKAY);
       check(SCIPsetEventhdlrInitsol(s, event, catchBestSol) == SCIP_OKAY);
       check(SCIPsetEventhdlrExitsol(s, event, dropBestSol) == SCIP_OKAY);
+      /* The root goes on to separate with epsilon 1e-20, and SCIP's MIR code asserts on that
+       * (cuts.c). This case tests only the publication decision, so it separates no cuts. */
+      check(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE) == SCIP_OKAY);
    }
    SCIP_VAR *x[9];
    for (int i = 0; i < 9; ++i)
@@ -96,6 +164,7 @@ static void nativeLayout(int kind)
                                i >= 4 && i < 8 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS) == SCIP_OKAY);
       check(SCIPaddVar(s, x[i]) == SCIP_OKAY);
    }
+   orderVars = x;
    auto linear = [&](int n, SCIP_VAR **vars, double *coefs, double lhs, double rhs)
    {
       SCIP_CONS *con = nullptr;
@@ -186,8 +255,41 @@ static void nativeLayout(int kind)
       check(SCIPaddSol(s, start, &stored) == SCIP_OKAY && stored);
       check(SCIPfreeSol(s, &start) == SCIP_OKAY);
    }
+   if (kind == 16)
+   {
+      /* The first root attempt refuses, because the feature is off; the resumed root must not use the
+       * certificate, although the feature is on again and no new presolve clears it. */
+      check(SCIPpresolve(s) == SCIP_OKAY);
+      check(messages.find("pending_certificate=1") != std::string::npos);
+      check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", FALSE) == SCIP_OKAY);
+      check(SCIPsolve(s) == SCIP_OKAY);
+      check(focused && SCIPgetNSols(s) == 0);
+      check(messages.find("incumbent_submitted=0 bound_published=0") != std::string::npos);
+      check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", TRUE) == SCIP_OKAY);
+      /* Lift the fixture's one-node limit: the interrupted attempt counted the root, so without this the
+       * resumed solve stops at the node limit before the root is processed again. */
+      check(SCIPsetLongintParam(s, "limits/nodes", -1) == SCIP_OKAY);
+      check(SCIPsolve(s) == SCIP_OKAY);
+      /* The resumed solve processed the root itself: it solved LPs and finished. */
+      check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && SCIPgetNLPs(s) > 0);
+      check(messages.find("bound_published=1") == std::string::npos);
+      check(messages.find("acted=1") == std::string::npos);
+      check(SCIPfreeTransform(s) == SCIP_OKAY);
+      for (auto &v : x)
+         check(SCIPreleaseVar(s, &v) == SCIP_OKAY);
+      check(SCIPfree(&s) == SCIP_OKAY);
+      return;
+   }
    check(SCIPsolve(s) == SCIP_OKAY);
-   if (kind <= 2 || kind == 9 || kind == 12)
+   if (kind == 14 || kind == 15)
+   {
+      check(focused && sawBest && !focusSawBest && bestBeforeNativeWork);
+      /* The certified witness, coordinate for coordinate (kind 12 stores the same point). */
+      double witness[] = {0, 1, 0.33333333333333304, 0.33333333333333304, 1, 0, 0, 0, 7.3333333333333339};
+      for (int i = 0; i < 9; ++i)
+         check(bestPoint[i] == witness[i]);
+   }
+   if (kind <= 2 || kind == 9 || kind == 12 || kind == 14 || kind == 15)
    {
       check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL);
       double expected = kind == 1 ? 10 : 22.0 / 3 + (kind == 2 ? 13 : 0);
@@ -299,7 +401,7 @@ int main()
    Budget interrupted(5);
    interrupted.stopped = []() { return true; };
    check(!search(cover, interrupted).complete);
-   for (int kind = 0; kind < 14; ++kind)
+   for (int kind = 0; kind < 17; ++kind)
       nativeLayout(kind);
    return 0;
 }

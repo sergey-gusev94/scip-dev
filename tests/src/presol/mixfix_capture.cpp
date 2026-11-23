@@ -202,7 +202,6 @@ static void scaledSuprema() {
          // but its only receipt has quality .3. Pin the actual added row,
          // so an independent later infeasibility proof cannot hide its loss.
          SCIP_CALL_ABORT(SCIPfreeTransform(s));
-         SCIPsetSubscipDepth(s, 0);
          SCIP_VAR* inventory = nullptr;
          SCIP_CALL_ABORT(SCIPcreateVarBasic(s, &inventory, "inventory", 0, 1, 0,
             SCIP_VARTYPE_CONTINUOUS));

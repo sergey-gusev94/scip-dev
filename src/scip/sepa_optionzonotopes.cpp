@@ -4,6 +4,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_setppc.h"
 #include "scip/cons_varbound.h"
+#include "scip/interrupt.h"
 #include "scip/lp.h" /* Restore run-local lifetime after sepastore's root promotion. */
 #include "scip/option_hull.hpp"
 #include "scip/premise_lp.h"
@@ -56,12 +57,25 @@ checked (SCIP_RETCODE r)
    if (r != SCIP_OKAY)
       throw Refusal ("native API");
 }
+/* The capture runs in the init-presolve stage. There, with a stored solution, upstream SCIPisStopped() calls
+ * SCIPgetGap(), which this stage does not allow (a stage error in debug builds). Outside the stages from
+ * presolving to solved, only the interrupt flags and the time limit are read. */
+bool
+stopped (SCIP *scip)
+{
+   SCIP_STAGE stage = SCIPgetStage (scip);
+   if (stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED)
+      return SCIPisStopped (scip) != FALSE;
+   double limit = SCIPinfinity (scip);
+   return SCIPisSolveInterrupted (scip) || SCIPinterrupted ()
+          || (SCIPgetRealParam (scip, "limits/time", &limit) == SCIP_OKAY && SCIPgetSolvingTime (scip) >= limit);
+}
 void
 watchStop (SCIP *scip, Work &w)
 {
    if (!w.stop)
    {
-      w.stop = [] (void *p) { return SCIPisStopped (static_cast<SCIP *> (p)) != FALSE; };
+      w.stop = [] (void *p) { return stopped (static_cast<SCIP *> (p)); };
       w.stopdata = scip;
    }
    w.checkpoint ();
@@ -626,10 +640,10 @@ struct ProposalLP
             ub.push_back (up (e.hi[j]));
          }
          w.checkpoint ();
-         std::vector<int> emptybeg (e.vars.size (), 0);
-         checked (SCIPlpiLoadColLP (lpi, SCIP_OBJSEN_MAXIMIZE, e.vars.size (), obj.data (), lb.data (),
-                                    ub.data (), nullptr, 0, nullptr, nullptr, nullptr,
-                                    0, emptybeg.data (), nullptr, nullptr));
+         // Columns only: the LP is empty and already maximizes, and SCIPlpiLoadColLP
+         // requires non-null row arrays even for zero rows.
+         checked (SCIPlpiAddCols (lpi, e.vars.size (), obj.data (), lb.data (), ub.data (), nullptr, 0,
+                                  nullptr, nullptr, nullptr));
          w.checkpoint ();
          checked (SCIPlpiAddRows (lpi, A.size (), lhs.data (), rhs.data (), nullptr,
                                   ind.size (), beg.data (), ind.data (), val.data ()));
@@ -1042,15 +1056,6 @@ SCIP_DECL_CONSCHECK (captureCheck)
    return SCIP_OKAY;
 }
 SCIP_DECL_CONSLOCK (captureLock) { return SCIP_OKAY; }
-SCIP_DECL_CONSHDLRCOPY (captureCopy)
-{
-   // This handler owns no feasibility restrictions. Omitting this explicit
-   // certificate would mark every sub-SCIP copy invalid even with the switch
-   // off and suppress ordinary presolve/heuristic deductions. The helper and
-   // its root-local LP rows are deliberately not installed in the sub-SCIP.
-   *valid = TRUE;
-   return SCIP_OKAY;
-}
 SCIP_DECL_SEPAEXECLP (separateRoot)
 {
    *result = SCIP_DIDNOTRUN;
@@ -1159,7 +1164,9 @@ SCIPincludeSepaOptionzonotopes (SCIP *scip)
    SCIP_CALL (SCIPsetConshdlrInitpre (scip, handler, captureInitpre));
    SCIP_CALL (SCIPsetConshdlrExit (scip, handler, captureExit));
    SCIP_CALL (SCIPsetConshdlrFree (scip, handler, captureFree));
-   SCIP_CALL (SCIPsetConshdlrCopy (scip, handler, captureCopy, nullptr));
+   // No copy callbacks: the handler needs constraints and never has any, so a
+   // sub-SCIP copy stays valid without it, and the helper and its root-local
+   // LP rows are deliberately not installed in sub-SCIPs.
    SCIP_CALL (SCIPincludeSepaBasic (scip, &sepa, "optionzonotopes",
                                     "certified projected multiple-choice hull rows", 1000001, 0, 1., FALSE,
                                     FALSE, separateRoot, nullptr, reinterpret_cast<SCIP_SEPADATA *> (d)));

@@ -1050,8 +1050,9 @@ static MasterResult master(Structure& s, int maxiterations=1000)
    lpicall(SCIPlpiSetIntpar(lp.p,SCIP_LPPAR_LPITLIM,1000000));
    int J=(int)s.blocks.size(),K=s.K;
    std::vector<double> sides(J+K,1);
-   lpicall(SCIPlpiLoadColLP(lp.p,SCIP_OBJSEN_MINIMIZE,0,nullptr,nullptr,nullptr,nullptr,
-      J+K,sides.data(),sides.data(),nullptr,0,nullptr,nullptr,nullptr));
+   // Rows only: the LP is empty and already minimizes, and SCIPlpiLoadColLP
+   // requires non-null column arrays even for zero columns.
+   lpicall(SCIPlpiAddRows(lp.p,J+K,sides.data(),sides.data(),nullptr,0,nullptr,nullptr,nullptr));
    std::vector<Pattern> cols; std::set<std::tuple<int,int,std::vector<int>>> seen;
    auto add=[&](int j,int oi,std::vector<int> S) {
       std::sort(S.begin(),S.end());
@@ -1261,7 +1262,10 @@ static Witness witness(Structure& s,const std::vector<Pattern>& patterns)
 }
 } // namespace facility
 
-struct SCIP_RelaxData
+// The data type has a name of its own: a second C++ definition of
+// SCIP_RelaxData in the program would break the one-definition rule.
+namespace {
+struct FacilityData
 {
    SCIP_Bool enabled=TRUE;
    facility::Structure* structure=nullptr;
@@ -1281,17 +1285,22 @@ struct SCIP_RelaxData
    // SOLFOUND filter position of the audit, or -1 without a subscription.
    int filterpos=-1;
 };
+FacilityData* facilityData(SCIP_RELAX* relax)
+{
+   return reinterpret_cast<FacilityData*>(SCIPrelaxGetData(relax));
+}
+} // namespace
 
 // The paid bound covers the points that pass SCIP's checks of the original
 // model. Presolve can make the presolved checks accept more, so every solution
 // stored while the bound is installed must pass the original checks.
 static SCIP_Bool facilityAdoption(SCIP* scip,SCIP_SOL* sol,void* ptr)
 {
-   return SCIPadoptionAcceptedByOriginal(scip,sol,static_cast<SCIP_RelaxData*>(ptr)->paidfeastol,FALSE);
+   return SCIPadoptionAcceptedByOriginal(scip,sol,static_cast<FacilityData*>(ptr)->paidfeastol,FALSE);
 }
 static SCIP_DECL_RELAXINIT(relaxInitFacility)
 {
-   auto data=SCIPrelaxGetData(relax);
+   auto data=facilityData(relax);
    // Reset even when disabled: the switch may be turned on before the root,
    // and no certificate of an earlier problem may reach this one.
    data->attempted=false; data->valid=false; data->paidok=false; data->paidreason.clear(); data->guardrefusals=0; data->contractfailures=0; data->witnessrefusals=0; data->duplicatewitnesses=0; data->rejectedwitnesses=0; data->lastpublished=-SCIP_REAL_MAX; data->closed=false; data->publications=0; data->work.visits=0; data->seconds=0;
@@ -1314,19 +1323,19 @@ static SCIP_DECL_RELAXINIT(relaxInitFacility)
 }
 static SCIP_DECL_RELAXEXIT(relaxExitFacility)
 {
-   auto data=SCIPrelaxGetData(relax); delete data->structure; data->structure=nullptr;
+   auto data=facilityData(relax); delete data->structure; data->structure=nullptr;
    SCIPremoveAdoptionCheck(scip,facilityAdoption,data);
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXFREE(relaxFreeFacility)
 {
-   auto data=SCIPrelaxGetData(relax); delete data->structure; delete data; SCIPrelaxSetData(relax,nullptr);
+   auto data=facilityData(relax); delete data->structure; delete data; SCIPrelaxSetData(relax,nullptr);
    return SCIP_OKAY;
 }
 static SCIP_DECL_RELAXEXEC(relaxExecFacility)
 {
    using namespace facility;
-   auto data=SCIPrelaxGetData(relax); *result=SCIP_DIDNOTRUN;
+   auto data=facilityData(relax); *result=SCIP_DIDNOTRUN;
    if(!data->enabled || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    if(!data->attempted)
    {
@@ -1514,7 +1523,7 @@ static SCIP_DECL_RELAXEXEC(relaxExecFacility)
 // both objective units. A crossing contradicts the allowance and stops the solve.
 static SCIP_DECL_EVENTEXEC(eventExecFacility)
 {
-   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   auto data=reinterpret_cast<FacilityData*>(SCIPeventhdlrGetData(eventhdlr));
    SCIP_SOL* sol=SCIPeventGetSol(event);
    if(data==nullptr || sol==nullptr || !data->paidok || data->publications==0 || data->closed)
       return SCIP_OKAY;
@@ -1539,7 +1548,7 @@ static SCIP_DECL_EVENTEXEC(eventExecFacility)
 }
 static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 {
-   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   auto data=reinterpret_cast<FacilityData*>(SCIPeventhdlrGetData(eventhdlr));
    // Audit whenever this transform captured a model or kept a paid, unclosed
    // certificate, the only cases in which the relaxator can publish, even if
    // the switch changes later.
@@ -1548,7 +1557,7 @@ static SCIP_DECL_EVENTINITSOL(eventInitsolFacility)
 }
 static SCIP_DECL_EVENTEXIT(eventExitFacility)
 {
-   auto data=reinterpret_cast<SCIP_RelaxData*>(SCIPeventhdlrGetData(eventhdlr));
+   auto data=reinterpret_cast<FacilityData*>(SCIPeventhdlrGetData(eventhdlr));
    // The drop follows the stored subscription, not the current switch.
    if(data->filterpos>=0)
    {
@@ -1559,11 +1568,11 @@ static SCIP_DECL_EVENTEXIT(eventExitFacility)
 }
 extern "C" SCIP_RETCODE SCIPincludeRelaxFacilitylagrangian(SCIP* scip)
 {
-   auto data=new SCIP_RelaxData; SCIP_RELAX* relax=nullptr; SCIP_EVENTHDLR* eventhdlr=nullptr;
+   auto data=new FacilityData; SCIP_RELAX* relax=nullptr; SCIP_EVENTHDLR* eventhdlr=nullptr;
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip,&eventhdlr,"facilitylagrangian","facility Lagrangian later-incumbent audit",eventExecFacility,reinterpret_cast<SCIP_EVENTHDLRDATA*>(data)));
    SCIP_CALL(SCIPsetEventhdlrInitsol(scip,eventhdlr,eventInitsolFacility));
    SCIP_CALL(SCIPsetEventhdlrExit(scip,eventhdlr,eventExitFacility));
-   SCIP_CALL(SCIPincludeRelaxBasic(scip,&relax,"facilitylagrangian","certified concave facility pattern master",2,0,relaxExecFacility,data));
+   SCIP_CALL(SCIPincludeRelaxBasic(scip,&relax,"facilitylagrangian","certified concave facility pattern master",2,0,relaxExecFacility,reinterpret_cast<SCIP_RELAXDATA*>(data)));
    SCIP_CALL(SCIPsetRelaxInit(scip,relax,relaxInitFacility));
    SCIP_CALL(SCIPsetRelaxExit(scip,relax,relaxExitFacility));
    SCIP_CALL(SCIPsetRelaxFree(scip,relax,relaxFreeFacility));

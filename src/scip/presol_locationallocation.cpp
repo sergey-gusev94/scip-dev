@@ -4,6 +4,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
 #include "scip/floor_audit.hpp"
+#include "scip/interrupt.h"
 #include "scip/locationallocation_core.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_expr.h"
@@ -12,6 +13,19 @@
 using namespace locationallocation;
 namespace
 {
+/* The floor is prepared in the init-presolve stage. There, with a stored solution, upstream SCIPisStopped()
+ * calls SCIPgetGap(), which this stage does not allow (a stage error in debug builds). Outside the stages from
+ * presolving to solved, only the interrupt flags and the time limit are read. */
+bool
+stopped (SCIP *scip)
+{
+   SCIP_STAGE stage = SCIPgetStage (scip);
+   if (stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED)
+      return SCIPisStopped (scip) != FALSE;
+   double limit = SCIPinfinity (scip);
+   return SCIPisSolveInterrupted (scip) || SCIPinterrupted ()
+          || (SCIPgetRealParam (scip, "limits/time", &limit) == SCIP_OKAY && SCIPgetSolvingTime (scip) >= limit);
+}
 struct ExprValue
 {
    Poly p;
@@ -237,24 +251,28 @@ struct Plan
    std::vector<double> witnesspoint;
    std::string reason = "screen";
 };
-}
-struct SCIP_PresolData
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct LocationData
 {
    SCIP_Bool enabled = TRUE;
    Plan plan;
    scip_floor::Audit audit{ "location-allocation" };
 };
-namespace
+LocationData *
+locationData (SCIP_PRESOL *presol)
 {
+   return reinterpret_cast<LocationData *> (SCIPpresolGetData (presol));
+}
 static SCIP_DECL_PRESOLFREE (freeLocation)
 {
-   delete SCIPpresolGetData (presol);
+   delete locationData (presol);
    SCIPpresolSetData (presol, nullptr);
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLINIT (initLocation)
 {
-   SCIPpresolGetData (presol)->plan = Plan ();
+   locationData (presol)->plan = Plan ();
    return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLCOPY (copyLocation)
@@ -325,7 +343,7 @@ readModel (SCIP *scip, Work &work, Data &data, std::vector<SCIP_VAR *> &original
 }
 static SCIP_DECL_PRESOLINITPRE (prepareLocation)
 {
-   auto data = SCIPpresolGetData (presol);
+   auto data = locationData (presol);
    auto &plan = data->plan;
    if (!data->enabled || plan.attempted || SCIPgetNRuns (scip) > 1 || SCIPgetSubscipDepth (scip) > 0)
       return SCIP_OKAY;
@@ -403,7 +421,7 @@ static SCIP_DECL_PRESOLINITPRE (prepareLocation)
                      plan.reason = e.what ();
                   }
             }
-         need (!SCIPisStopped (scip), "stopped");
+         need (!stopped (scip), "stopped");
          std::vector<SCIP_VAR *> vs;
          std::vector<double> coefficients;
          for (auto t : source.objective)
@@ -494,7 +512,7 @@ SCIPgetLocationallocationRootCertificate (SCIP *scip, SCIP_Real *external,
    auto presol = SCIPfindPresol (scip, "locationallocation");
    if (!presol)
       return SCIP_OKAY;
-   auto data = SCIPpresolGetData (presol);
+   auto data = locationData (presol);
    auto &p = data->plan;
    if (!data->enabled || !p.pending)
       return SCIP_OKAY;
@@ -562,10 +580,11 @@ SCIP_RETCODE
 SCIPincludePresolLocationallocation (SCIP *scip)
 {
    SCIP_PRESOL *presol = nullptr;
-   auto data = new SCIP_PresolData;
+   auto data = new LocationData;
    SCIP_CALL (SCIPincludePresolBasic (scip, &presol, "locationallocation",
                                       "certified L1 location-allocation floors", 9999999, 1,
-                                      SCIP_PRESOLTIMING_FAST, execLocation, data));
+                                      SCIP_PRESOLTIMING_FAST, execLocation,
+                                      reinterpret_cast<SCIP_PRESOLDATA *> (data)));
    SCIP_CALL (SCIPsetPresolCopy (scip, presol, copyLocation));
    SCIP_CALL (SCIPsetPresolFree (scip, presol, freeLocation));
    SCIP_CALL (SCIPsetPresolInit (scip, presol, initLocation));

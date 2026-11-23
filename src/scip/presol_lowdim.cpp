@@ -11,11 +11,16 @@
 #include <set>
 #include <vector>
 using lowdim::Q;
-struct SCIP_PresolData {
+namespace {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct LowdimData {
    SCIP_Bool enabled;
    SCIP_Bool attempted;
 };
-namespace {
+LowdimData *lowdimData(SCIP_PRESOL *presol) {
+   return reinterpret_cast<LowdimData *>(SCIPpresolGetData(presol));
+}
 struct Decline {};
 struct Capture {
    SCIP *scip;
@@ -580,7 +585,7 @@ SCIP_RETCODE attempt(SCIP *scip, SCIP_RESULT *result, bool probeonly = false) {
 }
 SCIP_DECL_PRESOLEXEC(execLowdim) {
    *result = SCIP_DIDNOTRUN;
-   auto data = SCIPpresolGetData(presol);
+   auto data = lowdimData(presol);
    if (data->enabled && !data->attempted && nrounds == 0) {
       data->attempted = TRUE;
       *result = SCIP_DIDNOTFIND;
@@ -589,20 +594,21 @@ SCIP_DECL_PRESOLEXEC(execLowdim) {
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLINIT(initLowdim) {
-   SCIPpresolGetData(presol)->attempted = FALSE;
+   lowdimData(presol)->attempted = FALSE;
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLFREE(freeLowdim) {
-   delete SCIPpresolGetData(presol);
+   delete lowdimData(presol);
    SCIPpresolSetData(presol, nullptr);
    return SCIP_OKAY;
 }
 } // namespace
 extern "C" SCIP_RETCODE SCIPincludePresolLowdim(SCIP *scip) {
-   auto data = new SCIP_PresolData{TRUE, FALSE};
+   auto data = new LowdimData{TRUE, FALSE};
    SCIP_PRESOL *presol = nullptr;
    SCIP_CALL(SCIPincludePresolBasic(scip, &presol, "lowdim", "certified low dimensional exact optimum",
-                                    9000000, 1, SCIP_PRESOLTIMING_FAST, execLowdim, data));
+                                    9000000, 1, SCIP_PRESOLTIMING_FAST, execLowdim,
+                                    reinterpret_cast<SCIP_PRESOLDATA *>(data)));
    SCIP_CALL(SCIPsetPresolFree(scip, presol, freeLowdim));
    SCIP_CALL(SCIPsetPresolInit(scip, presol, initLowdim));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/lowdim/enabled", "enable certified low-dimensional engine",

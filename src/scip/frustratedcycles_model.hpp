@@ -6,6 +6,7 @@
 #define SCIP_FRUSTRATEDCYCLES_MODEL_HPP
 #include "scip/frustratedcycles_graph.hpp"
 #include "scip/scip.h"
+#include "scip/interrupt.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
@@ -60,7 +61,19 @@ class Reader
    {
       operations += count;
       if( operations > 2000000 || visits > 1000000 ) throw Refusal("normalization work budget");
-      if( operations%1024 < count && SCIPisStopped(scip) ) throw Refusal("normalization deadline");
+      if( operations%1024 < count && stopped() ) throw Refusal("normalization deadline");
+   }
+   /* The model is read in the separator's init callback, in the transformed stage. There, with a stored
+    * solution, upstream SCIPisStopped() calls SCIPgetGap(), which this stage does not allow (a stage error in
+    * debug builds). Outside the stages from presolving to solved, only the interrupt flags and the time limit
+    * are read. */
+   bool stopped() const
+   {
+      SCIP_STAGE stage = SCIPgetStage(scip);
+      if( stage >= SCIP_STAGE_PRESOLVING && stage <= SCIP_STAGE_SOLVED ) return SCIPisStopped(scip);
+      double limit = SCIPinfinity(scip);
+      return SCIPisSolveInterrupted(scip) || SCIPinterrupted()
+         || (SCIPgetRealParam(scip, "limits/time", &limit) == SCIP_OKAY && SCIPgetSolvingTime(scip) >= limit);
    }
    void add(Polynomial& poly, Monomial mono, Interval coefficient)
    {

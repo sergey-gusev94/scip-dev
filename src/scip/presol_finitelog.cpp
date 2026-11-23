@@ -1988,14 +1988,21 @@ class Plan
       return SCIP_OKAY;
    }
 };
-} // namespace
-struct SCIP_PresolData
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct FinitelogData
 {
    SCIP_Bool enabled = FALSE;
    bool installed = false;
    std::vector<SCIP_VAR *> vars;
    std::vector<SCIP_CONS *> conss;
 };
+FinitelogData *
+finitelogData (SCIP_PRESOL *presol)
+{
+   return reinterpret_cast<FinitelogData *> (SCIPpresolGetData (presol));
+}
+} // namespace
 static SCIP_DECL_PRESOLEXEC (presolExecFinitelog)
 {
    *result = SCIP_DIDNOTRUN;
@@ -2003,7 +2010,7 @@ static SCIP_DECL_PRESOLEXEC (presolExecFinitelog)
 }
 static SCIP_DECL_PRESOLFREE (presolFreeFinitelog)
 {
-   auto d = SCIPpresolGetData (presol);
+   auto d = finitelogData (presol);
    delete d;
    SCIPpresolSetData (presol, nullptr);
    return SCIP_OKAY;
@@ -2014,9 +2021,10 @@ SCIPincludePresolFinitelog (SCIP *scip)
    // This no-op presolver only owns the switch; the problem-stage hook does
    // the work. No copy callback: sub-SCIPs do not install the extension.
    SCIP_PRESOL *p;
-   auto d = new SCIP_PRESOLDATA;
+   auto d = new FinitelogData;
    SCIP_CALL (SCIPincludePresolBasic (scip, &p, "finitelog", "additive finite-image graphs", 0, 0,
-                                      SCIP_PRESOLTIMING_FAST, presolExecFinitelog, d));
+                                      SCIP_PRESOLTIMING_FAST, presolExecFinitelog,
+                                      reinterpret_cast<SCIP_PRESOLDATA *> (d)));
    SCIP_CALL (SCIPsetPresolFree (scip, p, presolFreeFinitelog));
    SCIP_CALL (SCIPaddBoolParam (scip, "presolving/finitelog/enabled",
                                 "enable bounded additive finite-image graph strengthening", &d->enabled,
@@ -2031,7 +2039,7 @@ SCIPfreeFinitelogOriginal (SCIP *scip)
    auto p = SCIPfindPresol (scip, "finitelog");
    if (!p)
       return SCIP_OKAY;
-   auto d = SCIPpresolGetData (p);
+   auto d = finitelogData (p);
    if (!d->installed)
       return SCIP_OKAY;
    // Original objects stay alive in the original problem until this boundary.
@@ -2059,7 +2067,7 @@ SCIP_Bool
 SCIPfinitelogHasOriginal (SCIP *scip)
 {
    auto p = SCIPfindPresol (scip, "finitelog");
-   return p && SCIPpresolGetData (p)->installed;
+   return p && finitelogData (p)->installed;
 }
 SCIP_RETCODE
 SCIPpresolveFinitelogOriginal (SCIP *scip)
@@ -2067,7 +2075,7 @@ SCIPpresolveFinitelogOriginal (SCIP *scip)
    auto p = SCIPfindPresol (scip, "finitelog");
    if (!p)
       return SCIP_OKAY;
-   auto d = SCIPpresolGetData (p);
+   auto d = finitelogData (p);
    if (!d->enabled)
       return SCIP_OKAY;
    if (SCIPgetNOrigVars (scip) == 0)

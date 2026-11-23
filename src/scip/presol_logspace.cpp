@@ -49,7 +49,10 @@ struct LSCode {
   std::vector<std::pair<Q, int>> values;
   double radius;
 };
-struct SCIP_PresolData {
+namespace {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_PresolData in the program would break the one-definition rule.
+struct LogspaceData {
   SCIP_Bool enabled = TRUE;
   bool done = false;
   double feastol = 0.0;
@@ -64,7 +67,9 @@ struct SCIP_PresolData {
   };
   std::vector<Table> tables;
 };
-namespace {
+LogspaceData *logspaceData(SCIP_PRESOL *presol) {
+  return reinterpret_cast<LogspaceData *>(SCIPpresolGetData(presol));
+}
 struct Plan {
   SCIP *scip;
   int work = 0, visits = 0;
@@ -808,7 +813,7 @@ std::vector<RowPlan> prepare(Plan &p) {
     if (rc != SCIP_OKAY)                                                       \
       throw rc;                                                                \
   } while (0)
-SCIP_VAR *variable(SCIP *s, SCIP_PresolData *d, const std::string &name,
+SCIP_VAR *variable(SCIP *s, LogspaceData *d, const std::string &name,
                    double lo, double hi, SCIP_VARTYPE type) {
   SCIP_VAR *v = nullptr;
   LS_CALL(SCIPcreateVarBasic(
@@ -907,7 +912,7 @@ void nonlin(SCIP *s, const std::string &name, SCIP_EXPR *e, double rhs) {
   LS_CALL(SCIPreleaseCons(s, &c));
   LS_CALL(SCIPreleaseExpr(s, &e));
 }
-void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
+void emit(Plan &p, const std::vector<RowPlan> &rows, LogspaceData *d) {
   SCIP *s = p.scip;
   int n = p.vars.size();
   d->logs.resize(n, nullptr);
@@ -983,7 +988,7 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
   // get tubes.
   if (!p.monotone) {
     for (auto code : p.codes) {
-      SCIP_PresolData::Table t;
+      LogspaceData::Table t;
       t.target = code.target;
       t.sourcebits = code.bits;
       for (int bit : code.bits) {
@@ -1024,7 +1029,7 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
     }
     for (int j : p.logged)
       if (SCIPvarGetType(p.vars[j]) == SCIP_VARTYPE_INTEGER) {
-        SCIP_PresolData::Table t;
+        LogspaceData::Table t;
         t.target = j;
         int l = int(std::ceil(p.low[j] - p.tol)),
             h = int(std::floor(p.high[j] + p.tol));
@@ -1058,11 +1063,11 @@ void emit(Plan &p, const std::vector<RowPlan> &rows, SCIP_PresolData *d) {
   }
 }
 SCIP_Bool adoption(SCIP *scip, SCIP_SOL *sol, void *ptr) {
-  const auto *d = static_cast<const SCIP_PresolData *>(ptr);
+  const auto *d = static_cast<const LogspaceData *>(ptr);
   return SCIPadoptionAcceptedByOriginal(scip, sol, d->feastol, d->allowrelmaxabs);
 }
 static SCIP_DECL_PRESOLEXEC(exec) {
-  auto d = SCIPpresolGetData(presol);
+  auto d = logspaceData(presol);
   *result = SCIP_DIDNOTRUN;
   if (!d->enabled || d->done || SCIPisExact(scip))
     return SCIP_OKAY;
@@ -1118,7 +1123,7 @@ static SCIP_DECL_PRESOLEXEC(exec) {
   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXIT(exitpresol) {
-  auto d = SCIPpresolGetData(presol);
+  auto d = logspaceData(presol);
   SCIPremoveAdoptionCheck(scip, adoption, d);
   for (auto &v : d->owned)
     SCIP_CALL(SCIPreleaseVar(scip, &v));
@@ -1130,17 +1135,18 @@ static SCIP_DECL_PRESOLEXIT(exitpresol) {
   return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLFREE(freepresol) {
-  delete SCIPpresolGetData(presol);
+  delete logspaceData(presol);
   SCIPpresolSetData(presol, nullptr);
   return SCIP_OKAY;
 }
 } // namespace
 extern "C" SCIP_RETCODE SCIPincludePresolLogspace(SCIP *scip) {
   SCIP_PRESOL *presol = nullptr;
-  auto d = new SCIP_PresolData();
+  auto d = new LogspaceData();
   SCIP_CALL(SCIPincludePresolBasic(
       scip, &presol, "logspace", "additive positive-monomial log relaxation",
-      10000000, -1, SCIP_PRESOLTIMING_FAST, exec, d));
+      10000000, -1, SCIP_PRESOLTIMING_FAST, exec,
+      reinterpret_cast<SCIP_PRESOLDATA *>(d)));
   SCIP_CALL(SCIPsetPresolFree(scip, presol, freepresol));
   SCIP_CALL(SCIPsetPresolExit(scip, presol, exitpresol));
   SCIP_CALL(SCIPaddBoolParam(scip, "presolving/logspace/enabled",
@@ -1164,7 +1170,7 @@ static bool activeOrFixed(SCIP_VAR *physical) {
          status == SCIP_VARSTATUS_FIXED;
 }
 
-static std::set<SCIP_VAR *> physicalRepresentatives(const SCIP_PresolData &d) {
+static std::set<SCIP_VAR *> physicalRepresentatives(const LogspaceData &d) {
   // An auxiliary may represent a physical column from a different table or
   // even one without a log. Follow each inactive physical column to its
   // live representatives before changing any solution value.
@@ -1210,7 +1216,7 @@ extern "C" SCIP_RETCODE SCIPcompleteSolLogspace(SCIP *scip, SCIP_SOL *sol) {
   auto presol = SCIPfindPresol(scip, "logspace");
   if (!presol)
     return SCIP_OKAY;
-  auto d = SCIPpresolGetData(presol);
+  auto d = logspaceData(presol);
   if (d->logs.empty() || SCIPsolIsOriginal(sol) ||
       SCIPsolIsPartial(sol))
     return SCIP_OKAY;

@@ -38,10 +38,12 @@ extern "C" {
 #define SCIPincludeEventhdlrDualgap testIncludeEventhdlrDualgap
 #define SCIPdualGapRoot testDualGapRoot
 #define SCIPdualGapScan testDualGapScan
+#define SCIPdualGapFocus testDualGapFocus
 #include "../src/scip/event_dualgap.cpp"
 #undef SCIPincludeEventhdlrDualgap
 #undef SCIPdualGapRoot
 #undef SCIPdualGapScan
+#undef SCIPdualGapFocus
 
 static void require(bool v, const char *text) {
    if (!v) {
@@ -59,10 +61,28 @@ static SCIP_DECL_PRICERREDCOST(noPricing) {
    *result = SCIP_SUCCESS;
    return SCIP_OKAY;
 }
+/* Fixtures that store solutions or run the continuation are called from this heuristic, before the root
+ * LP and outside any event dispatch: storing a solution inside an event dispatch nests a solution event on
+ * the same global event filter, which SCIP does not allow. */
+typedef SCIP_RETCODE (*Fixture)(SCIP *scip);
+static Fixture rootFixture = nullptr;
+static SCIP_DECL_HEUREXEC(runRootFixture) {
+   *result = SCIP_DIDNOTRUN;
+   return rootFixture(scip);
+}
+static void includeRootFixture(SCIP *scip, Fixture fixture) {
+   rootFixture = fixture;
+   SCIP_HEUR *heur = nullptr;
+   SCIP_CALL_ABORT(SCIPincludeHeurBasic(scip, &heur, "dualgap-fixture", "test fixture outside event dispatch", 'F',
+                                        10000000, 0, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, runRootFixture,
+                                        nullptr));
+}
 static int testMode = 0;
 static bool callbackRan = false;
-static SCIP_DECL_EVENTEXEC(regressionEvent) {
-   if (callbackRan || (testMode == 4 && SCIPeventGetType(event) != SCIP_EVENTTYPE_LPSOLVED))
+/* Mode 4 runs when the first LP is solved (it reads LP duals and stores nothing); the others run before the
+ * root LP. */
+static SCIP_RETCODE regressionFixture(SCIP *scip, bool lpsolved) {
+   if (callbackRan || (testMode == 4) != lpsolved)
       return SCIP_OKAY;
    auto &state = *data(scip);
    if (!state.engine)
@@ -173,14 +193,14 @@ static SCIP_DECL_EVENTEXEC(regressionEvent) {
    state.engine->winner = winner;
    return SCIP_OKAY;
 }
+static SCIP_RETCODE regressionBeforeLP(SCIP *scip) { return regressionFixture(scip, false); }
+static SCIP_DECL_EVENTEXEC(regressionEvent) { return regressionFixture(scip, true); }
 static SCIP_DECL_EVENTINIT(regressionInit) {
-   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr,
-                            nullptr));
+   SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr, nullptr));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXIT(regressionExit) {
-   SCIP_CALL(
-       SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr, -1));
+   SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_LPSOLVED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
 }
 
@@ -292,7 +312,7 @@ static void retainedSubscriptionRegression() {
 static int guardMode = 0;
 static double guardOffset = -1; // constant of the replaced presolved epigraph
 static bool guardRan = false;
-static SCIP_DECL_EVENTEXEC(guardEvent) {
+static SCIP_RETCODE guardFixture(SCIP *scip) {
    if (guardRan || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
    auto &state = *data(scip);
@@ -414,6 +434,7 @@ static SCIP_DECL_EVENTEXEC(guardEvent) {
    SCIP_CALL(SCIPinterruptSolve(scip));
    return SCIP_OKAY;
 }
+static SCIP_DECL_EVENTEXEC(guardEvent) { return guardFixture(scip); }
 static SCIP_DECL_EVENTINIT(guardInit) {
    SCIP_CALL(SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr));
    return SCIP_OKAY;
@@ -421,6 +442,19 @@ static SCIP_DECL_EVENTINIT(guardInit) {
 static SCIP_DECL_EVENTEXIT(guardExit) {
    SCIP_CALL(SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, -1));
    return SCIP_OKAY;
+}
+/* Modes 0 to 2 store or publish, so they run from the root heuristic. Modes 3 to 6 store nothing; they only
+ * put the certificate in use or probe the carrier search, and keep their timing at the root node focus. */
+static void includeGuard(SCIP *scip) {
+   if (guardMode <= 2) {
+      includeRootFixture(scip, guardFixture);
+      return;
+   }
+   SCIP_EVENTHDLR *handler = nullptr;
+   SCIP_CALL_ABORT(
+       SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "guard regression", guardEvent, nullptr));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
+   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
 }
 /* Requests a stop inside the first original check of a fixed-node carrier
  * search (refused > branched only there) and accepts; the original demand row
@@ -453,11 +487,7 @@ static void publicationGuardRegressions() {
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
       SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
-      SCIP_EVENTHDLR *handler = nullptr;
-      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "incumbent guard regression",
-                                                guardEvent, nullptr));
-      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-      SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+      includeGuard(scip);
       // Mode 1 offers a point away from the winner, so no fixing may exclude it.
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", guardMode != 1));
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
@@ -482,11 +512,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
    SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
-   SCIP_EVENTHDLR *handler = nullptr;
-   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "presolved acceptance regression",
-                                             guardEvent, nullptr));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   includeGuard(scip);
    // Without a fixing, the point is excluded by nothing but the adoption check.
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
    SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/presolved.cip", nullptr));
@@ -518,11 +544,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
    SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
-   handler = nullptr;
-   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node closing regression",
-                                             guardEvent, nullptr));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   includeGuard(scip);
    SCIP_CALL_ABORT(SCIPreadProb(scip, file, nullptr));
    SCIP_CALL_ABORT(SCIPpresolve(scip));
    SCIP_CALL_ABORT(SCIPsolve(scip));
@@ -544,11 +566,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
-   handler = nullptr;
-   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "deadline regression",
-                                             guardEvent, nullptr));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+   includeGuard(scip);
    SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
    SCIP_CALL_ABORT(SCIPpresolve(scip));
    SCIP_CALL_ABORT(SCIPsolve(scip));
@@ -575,11 +593,7 @@ static void publicationGuardRegressions() {
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowstrongdualreds", FALSE));
       SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 30));
-      handler = nullptr;
-      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-guard", "node cutoff regression",
-                                                guardEvent, nullptr));
-      SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, guardInit));
-      SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, guardExit));
+      includeGuard(scip);
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/closing.cip", nullptr));
       SCIP_CALL_ABORT(SCIPpresolve(scip));
       SCIP_CONS *relaxedDemand = nullptr;
@@ -716,6 +730,7 @@ static void integrationRegressions() {
                                                 nullptr));
       SCIP_CALL_ABORT(SCIPsetEventhdlrInit(scip, handler, regressionInit));
       SCIP_CALL_ABORT(SCIPsetEventhdlrExit(scip, handler, regressionExit));
+      includeRootFixture(scip, regressionBeforeLP);
       SCIP_CALL_ABORT(SCIPreadProb(scip,
                                    testMode == 5   ? DUALGAP_DATA_DIR "/ties.cip"
                                    : testMode == 7 ? DUALGAP_DATA_DIR "/cutoff.cip"
@@ -726,10 +741,95 @@ static void integrationRegressions() {
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
 }
+/* The production route: the node-focus handler requests the deferred search at 4096 nodes, and the node
+ * solve runs it after all node-focus handlers and before native work on that node. The fixture seeds the node
+ * counter and the root state; the search then completes with a witness, which must be stored once, at the
+ * requesting node. In the controls a later node-focus handler switches the feature off or changes the
+ * acceptance tolerance; the request must then be consumed without any work. */
+struct DeferredOrder {
+   int change = 0; // 0: none, 1: switch off, 2: tolerance change
+   unsigned focusCalls = 0, stores = 0;
+   bool requestedAtFocus = false, storedAfterFocus = false, storedBeforeNodeWork = false;
+   SCIP_Longint focusNode = -1, storeNode = -2;
+};
+static DeferredOrder order;
+static SCIP_DECL_EVENTEXEC(deferredOrderEvent) {
+   if (SCIPeventGetType(event) & SCIP_EVENTTYPE_BESTSOLFOUND) {
+      if (order.stores++ == 0) {
+         order.storedAfterFocus = order.focusCalls == 1;
+         order.storedBeforeNodeWork = SCIPgetNLPs(scip) == 0;
+         order.storeNode = SCIPnodeGetNumber(SCIPgetFocusNode(scip));
+      }
+      return SCIP_OKAY;
+   }
+   if (order.focusCalls++ > 0)
+      return SCIP_OKAY;
+   order.requestedAtFocus = data(scip)->deferRequested && SCIPgetNSols(scip) == 0;
+   order.focusNode = SCIPnodeGetNumber(SCIPeventGetNode(event));
+   if (order.change == 1)
+      SCIP_CALL(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", FALSE));
+   if (order.change == 2)
+      SCIP_CALL(SCIPsetRealParam(scip, "numerics/feastol", 2 * SCIPfeastol(scip)));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(deferredOrderInit) {
+   auto &state = *data(scip);
+   require(bool(state.engine), "deferred-order source was not captured");
+   scip->stat->ntotalnodes = 4095;
+   state.root = true;
+   state.feastol = SCIPfeastol(scip);
+   state.setupDeferred = true;
+   // Subscribed after the production handler (which subscribes at init), so it is called after it.
+   return SCIPcatchEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr,
+                         nullptr);
+}
+static SCIP_DECL_EVENTEXITSOL(deferredOrderExit) {
+   return SCIPdropEvent(scip, SCIP_EVENTTYPE_NODEFOCUSED | SCIP_EVENTTYPE_BESTSOLFOUND, eventhdlr, nullptr, -1);
+}
+static void productionDeferredRegression() {
+   for (int change = 0; change < 3; ++change) {
+      order = DeferredOrder{};
+      order.change = change;
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+      SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+      SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
+      SCIP_CALL_ABORT(SCIPsetRealParam(scip, "limits/time", 5));
+      SCIP_EVENTHDLR *handler = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-order", "deferred store order",
+                                                deferredOrderEvent, nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInitsol(scip, handler, deferredOrderInit));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrExitsol(scip, handler, deferredOrderExit));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      auto &state = *data(scip);
+      require(order.focusCalls >= 1 && order.requestedAtFocus,
+              "the node-focus handler did not request the deferred search, or stored inside the dispatch");
+      require(!state.deferRequested, "the deferred request was not consumed by the node solve");
+      if (change == 0) {
+         require(state.deferred && state.engine->counters.incumbents == 1 &&
+                     state.engine->counters.submissionnode == 4096,
+                 "the deferred search did not store its witness once");
+         require(order.stores >= 1 && order.storedAfterFocus && order.storedBeforeNodeWork &&
+                     order.storeNode == order.focusNode,
+                 "the deferred witness was not stored after the focus dispatch, before node work, at its node");
+      } else
+         require(!state.deferred && state.engine->counters.incumbents == 0 &&
+                     !(order.stores > 0 && order.storedBeforeNodeWork),
+                 change == 1 ? "the deferred search ran after the feature was switched off"
+                             : "the deferred search ran after the acceptance tolerance changed");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+   std::cout << "deferred search: stored after the focus dispatch, before node work; controls do no work\n";
+}
 int main() {
    publicationGuardRegressions();
    retainedSubscriptionRegression();
    integrationRegressions();
+   productionDeferredRegression();
    SCIP *a = nullptr, *b = nullptr;
    SCIP_CALL_ABORT(SCIPcreate(&a));
    SCIP_CALL_ABORT(SCIPcreate(&b));

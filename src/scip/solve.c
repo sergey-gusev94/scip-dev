@@ -52,6 +52,7 @@
 #include "scip/nodesel.h"
 #include "scip/pricer.h"
 #include "scip/presol_trimlosscells.h"
+#include "scip/presol_rectanglelayouts.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -4456,6 +4457,15 @@ SCIP_RETCODE solveNode(
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
 
+   /* Rectangle layouts stores its witness here, outside any event dispatch; the hook returns at once unless a
+    * certificate is pending. It runs before the trim-loss hook, as its former node-focus handler did. */
+   if( actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
+   }
+   /* Dual-gap budgets runs a search requested by its node-focus handler here, after all node-focus handlers and
+    * outside any event dispatch. It is called whatever the switch, so that a request is always consumed. */
+   SCIP_CALL( SCIPdualGapFocus(set->scip) );
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
