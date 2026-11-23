@@ -20,8 +20,13 @@
 #include <sstream>
 #include <unordered_map>
 
-struct SCIP_EventhdlrData { SCIP_Bool enabled; };
 namespace {
+// The data type has a name of its own: a second C++ definition of
+// SCIP_EventhdlrData in the program would break the one-definition rule.
+struct MixfixData { SCIP_Bool enabled; };
+MixfixData *mixfixData(SCIP_EVENTHDLR *eventhdlr) {
+   return reinterpret_cast<MixfixData *>(SCIPeventhdlrGetData(eventhdlr));
+}
 using namespace mixfix;
 Q decimal(double value) {
    if (!std::isfinite(value))
@@ -338,7 +343,7 @@ std::string compactAudit(const std::string& text, Budget& budget)
 }
 
 SCIP_DECL_EVENTFREE(freeMixfix) {
-   delete SCIPeventhdlrGetData(eventhdlr);
+   delete mixfixData(eventhdlr);
    SCIPeventhdlrSetData(eventhdlr, nullptr);
    return SCIP_OKAY;
 }
@@ -346,7 +351,7 @@ SCIP_DECL_EVENTEXEC(eventMixfix) { return SCIP_OKAY; }
 SCIP_DECL_EVENTINIT(initMixfix) {
    // Reoptimization initializes plugins again after clearing the solution
    // store, so the stored-solution guard below cannot see earlier solutions.
-   if (!SCIPeventhdlrGetData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip) ||
+   if (!mixfixData(eventhdlr)->enabled || SCIPgetSubscipDepth(scip) > 0 || SCIPisExact(scip) ||
        SCIPisReoptEnabled(scip))
       return SCIP_OKAY;
    const auto start = std::chrono::steady_clock::now();
@@ -415,9 +420,10 @@ SCIP_DECL_EVENTINIT(initMixfix) {
 } // namespace
 SCIP_RETCODE SCIPincludePresolMixfix(SCIP *scip) {
    SCIP_EVENTHDLR *handler = nullptr;
-   auto data = new SCIP_EVENTHDLRDATA{FALSE};
+   auto data = new MixfixData{FALSE};
    SCIP_CALL(SCIPincludeEventhdlrBasic(scip, &handler, "mixfix",
-      "original-space mixing certificates before presolving", eventMixfix, data));
+      "original-space mixing certificates before presolving", eventMixfix,
+      reinterpret_cast<SCIP_EVENTHDLRDATA *>(data)));
    SCIP_CALL(SCIPsetEventhdlrFree(scip, handler, freeMixfix));
    SCIP_CALL(SCIPsetEventhdlrInit(scip, handler, initMixfix));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/mixfix/enabled",

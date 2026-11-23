@@ -420,6 +420,13 @@ target_link_libraries(rectanglelayouts_test PRIVATE libscip)
 add_dependencies(unittests rectanglelayouts_test)
 add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
 
+# Two C++ definitions of one SCIP_* plugin data struct break the one-definition rule; the
+# linker then keeps one constructor for all of them. The check reads the git checkout.
+add_test(NAME cxx-type-names COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/check_cxx_type_names.sh ${PROJECT_SOURCE_DIR})
+# The solver must start and exit. On a build with assertions this catches plugin
+# registration errors and wrong constructors that run at startup.
+add_test(NAME start-quit COMMAND $<TARGET_FILE:scip> -c quit)
+
 add_executable(booleanlevels_core EXCLUDE_FROM_ALL booleanlevels/core.cpp)
 target_include_directories(booleanlevels_core PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME booleanlevels-core COMMAND booleanlevels_core)
