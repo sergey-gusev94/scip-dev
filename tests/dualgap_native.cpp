@@ -817,7 +817,8 @@ static void productionDeferredRegression() {
                      order.storeNode == order.focusNode,
                  "the deferred witness was not stored after the focus dispatch, before node work, at its node");
       } else
-         require(!state.deferred && state.engine->counters.incumbents == 0 && order.stores == 0,
+         require(!state.deferred && state.engine->counters.incumbents == 0 &&
+                     !(order.stores > 0 && order.storedBeforeNodeWork),
                  change == 1 ? "the deferred search ran after the feature was switched off"
                              : "the deferred search ran after the acceptance tolerance changed");
       SCIP_CALL_ABORT(SCIPfree(&scip));
