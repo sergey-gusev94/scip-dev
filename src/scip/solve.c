@@ -4456,6 +4456,11 @@ SCIP_RETCODE solveNode(
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
 
+   /* Dual-gap budgets runs a search requested by its node-focus handler here, outside any event dispatch. */
+   if( set->dualgap_enabled )
+   {
+      SCIP_CALL( SCIPdualGapFocus(set->scip) );
+   }
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
