@@ -47,7 +47,8 @@ static SCIP_DECL_EVENTEXITSOL(dropBestSol)
  * and before native root work. Storing inside that dispatch nests a solution event on the same global event
  * filter, which SCIP does not allow. The order check relies on the test handler being called after any
  * handler of the solver in the node-focus dispatch; an assertion build checks nesting directly. Kind 16
- * interrupts at the first root focus, while the feature is switched off, and resumes with it switched on. */
+ * interrupts at the first root focus, while the feature is switched off, and resumes with it switched on and
+ * without a node limit, so the resumed solve processes the root again. */
 static bool sawBest = false, focusSawBest = false, focused = false, bestBeforeNativeWork = false;
 static bool interruptAtFocus = false;
 static double bestPoint[9];
@@ -265,7 +266,12 @@ static void nativeLayout(int kind)
       check(focused && SCIPgetNSols(s) == 0);
       check(messages.find("incumbent_submitted=0 bound_published=0") != std::string::npos);
       check(SCIPsetBoolParam(s, "presolving/rectanglelayouts/enabled", TRUE) == SCIP_OKAY);
+      /* Lift the fixture's one-node limit: the interrupted attempt counted the root, so without this the
+       * resumed solve stops at the node limit before the root is processed again. */
+      check(SCIPsetLongintParam(s, "limits/nodes", -1) == SCIP_OKAY);
       check(SCIPsolve(s) == SCIP_OKAY);
+      /* The resumed solve processed the root itself: it solved LPs and finished. */
+      check(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && SCIPgetNLPs(s) > 0);
       check(messages.find("bound_published=1") == std::string::npos);
       check(messages.find("acted=1") == std::string::npos);
       check(SCIPfreeTransform(s) == SCIP_OKAY);
