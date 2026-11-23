@@ -18,7 +18,7 @@ using namespace partitionpatterns::scipadapter;
 #include <string>
 #ifdef PARTITION_CANDIDATE
 SCIP_DECL_PRESOLINITPRE(invalidWinner) {
-   auto &p = SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
+   auto &p = partitionpatternsData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
    Budget b(10);
    p.source = read(scip, b);
    p.winner.assign(p.source.vars.size(), Q(0));
@@ -115,7 +115,7 @@ static void auditFloor(SCIP* scip, const char* path, bool beforePublication) {
    SCIP_CALL_ABORT(SCIPincludeHeurBasic(scip, &heur, "floorcrossings", "submit two stored floor crossings",
       'x', 100000000, 1, 0, 0, SCIP_HEURTIMING_BEFORENODE, FALSE, submitFloorCrossings, nullptr));
    SCIP_CALL_ABORT(SCIPreadProb(scip, path, nullptr));
-   auto& data = *SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"));
+   auto& data = *partitionpatternsData(SCIPfindPresol(scip, "partitionpatterns"));
    if (beforePublication) {
       SCIP_VAR* carrier = SCIPfindVar(scip, "t");
       // Keep the unchecked point's objective finite while its carrier is unavailable.
@@ -253,7 +253,7 @@ int main(int argc, char **argv) {
          SCIP_CALL_ABORT(SCIPsetPresolInitpre(scip, changer, mode == "invalid" ? invalidWinner : changePremise));
       }
       SCIP_CALL_ABORT(SCIPreadProb(scip, argv[2], nullptr));
-      const auto &plan = SCIPpresolGetData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
+      const auto &plan = partitionpatternsData(SCIPfindPresol(scip, "partitionpatterns"))->plan;
       if (incumbent) {
          if (mode == "paid-incumbent")
             SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/partitionpatterns/searchlimit", 0));

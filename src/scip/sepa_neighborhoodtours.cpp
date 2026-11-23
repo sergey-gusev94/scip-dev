@@ -41,7 +41,11 @@ using neighborhoodtours::up;
 using Monomial = std::vector<int>;
 using Polynomial = std::map<Monomial, Rat>;
 
-struct SCIP_SepaData
+// The data type has a name of its own: a second C++ definition of
+// SCIP_SepaData in the program would break the one-definition rule.
+namespace
+{
+struct ToursData
 {
    SCIP_Bool enabled = FALSE;
    int lastrun = -1;
@@ -56,8 +60,10 @@ struct SCIP_SepaData
    bool audited = false;
    int failures = 0;
 };
-namespace
+ToursData *toursData( SCIP_SEPA *sepa )
 {
+   return reinterpret_cast<ToursData *>( SCIPsepaGetData( sepa ) );
+}
 bool platform()
 {
 #if defined( __GLIBC__ ) && defined( __x86_64__ ) && !defined( __FAST_MATH__ )
@@ -758,7 +764,7 @@ static void checkPublication( SCIP *scip, double internal )
 /** Publish after root separation and heuristics, then update the created children. */
 static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
 {
-   auto data = SCIPsepaGetData( sepa );
+   auto data = toursData( sepa );
    if( !data->enabled )
       return SCIP_OKAY;
    if( SCIPgetDepth( scip ) != 0 || SCIPgetSubscipDepth( scip ) > 0 || data->lastrun == SCIPgetNRuns( scip ) )
@@ -833,7 +839,7 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
 }
 static SCIP_DECL_EVENTEXEC( rootexit )
 {
-   auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
+   auto data = reinterpret_cast<ToursData *>( SCIPeventhdlrGetData( eventhdlr ) );
    // A later incumbent below the published paid bound contradicts its
    // allowances: report a contract failure and stop.
    if( SCIPeventGetType( event ) & SCIP_EVENTTYPE_SOLFOUND )
@@ -866,7 +872,7 @@ static SCIP_DECL_EVENTEXEC( rootexit )
 }
 static SCIP_DECL_EVENTINIT( eventinit )
 {
-   auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
+   auto data = reinterpret_cast<ToursData *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->enabled )
    {
       SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
@@ -876,7 +882,7 @@ static SCIP_DECL_EVENTINIT( eventinit )
 }
 static SCIP_DECL_EVENTEXIT( eventexit )
 {
-   auto data = reinterpret_cast<SCIP_SEPADATA *>( SCIPeventhdlrGetData( eventhdlr ) );
+   auto data = reinterpret_cast<ToursData *>( SCIPeventhdlrGetData( eventhdlr ) );
    if( data->filter >= 0 )
    {
       SCIP_CALL( SCIPdropEvent( scip, SCIP_EVENTTYPE_NODEBRANCHED | SCIP_EVENTTYPE_SOLFOUND, eventhdlr, nullptr,
@@ -887,7 +893,7 @@ static SCIP_DECL_EVENTEXIT( eventexit )
 }
 static SCIP_DECL_SEPAINITSOL( initsol )
 {
-   auto data = SCIPsepaGetData( sepa );
+   auto data = toursData( sepa );
    if( data->enabled )
    {
       data->lastrun = -1;
@@ -902,7 +908,7 @@ static SCIP_DECL_SEPAINITSOL( initsol )
 }
 static SCIP_DECL_SEPAEXITSOL( exitsol )
 {
-   auto data = SCIPsepaGetData( sepa );
+   auto data = toursData( sepa );
    data->audited = false;
    if( data->restartguard )
    {
@@ -920,11 +926,11 @@ static SCIP_DECL_SEPAEXITSOL( exitsol )
 }
 static SCIP_DECL_SEPAFREE( freeplugin )
 {
-   if( SCIPsepaGetData( sepa )->enabled && !SCIPsepaGetData( sepa )->marked )
+   if( toursData( sepa )->enabled && !toursData( sepa )->marked )
    {
       SCIP_CALL( exitsol( scip, sepa ) );
    }
-   delete SCIPsepaGetData( sepa );
+   delete toursData( sepa );
    SCIPsepaSetData( sepa, nullptr );
    return SCIP_OKAY;
 }
@@ -932,9 +938,10 @@ static SCIP_DECL_SEPAFREE( freeplugin )
 extern "C" SCIP_RETCODE SCIPincludeSepaNeighborhoodtours( SCIP *scip )
 {
    SCIP_SEPA *sepa = nullptr;
-   auto data = new SCIP_SEPADATA;
+   auto data = new ToursData;
    SCIP_CALL( SCIPincludeSepaBasic( scip, &sepa, "neighborhoodtours", "certified neighborhood cycle-cover bound",
-                                    100000, 0, 1.0, FALSE, FALSE, execute, nullptr, data ) );
+                                    100000, 0, 1.0, FALSE, FALSE, execute, nullptr,
+                                    reinterpret_cast<SCIP_SEPADATA *>( data ) ) );
    data->owner = sepa;
    SCIP_EVENTHDLR *eventhdlr = nullptr;
    SCIP_CALL( SCIPincludeEventhdlrBasic( scip, &eventhdlr, "neighborhoodtours",

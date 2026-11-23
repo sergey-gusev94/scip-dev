@@ -502,18 +502,18 @@ SCIP_DECL_PRESOLCOPY(copyPatterns) {
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLFREE(freePatterns) {
-   delete SCIPpresolGetData(presol);
+   delete partitionpatternsData(presol);
    SCIPpresolSetData(presol, nullptr);
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLINIT(initPatterns) {
-   auto &p = SCIPpresolGetData(presol)->plan;
+   auto &p = partitionpatternsData(presol)->plan;
    p = Plan();
-   p.enabled = SCIPpresolGetData(presol)->enabled;
+   p.enabled = partitionpatternsData(presol)->enabled;
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLINITPRE(initprePatterns) {
-   auto *data = SCIPpresolGetData(presol);
+   auto *data = partitionpatternsData(presol);
    auto &p = data->plan;
    if (!p.enabled || p.attempted)
       return SCIP_OKAY;
@@ -545,7 +545,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
       if (!pi.empty())
          proposals.push_back(pi);
       proposals.push_back(pool.ascent(std::max(0., proposalend - budget.elapsed())));
-      Proof proof = pool.prove(proposals, SCIPpresolGetData(presol)->searchlimit);
+      Proof proof = pool.prove(proposals, partitionpatternsData(presol)->searchlimit);
       p.scans = pool.searchscans;
       p.search = pool.searchseconds;
       Q optimum = st.offset + Q(Big(proof.bound), den * 65536);
@@ -655,7 +655,7 @@ SCIP_DECL_PRESOLINITPRE(initprePatterns) {
 }
 SCIP_DECL_PRESOLEXEC(execPatterns) {
    *result = SCIP_DIDNOTRUN;
-   auto &p = SCIPpresolGetData(presol)->plan;
+   auto &p = partitionpatternsData(presol)->plan;
    if (!p.enabled || !p.ready)
       return SCIP_OKAY;
    *result = SCIP_DIDNOTFIND;
@@ -730,15 +730,16 @@ SCIP_DECL_PRESOLEXEC(execPatterns) {
    return SCIP_OKAY;
 }
 SCIP_DECL_PRESOLEXITPRE(exitprePatterns) {
-   marker(scip, SCIPpresolGetData(presol)->plan);
+   marker(scip, partitionpatternsData(presol)->plan);
    return SCIP_OKAY;
 }
 } // namespace
 SCIP_RETCODE SCIPincludePresolPartitionpatterns(SCIP *scip) {
-   auto *data = new SCIP_PRESOLDATA();
+   auto *data = new PartitionpatternsData();
    SCIP_PRESOL *p = nullptr;
    SCIP_CALL(SCIPincludePresolBasic(scip, &p, "partitionpatterns", "certified binary partition patterns",
-                                    PRIORITY, 1, SCIP_PRESOLTIMING_FAST, execPatterns, data));
+                                    PRIORITY, 1, SCIP_PRESOLTIMING_FAST, execPatterns,
+                                    reinterpret_cast<SCIP_PRESOLDATA *>(data)));
    SCIP_CALL(SCIPsetPresolCopy(scip, p, copyPatterns));
    SCIP_CALL(SCIPsetPresolFree(scip, p, freePatterns));
    SCIP_CALL(SCIPsetPresolInit(scip, p, initPatterns));
