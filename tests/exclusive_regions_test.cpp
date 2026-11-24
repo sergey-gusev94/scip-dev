@@ -116,7 +116,7 @@ static void rejected_dense_equality(bool grid)
       call(SCIPreleaseVar(s, &v));
    call(SCIPfree(&s));
 }
-static void rejected_implicit_file()
+static void rejected_implicit_file(bool joint)
 {
    SCIP *s = nullptr;
    call(SCIPcreate(&s));
@@ -133,6 +133,7 @@ static void rejected_implicit_file()
    call(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
    call(SCIPsetBoolParam(s, "presolving/exclusiveregions/enabled", TRUE));
    call(SCIPsetRealParam(s, "limits/time", 10));
+   call(SCIPsetBoolParam(s, "presolving/exclusiveregions/joint", joint));
    call(SCIPreadProb(s, EXCLUSIVE_REGION_TEST_CIP, nullptr));
    SCIP_VAR *z = SCIPfindVar(s, "z00");
    verify(z && SCIPvarGetType(z) == SCIP_VARTYPE_CONTINUOUS && SCIPvarIsBinary(z));
@@ -140,6 +141,10 @@ static void rejected_implicit_file()
    verify(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && std::abs(SCIPgetPrimalbound(s)) < 1e-12);
    verify(messages.find("refusal=binary grid") != std::string::npos);
    verify(messages.find("applicable=0 acted=0") != std::string::npos);
+   // With the switch on, a refused gate still reports the joint stage as not applicable.
+   verify((messages.find("[feature] name=exclusive-region-joint applicable=0 acted=0") != std::string::npos) ==
+          joint);
+   verify(joint || messages.find("exclusive-region-joint") == std::string::npos);
    call(SCIPfree(&s));
 }
 static SCIP_DECL_PROPEXEC(stop_before_lp)
@@ -416,6 +421,104 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
       call(SCIPreleaseVar(s, &v));
    call(SCIPfree(&s));
 }
+/* Three objects and three unit regions on a line, centered at 1, 6 and 11. The pair
+ * floors sum to 3 + 3 + 8 = 14, but one position per region forces 2(x_3 - x_1) >= 16,
+ * which is also the optimum. Only the joint stage can raise the floor above 14.
+ * A positive jointwork limits the joint stage's work units, to interrupt it. */
+static double line_model(bool joint, int jointwork = 0)
+{
+   SCIP *s = nullptr;
+   call(SCIPcreate(&s));
+   call(SCIPincludeDefaultPlugins(s));
+   call(SCIPcreateProbBasic(s, "joint region certificate"));
+   std::string messages;
+   SCIP_MESSAGEHDLR *handler = nullptr;
+   call(SCIPmessagehdlrCreate(&handler, FALSE, nullptr, FALSE, collect_message, collect_message,
+                              collect_message, nullptr, reinterpret_cast<SCIP_MESSAGEHDLRDATA *>(&messages)));
+   call(SCIPsetMessagehdlr(s, handler));
+   call(SCIPmessagehdlrRelease(&handler));
+   call(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+   call(SCIPsetHeuristics(s, SCIP_PARAMSETTING_OFF, TRUE));
+   call(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
+   call(SCIPsetLongintParam(s, "limits/nodes", 1));
+   call(SCIPsetRealParam(s, "limits/time", 10));
+   call(SCIPsetBoolParam(s, "presolving/exclusiveregions/joint", joint));
+   if (jointwork > 0)
+      call(SCIPsetIntParam(s, "presolving/exclusiveregions/jointwork", jointwork));
+   const int n = 3;
+   const double centers[n] = {1, 6, 11};
+   SCIP_VAR *x[n], *z[n][n];
+   std::vector<SCIP_VAR *> all;
+   for (int i = 0; i < n; ++i)
+   {
+      char name[32];
+      std::snprintf(name, sizeof(name), "position_%d", i);
+      x[i] = variable(s, name, SCIP_VARTYPE_CONTINUOUS, 12);
+      all.push_back(x[i]);
+      for (int a = 0; a < n; ++a)
+      {
+         std::snprintf(name, sizeof(name), "assignment_%d_%d", i, a);
+         z[i][a] = variable(s, name, SCIP_VARTYPE_BINARY, 1);
+         all.push_back(z[i][a]);
+      }
+      row(s, "one hot", {z[i][0], z[i][1], z[i][2]}, {1, 1, 1}, 1, 1);
+   }
+   for (int a = 0; a < n; ++a)
+      row(s, "capacity", {z[0][a], z[1][a], z[2][a]}, {1, 1, 1}, -SCIPinfinity(s), 1);
+   for (int i = 0; i < n; ++i)
+      for (int j = i + 1; j < n; ++j)
+      {
+         SCIP_VAR *t = variable(s, "distance", SCIP_VARTYPE_CONTINUOUS, 12, 1);
+         all.push_back(t);
+         row(s, "positive epigraph", {x[i], x[j], t}, {1, -1, -1}, -SCIPinfinity(s), 0);
+         row(s, "negative epigraph", {x[i], x[j], t}, {-1, 1, -1}, -SCIPinfinity(s), 0);
+      }
+   for (int i = 0; i < n; ++i)
+      for (int a = 0; a < n; ++a)
+      {
+         SCIP_EXPR *v = nullptr, *shift = nullptr, *square = nullptr, *y = nullptr, *body = nullptr;
+         SCIP_CONS *c = nullptr;
+         call(SCIPcreateExprVar(s, &v, x[i], nullptr, nullptr));
+         double unit = 1;
+         call(SCIPcreateExprSum(s, &shift, 1, &v, &unit, -centers[a], nullptr, nullptr));
+         call(SCIPcreateExprPow(s, &square, shift, 2, nullptr, nullptr));
+         call(SCIPcreateExprVar(s, &y, z[i][a], nullptr, nullptr));
+         SCIP_EXPR *children[2] = {square, y};
+         double coeff[2] = {1, 200};
+         call(SCIPcreateExprSum(s, &body, 2, children, coeff, 0, nullptr, nullptr));
+         call(SCIPcreateConsBasicNonlinear(s, &c, "selected ball", body, -SCIPinfinity(s), 201));
+         call(SCIPaddCons(s, c));
+         call(SCIPreleaseCons(s, &c));
+         for (SCIP_EXPR **e : {&body, &y, &square, &shift, &v})
+            call(SCIPreleaseExpr(s, e));
+      }
+   call(SCIPsolve(s));
+   double bound = SCIPgetDualbound(s);
+   verify(messages.find("name=exclusive-region-points applicable=1 acted=1") != std::string::npos);
+   verify(bound <= 16);
+   if (joint && jointwork > 0)
+   {
+      // The interrupted joint stage keeps the pair bound and reports no action.
+      verify(messages.find("[feature] name=exclusive-region-joint applicable=1 acted=0") != std::string::npos);
+      verify(messages.find("complete=0") != std::string::npos);
+   }
+   else if (joint)
+   {
+      verify(bound > 15.9);
+      verify(messages.find("[feature] name=exclusive-region-joint applicable=1 acted=1") != std::string::npos);
+      verify(messages.find("complete=1") != std::string::npos);
+   }
+   else
+   {
+      verify(bound > 13.9 && bound <= 14);
+      verify(messages.find("exclusive-region-joint") == std::string::npos);
+   }
+   std::printf("three-region line joint=%d jointwork=%d bound=%.9g\n", joint ? 1 : 0, jointwork, bound);
+   for (SCIP_VAR *v : all)
+      call(SCIPreleaseVar(s, &v));
+   call(SCIPfree(&s));
+   return bound;
+}
 int main()
 {
    verify(Q(0.1) * 10 != 1);
@@ -474,6 +577,45 @@ int main()
       refused = true;
    }
    verify(refused);
+   // Joint certificates: any clipped proposal is a lower bound on the joint optimum,
+   // and refinement from the pair vectors reaches it on the three-region line.
+   {
+      Work jw(10);
+      std::vector<Ball> line{{{Q(1)}, Q(1)}, {{Q(6)}, Q(1)}, {{Q(11)}, Q(1)}};
+      std::vector<std::vector<std::vector<double>>> edges(3, std::vector<std::vector<double>>(3));
+      Q pairs = 0;
+      for (int i = 0; i < 3; ++i)
+         for (int j = i + 1; j < 3; ++j)
+         {
+            std::vector<Q> s;
+            pairs += pairfloor(line[i], line[j], {Q(1)}, jw, &s);
+            edges[i][j] = {s[0].convert_to<double>()};
+         }
+      // With exact support functions the pair vectors already dominate the pair sum.
+      verify(pairs <= 14 && jointfloor(line, {Q(1)}, edges, jw) >= pairs);
+      for (double u : {-3., -1., -.5, 0., .25, 1., 7.})
+         for (double v : {-2., -1., 0., .5, 1.})
+         {
+            auto trial = edges;
+            trial[0][1][0] = u;
+            trial[1][2][0] = v;
+            trial[0][2][0] = u * v;
+            verify(jointfloor(line, {Q(1)}, trial, jw) <= 16);
+         }
+      std::vector<std::vector<std::vector<double>>> zero(3, std::vector<std::vector<double>>(3, {0.}));
+      verify(jointfloor(line, {Q(1)}, zero, jw) == 0);
+      Q joint = jointrefine(line, {Q(1)}, zero, 64, jw);
+      verify(joint <= 16 && joint > Q(159) / 10);
+      // A leaf certificate raises records; the cover is their exact minimum.
+      Cover raised = subsetfloor(cost, 2, jw, [](const std::vector<int> &T) { return Q(T[1] - T[0] + 1); });
+      verify(raised.complete && raised.floor == 2 && raised.leaves >= 1);
+      // A refusing leaf keeps the leaf in the cover: the bound stays at most the pair floor.
+      Cover kept = subsetfloor(cost, 2, jw, [](const std::vector<int> &) -> Q { throw Refusal("work/deadline"); });
+      verify(!kept.complete && kept.floor <= full.floor);
+   }
+   double pairs = line_model(false);
+   line_model(true);
+   verify(line_model(true, 1) == pairs);
    model(true, false, false);
    model(true, true, false);
    model(true, true, true);
@@ -485,7 +627,8 @@ int main()
    model(true, false, false, 1, 1e20, false, false, false, true);
    rejected_dense_equality(false);
    rejected_dense_equality(true);
-   rejected_implicit_file();
+   rejected_implicit_file(false);
+   rejected_implicit_file(true);
    for (PublicationCase scenario : {PublicationCase::Initial, PublicationCase::Later,
                                     PublicationCase::NearCutoff, PublicationCase::ChangedEpsilon})
       model(true, false, false, 1, 0, false, false, false, false, scenario);
