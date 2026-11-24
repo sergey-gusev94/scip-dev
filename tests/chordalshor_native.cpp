@@ -481,6 +481,49 @@ static void moreNative() {
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
+// A feasible chain of n buses. Its n - 1 flow rows are the model rows, and the
+// norm rows give n diagonals.
+static SCIP *chain(int n) {
+  SCIP *scip = nullptr;
+  ok(SCIPcreate(&scip));
+  ok(SCIPincludeDefaultPlugins(scip));
+  ok(SCIPcreateProbBasic(scip, "native-phasor-chain"));
+  for (int i = 0; i < n; ++i)
+    for (const char *p : {"e", "f", "y"}) {
+      if (*p == 'y' && i == n - 1)
+        continue;
+      SCIP_VAR *v = nullptr;
+      std::string name = p + std::to_string(i);
+      ok(SCIPcreateVarBasic(scip, &v, name.c_str(), *p == 'y' ? 1 : -2,
+                            *p == 'y' ? 4 : 2, *p == 'y' ? 1 : 0,
+                            SCIP_VARTYPE_CONTINUOUS));
+      ok(SCIPaddVar(scip, v));
+      ok(SCIPreleaseVar(scip, &v));
+    }
+  for (int i = 0; i < n; ++i) {
+    std::string a = std::to_string(i), b = std::to_string(i + 1);
+    row(scip, ("norm" + a).c_str(), ("<e" + a + ">^2+<f" + a + ">^2").c_str(),
+        -SCIPinfinity(scip), 1);
+    if (i < n - 1)
+      row(scip, ("flow" + a).c_str(),
+          ("<y" + a + ">-<e" + a + ">*<e" + b + ">-<f" + a + ">*<f" + b + ">").c_str(), 0, 0);
+  }
+  return scip;
+}
+// Collects SCIP's info messages, to read the stage's log line.
+static std::string infoLog;
+static SCIP_DECL_MESSAGEINFO(collectInfo) {
+  (void)messagehdlr, (void)file;
+  infoLog += msg;
+}
+static void collectOutput(SCIP *scip) {
+  SCIP_MESSAGEHDLR *hdlr = nullptr;
+  ok(SCIPmessagehdlrCreate(&hdlr, FALSE, nullptr, FALSE, nullptr, nullptr,
+                           collectInfo, nullptr, nullptr));
+  ok(SCIPsetMessagehdlr(scip, hdlr));
+  ok(SCIPmessagehdlrRelease(&hdlr));
+  infoLog.clear();
+}
 // The dual barrier stage runs before the NLP proposal, keeps the vetoes, and
 // falls through to the NLP proposal when it does not certify.
 static void dualBarrierTests() {
@@ -516,12 +559,65 @@ static void dualBarrierTests() {
     capture(scip, source, b);
     recognize(source, b);
     auto d = acceptance(scip, source, b);
-    auto bar = dualBarrier(source.model, d, 10);
+    BarrierResult bar;
+    dualBarrier(source.model, d, 10, bar);
     auto c = check(source.model, bar.lambda, bar.diagonal, b, true, d.bounds,
                    d.norms, d.errors);
     must(bar.steps <= 50 && (c.value > 0) == (gap > 0) && (bar.margin > 1) == (gap > 0));
+    // A spent time cap refuses before the first step and proposes nothing.
+    BarrierResult late;
+    std::string reason;
+    try {
+      dualBarrier(source.model, d, 0., late);
+    } catch (const Refusal &e) {
+      reason = e.what();
+    }
+    must(reason == "dual barrier time cap after 0 steps" && late.lambda.empty());
     ok(SCIPfree(&scip));
   }
+  // Above 1000 multipliers and diagonals the stage refuses at once and the NLP
+  // proposal still runs.
+  SCIP *scip = chain(501);
+  {
+    Original source;
+    Budget b(10);
+    capture(scip, source, b);
+    recognize(source, b);
+    must(source.model.rows.size() + source.model.norms.size() > 1000);
+  }
+  collectOutput(scip);
+  fixedNlpCalls = 0;
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsetRealParam(scip, "limits/time", 60));
+  ok(SCIPsolve(scip));
+  auto data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(data->applicable && data->attempted && !data->acted && fixedNlpCalls == 1);
+  must(infoLog.find("[chordalshor] dual barrier steps=0 margin=-inf: dual barrier size\n") !=
+       std::string::npos);
+  ok(SCIPfree(&scip));
+  // The stage switch alone does nothing: the feature stays off.
+  scip = network(.05);
+  collectOutput(scip);
+  fixedNlpCalls = 0;
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+  ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+  ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+  ok(SCIPsetRealParam(scip, "limits/time", 60));
+  ok(SCIPsolve(scip));
+  data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(!data->applicable && !data->attempted && !data->acted && fixedNlpCalls == 0);
+  must(infoLog.find("[chordalshor]") == std::string::npos &&
+       infoLog.find("[feature]") == std::string::npos);
+  ok(SCIPfree(&scip));
   fixedProposal = false;
 }
 int main() {

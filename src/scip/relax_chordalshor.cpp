@@ -1301,9 +1301,20 @@ inline double dot(const Vec &a, const Vec &b) {
   for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
   return s;
 }
+// The stage's time cap, polled inside every expensive loop. The refusal
+// reports the Newton steps completed so far.
+struct Deadline {
+  std::chrono::steady_clock::time_point end = std::chrono::steady_clock::time_point::max();
+  int steps = 0;
+  void poll() const {
+    if (std::chrono::steady_clock::now() >= end)
+      throw Refusal(("dual barrier time cap after " + std::to_string(steps) + " steps").c_str());
+  }
+};
 // Lower Cholesky factor in place (row-major n x n); false unless positive definite.
-bool cholesky(Vec &a, int n) {
-  for (int j = 0; j < n; ++j)
+bool cholesky(Vec &a, int n, const Deadline &clock) {
+  for (int j = 0; j < n; ++j) {
+    clock.poll();
     for (int i = j; i < n; ++i) {
       double *ri = &a[std::size_t(i) * n], *rj = &a[std::size_t(j) * n], s = ri[j];
       for (int k = 0; k < j; ++k) s -= ri[k] * rj[k];
@@ -1314,6 +1325,7 @@ bool cholesky(Vec &a, int n) {
       else
         return false;
     }
+  }
   return true;
 }
 void cholSolve(const Vec &l, int n, double *b) {
@@ -1339,6 +1351,7 @@ struct DualBarrier {
     double v;
   };
   std::vector<Entry> entries; // S(y) = sum of v y[var] at (p, q), both triangles
+  Deadline clock;
   DualBarrier(const Model &model, const Domain &domain) {
     for (int pass = 0; pass < 2; ++pass)
       for (int k = 0; k < int(model.rows.size()); ++k)
@@ -1404,10 +1417,11 @@ struct DualBarrier {
     l.assign(std::size_t(n2) * n2, 0.);
     for (auto &e : entries)
       if (e.p >= e.q) l[std::size_t(e.p) * n2 + e.q] += e.v * y[e.var];
-    return cholesky(l, n2);
+    return cholesky(l, n2, clock);
   }
   // F = f.y - sum u^2/(4q) + mu B(y), B the log barrier; NaN outside the domain.
   double value(const Vec &y, double mu) const {
+    clock.poll();
     double smooth = dot(f, y), logs = 0;
     bool inside = true;
     auto lg = [&](double a) {
@@ -1438,6 +1452,7 @@ struct DualBarrier {
   // because subtraction loses all accuracy near the boundary. The
   // normalization row enters by Sherman-Morrison. False if a factor fails.
   bool newton(const Vec &y, double wf, double mu, Vec &g, Vec *dy) const {
+    clock.poll();
     g = f;
     for (auto &x : g) x *= wf;
     Vec K(dy ? std::size_t(nx) * nx : 0, 0.), l, W(std::size_t(n2) * n2, 0.);
@@ -1453,6 +1468,8 @@ struct DualBarrier {
     for (std::size_t a = 0; a < entries.size(); ++a) { // log det S, W = S^{-1}
       auto &e = entries[a];
       g[e.var] += mu * e.v * wq(e.q, e.p);
+      if (dy)
+        clock.poll();
       for (std::size_t b = a; dy && b < entries.size(); ++b) {
         auto &h = entries[b];
         double v = mu * e.v * h.v * wq(e.q, h.p) * wq(h.q, e.p);
@@ -1516,7 +1533,7 @@ struct DualBarrier {
     }
     for (int i = 0; i < nx; ++i)
       for (int k = 0; k < nx; ++k) kx(i, k) *= scale[i] * scale[k];
-    if (!cholesky(K, nx))
+    if (!cholesky(K, nx, clock))
       return false;
     auto solve = [&](const Vec &rhs) { // K0^{-1} rhs, K0 = K without the normalization row
       Vec x(rhs);
@@ -1583,21 +1600,22 @@ struct BarrierResult {
 // Damped Newton steps with Armijo backtracking. mu starts at the least-squares
 // centring value and shrinks tenfold once the Newton decrement is below 0.5.
 // Stops at the first iterate whose floating-point margin exceeds 1, after 50
-// steps, or at the deadline (a refusal); returns the last iterate.
-BarrierResult dualBarrier(const Model &model, const Domain &domain, double seconds) {
-  auto end = std::chrono::steady_clock::now() +
-             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                 std::chrono::duration<double>(seconds));
+// steps, or at the deadline (a refusal). out holds the step count and margin
+// so far, and on return the last iterate.
+void dualBarrier(const Model &model, const Domain &domain, double seconds,
+                 BarrierResult &out) {
   DualBarrier pb(model, domain);
-  BarrierResult out;
+  pb.clock.end = std::chrono::steady_clock::now() +
+                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                     std::chrono::duration<double>(seconds));
   Vec y = pb.start(), g0, gB, z, g, dy, trial(pb.nv);
   if (std::isnan(pb.value(y, 1.)) || !pb.newton(y, 1., 0., g0, nullptr) ||
       !pb.newton(y, 0., 1., gB, &z))
     throw Refusal("dual barrier start");
   double mu = std::max(1e-12, -dot(g0, z) / dot(gB, z));
   for (out.margin = pb.margin(y); out.margin <= 1 && out.steps < 50; ++out.steps) {
-    if (std::chrono::steady_clock::now() >= end)
-      throw Refusal("dual barrier time cap");
+    pb.clock.steps = out.steps;
+    pb.clock.poll();
     double F = pb.value(y, mu), t = 1;
     if (!pb.newton(y, 1., mu, g, &dy))
       throw Refusal("dual barrier factorization");
@@ -1615,25 +1633,26 @@ BarrierResult dualBarrier(const Model &model, const Domain &domain, double secon
     if (dec / mu < .5)
       mu *= .1;
   }
+  pb.clock.steps = out.steps;
+  pb.clock.poll();
   out.lambda.assign(model.rows.size(), 0);
   for (int j = 0; j < pb.mA; ++j) out.lambda[pb.rows[j]] = exact(y[j]);
   for (int i = 0; i < pb.n; ++i) out.diagonal.push_back(exact(y[pb.oD + i]));
-  return out;
 }
 // Untrusted proposal tried before the NLP, with at most half the time left.
-// Any refusal here falls through to the NLP proposal. Above 1000 multipliers
-// and diagonals, 50 dense Newton steps do not fit in the grant.
+// Any refusal or exception here falls through to the NLP proposal. Above 1000
+// multipliers and diagonals, 50 dense Newton steps do not fit in the grant.
 bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
                       bool &accepted, Budget &budget) {
   BarrierResult bar;
-  const char *outcome = "no positive accepted-point infeasibility margin";
+  std::string outcome = "no positive accepted-point infeasibility margin";
   bool acted = false;
   try {
     if (original.model.rows.size() + original.model.norms.size() > 1000)
       throw Refusal("dual barrier size");
     domain = acceptance(scip, original, budget);
     accepted = true;
-    bar = dualBarrier(original.model, domain, .5 * budget.left());
+    dualBarrier(original.model, domain, .5 * budget.left(), bar);
     if (bar.margin > 0) {
       auto cert = check(original.model, bar.lambda, bar.diagonal, budget, true,
                         domain.bounds, domain.norms, domain.errors);
@@ -1643,13 +1662,17 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
             "[chordalshor] exact accepted-point infeasibility margin=%s\n",
             cert.value.str().c_str());
         outcome = "certificate";
+      } else if (cert.value > 0) {
+        outcome = "infeasibility proposal conflicts with feasible witness";
       }
     }
   } catch (const Refusal &e) {
     outcome = e.what();
+  } catch (const std::exception &e) {
+    outcome = std::string("dual barrier exception: ") + e.what();
   }
   SCIPinfoMessage(scip, nullptr, "[chordalshor] dual barrier steps=%d margin=%g: %s\n",
-                  bar.steps, bar.margin, outcome);
+                  bar.steps, bar.margin, outcome.c_str());
   return acted;
 }
 struct Plugin {
