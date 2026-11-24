@@ -5,6 +5,7 @@
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/dual_gap_certificate.hpp"
+#include "scip/optimum_publication.h"
 #include "scip/paid_bound_publication.h"
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
@@ -52,6 +53,16 @@ struct DualGapData {
    double installedInternal = -INFINITY;
    unsigned publicationSkipped = 0, contractFailures = 0, adoptionRefused = 0, enforcementRefused = 0,
             enforcementBranched = 0, enforcementStored = 0, enforcementEmpty = 0;
+   // Exact completion (constraints/dualgap/completion): 0 paid route only; 1 exact optimum where the
+   // search proves it, paid route otherwise; 2 exact optimum only. Once closed, every later focused
+   // node is cut off at exactLower, the largest binary64 at most the exact optimum.
+   int completion = 0;
+   bool closed = false, reinstallStopped = false;
+   Q exactMinimum = 0;
+   double exactLower = -INFINITY;
+   long long closedNode = -1;
+   unsigned exactAttempts = 0, exactReinstalls = 0;
+   std::string exactRefusal;
 };
 static double now() {
    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1001,11 +1012,112 @@ static void recordInstallation(SCIP *scip, DualGapData &state, double external, 
    state.scale = SCIPgetTransObjscale(scip);
    state.offset = SCIPgetTransObjoffset(scip);
 }
-static SCIP_RETCODE publish(SCIP *scip, DualGapData &state) {
+/** Largest binary64 number at most an exact value. */
+static double lowerDouble(const Q &value) {
+   double lower = value.convert_to<double>();
+   if (std::isfinite(lower) && dyadic(lower) > value)
+      lower = std::nextafter(lower, -INFINITY);
+   return lower;
+}
+/** The exact optimum stays publishable: the objective identity, no stored solution below it by more than
+ *  the objective epsilon, and SCIP's cutoff test passes at its binary64 lower image. */
+static bool exactPublishable(SCIP *scip, DualGapData &state) {
+   return objectiveIdentity(scip, state) && scip_optimum::incumbentsCompatible(scip, state.exactMinimum) &&
+          scip_optimum::closesAt(scip, state.exactMinimum);
+}
+/** Exact completion. A finished search whose smallest surviving value V lies at or below its final cutoff
+ *  and belongs to an exactly feasible leaf proves that leaf optimal for the stored model, with optimum
+ *  m = V (Theorem dual-gap-budgets:publication). m is published without allowance under the exact-optimum
+ *  exception: a stored witness with the winner's integer values and an exactly feasible carrier, checked by
+ *  SCIP's check of the original model and by the shared guard (optimum_publication.h) in both objective
+ *  units, after which the focused node is cut off. The objective identity makes m its own transformed
+ *  value. Every refusal leaves the solve as it was. */
+static SCIP_RETCODE completeExactly(SCIP *scip, DualGapData &state) {
+   Engine &e = *state.engine;
+   if (state.closed || !e.finished || !e.haswinner)
+      return SCIP_OKAY;
+   ++state.exactAttempts;
+   // The proved bound min(T, V) of the stored model equals the winner's exact value only if V <= T.
+   if (e.winnervalue != e.exactbound) {
+      state.exactRefusal = "winner above the final cutoff";
+      return SCIP_OKAY;
+   }
+   // Closing removes the points SCIP accepts within its tolerances below the optimum.
+   if (!SCIPallowWeakDualReds(scip)) {
+      state.exactRefusal = "dual reductions off";
+      return SCIP_OKAY;
+   }
+   const Q m = e.winnervalue;
+   if (!objectiveIdentity(scip, state)) {
+      state.exactRefusal = "transformed objective";
+      return SCIP_OKAY;
+   }
+   if (!scip_optimum::incumbentsCompatible(scip, m)) {
+      state.exactRefusal = "stored solution below the optimum";
+      return SCIP_OKAY;
+   }
+   // The carrier receives the smallest binary64 number at least m, so the epigraph holds exactly.
+   double carrier = m.convert_to<double>();
+   if (!std::isfinite(carrier) || SCIPisInfinity(scip, std::abs(carrier))) {
+      state.exactRefusal = "optimum range";
+      return SCIP_OKAY;
+   }
+   if (dyadic(carrier) < m)
+      carrier = std::nextafter(carrier, INFINITY);
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+   for (size_t j = 0; j < state.variables.size(); ++j)
+      SCIP_CALL(SCIPsetSolVal(scip, sol, state.variables[j], double(e.winner[j])));
+   SCIP_CALL(SCIPsetSolVal(scip, sol, state.carrier, carrier));
+   SCIP_Bool feasible = FALSE, stored = FALSE;
+   SCIP_CALL(SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE));
+   if (!feasible) {
+      SCIP_CALL(SCIPfreeSol(scip, &sol));
+      state.exactRefusal = "witness check";
+      return SCIP_OKAY;
+   }
+   // SCIPtrySolFree() keeps this object if it stores it, and stores nothing if SCIP holds a solution it
+   // considers equal.
+   SCIP_SOL *witness = sol;
+   SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+   if (!stored) {
+      // An equal stored solution is a witness only with exactly the winner's integer values and a carrier
+      // at least m, which is then exactly feasible, and if it passes the original check itself.
+      witness = SCIPgetBestSol(scip);
+      bool same = witness != nullptr;
+      for (size_t j = 0; same && j < state.variables.size(); ++j)
+         same = SCIPgetSolVal(scip, witness, state.variables[j]) == double(e.winner[j]);
+      if (same) {
+         double value = SCIPgetSolVal(scip, witness, state.carrier);
+         same = std::isfinite(value) && dyadic(value) >= m;
+      }
+      if (same)
+         SCIP_CALL(SCIPcheckSolOrig(scip, witness, &feasible, FALSE, TRUE));
+      stored = same && feasible;
+   }
+   if (SCIPisStopped(scip) || !scip_optimum::publicationAllowed(scip, m, witness, stored)) {
+      state.exactRefusal = stored ? "optimum guard" : "witness not stored";
+      return SCIP_OKAY;
+   }
+   state.closed = true;
+   state.exactMinimum = m;
+   state.exactLower = lowerDouble(m);
+   state.closedNode = SCIPgetNTotalNodes(scip);
+   state.exactRefusal.clear();
+   SCIP_CALL(SCIPupdateLocalLowerbound(scip, state.exactLower));
+   return SCIP_OKAY;
+}
+/** Publication after a search: the exact optimum if completion is on, then, if paid is set and the
+ *  optimum was not published, the paid bound, the winner and the fixing. */
+static SCIP_RETCODE publish(SCIP *scip, DualGapData &state, bool paid) {
    if (!acceptanceUnchanged(scip, state))
       return SCIP_OKAY;
    if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
+      return SCIP_OKAY;
+   if (state.completion > 0)
+      SCIP_CALL(completeExactly(scip, state));
+   if (state.closed || !paid)
       return SCIP_OKAY;
    Engine &e = *state.engine;
    Arithmetic iv{e.w};
@@ -1160,6 +1272,7 @@ static SCIP_DECL_EVENTINIT(initDualgap) {
    state = DualGapData{};
    if (!scip->set->dualgap_enabled)
       return SCIP_OKAY;
+   SCIP_CALL(SCIPgetIntParam(scip, "constraints/dualgap/completion", &state.completion));
    double start = now();
    try {
       capture(scip, state);
@@ -1192,7 +1305,7 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
    Counters empty;
    auto &c = state.engine ? state.engine->counters : empty;
    SCIPinfoMessage(scip, nullptr, "[feature] name=dual-gap-budgets applicable=%d acted=%d seconds=%.9f\n",
-                   int(c.applicable), int(c.published || c.incumbents || c.fixings),
+                   int(c.applicable), int(c.published || c.incumbents || c.fixings || state.closed),
                    state.seconds - state.reported);
    state.reported = state.seconds;
    SCIPinfoMessage(
@@ -1225,6 +1338,11 @@ static SCIP_DECL_EVENTEXITSOL(statsDualgap) {
                    state.adoptionRefused, state.enforcementRefused, state.enforcementBranched,
                    state.enforcementStored, state.enforcementEmpty);
    SCIPinfoMessage(scip, nullptr,
+                   "[dual-gap-budgets] completion=%d exact_attempts=%u exact_closed=%d exact_node=%lld "
+                   "exact_reinstalls=%u exact_lower=%.17g exact_reason=%s\n",
+                   state.completion, state.exactAttempts, int(state.closed), state.closedNode,
+                   state.exactReinstalls, state.exactLower, state.exactRefusal.c_str());
+   SCIPinfoMessage(scip, nullptr,
                    "[dual-gap-budgets] plugins eventhdlrs=%d presolvers=%d propagators=%d heuristics=%d "
                    "separators=%d\n",
                    SCIPgetNEventhdlrs(scip), SCIPgetNPresols(scip), SCIPgetNProps(scip),
@@ -1251,7 +1369,7 @@ static SCIP_RETCODE runDeferred(SCIP *scip, DualGapData &state) {
          state.engine->counters.discoverynode = SCIPgetNTotalNodes(scip);
       state.engine->w.exactlimit += 50000;
       state.engine->w.floatlimit += 10000;
-      SCIP_CALL(publish(scip, state));
+      SCIP_CALL(publish(scip, state, state.completion != 2));
    } catch (const Refuse &e) {
       state.engine->reason = e.what();
    }
@@ -1278,7 +1396,7 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
       return SCIP_OKAY;
    }
    if (!state.engine || !state.root || (!state.ready && !state.setupDeferred) ||
-       !acceptanceUnchanged(scip, state))
+       !acceptanceUnchanged(scip, state) || state.closed)
       return SCIP_OKAY;
    if (deferrable(scip, state) && SCIPgetNTotalNodes(scip) >= 4096) {
       // The deferred search may store a solution. Storing here would dispatch a solution event inside
@@ -1307,9 +1425,34 @@ static SCIP_DECL_EVENTEXEC(execDualgap) {
    }
    return SCIP_OKAY;
 }
+static SCIP_RETCODE rootSearch(SCIP *scip, DualGapData &state, SCIP_Bool *changed);
 SCIP_RETCODE SCIPdualGapFocus(SCIP *scip) {
    auto *state = data(scip);
-   if (state == nullptr || !state->deferRequested)
+   if (state == nullptr)
+      return SCIP_OKAY;
+   // After exact completion every focused node lies at or above the optimum: cut it off here, outside any
+   // event dispatch, while the guard still holds. The node solve then cuts the node by bounding.
+   if (state->closed && !state->reinstallStopped && focusAllowed(scip) && SCIPgetFocusNode(scip) != nullptr) {
+      double start = now();
+      if (exactPublishable(scip, *state)) {
+         SCIP_CALL(SCIPupdateLocalLowerbound(scip, state->exactLower));
+         ++state->exactReinstalls;
+      } else {
+         state->reinstallStopped = true;
+         state->exactRefusal = "guard failed after closure";
+         SCIPwarningMessage(scip, "dual-gap-budgets: the exact optimum no longer passes the guard; not reinstalled\n");
+      }
+      state->seconds += now() - start;
+   }
+   // Exact completion searches at the start of the root node, before the root LP and heuristics: SCIP keeps
+   // an equal solution that a heuristic stored instead of the witness, and such a solution's carrier, computed
+   // in binary64, can lie below the exact optimum.
+   if (state->completion > 0 && !state->root && focusAllowed(scip) && SCIPgetFocusNode(scip) != nullptr &&
+       SCIPnodeGetDepth(SCIPgetFocusNode(scip)) == 0) {
+      SCIP_Bool changed = FALSE;
+      SCIP_CALL(rootSearch(scip, *state, &changed));
+   }
+   if (!state->deferRequested)
       return SCIP_OKAY;
    // Consume the request whatever happens next: it belongs to the node whose focus event made it. A later
    // node-focus handler may have switched the feature off or changed the acceptance settings, so the
@@ -1321,15 +1464,17 @@ SCIP_RETCODE SCIPdualGapFocus(SCIP *scip) {
       return SCIP_OKAY;
    return runDeferred(scip, *state);
 }
-SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
+/** The root call: after the root LP loop and its heuristics for the paid route, at the start of the root
+ *  node for exact completion. */
+static SCIP_RETCODE rootSearch(SCIP *scip, DualGapData &state, SCIP_Bool *changed) {
    *changed = FALSE;
    if (SCIPinProbing(scip) || SCIPinDive(scip) || SCIPinRepropagation(scip) ||
        SCIPgetNActivePricers(scip) || SCIPgetNActiveBenders(scip))
       return SCIP_OKAY;
-   auto &state = *data(scip);
    if (state.root || !state.engine || SCIPisStopped(scip))
       return SCIP_OKAY;
    state.root = true;
+   bool paid = true;
    auto oldfixings = state.engine->counters.fixings;
    double start = now();
    try {
@@ -1341,8 +1486,10 @@ SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
       state.feastol = SCIPfeastol(scip);
       // Reserve dense cubic work for a solver that has spent 4096 nodes.
       // This is a scheduling limit; the structural scan keeps the full gate.
+      // Exact completion performs the dense setup at the root and searches with the full root budget.
       size_t dimension = state.variables.size();
-      if (!state.ready && dimension * dimension * dimension > 4096) {
+      bool dense = dimension * dimension * dimension > 4096;
+      if (!state.ready && dense && state.completion == 0) {
          state.setupDeferred = true;
          state.engine->reason = "dense setup deferred";
          state.seconds += now() - start;
@@ -1353,9 +1500,14 @@ SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
       state.feastol = SCIPfeastol(scip);
       state.ready = true;
       state.engine->rootbudget();
-      state.engine->w.exactlimit = state.engine->w.exact + 250000;
-      state.engine->w.floatlimit = state.engine->w.floating + 500000;
-      state.engine->w.valuelimit = 1024;
+      if (state.completion == 0) {
+         state.engine->w.exactlimit = state.engine->w.exact + 250000;
+         state.engine->w.floatlimit = state.engine->w.floating + 500000;
+         state.engine->w.valuelimit = 1024;
+      }
+      // Where the paid route deferred its setup, an unfinished root search leaves the paid bound to the
+      // continuation after 4096 nodes, as without exact completion.
+      paid = state.completion == 0 || (state.completion == 1 && !dense);
       tryLP(scip, state);
       state.engine->w.exactlimit -= 50000;
       state.engine->w.floatlimit -= 10000;
@@ -1364,13 +1516,22 @@ SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
          state.engine->counters.discoverynode = SCIPgetNTotalNodes(scip);
       state.engine->w.exactlimit += 50000;
       state.engine->w.floatlimit += 10000;
-      SCIP_CALL(publish(scip, state));
+      // A finished search has no continuation: its paid bound is published now.
+      SCIP_CALL(publish(scip, state, paid || (state.completion == 1 && state.engine->finished)));
    } catch (const Refuse &e) {
       state.engine->reason = e.what();
    }
    *changed = state.engine->counters.fixings > oldfixings;
    state.seconds += now() - start;
    return SCIP_OKAY;
+}
+SCIP_RETCODE SCIPdualGapRoot(SCIP *scip, SCIP_Bool *changed) {
+   *changed = FALSE;
+   auto *state = data(scip);
+   // Exact completion makes its root call at the start of the root node (SCIPdualGapFocus).
+   if (state == nullptr || state->completion > 0)
+      return SCIP_OKAY;
+   return rootSearch(scip, *state, changed);
 }
 SCIP_RETCODE SCIPdualGapScan(SCIP *scip, SCIP_Bool *applicable) {
    *applicable = FALSE;
@@ -1407,5 +1568,9 @@ SCIP_RETCODE SCIPincludeEventhdlrDualgap(SCIP *scip) {
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/dualgap/enabled",
                               "certify bounded original integer-quadratic regions",
                               &scip->set->dualgap_enabled, FALSE, FALSE, nullptr, nullptr));
+   SCIP_CALL(SCIPaddIntParam(scip, "constraints/dualgap/completion",
+                             "exact completion: 0 paid bound only, 1 exact optimum where proved and paid bound "
+                             "otherwise, 2 exact optimum only (read when the solve starts)",
+                             nullptr, FALSE, 0, 0, 2, nullptr, nullptr));
    return SCIP_OKAY;
 }
