@@ -428,6 +428,6 @@ SCIP_RETCODE SCIPincludePresolMixfix(SCIP *scip) {
    SCIP_CALL(SCIPsetEventhdlrInit(scip, handler, initMixfix));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/mixfix/enabled",
       "certify mixing delivery bounds and network infeasibility", &data->enabled,
-      FALSE, FALSE, nullptr, nullptr));
+      FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
