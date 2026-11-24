@@ -1379,8 +1379,6 @@ struct DualBarrier {
     nL = cl.size(), nQ = cq.size();
     oD = mA, nx = os = mA + n, od = os + nE, ot = od + n, ol = ot + nL, oh = ol + nQ;
     nv = oh + nQ;
-    if (nx > 2500 || n2 > 1000)
-      throw Refusal("dual barrier size");
     auto wbox = [](double x) { return std::max(1e-12, 1e-4 * (1 + std::abs(x))); };
     f.assign(nv, 0.), w.assign(nv, 0.);
     for (int j = 0; j < mA; ++j) { // the allowance charge, on lambda_I or on s
@@ -1623,13 +1621,16 @@ BarrierResult dualBarrier(const Model &model, const Domain &domain, double secon
   return out;
 }
 // Untrusted proposal tried before the NLP, with at most half the time left.
-// Any refusal here falls through to the NLP proposal.
+// Any refusal here falls through to the NLP proposal. Above 1000 multipliers
+// and diagonals, 50 dense Newton steps do not fit in the grant.
 bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
                       bool &accepted, Budget &budget) {
   BarrierResult bar;
   const char *outcome = "no positive accepted-point infeasibility margin";
   bool acted = false;
   try {
+    if (original.model.rows.size() + original.model.norms.size() > 1000)
+      throw Refusal("dual barrier size");
     domain = acceptance(scip, original, budget);
     accepted = true;
     bar = dualBarrier(original.model, domain, .5 * budget.left());
