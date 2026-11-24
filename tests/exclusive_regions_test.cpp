@@ -116,7 +116,7 @@ static void rejected_dense_equality(bool grid)
       call(SCIPreleaseVar(s, &v));
    call(SCIPfree(&s));
 }
-static void rejected_implicit_file()
+static void rejected_implicit_file(bool joint)
 {
    SCIP *s = nullptr;
    call(SCIPcreate(&s));
@@ -133,6 +133,7 @@ static void rejected_implicit_file()
    call(SCIPsetSeparating(s, SCIP_PARAMSETTING_OFF, TRUE));
    call(SCIPsetBoolParam(s, "presolving/exclusiveregions/enabled", TRUE));
    call(SCIPsetRealParam(s, "limits/time", 10));
+   call(SCIPsetBoolParam(s, "presolving/exclusiveregions/joint", joint));
    call(SCIPreadProb(s, EXCLUSIVE_REGION_TEST_CIP, nullptr));
    SCIP_VAR *z = SCIPfindVar(s, "z00");
    verify(z && SCIPvarGetType(z) == SCIP_VARTYPE_CONTINUOUS && SCIPvarIsBinary(z));
@@ -140,6 +141,10 @@ static void rejected_implicit_file()
    verify(SCIPgetStatus(s) == SCIP_STATUS_OPTIMAL && std::abs(SCIPgetPrimalbound(s)) < 1e-12);
    verify(messages.find("refusal=binary grid") != std::string::npos);
    verify(messages.find("applicable=0 acted=0") != std::string::npos);
+   // With the switch on, a refused gate still reports the joint stage as not applicable.
+   verify((messages.find("[feature] name=exclusive-region-joint applicable=0 acted=0") != std::string::npos) ==
+          joint);
+   verify(joint || messages.find("exclusive-region-joint") == std::string::npos);
    call(SCIPfree(&s));
 }
 static SCIP_DECL_PROPEXEC(stop_before_lp)
@@ -418,8 +423,9 @@ static void model(bool enabled, bool scaled, bool aggregated, double weight = 1,
 }
 /* Three objects and three unit regions on a line, centered at 1, 6 and 11. The pair
  * floors sum to 3 + 3 + 8 = 14, but one position per region forces 2(x_3 - x_1) >= 16,
- * which is also the optimum. Only the joint stage can raise the floor above 14. */
-static void line_model(bool joint)
+ * which is also the optimum. Only the joint stage can raise the floor above 14.
+ * A positive jointwork limits the joint stage's work units, to interrupt it. */
+static double line_model(bool joint, int jointwork = 0)
 {
    SCIP *s = nullptr;
    call(SCIPcreate(&s));
@@ -437,6 +443,8 @@ static void line_model(bool joint)
    call(SCIPsetLongintParam(s, "limits/nodes", 1));
    call(SCIPsetRealParam(s, "limits/time", 10));
    call(SCIPsetBoolParam(s, "presolving/exclusiveregions/joint", joint));
+   if (jointwork > 0)
+      call(SCIPsetIntParam(s, "presolving/exclusiveregions/jointwork", jointwork));
    const int n = 3;
    const double centers[n] = {1, 6, 11};
    SCIP_VAR *x[n], *z[n][n];
@@ -488,7 +496,13 @@ static void line_model(bool joint)
    double bound = SCIPgetDualbound(s);
    verify(messages.find("name=exclusive-region-points applicable=1 acted=1") != std::string::npos);
    verify(bound <= 16);
-   if (joint)
+   if (joint && jointwork > 0)
+   {
+      // The interrupted joint stage keeps the pair bound and reports no action.
+      verify(messages.find("[feature] name=exclusive-region-joint applicable=1 acted=0") != std::string::npos);
+      verify(messages.find("complete=0") != std::string::npos);
+   }
+   else if (joint)
    {
       verify(bound > 15.9);
       verify(messages.find("[feature] name=exclusive-region-joint applicable=1 acted=1") != std::string::npos);
@@ -499,10 +513,11 @@ static void line_model(bool joint)
       verify(bound > 13.9 && bound <= 14);
       verify(messages.find("exclusive-region-joint") == std::string::npos);
    }
-   std::printf("three-region line joint=%d bound=%.9g\n", joint ? 1 : 0, bound);
+   std::printf("three-region line joint=%d jointwork=%d bound=%.9g\n", joint ? 1 : 0, jointwork, bound);
    for (SCIP_VAR *v : all)
       call(SCIPreleaseVar(s, &v));
    call(SCIPfree(&s));
+   return bound;
 }
 int main()
 {
@@ -598,8 +613,9 @@ int main()
       Cover kept = subsetfloor(cost, 2, jw, [](const std::vector<int> &) -> Q { throw Refusal("work/deadline"); });
       verify(!kept.complete && kept.floor <= full.floor);
    }
-   line_model(false);
+   double pairs = line_model(false);
    line_model(true);
+   verify(line_model(true, 1) == pairs);
    model(true, false, false);
    model(true, true, false);
    model(true, true, true);
@@ -611,7 +627,8 @@ int main()
    model(true, false, false, 1, 1e20, false, false, false, true);
    rejected_dense_equality(false);
    rejected_dense_equality(true);
-   rejected_implicit_file();
+   rejected_implicit_file(false);
+   rejected_implicit_file(true);
    for (PublicationCase scenario : {PublicationCase::Initial, PublicationCase::Later,
                                     PublicationCase::NearCutoff, PublicationCase::ChangedEpsilon})
       model(true, false, false, 1, 0, false, false, false, false, scenario);

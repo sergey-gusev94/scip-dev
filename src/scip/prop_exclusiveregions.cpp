@@ -41,6 +41,7 @@ struct Data
 {
    SCIP_Bool enabled = TRUE;
    SCIP_Bool joint = FALSE;
+   int jointwork = 20000000;
    bool attempted = false, failed = false, caught = false, copied = false;
    bool published = false;
    double floor = 0, internal = 0;
@@ -865,10 +866,9 @@ struct Gate
    }
    // The joint stage has its own deterministic work budget. Running out of it
    // keeps the cover bound reached so far, and the pair bound is retained.
-   static constexpr size_t jointunits = 20000000;
    static constexpr double jointbackstop = 5.0;
    static constexpr int jointiterations = 64;
-   Q floor(bool joint)
+   Q floor(bool joint, size_t jointunits)
    {
       linear_structure();
       geometry();
@@ -909,19 +909,14 @@ struct Gate
          require(gap <= ball.radius * ball.radius, "empty candidate region");
          balls.push_back(ball);
       }
-      size_t d = weights.size();
       std::vector<std::vector<Q>> costs(K, std::vector<Q>(K));
-      std::vector<std::vector<std::vector<double>>> edges(K, std::vector<std::vector<double>>(K));
       bool positive = false;
       for (int a = 0; a < K; ++a)
          for (int b = a + 1; b < K; ++b)
          {
             c.work.poll();
-            std::vector<Q> s;
-            costs[a][b] = costs[b][a] = pairfloor(balls[a], balls[b], weights, c.work, joint ? &s : nullptr);
+            costs[a][b] = costs[b][a] = pairfloor(balls[a], balls[b], weights, c.work);
             positive = positive || costs[a][b] > 0;
-            for (const Q &v : s)
-               edges[a][b].push_back(v.convert_to<double>());
          }
       require(positive, "zero pair information");
       int n = static_cast<int>(members.size());
@@ -932,6 +927,8 @@ struct Gate
          auto started = std::chrono::steady_clock::now();
          jointran = true;
          Work work(jointbackstop, jointunits);
+         size_t d = weights.size();
+         std::vector<std::vector<std::vector<double>>> edges;
          Leaf leaf = [&](const std::vector<int> &T)
          {
             std::vector<Ball> chosen;
@@ -945,9 +942,20 @@ struct Gate
             }
             return jointrefine(chosen, weights, start, jointiterations, work);
          };
-         // A refusal before the search starts leaves the pair bound in place.
+         // A refusal or exhausted budget anywhere in the stage leaves the pair
+         // bound in place; the pair directions are recomputed on the joint budget.
          try
          {
+            edges.assign(K, std::vector<std::vector<double>>(K));
+            for (int a = 0; a < K; ++a)
+               for (int b = a + 1; b < K; ++b)
+               {
+                  work.poll();
+                  std::vector<Q> s;
+                  pairfloor(balls[a], balls[b], weights, work, &s);
+                  for (const Q &v : s)
+                     edges[a][b].push_back(v.convert_to<double>());
+               }
             jointcover = subsetfloor(costs, n, work, leaf);
             jointbound = jointcover.floor;
             bound = maxq(bound, jointbound);
@@ -959,7 +967,10 @@ struct Gate
          {
          }
          jointwork = work.count;
-         jointseconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+         auto elapsed = std::chrono::steady_clock::now() - started;
+         jointseconds = std::chrono::duration<double>(elapsed).count();
+         // The joint stage has its own clock; do not charge its time to the outer budget.
+         c.work.end += elapsed;
       }
       return bound - epigraph;
    }
@@ -1083,7 +1094,7 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
       Capture capture(scip, work);
       capture.readrows();
       Gate gate(capture);
-      Q floor = gate.floor(data->joint);
+      Q floor = gate.floor(data->joint, static_cast<size_t>(data->jointwork));
       if (gate.jointran)
       {
          joint.ran = true;
@@ -1174,6 +1185,9 @@ static SCIP_DECL_PROPEXEC(propExecExclusiveRegions)
                       "[feature] name=exclusive-region-joint applicable=1 acted=%d seconds=%.9f\n",
                       acted && joint.raised ? 1 : 0, joint.seconds);
    }
+   else if (data->joint)
+      SCIPinfoMessage(scip, nullptr,
+                      "[feature] name=exclusive-region-joint applicable=0 acted=0 seconds=0.000000000\n");
    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
    SCIPinfoMessage(scip, nullptr,
                    "[feature] name=exclusive-region-points applicable=%d acted=%d seconds=%.9f\n",
@@ -1203,5 +1217,8 @@ extern "C" SCIP_RETCODE SCIPincludePropExclusiveRegions(SCIP *scip)
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/exclusiveregions/joint",
                               "strengthen occupied-set leaves with joint certificates over all their pairs",
                               &data->joint, FALSE, FALSE, nullptr, nullptr));
+   SCIP_CALL(SCIPaddIntParam(scip, "presolving/exclusiveregions/jointwork",
+                             "deterministic work-unit limit of the joint stage",
+                             &data->jointwork, TRUE, 20000000, 0, std::numeric_limits<int>::max(), nullptr, nullptr));
    return SCIP_OKAY;
 }
