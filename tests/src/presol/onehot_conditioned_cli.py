@@ -56,19 +56,20 @@ def test_paid_assignment_bound_is_refused(tmp_path):
     objective = 3+8*d-8*d*d-200000*d*(1-d)
     solution = "\n".join(f"{v} {x:.17g}" for v, x in
                           [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
-    output = run(tmp_path, ASSIGNMENT, solution)
+    output = run(tmp_path, ASSIGNMENT, solution, ["set presolving onehotfloor gridbound FALSE"])
     assert "applicable=1 acted=0" in output, output
     assert "paid_bound_refused=1" in output
     assert "conditional_bound=" not in output and "attainer_stored=" not in output
 
 
-def test_grid_switch_installs_paid_bound_below_accepted_point(tmp_path):
+def test_default_grid_bound_installs_below_accepted_point(tmp_path):
     d = 5e-7
     objective = 3+8*d-8*d*d-200000*d*(1-d)
     solution = "\n".join(f"{v} {x:.17g}" for v, x in
                           [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
+    # The grid bound is on by default, so this test sets no switch.
     output = run(tmp_path, ASSIGNMENT, solution,
-                 ["set presolving onehotfloor gridbound TRUE", "set limits nodes 1",
+                 ["set limits nodes 1",
                   # Other presolvers would solve this small model before the root.
                   "set presolving emphasis off", "set presolving onehotfloor maxrounds 1",
                   "set presolving maxrounds 1"])
@@ -192,7 +193,7 @@ def test_exact_witness_outside_carrier_domain_refuses(tmp_path):
 def test_admitted_scaled_grid_publishes_no_paid_bound(tmp_path, capacity):
     body = ASSIGNMENT.replace("bin1: a + c = 1", "bin1: "+capacity).replace(
         "bin2: b + d = 1", "bin2: "+capacity.replace("a", "b").replace("c", "d"))
-    output = run(tmp_path, body, extra=["set limits nodes 1"])
+    output = run(tmp_path, body, extra=["set presolving onehotfloor gridbound FALSE", "set limits nodes 1"])
     assert "applicable=1 acted=0" in output and "paid_bound_refused=1" in output
     assert "conditional_bound=" not in output
 
