@@ -6,6 +6,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <queue>
 #include <set>
@@ -77,17 +78,18 @@ inline Q relative_allowance(const Q &side, const Q &epsilon)
 struct Work
 {
    std::chrono::steady_clock::time_point end;
-   size_t count = 0;
-   explicit Work(double seconds)
+   size_t count = 0, limit;
+   explicit Work(double seconds, size_t units = 1000000)
        : end(std::chrono::steady_clock::now() +
              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                 std::chrono::duration<double>(seconds)))
+                 std::chrono::duration<double>(seconds))),
+         limit(units)
    {
    }
    void poll(size_t amount = 1)
    {
       count += amount;
-      if (count > 1000000 || (count % 64 < amount && std::chrono::steady_clock::now() >= end))
+      if (count > limit || (count % 64 < amount && std::chrono::steady_clock::now() >= end))
          throw Refusal("work/deadline");
    }
 };
@@ -282,7 +284,10 @@ struct Ball
    std::vector<Q> center;
    Q radius;
 };
-inline Q pairfloor(const Ball &a, const Ball &b, const std::vector<Q> &weights, Work &w)
+/* The returned floor is certified exactly. If direction is given, it receives
+ * the checked dual vector s with |s_k| <= w_k, or zero when the floor is zero. */
+inline Q pairfloor(const Ball &a, const Ball &b, const std::vector<Q> &weights, Work &w,
+                   std::vector<Q> *direction = nullptr)
 {
    size_t d = weights.size();
    if (a.center.size() != d || b.center.size() != d)
@@ -299,6 +304,8 @@ inline Q pairfloor(const Ball &a, const Ball &b, const std::vector<Q> &weights, 
       z[k] = a.center[k] - b.center[k];
       norm2 += z[k] * z[k];
    }
+   if (direction)
+      direction->assign(d, Q(0));
    if (norm2 <= R * R)
       return Q(0);
    double lo = 0, hi = 0;
@@ -337,14 +344,132 @@ inline Q pairfloor(const Ball &a, const Ball &b, const std::vector<Q> &weights, 
       dot += s[k] * z[k];
       sq += s[k] * s[k];
    }
-   return maxq(Q(0), dot - R * sqrtup(sq));
+   Q result = dot - R * sqrtup(sq);
+   if (result <= 0)
+      return Q(0);
+   if (direction)
+      *direction = s;
+   return result;
+}
+/* Joint floor J_S(s) = -sum_a H_a(-g_a) for balls, g_a = sum_{b>a} s_ab - sum_{b<a} s_ba.
+ * Each edge vector is clipped into the dual box, so any proposal certifies a lower
+ * bound on min sum_{a<b} phi(x_a - x_b) over x_a in ball a. edges[a][b], a < b. */
+inline Q jointfloor(const std::vector<Ball> &balls, const std::vector<Q> &weights,
+                    const std::vector<std::vector<std::vector<double>>> &edges, Work &w)
+{
+   size_t n = balls.size(), d = weights.size();
+   std::vector<std::vector<Q>> g(n, std::vector<Q>(d, Q(0)));
+   for (size_t a = 0; a < n; ++a)
+      for (size_t b = a + 1; b < n; ++b)
+         for (size_t k = 0; k < d; ++k)
+         {
+            w.poll();
+            Q v = maxq(-weights[k], minq(weights[k], number(edges[a][b][k])));
+            g[a][k] += v;
+            g[b][k] -= v;
+         }
+   Q result = 0;
+   for (size_t a = 0; a < n; ++a)
+   {
+      Q dot = 0, sq = 0;
+      for (size_t k = 0; k < d; ++k)
+      {
+         w.poll();
+         dot += balls[a].center[k] * g[a][k];
+         sq += g[a][k] * g[a][k];
+      }
+      result += dot - balls[a].radius * sqrtup(sq);
+      check(result);
+   }
+   return result;
+}
+/* Propose joint multipliers by projected supergradient steps from the pair vectors,
+ * with a Polyak step towards the value of the averaged minimizers. Floating point
+ * only proposes; jointfloor certifies the best iterate. */
+inline Q jointrefine(const std::vector<Ball> &balls, const std::vector<Q> &weights,
+                     const std::vector<std::vector<std::vector<double>>> &start, int iterations, Work &w)
+{
+   size_t n = balls.size(), d = weights.size();
+   std::vector<double> wt(d), r(n);
+   std::vector<std::vector<double>> c(n, std::vector<double>(d));
+   for (size_t k = 0; k < d; ++k)
+      wt[k] = weights[k].convert_to<double>();
+   for (size_t a = 0; a < n; ++a)
+   {
+      r[a] = balls[a].radius.convert_to<double>();
+      for (size_t k = 0; k < d; ++k)
+         c[a][k] = balls[a].center[k].convert_to<double>();
+   }
+   auto s = start, best = start;
+   double bestvalue = -INFINITY;
+   std::vector<std::vector<double>> average = c, points(n, std::vector<double>(d)), g(n, std::vector<double>(d));
+   for (int it = 0; it < iterations; ++it)
+   {
+      w.poll(n * n * d);
+      for (auto &row : g)
+         std::fill(row.begin(), row.end(), 0.0);
+      for (size_t a = 0; a < n; ++a)
+         for (size_t b = a + 1; b < n; ++b)
+            for (size_t k = 0; k < d; ++k)
+            {
+               g[a][k] += s[a][b][k];
+               g[b][k] -= s[a][b][k];
+            }
+      double value = 0;
+      for (size_t a = 0; a < n; ++a)
+      {
+         double norm = 0, dot = 0;
+         for (size_t k = 0; k < d; ++k)
+         {
+            norm += g[a][k] * g[a][k];
+            dot += g[a][k] * c[a][k];
+         }
+         norm = std::sqrt(norm);
+         value += dot - r[a] * norm;
+         for (size_t k = 0; k < d; ++k)
+            points[a][k] = c[a][k] - r[a] * g[a][k] / std::max(norm, 1e-300);
+      }
+      if (std::isfinite(value) && value > bestvalue)
+      {
+         best = s;
+         bestvalue = value;
+      }
+      double upper = 0, norm2 = 0;
+      for (size_t a = 0; a < n; ++a)
+         for (size_t k = 0; k < d; ++k)
+            average[a][k] += (points[a][k] - average[a][k]) / (it + 1);
+      for (size_t a = 0; a < n; ++a)
+         for (size_t b = a + 1; b < n; ++b)
+            for (size_t k = 0; k < d; ++k)
+            {
+               upper += wt[k] * std::abs(average[a][k] - average[b][k]);
+               double step = points[a][k] - points[b][k];
+               norm2 += step * step;
+            }
+      if (!std::isfinite(upper) || !std::isfinite(norm2) || norm2 == 0)
+         break;
+      double step = std::max(0.0, upper - value) / norm2;
+      if (!std::isfinite(step))
+         break;
+      for (size_t a = 0; a < n; ++a)
+         for (size_t b = a + 1; b < n; ++b)
+            for (size_t k = 0; k < d; ++k)
+               s[a][b][k] = std::min(wt[k], std::max(-wt[k], s[a][b][k] + step * (points[a][k] - points[b][k])));
+   }
+   return jointfloor(balls, weights, best, w);
 }
 struct Cover
 {
    Q floor;
-   int expansions;
+   int expansions, leaves;
+   bool complete;
 };
-inline Cover subsetfloor(const std::vector<std::vector<Q>> &costs, int count, Work &w)
+/* An optional leaf certificate L_T, valid for the occupied set T in ascending
+ * region order, raises a leaf record to max(F(T), L_T). Any Refusal it throws
+ * stops the search with that leaf still in the cover. */
+using Leaf = std::function<Q(const std::vector<int> &)>;
+inline Cover subsetfloor(const std::vector<std::vector<Q>> &costs, int count, Work &w, const Leaf &leaf = nullptr,
+                         int maxexpansions = 10000)
 {
    int K = static_cast<int>(costs.size());
    if (count < 2 || K < count)
@@ -429,20 +554,31 @@ inline Cover subsetfloor(const std::vector<std::vector<Q>> &costs, int count, Wo
    bool havebest = false, havepending = false;
    Int best = 0;
    State pending;
-   int expansions = 0;
+   int expansions = 0, leaves = 0;
+   bool complete = false;
    try
    {
-      while (!open.empty() && expansions < 10000)
+      while (!open.empty() && expansions < maxexpansions)
       {
          w.poll();
          if (havebest && open.top().key >= best)
+         {
+            complete = true;
             break;
+         }
          pending = open.top();
          open.pop();
          havepending = true;
          if (static_cast<int>(pending.selected.size()) == count)
          {
             Int value = 2 * pending.value;
+            if (leaf)
+            {
+               Int certified = floorint(leaf(pending.selected) * Q(2 * scale));
+               if (certified > value)
+                  value = certified;
+            }
+            ++leaves;
             if (!havebest || value < best)
                best = value;
             havebest = true;
@@ -478,6 +614,7 @@ inline Cover subsetfloor(const std::vector<std::vector<Q>> &costs, int count, Wo
          havepending = false;
          ++expansions;
       }
+      complete = complete || (open.empty() && !havepending);
    }
    catch (const Refusal &)
    { /* All interrupted work retains pending coverage. */
@@ -489,7 +626,7 @@ inline Cover subsetfloor(const std::vector<std::vector<Q>> &costs, int count, Wo
       bound = pending.key;
    if (!open.empty() && open.top().key < bound)
       bound = open.top().key;
-   return {Q(bound) / Q(2 * scale), expansions};
+   return {Q(bound) / Q(2 * scale), expansions, leaves, complete};
 }
 } // namespace exclusive_regions
 #endif
