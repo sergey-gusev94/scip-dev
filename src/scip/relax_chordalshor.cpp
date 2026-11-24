@@ -1283,8 +1283,376 @@ bool feasibleWitness(SCIP *scip, const Original &original,
   (void)SCIPfreeSol(scip, &sol);
   return feasible;
 }
+// Untrusted dual barrier proposal. It maximizes the checker's margin over
+// strictly dual feasible multipliers, normalized as in discopt's elastic
+// phase-I problem (N(y) <= 1), with split nonnegative variables for every
+// absolute value and box minimum. Every iterate is a valid proposal, and the
+// exact checker decides. Hand-written dense factorizations keep the result
+// independent of the BLAS kernel.
+using Vec = std::vector<double>;
+using Lin = std::vector<std::pair<int, double>>;
+inline double dot(const Lin &a, const Vec &y) {
+  double s = 0;
+  for (auto &t : a) s += t.second * y[t.first];
+  return s;
+}
+inline double dot(const Vec &a, const Vec &b) {
+  double s = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
+  return s;
+}
+// Lower Cholesky factor in place (row-major n x n); false unless positive definite.
+bool cholesky(Vec &a, int n) {
+  for (int j = 0; j < n; ++j)
+    for (int i = j; i < n; ++i) {
+      double *ri = &a[std::size_t(i) * n], *rj = &a[std::size_t(j) * n], s = ri[j];
+      for (int k = 0; k < j; ++k) s -= ri[k] * rj[k];
+      if (i > j)
+        ri[j] = s / rj[j];
+      else if (s > 0 && std::isfinite(s))
+        rj[j] = std::sqrt(s);
+      else
+        return false;
+    }
+  return true;
+}
+void cholSolve(const Vec &l, int n, double *b) {
+  for (int i = 0; i < n; ++i) {
+    for (int k = 0; k < i; ++k) b[i] -= l[std::size_t(i) * n + k] * b[k];
+    b[i] /= l[std::size_t(i) * n + i];
+  }
+  for (int i = n - 1; i >= 0; --i) {
+    for (int k = i + 1; k < n; ++k) b[i] -= l[std::size_t(k) * n + i] * b[k];
+    b[i] /= l[std::size_t(i) * n + i];
+  }
+}
+struct DualBarrier {
+  // y = [lambda (E rows, then I rows) | D | s | d | t | nu_lo | nu_hi]. The
+  // first nx entries are the core; the split variables come in small groups.
+  int nE = 0, mA = 0, n = 0, n2 = 0, nL = 0, nQ = 0, nx = 0, nv = 0;
+  int oD = 0, os = 0, od = 0, ot = 0, ol = 0, oh = 0;
+  std::vector<int> rows; // model row of each multiplier
+  Vec side, err, lo, hi, lbL, ubL, lbQ, ubQ, f, w;
+  std::vector<Lin> cl, cq, qq; // c_a of linear variables; c_a, q_a of quadratic ones
+  struct Entry {
+    int p, q, var;
+    double v;
+  };
+  std::vector<Entry> entries; // S(y) = sum of v y[var] at (p, q), both triangles
+  DualBarrier(const Model &model, const Domain &domain) {
+    for (int pass = 0; pass < 2; ++pass)
+      for (int k = 0; k < int(model.rows.size()); ++k)
+        if (k != domain.epigraph && model.rows[k].equality == (pass == 0))
+          rows.push_back(k), nE += pass == 0;
+    mA = rows.size(), n = domain.norms.size(), n2 = 2 * n;
+    std::map<int, std::map<int, double>> C, Q;
+    for (int j = 0; j < mA; ++j) {
+      auto &row = model.rows[rows[j]];
+      side.push_back(row.side.convert_to<double>());
+      err.push_back(domain.errors[rows[j]].convert_to<double>());
+      for (auto &t : row.network) {
+        auto &k = t.first;
+        if (k.empty() || k.size() > 2 || k.back() != k[0] || model.voltage.count(k[0]) ||
+            model.angles.count(k[0]))
+          throw Refusal("dual barrier network");
+        (k.size() == 1 ? C : Q)[k[0]][j] = t.second.convert_to<double>();
+      }
+      for (auto &t : row.matrix) {
+        double v = t.second.convert_to<double>();
+        entries.push_back({t.first.first, t.first.second, j, v});
+        if (t.first.first != t.first.second)
+          entries.push_back({t.first.second, t.first.first, j, v});
+      }
+    }
+    auto box = [&](int a, Vec &l, Vec &u) {
+      l.push_back(domain.bounds[a].lo.value.convert_to<double>());
+      u.push_back(domain.bounds[a].hi.value.convert_to<double>());
+    };
+    for (auto &t : Q) {
+      cq.emplace_back(C[t.first].begin(), C[t.first].end());
+      qq.emplace_back(t.second.begin(), t.second.end());
+      box(t.first, lbQ, ubQ);
+    }
+    for (auto &t : C)
+      if (!Q.count(t.first) && !t.second.empty())
+        cl.emplace_back(t.second.begin(), t.second.end()), box(t.first, lbL, ubL);
+    nL = cl.size(), nQ = cq.size();
+    oD = mA, nx = os = mA + n, od = os + nE, ot = od + n, ol = ot + nL, oh = ol + nQ;
+    nv = oh + nQ;
+    if (nx > 2500 || n2 > 1000)
+      throw Refusal("dual barrier size");
+    auto wbox = [](double x) { return std::max(1e-12, 1e-4 * (1 + std::abs(x))); };
+    f.assign(nv, 0.), w.assign(nv, 0.);
+    for (int j = 0; j < mA; ++j) { // the allowance charge, on lambda_I or on s
+      int k = j < nE ? os + j : j;
+      f[j] -= side[j], f[k] -= std::max(err[j], 1e-12), w[k] = std::max(err[j], 1e-12);
+    }
+    for (int a = 0; a < nL; ++a) { // min of c x on [l, u] is c u - (u - l) t, t >= max(c, 0)
+      for (auto &t : cl[a])
+        f[t.first] += t.second * ubL[a], w[t.first] -= t.second * wbox(ubL[a]);
+      f[ot + a] = lbL[a] - ubL[a], w[ot + a] = wbox(lbL[a]) + wbox(ubL[a]);
+    }
+    for (int a = 0; a < nQ; ++a) // ... of q x^2 + c x is max -(c - nl + nh)^2/4q + nl l - nh u
+      f[ol + a] = lbQ[a], w[ol + a] = wbox(lbQ[a]), f[oh + a] = -ubQ[a], w[oh + a] = wbox(ubQ[a]);
+    for (int i = 0; i < n; ++i) { // ... of D |v|^2 on [lo, hi] is D (lo + hi)/2 - d (hi - lo)/2
+      lo.push_back(domain.norms[i].first.convert_to<double>());
+      hi.push_back(domain.norms[i].second.convert_to<double>());
+      f[oD + i] = (lo[i] + hi[i]) / 2, f[od + i] = (lo[i] - hi[i]) / 2;
+      w[od + i] = std::max(1e-12, 1e-4 * (1 + std::max(std::abs(lo[i]), std::abs(hi[i]))));
+      for (int t = 0; t < 2; ++t) entries.push_back({2 * i + t, 2 * i + t, oD + i, -1.});
+    }
+  }
+  bool factorS(const Vec &y, Vec &l) const {
+    l.assign(std::size_t(n2) * n2, 0.);
+    for (auto &e : entries)
+      if (e.p >= e.q) l[std::size_t(e.p) * n2 + e.q] += e.v * y[e.var];
+    return cholesky(l, n2);
+  }
+  // F = f.y - sum u^2/(4q) + mu B(y), B the log barrier; NaN outside the domain.
+  double value(const Vec &y, double mu) const {
+    double smooth = dot(f, y), logs = 0;
+    bool inside = true;
+    auto lg = [&](double a) {
+      inside = inside && a > 0;
+      if (inside) logs += std::log(a);
+    };
+    for (int j = nE; j < mA; ++j) lg(y[j]);
+    for (int j = 0; j < nE; ++j) lg(y[os + j] - y[j]), lg(y[os + j] + y[j]);
+    for (int i = 0; i < n; ++i) lg(y[od + i] - y[oD + i]), lg(y[od + i] + y[oD + i]);
+    for (int a = 0; a < nL; ++a) lg(y[ot + a]), lg(y[ot + a] - dot(cl[a], y));
+    for (int a = 0; a < nQ; ++a) {
+      double u = dot(cq[a], y) - y[ol + a] + y[oh + a], q = dot(qq[a], y);
+      lg(y[ol + a]), lg(y[oh + a]);
+      inside = inside && q > 0;
+      if (inside) smooth -= u * u / (4 * q);
+    }
+    lg(1 - dot(w, y));
+    Vec l;
+    if (!inside || !factorS(y, l))
+      return std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < n2; ++i) logs += 2 * std::log(l[std::size_t(i) * n2 + i]);
+    return smooth + mu * logs;
+  }
+  // The gradient g of wf (f.y - sum u^2/4q) + mu B at y and, with dy, the
+  // Newton direction K^{-1} g, K the negative Hessian. Each group of split
+  // variables couples to the core through one form psi only (K_zx = kappa
+  // psi'), and its Schur complement sigma psi psi' is used in closed form,
+  // because subtraction loses all accuracy near the boundary. The
+  // normalization row enters by Sherman-Morrison. False if a factor fails.
+  bool newton(const Vec &y, double wf, double mu, Vec &g, Vec *dy) const {
+    g = f;
+    for (auto &x : g) x *= wf;
+    Vec K(dy ? std::size_t(nx) * nx : 0, 0.), l, W(std::size_t(n2) * n2, 0.);
+    auto kx = [&](int i, int k) -> double & { return K[std::size_t(i) * nx + k]; };
+    auto wq = [&](int i, int k) { return W[std::size_t(i) * n2 + k]; };
+    for (int j = nE; j < mA; ++j) {
+      g[j] += mu / y[j];
+      if (dy) kx(j, j) += mu / (y[j] * y[j]);
+    }
+    if (!factorS(y, l))
+      return false;
+    for (int i = 0; i < n2; ++i) W[std::size_t(i) * n2 + i] = 1, cholSolve(l, n2, &W[std::size_t(i) * n2]);
+    for (std::size_t a = 0; a < entries.size(); ++a) { // log det S, W = S^{-1}
+      auto &e = entries[a];
+      g[e.var] += mu * e.v * wq(e.q, e.p);
+      for (std::size_t b = a; dy && b < entries.size(); ++b) {
+        auto &h = entries[b];
+        double v = mu * e.v * h.v * wq(e.q, h.p) * wq(h.q, e.p);
+        kx(e.var, h.var) += v;
+        if (b != a) kx(h.var, e.var) += v;
+      }
+    }
+    struct Group {
+      int nz, z[2];
+      double kappa[2], inv[2][2]; // inv = K_zz^{-1}
+      Lin psi;
+    };
+    std::vector<Group> groups;
+    auto group = [&](Group gr, double sigma) {
+      for (auto &a : gr.psi)
+        for (auto &b : gr.psi) kx(a.first, b.first) += sigma * a.second * b.second;
+      groups.push_back(std::move(gr));
+    };
+    for (int j = 0; j < nE + n; ++j) { // log(a - b) + log(a + b): (s, lambda_E) and (d, D)
+      int a = j < nE ? os + j : od + j - nE, b = j < nE ? j : oD + j - nE;
+      double A = y[a] - y[b], B = y[a] + y[b], p = 1 / (A * A), r = 1 / (B * B);
+      g[a] += mu * (1 / A + 1 / B), g[b] += mu * (1 / B - 1 / A);
+      if (dy)
+        group({1, {a, 0}, {mu * (r - p), 0}, {{1 / (mu * (p + r)), 0}, {0, 0}}, {{b, 1.}}},
+              4 * mu / (A * A + B * B));
+    }
+    for (int a = 0; a < nL; ++a) { // log t + log(t - c)
+      double t = y[ot + a], A = t - dot(cl[a], y);
+      g[ot + a] += mu * (1 / t + 1 / A);
+      for (auto &c : cl[a]) g[c.first] -= mu / A * c.second;
+      if (dy)
+        group({1, {ot + a, 0}, {-mu / (A * A), 0}, {{1 / (mu * (1 / (t * t) + 1 / (A * A))), 0}, {0, 0}},
+               cl[a]}, mu / (t * t + A * A));
+    }
+    for (int a = 0; a < nQ; ++a) { // -u^2/(4q) + log nl + log nh, u = c - nl + nh
+      // Its curvature is al v v', al = wf/(2q), v = (-1, 1, 1, -u/q) on (nl, nh, c, q).
+      int zl = ol + a, zh = oh + a;
+      double nl = y[zl], nh = y[zh], q = dot(qq[a], y), u = dot(cq[a], y) - nl + nh;
+      double al = wf / (2 * q), il = 1 / (nl * nl), ih = 1 / (nh * nh);
+      g[zl] += mu / nl + wf * u / (2 * q), g[zh] += mu / nh - wf * u / (2 * q);
+      for (auto &c : cq[a]) g[c.first] -= wf * u / (2 * q) * c.second;
+      for (auto &c : qq[a]) g[c.first] += wf * u * u / (4 * q * q) * c.second;
+      if (!dy)
+        continue;
+      Lin psi = cq[a];
+      for (auto &c : qq[a]) psi.push_back({c.first, -u / q * c.second});
+      double det = mu * (al * (il + ih) + mu * il * ih);
+      double sigma = wf > 0 ? 1 / (1 / al + (nl * nl + nh * nh) / mu) : 0;
+      group({2, {zl, zh}, {-al, al}, {{(al + mu * ih) / det, al / det}, {al / det, (al + mu * il) / det}}, psi},
+            sigma);
+    }
+    double arg = 1 - dot(w, y);
+    for (int i = 0; i < nv; ++i) g[i] -= mu * w[i] / arg;
+    if (!dy)
+      return true;
+    Vec scale(nx);
+    for (int i = 0; i < nx; ++i) {
+      if (!(kx(i, i) > 0))
+        return false;
+      scale[i] = 1 / std::sqrt(kx(i, i));
+    }
+    for (int i = 0; i < nx; ++i)
+      for (int k = 0; k < nx; ++k) kx(i, k) *= scale[i] * scale[k];
+    if (!cholesky(K, nx))
+      return false;
+    auto solve = [&](const Vec &rhs) { // K0^{-1} rhs, K0 = K without the normalization row
+      Vec x(rhs);
+      for (auto &gr : groups) {
+        double c = 0;
+        for (int i = 0; i < gr.nz; ++i)
+          for (int k = 0; k < gr.nz; ++k) c += gr.kappa[i] * gr.inv[i][k] * rhs[gr.z[k]];
+        for (auto &t : gr.psi) x[t.first] -= c * t.second;
+      }
+      for (int i = 0; i < nx; ++i) x[i] *= scale[i];
+      cholSolve(K, nx, x.data());
+      for (int i = 0; i < nx; ++i) x[i] *= scale[i];
+      for (auto &gr : groups) {
+        double s = dot(gr.psi, x), b[2] = {rhs[gr.z[0]] - gr.kappa[0] * s, 0};
+        if (gr.nz > 1) b[1] = rhs[gr.z[1]] - gr.kappa[1] * s;
+        for (int i = 0; i < gr.nz; ++i) x[gr.z[i]] = gr.inv[i][0] * b[0] + gr.inv[i][1] * b[1];
+      }
+      return x;
+    };
+    Vec x1 = solve(g), x2 = solve(w);
+    double rho = mu / (arg * arg), c = rho * dot(w, x1) / (1 + rho * dot(w, x2));
+    dy->resize(nv);
+    for (int i = 0; i < nv; ++i) (*dy)[i] = x1[i] - c * x2[i];
+    return true;
+  }
+  // The checker's margin in floating point; S is positive definite at iterates.
+  double margin(const Vec &y) const {
+    double v = 0;
+    for (int j = 0; j < mA; ++j) {
+      double lam = j >= nE ? std::max(y[j], 0.) : y[j];
+      v -= lam * side[j] + std::abs(lam) * err[j];
+    }
+    for (int a = 0; a < nL; ++a) {
+      double c = dot(cl[a], y);
+      v += c * (c > 0 ? lbL[a] : ubL[a]);
+    }
+    for (int a = 0; a < nQ; ++a) {
+      double c = dot(cq[a], y), q = dot(qq[a], y);
+      double x = std::min(std::max(-c / (2 * q), lbQ[a]), ubQ[a]);
+      v += q * x * x + c * x;
+    }
+    for (int i = 0; i < n; ++i) v += std::min(y[oD + i] * lo[i], y[oD + i] * hi[i]);
+    return v;
+  }
+  // Cold start: the analytic centre of {y >= 0, w.y <= 1} on the weighted
+  // coordinates, lambda_E = 0, D = -d/2, t above max(c, 0), scaled to N = 0.5.
+  Vec start() const {
+    Vec y(nv, 0.);
+    double K1 = nv - nE - n + 1;
+    for (int i = nE; i < nv; ++i) y[i] = i < oD || i >= os ? 1 / (K1 * w[i]) : 0;
+    for (int i = 0; i < n; ++i) y[oD + i] = -.5 * y[od + i];
+    for (int a = 0; a < nL; ++a) y[ot + a] += std::max(dot(cl[a], y), 0.);
+    double N = dot(w, y);
+    if (N > 0)
+      for (auto &x : y) x *= .5 / N;
+    return y;
+  }
+};
+struct BarrierResult {
+  int steps = 0;
+  double margin = -std::numeric_limits<double>::infinity();
+  std::vector<R> lambda, diagonal;
+};
+// Damped Newton steps with Armijo backtracking. mu starts at the least-squares
+// centring value and shrinks tenfold once the Newton decrement is below 0.5.
+// Stops at the first iterate whose floating-point margin exceeds 1, after 50
+// steps, or at the deadline (a refusal); returns the last iterate.
+BarrierResult dualBarrier(const Model &model, const Domain &domain, double seconds) {
+  auto end = std::chrono::steady_clock::now() +
+             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                 std::chrono::duration<double>(seconds));
+  DualBarrier pb(model, domain);
+  BarrierResult out;
+  Vec y = pb.start(), g0, gB, z, g, dy, trial(pb.nv);
+  if (std::isnan(pb.value(y, 1.)) || !pb.newton(y, 1., 0., g0, nullptr) ||
+      !pb.newton(y, 0., 1., gB, &z))
+    throw Refusal("dual barrier start");
+  double mu = std::max(1e-12, -dot(g0, z) / dot(gB, z));
+  for (out.margin = pb.margin(y); out.margin <= 1 && out.steps < 50; ++out.steps) {
+    if (std::chrono::steady_clock::now() >= end)
+      throw Refusal("dual barrier time cap");
+    double F = pb.value(y, mu), t = 1;
+    if (!pb.newton(y, 1., mu, g, &dy))
+      throw Refusal("dual barrier factorization");
+    double dec = dot(g, dy);
+    for (; t > 1e-12; t *= .5) {
+      for (int i = 0; i < pb.nv; ++i) trial[i] = y[i] + t * dy[i];
+      double Ft = pb.value(trial, mu);
+      if (!std::isnan(Ft) && Ft >= F + .25 * t * dec)
+        break;
+    }
+    if (t <= 1e-12)
+      throw Refusal("dual barrier line search");
+    y.swap(trial);
+    out.margin = pb.margin(y);
+    if (dec / mu < .5)
+      mu *= .1;
+  }
+  out.lambda.assign(model.rows.size(), 0);
+  for (int j = 0; j < pb.mA; ++j) out.lambda[pb.rows[j]] = exact(y[j]);
+  for (int i = 0; i < pb.n; ++i) out.diagonal.push_back(exact(y[pb.oD + i]));
+  return out;
+}
+// Untrusted proposal tried before the NLP, with at most half the time left.
+// Any refusal here falls through to the NLP proposal.
+bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
+                      bool &accepted, Budget &budget) {
+  BarrierResult bar;
+  const char *outcome = "no positive accepted-point infeasibility margin";
+  bool acted = false;
+  try {
+    domain = acceptance(scip, original, budget);
+    accepted = true;
+    bar = dualBarrier(original.model, domain, .5 * budget.left());
+    if (bar.margin > 0) {
+      auto cert = check(original.model, bar.lambda, bar.diagonal, budget, true,
+                        domain.bounds, domain.norms, domain.errors);
+      acted = cert.value > 0 && !feasibleWitness(scip, original, {});
+      if (acted) {
+        SCIPinfoMessage(scip, nullptr,
+            "[chordalshor] exact accepted-point infeasibility margin=%s\n",
+            cert.value.str().c_str());
+        outcome = "certificate";
+      }
+    }
+  } catch (const Refusal &e) {
+    outcome = e.what();
+  }
+  SCIPinfoMessage(scip, nullptr, "[chordalshor] dual barrier steps=%d margin=%g: %s\n",
+                  bar.steps, bar.margin, outcome);
+  return acted;
+}
 struct Plugin {
-  SCIP_Bool enabled = FALSE;
+  SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
   std::unique_ptr<Original> original;
   bool applicable = false, acted = false, printed = false, attempted = false;
   double seconds = 0, grant = 0;
@@ -1359,16 +1727,23 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   try {
     budget.take(0);
     auto &original = *data->original;
+    Domain domain;
+    bool accepted = false;
     if (SCIPgetBestSol(scip) != nullptr) {
       data->refusal = "existing feasible witness";
     } else if (!SCIPisInfinity(scip, std::abs(SCIPgetObjlimit(scip)))) {
       data->refusal = "objective limit prevents infeasibility claim";
+    } else if (data->dualbarrier &&
+               dualBarrierStage(scip, original, domain, accepted, budget)) {
+      *result = SCIP_CUTOFF;
+      data->acted = true;
     } else {
       auto proposal = produce(scip, original, budget);
       if (proposal.feasible) {
         data->refusal = "feasible NLP witness";
       } else {
-        auto domain = acceptance(scip, original, budget);
+        if (!accepted)
+          domain = acceptance(scip, original, budget);
         // Essential for projection: f=0 must not depend on the discarded
         // epigraph auxiliary. No objective bounds or objective checks run.
         if (domain.epigraph >= 0)
@@ -1433,5 +1808,9 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
       SCIPaddBoolParam(scip, "relaxing/chordalshor/enabled",
                        "enable the exact original-domain Shor infeasibility certificate",
                        &data->enabled, FALSE, FALSE, nullptr, nullptr));
+  SCIP_CALL(SCIPaddBoolParam(
+      scip, "relaxing/chordalshor/dualbarrier",
+      "try the dual barrier infeasibility proposal before the NLP proposal",
+      &data->dualbarrier, FALSE, FALSE, nullptr, nullptr));
   return SCIP_OKAY;
 }

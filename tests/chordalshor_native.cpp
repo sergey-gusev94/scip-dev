@@ -67,6 +67,10 @@ static Certificate checkForNativeTest(
   }
   return cert;
 }
+// The optimized-build macro form of SCIPconsIsChecked reads cons->check,
+// which the rename below would break; use the exported function instead.
+#include "scip/pub_cons.h"
+#undef SCIPconsIsChecked
 #define check checkForNativeTest
 #define SCIPsolveNlpiParam testNlpSolve
 #define SCIPgetNlpiSolution testNlpSolution
@@ -477,6 +481,49 @@ static void moreNative() {
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
+// The dual barrier stage runs before the NLP proposal, keeps the vetoes, and
+// falls through to the NLP proposal when it does not certify.
+static void dualBarrierTests() {
+  auto must = [](bool v) { if (!v) throw std::runtime_error("dual barrier route"); };
+  for (int mode = 0; mode < 3; ++mode) {
+    SCIP *scip = network(mode == 1 ? 0. : .05);
+    fixedProposal = true;
+    fixedNlpCalls = 0;
+    if (mode == 2) ok(SCIPsetObjlimit(scip, 1e9));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
+    ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+    ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+    ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+    ok(SCIPsetLongintParam(scip, "limits/nodes", 1));
+    ok(SCIPsetRealParam(scip, "limits/time", 60));
+    ok(SCIPsolve(scip));
+    auto data = reinterpret_cast<Plugin *>(
+        SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+    must(data->attempted && data->acted == (mode == 0));
+    must(fixedNlpCalls == (mode == 1 ? 1 : 0)); // a certificate skips the NLP
+    if (mode == 0) must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE);
+    if (mode == 1) must(data->refusal == "no positive accepted-point infeasibility margin");
+    if (mode == 2) must(data->refusal == "objective limit prevents infeasibility claim");
+    ok(SCIPfree(&scip));
+  }
+  // The proposal itself: strictly dual feasible, a positive exact margin on the
+  // infeasible network and none on the feasible one.
+  for (double gap : {.05, 0.}) {
+    SCIP *scip = network(gap);
+    Original source;
+    Budget b(10);
+    capture(scip, source, b);
+    recognize(source, b);
+    auto d = acceptance(scip, source, b);
+    auto bar = dualBarrier(source.model, d, 10);
+    auto c = check(source.model, bar.lambda, bar.diagonal, b, true, d.bounds,
+                   d.norms, d.errors);
+    must(bar.steps <= 50 && (c.value > 0) == (gap > 0) && (bar.margin > 1) == (gap > 0));
+    ok(SCIPfree(&scip));
+  }
+  fixedProposal = false;
+}
 int main() {
   try {
     for (double gap : {0., 5e-7, .05}) {
@@ -550,8 +597,9 @@ int main() {
     trigTest();
     moreNative();
     infeasibilityTests();
+    dualBarrierTests();
     std::cout << "native original rows, accepted boundary, witness veto, "
-                 "epigraph projection and scaled norms passed\n";
+                 "epigraph projection, scaled norms and dual barrier passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 10;
