@@ -10,6 +10,7 @@
 #include "scip/optimum_publication.h"
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/event_dualgap.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
@@ -209,7 +210,6 @@ void plugins(SCIP* scip)
       "onehotfloorcheck", nullptr};
    const struct { const char* name; const char* parameter; } domain_events[] = {
       {"packingfloors", "constraints/packingfloors/enabled"},
-      {"dualgap", "constraints/dualgap/enabled"},
       {"frustratedcycles", "separating/frustratedcycles/enabled"}};
    for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
    {
@@ -221,7 +221,10 @@ void plugins(SCIP* scip)
    {
       const char* name = SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[i]);
       if( known(name, events) ) continue;
-      bool inactive = false;
+      /* Dual-gap captures in EVENTINIT, before this presolve. A refused capture
+       * registers no adoption hooks and catches no event, and nothing later in
+       * the solve can register them, so the handler is inert. */
+      bool inactive = std::strcmp(name, "dualgap") == 0 && !SCIPdualGapActive(scip);
       for( const auto& handler : domain_events )
       {
          if( std::strcmp(name, handler.name) != 0 ) continue;

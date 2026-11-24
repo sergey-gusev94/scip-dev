@@ -8,6 +8,7 @@
 #include "scip/expr_pow.h"
 #include "scip/expr_log.h"
 #include "scip/expr_sum.h"
+#include "scip/event_dualgap.h"
 #include <criterion/criterion.h>
 #include <stdio.h>
 
@@ -17,6 +18,8 @@ static SCIP_VAR* extraowner;
 static SCIP_CONS* retainedrow;
 static int guardvariant;
 static int guardcalls;
+/* Prefix the cycle with one product of four spins, as in autocorr. */
+static int quartic;
 
 static void create_model(SCIP** scip)
 {
@@ -37,6 +40,8 @@ static void create_model(SCIP** scip)
          i < 25 ? 0 : 1, i < 25 ? SCIP_VARTYPE_BINARY : SCIP_VARTYPE_CONTINUOUS));
       SCIP_CALL_ABORT(SCIPaddVar(*scip, original[i]));
    }
+   if( quartic )
+      position += snprintf(expression, sizeof(expression), "(2*<x0>-1)*(2*<x1>-1)*(2*<x2>-1)*(2*<x3>-1)+");
    for( i = 0; i < 24; ++i )
       position += snprintf(expression + position, sizeof(expression) - position,
          "%s(2*<x%d>-1)*(2*<x%d>-1)", i ? "+" : "", i, i + 1);
@@ -194,12 +199,34 @@ Test(reflectionrescue, active_domain_event_handlers_are_refused)
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
       SCIP_CALL_ABORT(SCIPpresolve(scip));
+      /* Dual-gap captures this quadratic source, so its hooks are in force. */
+      if( i == 1 ) cr_assert(SCIPdualGapActive(scip));
       presol = SCIPfindPresol(scip, "reflectionrescue");
       cr_assert_gt(SCIPpresolGetNCalls(presol), 0, "%s", parameters[i]);
       cr_assert_eq(SCIPpresolGetNChgBds(presol), 0, "%s", parameters[i]);
       cr_assert_null(SCIPgetBestSol(scip), "%s", parameters[i]);
       free_model(&scip);
    }
+}
+
+/* Dual-gap refuses a source of degree above two at capture, as on autocorr,
+ * and then registers no hooks and catches no event. Its switch alone does not
+ * refuse the reflection proof, which closes the model at the root. */
+Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
+{
+   SCIP* scip = NULL;
+   quartic = 1;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPtransformProb(scip));
+   cr_assert_not(SCIPdualGapActive(scip));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_eq(SCIPgetNNodes(scip), 0);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -24, 1e-9);
+   cr_assert_float_eq(SCIPgetDualbound(scip), -24, 1e-9);
+   free_model(&scip);
 }
 
 Test(reflectionrescue, initialization_only_handler_is_admitted)
