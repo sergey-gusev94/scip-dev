@@ -62,6 +62,7 @@ struct SCIP_Conflicthdlr
    SCIP_CLOCK*           conflicttime;       /**< conflict handler execution time */
    int                   priority;           /**< priority of the conflict handler */
    SCIP_Bool             initialized;        /**< is conflict handler initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 /** set of conflicting bound changes */

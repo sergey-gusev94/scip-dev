@@ -70,6 +70,25 @@
 #include "scip/nlpi.h"
 #include "scip/iisfinder.h"
 #include "scip/pub_nlpi.h"
+#include "scip/struct_benderscut.h"
+#include "scip/struct_disp.h"
+#include "scip/struct_table.h"
+#include "scip/struct_pricer.h"
+#include "scip/struct_benders.h"
+#include "scip/struct_conflict.h"
+#include "scip/struct_presol.h"
+#include "scip/struct_relax.h"
+#include "scip/struct_sepa.h"
+#include "scip/struct_cutsel.h"
+#include "scip/struct_prop.h"
+#include "scip/struct_heur.h"
+#include "scip/struct_compr.h"
+#include "scip/struct_branch.h"
+#include "scip/struct_iisfinder.h"
+#include "scip/struct_expr.h"
+#include "scip/struct_nlpi.h"
+#include "scip/struct_cons.h"
+#include "scip/struct_nodesel.h"
 #include "scip/struct_scip.h" /* for SCIPsetPrintDebugMessage() */
 
 /*
@@ -928,6 +947,151 @@ SCIP_DECL_PARAMCHGD(paramChgdStatistictiming)
    return SCIP_OKAY;
 }
 
+/** compares node selectors by standard priority and inclusion index */
+static
+SCIP_DECL_SORTPTRCOMP(nodeselCompStd)
+{
+   SCIP_NODESEL* first = (SCIP_NODESEL*)elem1;
+   SCIP_NODESEL* second = (SCIP_NODESEL*)elem2;
+
+   if( first->stdpriority != second->stdpriority )
+      return first->stdpriority < second->stdpriority ? 1 : -1;
+   return first->regidx - second->regidx;
+}
+
+/** compares display columns by position and inclusion index */
+static
+SCIP_DECL_SORTPTRCOMP(dispCompPosition)
+{
+   SCIP_DISP* first = (SCIP_DISP*)elem1;
+   SCIP_DISP* second = (SCIP_DISP*)elem2;
+
+   if( first->position != second->position )
+      return first->position < second->position ? -1 : 1;
+   return first->regidx - second->regidx;
+}
+
+/** reserve source indices before copying, or restore them by name afterwards; never reorder callbacks */
+SCIP_RETCODE SCIPsetCopyPluginIndices(
+   SCIP_SET*             sourceset,
+   SCIP_SET*             targetset,
+   SCIP_Bool             reserve
+   )
+{
+   int p;
+   int c;
+
+   assert(sourceset != NULL);
+   assert(targetset != NULL);
+   assert(sourceset != targetset);
+
+   /* Existing target-only plugins retain their relative order above the source's index range.
+    * A counter, rather than the array length, also reserves indices of plugins that do not copy.
+    */
+#define COPY_INDICES(TYPE, array, count, Find) \
+   for( p = 0; p < targetset->count; ++p ) \
+   { \
+      TYPE* target = targetset->array[p]; \
+      if( reserve ) \
+         target->regidx += sourceset->nextpluginidx; \
+      else \
+      { \
+         TYPE* source = Find(sourceset, target->name); \
+         if( source != NULL ) \
+            target->regidx = source->regidx; \
+      } \
+   }
+
+   COPY_INDICES(SCIP_PRICER, pricers, npricers, SCIPsetFindPricer)
+   COPY_INDICES(SCIP_BENDERS, benders, nbenders, SCIPsetFindBenders)
+   COPY_INDICES(SCIP_CONSHDLR, conshdlrs, nconshdlrs, SCIPsetFindConshdlr)
+   COPY_INDICES(SCIP_CONFLICTHDLR, conflicthdlrs, nconflicthdlrs, SCIPsetFindConflicthdlr)
+   COPY_INDICES(SCIP_PRESOL, presols, npresols, SCIPsetFindPresol)
+   COPY_INDICES(SCIP_RELAX, relaxs, nrelaxs, SCIPsetFindRelax)
+   COPY_INDICES(SCIP_SEPA, sepas, nsepas, SCIPsetFindSepa)
+   COPY_INDICES(SCIP_CUTSEL, cutsels, ncutsels, SCIPsetFindCutsel)
+   COPY_INDICES(SCIP_PROP, props, nprops, SCIPsetFindProp)
+   COPY_INDICES(SCIP_HEUR, heurs, nheurs, SCIPsetFindHeur)
+   COPY_INDICES(SCIP_COMPR, comprs, ncomprs, SCIPsetFindCompr)
+   COPY_INDICES(SCIP_NODESEL, nodesels, nnodesels, SCIPsetFindNodesel)
+   COPY_INDICES(SCIP_BRANCHRULE, branchrules, nbranchrules, SCIPsetFindBranchrule)
+   COPY_INDICES(SCIP_IISFINDER, iisfinders, niisfinders, SCIPsetFindIISfinder)
+   COPY_INDICES(SCIP_EXPRHDLR, exprhdlrs, nexprhdlrs, SCIPsetFindExprhdlr)
+   COPY_INDICES(SCIP_NLPI, nlpis, nnlpis, SCIPsetFindNlpi)
+   COPY_INDICES(SCIP_DISP, disps, ndisps, SCIPsetFindDisp)
+   COPY_INDICES(SCIP_TABLE, tables, ntables, SCIPsetFindTable)
+#undef COPY_INDICES
+
+   for( p = 0; p < targetset->nbenders; ++p )
+   {
+      SCIP_BENDERS* target = targetset->benders[p];
+      SCIP_BENDERS* source = SCIPsetFindBenders(sourceset, target->name);
+
+      for( c = 0; c < target->nbenderscuts; ++c )
+      {
+         SCIP_BENDERSCUT* targetcut = target->benderscuts[c];
+         if( reserve )
+            targetcut->regidx += sourceset->nextpluginidx;
+         else if( source != NULL )
+         {
+            SCIP_BENDERSCUT* sourcecut = SCIPfindBenderscut(source, targetcut->name);
+            if( sourcecut != NULL )
+               targetcut->regidx = sourcecut->regidx;
+         }
+      }
+      target->benderscutssorted = FALSE;
+      target->benderscutsnamessorted = FALSE;
+   }
+   if( reserve )
+      targetset->nextpluginidx += sourceset->nextpluginidx;
+   else
+   {
+      /* Inclusion or a callback may already have sorted a target array before its final indices were known. */
+      targetset->pricerssorted = FALSE;
+      targetset->pricersnamesorted = FALSE;
+      targetset->benderssorted = FALSE;
+      targetset->bendersnamesorted = FALSE;
+      targetset->conflicthdlrssorted = FALSE;
+      targetset->conflicthdlrsnamesorted = FALSE;
+      targetset->presolssorted = FALSE;
+      targetset->presolsnamesorted = FALSE;
+      targetset->relaxssorted = FALSE;
+      targetset->relaxsnamesorted = FALSE;
+      targetset->sepassorted = FALSE;
+      targetset->sepasnamesorted = FALSE;
+      targetset->cutselssorted = FALSE;
+      targetset->propspresolsorted = FALSE;
+      targetset->propssorted = FALSE;
+      targetset->propsnamesorted = FALSE;
+      targetset->heurssorted = FALSE;
+      targetset->heursnamesorted = FALSE;
+      targetset->comprssorted = FALSE;
+      targetset->comprsnamesorted = FALSE;
+      targetset->branchrulessorted = FALSE;
+      targetset->branchrulesnamesorted = FALSE;
+      targetset->iisfinderssorted = FALSE;
+      targetset->exprhdlrssorted = FALSE;
+      targetset->nlpissorted = FALSE;
+      targetset->tablessorted = FALSE;
+      targetset->nodesel = NULL;
+
+      /* These arrays are used directly and have no lazy sort flags. Keep the separate
+       * constraint-handler inclusion array in callback order.
+       */
+      SCIPsortPtr((void**)targetset->conshdlrs, SCIPconshdlrCompCheck, targetset->nconshdlrs);
+      SCIPsortPtr((void**)targetset->conshdlrs_sepa, SCIPconshdlrCompSepa, targetset->nconshdlrs);
+      SCIPsortPtr((void**)targetset->conshdlrs_enfo, SCIPconshdlrCompEnfo, targetset->nconshdlrs);
+      SCIPsortPtr((void**)targetset->nodesels, nodeselCompStd, targetset->nnodesels);
+      SCIPsortPtr((void**)targetset->disps, dispCompPosition, targetset->ndisps);
+      if( targetset->ndisps > 0 )
+      {
+         SCIP_CALL( SCIPdispAutoActivate(targetset) );
+      }
+   }
+
+   return SCIP_OKAY;
+}
+
 /** copies plugins from sourcescip to targetscip; in case that a constraint handler which does not need constraints
  *  cannot be copied, valid will return FALSE. All plugins can declare that, if their copy process failed, the
  *  copied SCIP instance might not represent the same problem semantics as the original.
@@ -966,6 +1130,8 @@ SCIP_RETCODE SCIPsetCopyPlugins(
    assert(allvalid != NULL);
 
    *allvalid = TRUE;
+
+   SCIP_CALL( SCIPsetCopyPluginIndices(sourceset, targetset, TRUE) );
 
    /* copy all dialog plugins */
    if( copydialogs && sourceset->dialogs != NULL )
@@ -1163,6 +1329,9 @@ SCIP_RETCODE SCIPsetCopyPlugins(
       }
    }
 
+   /* This also restores indices of children registered by their parent's copy callback. */
+   SCIP_CALL( SCIPsetCopyPluginIndices(sourceset, targetset, FALSE) );
+
    return SCIP_OKAY;
 }
 
@@ -1197,6 +1366,7 @@ SCIP_RETCODE SCIPsetCreate(
 
    SCIP_ALLOC( BMSallocMemory(set) );
 
+   (*set)->nextpluginidx = 0;
    (*set)->stage = SCIP_STAGE_INIT;
    (*set)->scip = scip;
    (*set)->buffer = SCIPbuffer(scip);
@@ -3982,9 +4152,12 @@ SCIP_RETCODE SCIPsetIncludePricer(
    }
    assert(set->npricers < set->pricerssize);
 
+   pricer->regidx = set->nextpluginidx++;
+
    set->pricers[set->npricers] = pricer;
    set->npricers++;
    set->pricerssorted = FALSE;
+   set->pricersnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4056,9 +4229,12 @@ SCIP_RETCODE SCIPsetIncludeBenders(
    }
    assert(set->nbenders < set->benderssize);
 
+   benders->regidx = set->nextpluginidx++;
+
    set->benders[set->nbenders] = benders;
    set->nbenders++;
    set->benderssorted = FALSE;
+   set->bendersnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4119,7 +4295,6 @@ SCIP_RETCODE SCIPsetIncludeConshdlr(
    SCIP_CONSHDLR*        conshdlr            /**< constraint handler */
    )
 {
-   int priority;
    int i;
 
    assert(set != NULL);
@@ -4138,25 +4313,24 @@ SCIP_RETCODE SCIPsetIncludeConshdlr(
    }
    assert(set->nconshdlrs < set->conshdlrssize);
 
+   conshdlr->regidx = set->nextpluginidx++;
+
    /* sort constraint handler into conshdlrs array sorted by check priority */
-   priority = SCIPconshdlrGetCheckPriority(conshdlr);
-   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrGetCheckPriority(set->conshdlrs[i-1]) < priority; --i )
+   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrCompCheck(set->conshdlrs[i-1], conshdlr) > 0; --i )
    {
       set->conshdlrs[i] = set->conshdlrs[i-1];
    }
    set->conshdlrs[i] = conshdlr;
 
    /* sort constraint handler into conshdlrs_sepa array sorted by sepa priority */
-   priority = SCIPconshdlrGetSepaPriority(conshdlr);
-   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrGetSepaPriority(set->conshdlrs_sepa[i-1]) < priority; --i )
+   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrCompSepa(set->conshdlrs_sepa[i-1], conshdlr) > 0; --i )
    {
       set->conshdlrs_sepa[i] = set->conshdlrs_sepa[i-1];
    }
    set->conshdlrs_sepa[i] = conshdlr;
 
    /* sort constraint handler into conshdlrs_enfo array sorted by enfo priority */
-   priority = SCIPconshdlrGetEnfoPriority(conshdlr);
-   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrGetEnfoPriority(set->conshdlrs_enfo[i-1]) < priority; --i )
+   for( i = set->nconshdlrs; i > 0 && SCIPconshdlrCompEnfo(set->conshdlrs_enfo[i-1], conshdlr) > 0; --i )
    {
       set->conshdlrs_enfo[i] = set->conshdlrs_enfo[i-1];
    }
@@ -4177,80 +4351,29 @@ void SCIPsetReinsertConshdlrSepaPrio(
    int                   oldpriority         /**< the old separation priority of constraint handler */
    )
 {
-   int newpriority;
-   int newpos;
    int i;
+
    assert(set != NULL);
    assert(conshdlr != NULL);
+   if( SCIPconshdlrGetSepaPriority(conshdlr) == oldpriority )
+      return;
 
-   newpriority = SCIPconshdlrGetSepaPriority(conshdlr);
-   newpos = -1;
+   for( i = 0; i < set->nconshdlrs && set->conshdlrs_sepa[i] != conshdlr; ++i )
+   {}
+   assert(i < set->nconshdlrs);
 
-   /* search for the old position of constraint handler; determine its new position at the same time */
-   if( newpriority > oldpriority )
+   /* Restore the total order, including ties reached by a priority change. */
+   while( i > 0 && SCIPconshdlrCompSepa(set->conshdlrs_sepa[i-1], conshdlr) > 0 )
    {
-      i = 0;
-      while( i < set->nconshdlrs &&
-            strcmp(SCIPconshdlrGetName(set->conshdlrs_sepa[i]), SCIPconshdlrGetName(conshdlr)) != 0 )
-      {
-         int priorityatpos;
-
-         priorityatpos = SCIPconshdlrGetSepaPriority(set->conshdlrs_sepa[i]);
-         assert(priorityatpos >= oldpriority);
-
-         /* current index is the position to insert the constraint handler */
-         if( newpriority > priorityatpos && newpos == -1 )
-            newpos = i;
-
-         ++i;
-      }
-      assert(i < set->nconshdlrs);
-
-      /* constraint must change its position in array */
-      if( newpos != -1 )
-      {
-         /* shift all constraint handlers between old and new position by one, and insert constraint handler */
-         for( ; i > newpos; --i )
-         {
-            set->conshdlrs_sepa[i] = set->conshdlrs_sepa[i-1];
-         }
-         set->conshdlrs_sepa[newpos] = conshdlr;
-      }
+      set->conshdlrs_sepa[i] = set->conshdlrs_sepa[i-1];
+      --i;
    }
-   else if( newpriority < oldpriority )
+   while( i + 1 < set->nconshdlrs && SCIPconshdlrCompSepa(set->conshdlrs_sepa[i+1], conshdlr) < 0 )
    {
-      i = set->nconshdlrs - 1;
-      while( i >= 0 && strcmp(SCIPconshdlrGetName(set->conshdlrs_sepa[i]), SCIPconshdlrGetName(conshdlr)) != 0 )
-      {
-         int priorityatpos;
-
-         priorityatpos = SCIPconshdlrGetSepaPriority(set->conshdlrs_sepa[i]);
-         assert(priorityatpos <= oldpriority);
-
-         /* current index is the position to insert the constraint handler */
-         if( newpriority < priorityatpos && newpos == -1 )
-            newpos = i;
-
-         --i;
-      }
-      assert(i >= 0);
-
-      /* constraint must change its position in array */
-      if( newpos != -1 )
-      {
-         /* shift all constraint handlers between old and new position by one, and insert constraint handler */
-         for(; i < newpos; ++i )
-         {
-            set->conshdlrs_sepa[i] = set->conshdlrs_sepa[i + 1];
-         }
-         set->conshdlrs_sepa[newpos] = conshdlr;
-      }
-#ifndef NDEBUG
-      for( i = 0; i < set->nconshdlrs - 1; ++i )
-         assert(SCIPconshdlrGetSepaPriority(set->conshdlrs_sepa[i])
-               >= SCIPconshdlrGetSepaPriority(set->conshdlrs_sepa[i + 1]));
-#endif
+      set->conshdlrs_sepa[i] = set->conshdlrs_sepa[i+1];
+      ++i;
    }
+   set->conshdlrs_sepa[i] = conshdlr;
 }
 
 /** returns the constraint handler of the given name, or NULL if not existing */
@@ -4291,9 +4414,12 @@ SCIP_RETCODE SCIPsetIncludeConflicthdlr(
    }
    assert(set->nconflicthdlrs < set->conflicthdlrssize);
 
+   conflicthdlr->regidx = set->nextpluginidx++;
+
    set->conflicthdlrs[set->nconflicthdlrs] = conflicthdlr;
    set->nconflicthdlrs++;
    set->conflicthdlrssorted = FALSE;
+   set->conflicthdlrsnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4365,9 +4491,12 @@ SCIP_RETCODE SCIPsetIncludePresol(
    }
    assert(set->npresols < set->presolssize);
 
+   presol->regidx = set->nextpluginidx++;
+
    set->presols[set->npresols] = presol;
    set->npresols++;
    set->presolssorted = FALSE;
+   set->presolsnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4440,9 +4569,12 @@ SCIP_RETCODE SCIPsetIncludeRelax(
    }
    assert(set->nrelaxs < set->relaxssize);
 
+   relax->regidx = set->nextpluginidx++;
+
    set->relaxs[set->nrelaxs] = relax;
    set->nrelaxs++;
    set->relaxssorted = FALSE;
+   set->relaxsnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4515,9 +4647,12 @@ SCIP_RETCODE SCIPsetIncludeSepa(
    }
    assert(set->nsepas < set->sepassize);
 
+   sepa->regidx = set->nextpluginidx++;
+
    set->sepas[set->nsepas] = sepa;
    set->nsepas++;
    set->sepassorted = FALSE;
+   set->sepasnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4590,6 +4725,8 @@ SCIP_RETCODE SCIPsetIncludeCutsel(
    }
    assert(set->ncutsels < set->cutselssize);
 
+   cutsel->regidx = set->nextpluginidx++;
+
    set->cutsels[set->ncutsels] = cutsel;
    set->ncutsels++;
    set->cutselssorted = FALSE;
@@ -4650,10 +4787,13 @@ SCIP_RETCODE SCIPsetIncludeProp(
    }
    assert(set->nprops < set->propssize);
 
+   prop->regidx = set->nextpluginidx++;
+
    set->props[set->nprops] = prop;
    set->props_presol[set->nprops] = prop;
    set->nprops++;
    set->propssorted = FALSE;
+   set->propsnamesorted = FALSE;
    set->propspresolsorted = FALSE;
 
    return SCIP_OKAY;
@@ -4875,9 +5015,12 @@ SCIP_RETCODE SCIPsetIncludeHeur(
    }
    assert(set->nheurs < set->heurssize);
 
+   heur->regidx = set->nextpluginidx++;
+
    set->heurs[set->nheurs] = heur;
    set->nheurs++;
    set->heurssorted = FALSE;
+   set->heursnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -4950,9 +5093,12 @@ SCIP_RETCODE SCIPsetIncludeCompr(
    }
    assert(set->ncomprs < set->comprssize);
 
+   compr->regidx = set->nextpluginidx++;
+
    set->comprs[set->ncomprs] = compr;
    set->ncomprs++;
    set->comprssorted = FALSE;
+   set->comprsnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -5058,7 +5204,6 @@ SCIP_RETCODE SCIPsetIncludeNodesel(
    )
 {
    int i;
-   int nodeselstdprio;
 
    assert(set != NULL);
    assert(nodesel != NULL);
@@ -5072,9 +5217,9 @@ SCIP_RETCODE SCIPsetIncludeNodesel(
    }
    assert(set->nnodesels < set->nodeselssize);
 
-   nodeselstdprio = SCIPnodeselGetStdPriority(nodesel);
+   nodesel->regidx = set->nextpluginidx++;
 
-   for( i = set->nnodesels; i > 0 && nodeselstdprio > SCIPnodeselGetStdPriority(set->nodesels[i-1]); --i )
+   for( i = set->nnodesels; i > 0 && nodeselCompStd(set->nodesels[i-1], nodesel) > 0; --i )
       set->nodesels[i] = set->nodesels[i-1];
 
    set->nodesels[i] = nodesel;
@@ -5124,7 +5269,9 @@ SCIP_NODESEL* SCIPsetGetNodesel(
       {
          for( i = 1; i < set->nnodesels; ++i )
          {
-            if( SCIPnodeselGetMemsavePriority(set->nodesels[i]) > SCIPnodeselGetMemsavePriority(set->nodesel) )
+            if( SCIPnodeselGetMemsavePriority(set->nodesels[i]) > SCIPnodeselGetMemsavePriority(set->nodesel)
+               || (SCIPnodeselGetMemsavePriority(set->nodesels[i]) == SCIPnodeselGetMemsavePriority(set->nodesel)
+                  && set->nodesels[i]->regidx < set->nodesel->regidx) )
                set->nodesel = set->nodesels[i];
          }
       }
@@ -5132,7 +5279,9 @@ SCIP_NODESEL* SCIPsetGetNodesel(
       {
          for( i = 1; i < set->nnodesels; ++i )
          {
-            if( SCIPnodeselGetStdPriority(set->nodesels[i]) > SCIPnodeselGetStdPriority(set->nodesel) )
+            if( SCIPnodeselGetStdPriority(set->nodesels[i]) > SCIPnodeselGetStdPriority(set->nodesel)
+               || (SCIPnodeselGetStdPriority(set->nodesels[i]) == SCIPnodeselGetStdPriority(set->nodesel)
+                  && set->nodesels[i]->regidx < set->nodesel->regidx) )
                set->nodesel = set->nodesels[i];
          }
       }
@@ -5159,9 +5308,12 @@ SCIP_RETCODE SCIPsetIncludeBranchrule(
    }
    assert(set->nbranchrules < set->branchrulessize);
 
+   branchrule->regidx = set->nextpluginidx++;
+
    set->branchrules[set->nbranchrules] = branchrule;
    set->nbranchrules++;
    set->branchrulessorted = FALSE;
+   set->branchrulesnamesorted = FALSE;
 
    return SCIP_OKAY;
 }
@@ -5233,6 +5385,8 @@ SCIP_RETCODE SCIPsetIncludeIISfinder(
    }
    assert(set->niisfinders < set->iisfinderssize);
 
+   iisfinder->regidx = set->nextpluginidx++;
+
    set->iisfinders[set->niisfinders] = iisfinder;
    set->niisfinders++;
    set->iisfinderssorted = FALSE;
@@ -5281,7 +5435,6 @@ SCIP_RETCODE SCIPsetIncludeDisp(
    )
 {
    int i;
-   int disppos;
 
    assert(set != NULL);
    assert(disp != NULL);
@@ -5295,9 +5448,9 @@ SCIP_RETCODE SCIPsetIncludeDisp(
    }
    assert(set->ndisps < set->dispssize);
 
-   disppos = SCIPdispGetPosition(disp);
+   disp->regidx = set->nextpluginidx++;
 
-   for( i = set->ndisps; i > 0 && disppos < SCIPdispGetPosition(set->disps[i-1]); --i )
+   for( i = set->ndisps; i > 0 && dispCompPosition(set->disps[i-1], disp) > 0; --i )
    {
       set->disps[i] = set->disps[i-1];
    }
@@ -5344,6 +5497,8 @@ SCIP_RETCODE SCIPsetIncludeTable(
       set->tablessize = newsize;
    }
    assert(set->ntables < set->tablessize);
+
+   table->regidx = set->nextpluginidx++;
 
    /* we insert in arbitrary order and sort once before printing statistics */
    set->tables[set->ntables] = table;
@@ -5435,6 +5590,8 @@ SCIP_RETCODE SCIPsetIncludeExprhdlr(
    }
    assert(set->nexprhdlrs < set->exprhdlrssize);
 
+   exprhdlr->regidx = set->nextpluginidx++;
+
    set->exprhdlrs[set->nexprhdlrs] = exprhdlr;
    set->nexprhdlrs++;
    set->exprhdlrssorted = FALSE;
@@ -5501,6 +5658,8 @@ SCIP_RETCODE SCIPsetIncludeNlpi(
       set->nlpissize = newsize;
    }
    assert(set->nnlpis < set->nlpissize);
+
+   nlpi->regidx = set->nextpluginidx++;
 
    set->nlpis[set->nnlpis] = nlpi;
    set->nnlpis++;

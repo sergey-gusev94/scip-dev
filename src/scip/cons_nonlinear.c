@@ -10093,6 +10093,10 @@ SCIP_RETCODE tryAddGadgetBilinearProductSignedPerm(
    assert(var1 != NULL);
    assert(var2 != NULL);
 
+   /* A square has repeated children; the bilinear gadget and its handled-expression set require distinct variables. */
+   if( var1 == var2 )
+      return SCIP_OKAY;
+
    /* store the we handle the children */
    SCIP_CALL( SCIPhashsetInsert(handledexprs, SCIPblkmem(scip), (void*) children[0]) );
    SCIP_CALL( SCIPhashsetInsert(handledexprs, SCIPblkmem(scip), (void*) children[1]) );

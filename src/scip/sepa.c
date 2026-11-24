@@ -51,13 +51,17 @@
 /** compares two separators w. r. to their priority */
 SCIP_DECL_SORTPTRCOMP(SCIPsepaComp)
 {  /*lint --e{715}*/
-   return ((SCIP_SEPA*)elem2)->priority - ((SCIP_SEPA*)elem1)->priority;
+   if( ((SCIP_SEPA*)elem1)->priority != ((SCIP_SEPA*)elem2)->priority )
+      return ((SCIP_SEPA*)elem1)->priority < ((SCIP_SEPA*)elem2)->priority ? 1 : -1;
+   return ((SCIP_SEPA*)elem1)->regidx - ((SCIP_SEPA*)elem2)->regidx;
 }
 
 /** comparison method for sorting separators w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPsepaCompName)
 {
-   return strcmp(SCIPsepaGetName((SCIP_SEPA*)elem1), SCIPsepaGetName((SCIP_SEPA*)elem2));
+   int result = strcmp(SCIPsepaGetName((SCIP_SEPA*)elem1), SCIPsepaGetName((SCIP_SEPA*)elem2));
+
+   return result != 0 ? result : ((SCIP_SEPA*)elem1)->regidx - ((SCIP_SEPA*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a separator was changed */

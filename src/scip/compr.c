@@ -56,13 +56,17 @@ SCIP_DECL_SORTPTRCOMP(SCIPcomprComp)
    assert(compr1 != NULL);
    assert(compr2 != NULL);
 
-   return compr2->priority - compr1->priority; /* prefer higher priorities */
+   if( compr1->priority != compr2->priority )
+      return compr1->priority < compr2->priority ? 1 : -1;
+   return compr1->regidx - compr2->regidx;
 }
 
 /** comparison method for sorting heuristics w.r.t. to their name */
 SCIP_DECL_SORTPTRCOMP(SCIPcomprCompName)
 {
-   return strcmp(SCIPcomprGetName((SCIP_COMPR*)elem1), SCIPcomprGetName((SCIP_COMPR*)elem2));
+   int result = strcmp(SCIPcomprGetName((SCIP_COMPR*)elem1), SCIPcomprGetName((SCIP_COMPR*)elem2));
+
+   return result != 0 ? result : ((SCIP_COMPR*)elem1)->regidx - ((SCIP_COMPR*)elem2)->regidx;
 }
 
 /** method to call, when the priority of a compression was changed */

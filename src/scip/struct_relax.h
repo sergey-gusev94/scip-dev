@@ -69,6 +69,7 @@ struct SCIP_Relax
    int                   freq;               /**< frequency for calling relaxator */
    SCIP_Bool             exact;              /**< is relaxator safe to be used in exact solving mode? */
    SCIP_Bool             initialized;        /**< is relaxator initialized? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 /** relaxation information data */

@@ -65,6 +65,7 @@ struct SCIP_Benderscut
 
    /* additional Benders' decomposition cuts parameters */
    SCIP_Bool             enabled;            /**< is this Benders' decomposition cut enabled? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus

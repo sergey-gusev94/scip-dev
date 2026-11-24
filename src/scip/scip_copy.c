@@ -368,6 +368,7 @@ SCIP_RETCODE SCIPcopyBenders(
 {
    /* TODO: If the Benders' decomposition is not copied, then cons_benders needs to be deactivated. */
    SCIP_Bool copybendersvalid;
+   SCIP_Bool copyindices;
    int p;
 
    assert(sourcescip != NULL);
@@ -383,6 +384,12 @@ SCIP_RETCODE SCIPcopyBenders(
 
    *valid = TRUE;
 
+   copyindices = sourcescip->set->nactivebenders > 0 && targetscip->set->benders_copybenders;
+   if( copyindices )
+   {
+      SCIP_CALL( SCIPsetCopyPluginIndices(sourcescip->set, targetscip->set, TRUE) );
+   }
+
    if( sourcescip->set->benders != NULL )
    {
       for( p = sourcescip->set->nbenders - 1; p >= 0; --p )
@@ -392,6 +399,11 @@ SCIP_RETCODE SCIPcopyBenders(
                threadsafe, &copybendersvalid) );
          *valid = *valid && copybendersvalid;
       }
+   }
+
+   if( copyindices )
+   {
+      SCIP_CALL( SCIPsetCopyPluginIndices(sourcescip->set, targetscip->set, FALSE) );
    }
 
    return SCIP_OKAY;

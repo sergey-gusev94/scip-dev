@@ -35,6 +35,7 @@
 #define _USE_MATH_DEFINES   /* to get M_PI on Windows */  /*lint !750 */
 
 #include <stdlib.h>
+#include <limits.h>
 #include <assert.h>
 #include <math.h>
 
@@ -1981,6 +1982,33 @@ void SCIPintervalPowerScalar(
       }
    }
 
+   /* The integer routines below negate the exponent and therefore also exclude INT_MIN.
+    * For larger integer exponents, use the nonnegative-base path and restore the sign.
+    */
+   if( operand1.inf < 0.0 && (operand2 > INT_MAX || operand2 < -INT_MAX) )
+   {
+      SCIP_INTERVAL negative;
+      SCIP_INTERVAL positive;
+
+      SCIPintervalSetBounds(&negative, MAX(0.0, -operand1.sup), -operand1.inf);
+      SCIPintervalPowerScalar(infinity, &negative, negative, operand2);
+      if( ceil(operand2 / 2.0) != operand2 / 2.0 )
+      {
+         SCIP_Real tmp = negative.inf;
+         negative.inf = -negative.sup;
+         negative.sup = -tmp;
+      }
+      if( operand1.sup > 0.0 )
+      {
+         SCIPintervalSetBounds(&positive, 0.0, operand1.sup);
+         SCIPintervalPowerScalar(infinity, &positive, positive, operand2);
+         SCIPintervalSetBounds(resultant, MIN(negative.inf, positive.inf), MAX(negative.sup, positive.sup));
+      }
+      else
+         *resultant = negative;
+      return;
+   }
+
    if( operand1.inf >= 0.0 )
    {  /* easy case: x^n with x >= 0 */
       if( operand2 >= 0.0 )
@@ -2213,7 +2241,7 @@ void SCIPintervalPowerScalarInverse(
    {
       SCIPintervalSetBounds(&tmp, MAX(image.inf, 0.0), image.sup);
       SCIPintervalPower(infinity, resultant, tmp, exprecip);
-      if( basedomain.inf <= -resultant->inf && EPSISINT(exponent, 0.0) && (int)exponent % 2 == 0 )  /*lint !e835 */
+      if( basedomain.inf <= -resultant->inf && EPSISINT(exponent, 0.0) && fmod(exponent, 2.0) == 0.0 )
       {
          if( basedomain.sup < resultant->inf )
             SCIPintervalSetBounds(resultant, -resultant->sup, -resultant->inf);
@@ -2227,7 +2255,7 @@ void SCIPintervalPowerScalarInverse(
       SCIPintervalSetEmpty(resultant);
 
    /* invert negative part of image, if any and if base can take negative value and if exponent is such that negative values are possible */
-   if( image.inf < 0.0 && basedomain.inf < 0.0 && EPSISINT(exponent, 0.0) && ((int)exponent % 2 != 0) )  /*lint !e835 */
+   if( image.inf < 0.0 && basedomain.inf < 0.0 && EPSISINT(exponent, 0.0) && fmod(exponent, 2.0) != 0.0 )
    {
       SCIPintervalSetBounds(&tmp, MAX(-image.sup, 0.0), -image.inf);
       SCIPintervalPower(infinity, &tmp, tmp, exprecip);

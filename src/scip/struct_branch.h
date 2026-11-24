@@ -109,6 +109,7 @@ struct SCIP_Branchrule
    SCIP_Bool             initialized;        /**< is branching rule initialized? */
    SCIP_Bool             isobjbranchrule;    /**< is branching rule an obj branching rule? */
    SCIP_Bool             exact;              /**< is branching rule safe to use in exact solving mode? */
+   int                   regidx;             /**< inclusion index; unchanged by sorting */
 };
 
 #ifdef __cplusplus
