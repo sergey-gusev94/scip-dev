@@ -15,6 +15,7 @@
 #include "scip/paid_bound_publication.h"
 #include "scip/presol_onehotfloor.h"
 #include "scip/fp_environment.hpp"
+#include "scip/struct_scip.h"
 #include <cmath>
 #include <chrono>
 #include <unordered_map>
@@ -35,13 +36,15 @@ struct Audit
    std::optional<double> pending;        // paid grid bound awaiting the root
    double feastol = 0;                   // feasibility tolerance the grid bound paid for
    SCIP_Bool relmaxabs = FALSE;          // the grid bound also paid for checkrelmaxabs
+   double infinity = 0;                  // numerics/infinity the grid bound paid for
    int focuspos = -1;
    bool adoption = false;
-   bool active = false;                  // installed in the current tree
 };
 static SCIP_Bool adoptGrid(SCIP* scip, SCIP_SOL* sol, void* data)
 {
    auto* audit = static_cast<Audit*>(data);
+   // A smaller infinity clips row activities the premise guard did not budget.
+   if( SCIPinfinity(scip) < audit->infinity ) return FALSE;
    return SCIPadoptionAcceptedByOriginal(scip,sol,audit->feastol,audit->relmaxabs);
 }
 static SCIP_RETCODE auditSolution(SCIP* scip, Audit* audit, SCIP_SOL* solution)
@@ -74,11 +77,18 @@ static SCIP_RETCODE installGrid(SCIP* scip, SCIP_EVENTHDLR* handler, Audit* audi
    {
       if( SCIPgetStage(scip) != SCIP_STAGE_SOLVING || SCIPgetDepth(scip) != 0 || SCIPisStopped(scip) )
          return "not at the root";
+      // The bound is reported through SCIP's round-to-nearest objective map, which
+      // only the identity map leaves exact.
+      if( SCIPgetTransObjscale(scip) != 1 || SCIPgetTransObjoffset(scip) != 0
+         || SCIPgetOrigObjscale(scip) != 1 || SCIPgetOrigObjoffset(scip) != 0 )
+         return "nonidentity objective transport";
       if( !SCIPpaidBoundTransport(scip,original,&internal) )
          return "objective transport";
+      if( internal != lower )
+         return "nonidentity objective transport";
       if( !SCIPisGT(scip,internal,std::max(SCIPgetLocalLowerbound(scip),SCIPgetPseudoObjval(scip))) )
          return "no improvement";
-      if( !SCIPadoptionPremisesHold(scip,audit->feastol,audit->relmaxabs) )
+      if( !SCIPadoptionPremisesHold(scip,audit->feastol,audit->relmaxabs) || SCIPinfinity(scip) < audit->infinity )
          return "changed tolerances";
       for( int i = 0; i < SCIPgetNSols(scip); ++i )
          if( !adoptGrid(scip,SCIPgetSols(scip)[i],audit) )
@@ -94,7 +104,7 @@ static SCIP_RETCODE installGrid(SCIP* scip, SCIP_EVENTHDLR* handler, Audit* audi
    if( installed )
    {
       audit->adoption = true;
-      audit->active = true;
+      scip->onehotgridboundactive = TRUE;
       audit->bound = lower;
       audit->transformed = internal;
       if( audit->filterpos < 0 )
@@ -118,7 +128,8 @@ static SCIP_DECL_EVENTEXEC(auditIncumbent)
  * is freed at the end of the solve. */
 static SCIP_DECL_EVENTEXITSOL(exitsolAudit)
 {
-   reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr))->active = false;
+   scip->onehotgridboundactive = FALSE;
+   reinterpret_cast<Audit*>(SCIPeventhdlrGetData(eventhdlr))->transformed.reset();
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXIT(exitAudit)
@@ -317,8 +328,7 @@ extern "C" SCIP_RETCODE SCIPincludeOnehotConditionedAudit(SCIP* scip)
 
 extern "C" SCIP_Bool SCIPonehotGridBoundActive(SCIP* scip)
 {
-   SCIP_EVENTHDLR* handler = SCIPfindEventhdlr(scip,"onehotfloorcheck");
-   return handler != nullptr && reinterpret_cast<Audit*>(SCIPeventhdlrGetData(handler))->active;
+   return scip->onehotgridboundactive;
 }
 
 extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound, SCIP_Bool* solved,
@@ -369,6 +379,11 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
       SCIP_CONS* objective = nullptr;
       ca::Rational delta(SCIPfeastol(scip)), epsilon(SCIPfeastol(scip));
       if( delta <= 0 || delta >= ca::Rational(1)/4 ) throw ca::Refusal("feasibility tolerance");
+      /* Integrality radius of the grid route. EPSISINT accepts x when x+delta rounds
+       * to an integer, so a binary64 x can lie up to delta(1+2u)+2u from it. */
+      const ca::Rational unit = ca::Rational(1)/(ca::Integer(1)<<53);
+      const ca::Rational iota = delta*(1+2*unit)+2*unit;
+      bool gridpremises = true;
       SCIP_Bool noisy = FALSE;
       SCIP_CALL( SCIPgetBoolParam(scip,"constraints/linear/checkrelmaxabs",&noisy) );
       auto constraints = SCIPgetOrigConss(scip);
@@ -383,7 +398,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
          ca::Row row; double lhs = SCIPgetLhsLinear(scip,cons), rhs = SCIPgetRhsLinear(scip,cons);
          if( !SCIPisInfinity(scip,-lhs) ) row.lower = Capture::integer(lhs).convert_to<ca::Cost>();
          if( !SCIPisInfinity(scip,rhs) ) row.upper = Capture::integer(rhs).convert_to<ca::Cost>();
-         ca::Rational norm = 0, maximum = 1;
+         ca::Rational norm = 0, maximum = 1, maximumiota = 1;
          int length = SCIPgetNVarsLinear(scip,cons);
          for( int j = 0; j < length; ++j )
          {
@@ -393,20 +408,32 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
             if( !row.entries.emplace(it->second,a).second ) throw ca::Refusal("duplicate premise column");
             ca::Rational magnitude = boost::multiprecision::abs(ca::Rational(a));
             norm += magnitude; maximum = std::max(maximum,ca::Rational(magnitude*(1+delta)));
+            maximumiota = std::max(maximumiota,ca::Rational(magnitude*(1+iota)));
          }
-         ca::Rational tolerance = 0;
+         ca::Rational tolerance = 0, toleranceiota = 0;
          for( auto side : {row.lower,row.upper} ) if( side )
          {
             ca::Rational scale = std::max(ca::Rational(1),ca::Rational(boost::multiprecision::abs(ca::Integer(*side))));
             tolerance = std::max(tolerance,ca::Rational(epsilon*scale/(1-epsilon)));
+            toleranceiota = std::max(toleranceiota,ca::Rational(epsilon*scale/(1-epsilon)));
             if( noisy )
             {
                tolerance = std::max(tolerance,ca::Rational(ca::Rational(1e-15)*maximum));
-               if( *side == 0 ) tolerance = std::max(tolerance,ca::Rational(epsilon*maximum));
+               toleranceiota = std::max(toleranceiota,ca::Rational(ca::Rational(1e-15)*maximumiota));
+               if( *side == 0 )
+               {
+                  tolerance = std::max(tolerance,ca::Rational(epsilon*maximum));
+                  toleranceiota = std::max(toleranceiota,ca::Rational(epsilon*maximumiota));
+               }
             }
          }
          ca::Rational error = gamma(2*uint64_t(length)+4)*norm*(1+delta);
          if( tolerance+error+delta*norm >= 1 ) throw ca::Refusal("premise rounding guard");
+         /* The grid route pays the integrality radius iota, and SCIP clips row
+          * activities at numerics/infinity, which the guard must not reach. */
+         ca::Rational erroriota = gamma(2*uint64_t(length)+4)*norm*(1+iota);
+         if( toleranceiota+erroriota+iota*norm >= 1 || norm*(1+iota)+erroriota >= ca::Rational(SCIPinfinity(scip)) )
+            gridpremises = false;
          model.rows.push_back(std::move(row));
       }
       if( !objective ) throw ca::Refusal("missing objective row");
@@ -420,6 +447,11 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
       {
          SCIPinfoMessage(scip,nullptr,"[onehotfloor] paid_bound_refused=1\n");
          throw ca::Refusal("continuing paid publication disabled");
+      }
+      if( !path && !gridpremises )
+      {
+         SCIPinfoMessage(scip,nullptr,"[onehotfloor] paid_bound_refused=1\n");
+         throw ca::Refusal("grid premise rounding guard");
       }
       model.pair.assign(n,std::vector<ca::Cost>(n,0));
       if( !SCIPonehotUnitCarrier(scip,SCIPgetExprNonlinear(objective),carrier) )
@@ -445,19 +477,19 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
       {
          const ca::Certificate certificate = ca::gridFloor(model,*grouping,work);
          omitted = certificate.omitted;
-         /* A point that SCIP's original checks accept lies within delta of a binary
+         /* A point that SCIP's original checks accept lies within iota of a binary
           * point x that satisfies every premise row exactly, so f(x) is an integer of at
           * least ceil(L). Pay the change of f to the accepted point, the carrier row's
           * absolute tolerance and the evaluation error of that row. */
          ca::Rational perturbation = 0;
          for( int i = 0; i < n; ++i )
          {
-            perturbation += delta*boost::multiprecision::abs(ca::Rational(model.linear[i]));
+            perturbation += iota*boost::multiprecision::abs(ca::Rational(model.linear[i]));
             for( int j = i+1; j < n; ++j )
-               perturbation += (2*delta+delta*delta)*boost::multiprecision::abs(ca::Rational(model.pair[i][j]));
+               perturbation += (2*iota+iota*iota)*boost::multiprecision::abs(ca::Rational(model.pair[i][j]));
          }
          const ca::Rational g = gamma(p.operations+capture.visits+8);
-         const ca::Rational magnitude = ca::Rational(p.absolute+boost::multiprecision::abs(side))*(1+delta)*(1+delta);
+         const ca::Rational magnitude = ca::Rational(p.absolute+boost::multiprecision::abs(side))*(1+iota)*(1+iota);
          /* The row also evaluates -z. Solve its relative error inequality rather than
           * assume a finite a-priori magnitude of an unbounded z. */
          const ca::Rational near = ca::Rational(ca::ceil(certificate.lower))-perturbation-epsilon;
@@ -469,6 +501,7 @@ extern "C" SCIP_RETCODE SCIPtryConditionedOnehot(SCIP* scip, SCIP_Bool gridbound
          if( audit->pending || audit->bound || audit->focuspos >= 0 ) throw ca::Refusal("grid bound state");
          audit->feastol = SCIPfeastol(scip);
          audit->relmaxabs = noisy;
+         audit->infinity = SCIPinfinity(scip);
          SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,handler,nullptr,&audit->focuspos) );
          audit->pending = lower;
          SCIPinfoMessage(scip,nullptr,"[onehotfloor] grid_floor=%.17g paid_bound=%.17g pending=1\n",
