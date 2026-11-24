@@ -11,6 +11,7 @@
 #include "scip/pub_var.h"
 #include "scip/scipdefplugins.h"
 #include "scip/solution_adoption.h"
+#include "scip/struct_event.h"
 #include "scip/struct_relax.h"
 #include "scip/struct_scip.h"
 #include "scip/struct_set.h"
@@ -1393,6 +1394,9 @@ SCIP_RETCODE SCIPdualGapScan(SCIP *scip, SCIP_Bool *applicable) {
       SCIPinfoMessage(scip, nullptr, " %s=%llu", stage.first.c_str(), (unsigned long long)stage.second);
    SCIPinfoMessage(scip, nullptr, "\n");
    return SCIP_OKAY;
+}
+SCIP_Bool SCIPdualGapIsBuiltin(SCIP_EVENTHDLR *eventhdlr) {
+   return eventhdlr->eventexec == execDualgap;
 }
 SCIP_Bool SCIPdualGapActive(SCIP *scip) {
    auto *state = data(scip);

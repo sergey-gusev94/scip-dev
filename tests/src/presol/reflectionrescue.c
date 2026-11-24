@@ -11,6 +11,7 @@
 #include "scip/event_dualgap.h"
 #include <criterion/criterion.h>
 #include <stdio.h>
+#include <string.h>
 
 static SCIP_VAR* original[26];
 static SCIP_CONS* sourcerow;
@@ -20,6 +21,49 @@ static int guardvariant;
 static int guardcalls;
 /* Prefix the cycle with one product of four spins, as in autocorr. */
 static int quartic;
+/* Build without the default plugins and their built-in dual-gap handler. */
+static int minimal;
+/* Output lines the test waits for, and whether each was printed. */
+static const char* wanted[2];
+static int seen[2];
+
+static SCIP_DECL_MESSAGEOUTPUTFUNC(captureInfo)
+{
+   int k;
+   for( k = 0; k < 2; ++k )
+      if( wanted[k] && strstr(msg, wanted[k]) ) seen[k] = 1;
+}
+
+static void capture_messages(SCIP* scip, const char* first, const char* second)
+{
+   SCIP_MESSAGEHDLR* handler = NULL;
+   SCIP_CALL_ABORT(SCIPmessagehdlrCreate(&handler, FALSE, NULL, FALSE, NULL, NULL, captureInfo, NULL, NULL));
+   SCIP_CALL_ABORT(SCIPsetMessagehdlr(scip, handler));
+   SCIP_CALL_ABORT(SCIPmessagehdlrRelease(&handler));
+   wanted[0] = first;
+   wanted[1] = second;
+   seen[0] = seen[1] = 0;
+}
+
+/* The plugins this source and the reflection proof need, and no event handler
+ * of a feature. */
+static void include_minimal_plugins(SCIP* scip)
+{
+   SCIP_CALL_ABORT(SCIPincludeConshdlrNonlinear(scip));
+   SCIP_CALL_ABORT(SCIPincludeNlhdlrDefault(scip));
+   SCIP_CALL_ABORT(SCIPincludeNlhdlrQuadratic(scip));
+   SCIP_CALL_ABORT(SCIPincludeConshdlrLinear(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrPow(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrProduct(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrSum(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrValue(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrVar(scip));
+   SCIP_CALL_ABORT(SCIPincludeExprhdlrVaridx(scip));
+   SCIP_CALL_ABORT(SCIPincludePresolReflectionrescue(scip));
+   SCIP_CALL_ABORT(SCIPincludeConshdlrAnd(scip));
+   SCIP_CALL_ABORT(SCIPincludeConshdlrCountsols(scip));
+   SCIP_CALL_ABORT(SCIPincludeNodeselBfs(scip));
+}
 
 static void create_model(SCIP** scip)
 {
@@ -28,7 +72,8 @@ static void create_model(SCIP** scip)
    SCIP_EXPR* expr = NULL;
    int i;
    SCIP_CALL_ABORT(SCIPcreate(scip));
-   SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(*scip));
+   if( minimal ) include_minimal_plugins(*scip);
+   else SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(*scip));
    SCIP_CALL_ABORT(SCIPsetIntParam(*scip, "display/verblevel", 0));
    SCIP_CALL_ABORT(SCIPcreateProbBasic(*scip, "wide-reflection-cycle"));
    for( i = 0; i < 26; ++i )
@@ -200,7 +245,11 @@ Test(reflectionrescue, active_domain_event_handlers_are_refused)
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
       SCIP_CALL_ABORT(SCIPpresolve(scip));
       /* Dual-gap captures this quadratic source, so its hooks are in force. */
-      if( i == 1 ) cr_assert(SCIPdualGapActive(scip));
+      if( i == 1 )
+      {
+         cr_assert(SCIPdualGapIsBuiltin(SCIPfindEventhdlr(scip, "dualgap")));
+         cr_assert(SCIPdualGapActive(scip));
+      }
       presol = SCIPfindPresol(scip, "reflectionrescue");
       cr_assert_gt(SCIPpresolGetNCalls(presol), 0, "%s", parameters[i]);
       cr_assert_eq(SCIPpresolGetNChgBds(presol), 0, "%s", parameters[i]);
@@ -218,6 +267,9 @@ Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
    quartic = 1;
    create_model(&scip);
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   capture_messages(scip, "[feature] name=dual-gap-budgets applicable=0 acted=0 ",
+      "[dual-gap-budgets] completed=0 published=0 incumbents=0 fixing_attempts=0 fixings=0 ties=0 ambiguous=0 "
+      "values=0 exact=0 floating=0 reason=degree\n");
    SCIP_CALL_ABORT(SCIPtransformProb(scip));
    cr_assert_not(SCIPdualGapActive(scip));
    SCIP_CALL_ABORT(SCIPsolve(scip));
@@ -226,6 +278,10 @@ Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
    cr_assert_eq(SCIPgetNNodes(scip), 0);
    cr_assert_float_eq(SCIPgetPrimalbound(scip), -24, 1e-9);
    cr_assert_float_eq(SCIPgetDualbound(scip), -24, 1e-9);
+   /* Dual-gap prints its statistics, with the capture refusal, in EXITSOL. */
+   SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+   cr_assert(seen[0]);
+   cr_assert(seen[1]);
    free_model(&scip);
 }
 
@@ -375,6 +431,43 @@ Test(reflectionrescue, custom_semantics_and_unchecked_original_rows_decline)
       SCIP_CALL_ABORT(SCIPpresolve(scip));
       cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
       cr_assert_null(SCIPgetBestSol(scip));
+      free_model(&scip);
+   }
+}
+
+/* An application may include its own event handler named dualgap, here in a
+ * SCIP without the built-in one. Only the built-in handler can be inert, so
+ * this one still refuses the proof. The same plugins without it admit it. */
+Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
+{
+   int custom;
+   for( custom = 0; custom <= 1; ++custom )
+   {
+      SCIP* scip = NULL;
+      minimal = 1;
+      create_model(&scip);
+      if( custom )
+      {
+         SCIP_EVENTHDLR* handler = NULL;
+         SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap", "custom event", customEvent, NULL));
+         cr_assert_not(SCIPdualGapIsBuiltin(handler));
+         cr_assert_not(SCIPdualGapActive(scip));
+      }
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
+      capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n", NULL);
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      cr_assert_eq(seen[0], custom);
+      if( custom )
+      {
+         cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+         cr_assert_null(SCIPgetBestSol(scip));
+      }
+      else
+      {
+         cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
+         cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+      }
       free_model(&scip);
    }
 }

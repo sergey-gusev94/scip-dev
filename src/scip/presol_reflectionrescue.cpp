@@ -219,12 +219,14 @@ void plugins(SCIP* scip)
    }
    for( int i = 0; i < SCIPgetNEventhdlrs(scip); ++i )
    {
-      const char* name = SCIPeventhdlrGetName(SCIPgetEventhdlrs(scip)[i]);
+      SCIP_EVENTHDLR* eventhdlr = SCIPgetEventhdlrs(scip)[i];
+      const char* name = SCIPeventhdlrGetName(eventhdlr);
       if( known(name, events) ) continue;
-      /* Dual-gap captures in EVENTINIT, before this presolve. A refused capture
-       * registers no adoption hooks and catches no event, and nothing later in
-       * the solve can register them, so the handler is inert. */
-      bool inactive = std::strcmp(name, "dualgap") == 0 && !SCIPdualGapActive(scip);
+      /* SCIPdualGapActive reports whether the switch is on now and the
+       * capture, run in EVENTINIT before this presolve, registered its hooks.
+       * It cannot rule out a later change if the switch is turned back on
+       * during the solve. Another handler under the name dualgap is custom. */
+      bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapActive(scip);
       for( const auto& handler : domain_events )
       {
          if( std::strcmp(name, handler.name) != 0 ) continue;
