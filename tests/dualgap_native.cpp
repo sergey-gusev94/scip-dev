@@ -753,6 +753,7 @@ struct DeferredOrder {
    SCIP_Longint focusNode = -1, storeNode = -2;
 };
 static DeferredOrder order;
+static SCIP_Longint deferredSeed = 4095; // node count before the root focus: the root is node deferredSeed + 1
 static SCIP_DECL_EVENTEXEC(deferredOrderEvent) {
    if (SCIPeventGetType(event) & SCIP_EVENTTYPE_BESTSOLFOUND) {
       if (order.stores++ == 0) {
@@ -775,7 +776,7 @@ static SCIP_DECL_EVENTEXEC(deferredOrderEvent) {
 static SCIP_DECL_EVENTINITSOL(deferredOrderInit) {
    auto &state = *data(scip);
    require(bool(state.engine), "deferred-order source was not captured");
-   scip->stat->ntotalnodes = 4095;
+   scip->stat->ntotalnodes = deferredSeed;
    state.root = true;
    state.feastol = SCIPfeastol(scip);
    state.setupDeferred = true;
@@ -827,14 +828,14 @@ static void productionDeferredRegression() {
 }
 /* Exact completion (constraints/dualgap/completion). A finished search whose winner attains the proved bound
  * publishes the exact optimum with a stored witness through the shared guard and closes the solve; any refusal
- * leaves the paid route (mode 1) or nothing (mode 2). */
-static SCIP *completionScip(int completion, bool weakdual) {
+ * leaves the solve without a paid bound, fixing or paid incumbent. */
+static SCIP *completionScip(bool completion, bool weakdual) {
    SCIP *scip = nullptr;
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", 0));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
-   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "constraints/dualgap/completion", completion));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", completion));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", weakdual));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -902,7 +903,7 @@ static SCIP_RETCODE duplicateFixture(SCIP *scip) {
       return SCIP_OKAY;
    duplicateRan = true;
    state.root = true;
-   state.completion = 1; // switched on here, after the root-start search of the production route
+   state.completion = TRUE; // switched on here, after the root-start search of the production route
    state.feastol = SCIPfeastol(scip);
    state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
    state.ready = true;
@@ -924,43 +925,60 @@ static SCIP_RETCODE duplicateFixture(SCIP *scip) {
 }
 static void exactCompletionRegressions() {
    // root.cip: the exact optimum 0.28125 at (1, 1) closes the root; the paid fixing is not needed.
-   for (int completion = 1; completion <= 2; ++completion) {
-      SCIP *scip = completionScip(completion, true);
+   {
+      SCIP *scip = completionScip(true, true);
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/root.cip", nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125, "root completion did not close");
+      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125 && state.exactStored == 1,
+              "root completion did not close");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNTotalNodes(scip) == 1 &&
                   SCIPgetPrimalbound(scip) == 0.28125 && SCIPgetDualbound(scip) == 0.28125,
               "root completion did not end the solve at the optimum");
       require(!state.installed && state.engine->counters.fixings == 0, "paid route acted after closure");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
-   // Without weak dual reductions the optimum is refused: mode 1 keeps the paid route, mode 2 does nothing.
-   for (int completion = 1; completion <= 2; ++completion) {
-      SCIP *scip = completionScip(completion, false);
+   // Without weak dual reductions the optimum is refused, and nothing else is installed.
+   {
+      SCIP *scip = completionScip(true, false);
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/root.cip", nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      require(!state.closed && state.exactRefusal == "dual reductions off", "completion ignored dual reductions");
-      require(state.installed == (completion == 1) && (completion == 1 || state.engine->counters.incumbents == 0),
-              "refused completion changed the paid route");
+      require(!state.closed && state.exactRefusal == "dual reductions off" && !acted(state) &&
+                  refusalReason(state) == "dual reductions off",
+              "completion ignored dual reductions");
+      require(!state.installed && state.engine->counters.incumbents == 0, "refused completion used the paid route");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && std::abs(SCIPgetPrimalbound(scip) - 0.28125) < 1e-9,
               "refused completion changed the result");
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
-   // A stored equal solution: SCIP keeps it instead of the witness. With a carrier below the optimum it is
-   // no exact witness and the optimum is refused; with a carrier above it, it is the witness.
-   for (double shift : {-2e-10, 2e-10}) {
-      SCIP *scip = completionScip(0, true);
+   // The solution limit stops the solve when the witness is stored: the closure is refused after storing, and
+   // the stored witness counts as action.
+   {
+      SCIP *scip = completionScip(true, true);
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "limits/solutions", 1));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/root.cip", nullptr));
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      auto &state = *data(scip);
+      require(state.exactAttempts == 1 && state.exactStored == 1 && !state.closed && acted(state) &&
+                  state.exactRefusal == "solve stopped" && refusalReason(state) == "solve stopped",
+              "a witness stored without closure was not reported as action with a refusal");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+   // A stored equal solution: SCIP keeps it instead of the witness. With a carrier just below the optimum it is
+   // no exact witness and the optimum is refused; with a carrier above it, it is the witness. A stored solution
+   // below the optimum by more than the publication epsilon refuses before anything is stored.
+   for (double shift : {-2e-9, -2e-10, 2e-10}) {
+      SCIP *scip = completionScip(false, true);
       duplicateShift = shift;
       duplicateRan = false;
       includeRootFixture(scip, duplicateFixture);
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      require(duplicateRan && state.exactAttempts == 1 && state.closed == (shift > 0) &&
-                  (shift > 0 || state.exactRefusal == "witness not stored"),
+      const char *reason = shift < -1e-9 ? "stored solution below the optimum" : "witness not stored";
+      require(duplicateRan && state.exactAttempts == 1 && state.closed == (shift > 0) && state.exactStored == 0 &&
+                  (shift > 0 || state.exactRefusal == reason),
               shift > 0 ? "an exactly feasible stored solution was not used as witness"
                         : "a stored solution below the optimum served as exact witness");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && (shift < 0 || SCIPgetNTotalNodes(scip) == 1),
@@ -969,7 +987,7 @@ static void exactCompletionRegressions() {
    }
    // Dense model: the paid route defers its setup; exact completion closes at the root, with the carrier at
    // the smallest binary64 at least the optimum.
-   for (int completion = 0; completion <= 1; ++completion) {
+   for (bool completion : {false, true}) {
       SCIP *scip = completionScip(completion, true);
       SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
       // With separation the root LP reaches the fractional continuous optimum and does not close.
@@ -977,7 +995,7 @@ static void exactCompletionRegressions() {
       denseModel(scip, 17);
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      if (completion == 0)
+      if (!completion)
          require(state.setupDeferred && !state.ready && !state.closed, "paid route did not defer the dense setup");
       else {
          const Q &m = state.exactMinimum;
@@ -991,27 +1009,82 @@ static void exactCompletionRegressions() {
       }
       SCIP_CALL_ABORT(SCIPfree(&scip));
    }
-   std::cout << "exact completion: root and dense closure, refusals keep the paid route, stored witnesses checked\n";
+   std::cout << "exact completion: root and dense closure, refusals install nothing, stored witnesses checked\n";
+}
+/* After a continuation closure, while nodes remain, once and outside any event dispatch: mode 1 stores the
+ * optimal tuple with its carrier 1e-7 below the exact optimum (accepted within the feasibility tolerance), mode 2
+ * switches weak dual reductions off. */
+static int afterClosureMode = 0;
+static bool afterClosureRan = false;
+static SCIP_DECL_HEUREXEC(afterClosure) {
+   *result = SCIP_DIDNOTRUN;
+   auto &state = *data(scip);
+   if (afterClosureMode == 0 || afterClosureRan || !state.closed || SCIPgetNNodesLeft(scip) == 0)
+      return SCIP_OKAY;
+   afterClosureRan = true;
+   if (afterClosureMode == 2)
+      return SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE);
+   SCIP_SOL *sol = nullptr;
+   SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+   for (size_t j = 0; j < state.variables.size(); ++j)
+      SCIP_CALL(SCIPsetSolVal(scip, sol, state.variables[j], double(state.engine->winner[j])));
+   SCIP_CALL(SCIPsetSolVal(scip, sol, state.carrier, state.exactMinimum.convert_to<double>() - 1e-7));
+   SCIP_Bool stored = FALSE;
+   SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
+   require(stored, "the solution below the exact optimum was not stored");
+   *result = SCIP_FOUNDSOL;
+   return SCIP_OKAY;
 }
 /* The continuation closes under exact completion at the requesting node; every node focused afterwards is cut
- * off by the reinstalled optimum. */
+ * off by the reinstalled optimum while the full guard holds. In the later cases the requesting node is the
+ * first child of the root, so nodes remain after the closure. */
 static void deferredCompletionRegression() {
-   order = DeferredOrder{};
-   SCIP *scip = completionScip(1, true);
-   SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 100));
-   SCIP_EVENTHDLR *handler = nullptr;
-   SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-order", "deferred store order",
-                                             deferredOrderEvent, nullptr));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrInitsol(scip, handler, deferredOrderInit));
-   SCIP_CALL_ABORT(SCIPsetEventhdlrExitsol(scip, handler, deferredOrderExit));
-   SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
-   SCIP_CALL_ABORT(SCIPsolve(scip));
-   auto &state = *data(scip);
-   require(state.deferred && state.closed && state.closedNode == 4096 && order.storeNode == order.focusNode,
-           "the continuation did not close at the requesting node");
-   require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && !state.installed, "the continuation closure did not finish");
-   SCIP_CALL_ABORT(SCIPfree(&scip));
-   std::cout << "deferred completion: closed at the requesting node\n";
+   for (int mode = 0; mode < 3; ++mode) {
+      order = DeferredOrder{};
+      deferredSeed = mode == 0 ? 4095 : 4094;
+      afterClosureMode = mode;
+      afterClosureRan = false;
+      SCIP *scip = completionScip(true, true);
+      SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 100));
+      SCIP_EVENTHDLR *handler = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap-order", "deferred store order",
+                                                deferredOrderEvent, nullptr));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrInitsol(scip, handler, deferredOrderInit));
+      SCIP_CALL_ABORT(SCIPsetEventhdlrExitsol(scip, handler, deferredOrderExit));
+      SCIP_HEUR *heur = nullptr;
+      SCIP_CALL_ABORT(SCIPincludeHeurBasic(scip, &heur, "dualgap-after-closure", "test fixture after a closure", 'F',
+                                           10000000, 1, 0, -1, SCIP_HEURTIMING_AFTERNODE, FALSE, afterClosure,
+                                           nullptr));
+      SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
+      SCIP_RETCODE solved = SCIPsolve(scip);
+      auto &state = *data(scip);
+      // The order handler records the first focused node, which requests the search only in mode 0.
+      require(state.deferred && state.closed && state.closedNode == 4096 &&
+                  (mode > 0 || order.storeNode == order.focusNode) && state.exactStored == 1 && !state.installed,
+              "the continuation did not close at the requesting node");
+      if (mode == 0)
+         require(solved == SCIP_OKAY && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL,
+                 "the continuation closure did not finish");
+      else
+         require(afterClosureRan, "no node remained after the closure");
+      if (mode == 1)
+         // Nodes were pruned on the optimum: the solution below it is a contract failure, and the solve has
+         // no conclusive status.
+         require(solved == SCIP_INVALIDDATA && state.contractFailures == 1 &&
+                     SCIPgetStatus(scip) != SCIP_STATUS_OPTIMAL,
+                 "a solution below the exact optimum after pruning ended in a conclusive status");
+      if (mode == 2)
+         // The guard fails without a contradiction: reinstallation stops, the solve finishes normally.
+         require(solved == SCIP_OKAY && state.reinstallStopped && state.contractFailures == 0 &&
+                     state.exactRefusal == "guard failed after closure" &&
+                     SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL &&
+                     std::abs(SCIPgetPrimalbound(scip) - state.exactMinimum.convert_to<double>()) <= 1e-9,
+                 "switching weak dual reductions off after the closure did not stop reinstallation");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
+   deferredSeed = 4095;
+   afterClosureMode = 0;
+   std::cout << "deferred completion: closed at the requesting node; later nodes pruned only under the full guard\n";
 }
 int main() {
    exactCompletionRegressions();
