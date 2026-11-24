@@ -1216,7 +1216,7 @@ extern "C" SCIP_RETCODE SCIPincludePropExclusiveRegions(SCIP *scip)
                               &data->enabled, FALSE, TRUE, nullptr, nullptr));
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/exclusiveregions/joint",
                               "strengthen occupied-set leaves with joint certificates over all their pairs",
-                              &data->joint, FALSE, FALSE, nullptr, nullptr));
+                              &data->joint, FALSE, TRUE, nullptr, nullptr));
    SCIP_CALL(SCIPaddIntParam(scip, "presolving/exclusiveregions/jointwork",
                              "deterministic work-unit limit of the joint stage",
                              &data->jointwork, TRUE, 20000000, 0, std::numeric_limits<int>::max(), nullptr, nullptr));
