@@ -1,6 +1,8 @@
 /* Native accepted points must survive every onehotfloor publication. */
 #include "include/scip_test.h"
 #include "scip/scipdefplugins.h"
+#include "scip/presol_onehotfloor.h"
+#include "scip/solution_adoption.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
@@ -27,7 +29,24 @@ static SCIP_DECL_PRESOLEXITPRE(submitBelowPublishedOptimum)
    return SCIP_OKAY;
 }
 
-static void acceptedPoint(bool noise, bool audit=false)
+/* Stops the solve once the root LP is solved, so the open tree can be inspected. */
+static SCIP_DECL_EVENTEXEC(stopAtRoot)
+{
+   SCIP_CALL( SCIPinterruptSolve(scip) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINITSOL(catchRoot)
+{
+   SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr) );
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(dropRoot)
+{
+   SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,-1) );
+   return SCIP_OKAY;
+}
+
+static void acceptedPoint(bool noise, bool audit=false, bool grid=false)
 {
    SCIP* s=nullptr;
    SCIP_CALL( SCIPcreate(&s) );
@@ -36,6 +55,7 @@ static void acceptedPoint(bool noise, bool audit=false)
    SCIP_CALL( SCIPsetPresolving(s,SCIP_PARAMSETTING_OFF,TRUE) );
    SCIP_CALL( SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE) );
    SCIP_CALL( SCIPsetBoolParam(s,"presolving/onehotfloor/enabled",TRUE) );
+   SCIP_CALL( SCIPsetBoolParam(s,"presolving/onehotfloor/gridbound",grid) );
    SCIP_CALL( SCIPsetIntParam(s,"presolving/onehotfloor/maxrounds",1) );
    SCIP_CALL( SCIPsetIntParam(s,"presolving/maxrounds",1) );
    SCIP_CALL( SCIPsetLongintParam(s,"limits/nodes",0) );
@@ -97,6 +117,41 @@ static void acceptedPoint(bool noise, bool audit=false)
       cr_assert_eq(code,SCIP_INVALIDDATA);
       cr_assert_eq(SCIPgetStatus(s),SCIP_STATUS_UNKNOWN);
    }
+   else if(grid)
+   {
+      // The paid grid bound must lie below this accepted point although its
+      // evaluation cancels; it is installed at the root with the adoption check.
+      const double r=5.713745924566696e-7, t=7.812407764289671e-7;
+      double point[]={1-r,r,t,1-t,.25};
+      SCIP_SOL* solution=nullptr;SCIP_Bool stored=FALSE;
+      SCIP_CALL( SCIPcreateOrigSol(s,&solution,nullptr) );
+      for(int i=0;i<5;++i)SCIP_CALL( SCIPsetSolVal(s,solution,x[i],point[i]) );
+      SCIP_CALL( SCIPaddSolFree(s,&solution,&stored) );
+      cr_assert(stored);
+      SCIP_EVENTHDLR* stop=nullptr;
+      SCIP_CALL( SCIPincludeEventhdlrBasic(s,&stop,"onehot-stop-at-root","interrupt after the root LP",stopAtRoot,nullptr) );
+      SCIP_CALL( SCIPsetEventhdlrInitsol(s,stop,catchRoot) );
+      SCIP_CALL( SCIPsetEventhdlrExitsol(s,stop,dropRoot) );
+      SCIP_CALL( SCIPsetLongintParam(s,"limits/nodes",10) );
+      SCIP_CALL( SCIPsolve(s) );
+      cr_assert(SCIPgetPrimalbound(s)<=point[4]);
+      cr_assert_eq(SCIPgetStage(s),SCIP_STAGE_SOLVING);
+      cr_assert(SCIPonehotGridBoundActive(s));
+      cr_assert_eq(SCIPgetNAdoptionChecks(s),1);
+      const double bound=SCIPgetDualbound(s);
+      cr_assert(bound>-1e6 && bound<=point[4],"paid bound %.17g",bound);
+      // A point below the bound that only an unchecked route would store.
+      SCIP_SOL* crossing=nullptr;
+      SCIP_CALL( SCIPcreateOrigSol(s,&crossing,nullptr) );
+      const double binary[]={1,0,0,1};
+      for(int i=0;i<4;++i)SCIP_CALL( SCIPsetSolVal(s,crossing,x[i],binary[i]) );
+      SCIP_CALL( SCIPsetSolVal(s,crossing,x[4],bound-1) );
+      SCIP_CALL( SCIPaddSolFree(s,&crossing,&stored) );
+      cr_assert(!stored);
+      cr_assert(SCIPgetPrimalbound(s)>=bound);
+      SCIP_CALL( SCIPfreeTransform(s) );
+      cr_assert(!SCIPonehotGridBoundActive(s));
+   }
    else
    {
       const double r=5.713745924566696e-7, t=7.812407764289671e-7;
@@ -113,6 +168,8 @@ static void acceptedPoint(bool noise, bool audit=false)
       cr_assert(SCIPvarGetLbGlobal(z)<=point[4]);
       cr_assert(SCIPgetDualbound(s)<=point[4]);
       cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(s,"onehotfloor")),0);
+      cr_assert(!SCIPonehotGridBoundActive(s));
+      cr_assert_eq(SCIPgetNAdoptionChecks(s),0);
    }
    for(auto& e:nodes)SCIP_CALL( SCIPreleaseExpr(s,&e) );
    for(auto& variable:x)SCIP_CALL( SCIPreleaseVar(s,&variable) );
@@ -122,3 +179,4 @@ static void acceptedPoint(bool noise, bool audit=false)
 Test(onehot_source, noise_branch) { acceptedPoint(true); }
 Test(onehot_source, nested_cancellation) { acceptedPoint(false); }
 Test(onehot_source, crossing_after_publication) { acceptedPoint(false,true); }
+Test(onehot_source, paid_grid_bound) { acceptedPoint(false,false,true); }

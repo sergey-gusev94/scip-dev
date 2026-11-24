@@ -143,6 +143,7 @@ SCIP_RETCODE SCIPsetPresolInitpre(
    );
 
 /** sets solving process deinitialization method of presolver */
+SCIP_EXPORT
 SCIP_RETCODE SCIPsetPresolExitpre(
    SCIP*                 scip,               /**< SCIP data structure */
    SCIP_PRESOL*          presol,             /**< presolver */

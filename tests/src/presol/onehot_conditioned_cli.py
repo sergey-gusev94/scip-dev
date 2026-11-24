@@ -62,6 +62,24 @@ def test_paid_assignment_bound_is_refused(tmp_path):
     assert "conditional_bound=" not in output and "attainer_stored=" not in output
 
 
+def test_grid_switch_installs_paid_bound_below_accepted_point(tmp_path):
+    d = 5e-7
+    objective = 3+8*d-8*d*d-200000*d*(1-d)
+    solution = "\n".join(f"{v} {x:.17g}" for v, x in
+                          [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
+    output = run(tmp_path, ASSIGNMENT, solution,
+                 ["set presolving onehotfloor gridbound TRUE", "set limits nodes 1",
+                  # Other presolvers would solve this small model before the root.
+                  "set presolving emphasis off", "set presolving onehotfloor maxrounds 1",
+                  "set presolving maxrounds 1"])
+    assert "accepted as candidate" in output, output
+    assert "pending=1" in output and "installed=1 reason=installed" in output, output
+    assert "applicable=1 acted=1" in output, output
+    paid = float(re.search(r"paid_bound=(\S+)", output).group(1))
+    dual = float(re.search(r"Dual Bound\s*:\s*(\S+)", output).group(1))
+    assert 2.5 < paid <= objective-2.5e-7 and dual >= paid, output
+
+
 def test_nonzero_side_noise_branch_refuses(tmp_path):
     huge = 2**50
     body = f"""Minimize

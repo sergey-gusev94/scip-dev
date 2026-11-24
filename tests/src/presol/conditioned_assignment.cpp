@@ -155,11 +155,11 @@ Test(onehotfloor, large_objective_late_incumbent_audit)
    assert(handler);
    auto* audit=reinterpret_cast<Audit*>(SCIPeventhdlrGetData(handler));
    audit->bound=bound;
-   assert(auditIncumbent(scip,handler,nullptr,nullptr)==SCIP_OKAY);
+   assert(auditSolution(scip,audit,SCIPgetBestSol(scip))==SCIP_OKAY);
    assert(audit->below==1);
    // Equal external values must not be marked by internal bound conversions.
    audit->bound=upper;
-   assert(auditIncumbent(scip,handler,nullptr,nullptr)==SCIP_OKAY);
+   assert(auditSolution(scip,audit,SCIPgetBestSol(scip))==SCIP_OKAY);
    assert(audit->below==1);
    assert(SCIPreleaseVar(scip,&z)==SCIP_OKAY);
    assert(SCIPfree(&scip)==SCIP_OKAY);

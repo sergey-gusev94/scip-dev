@@ -26,6 +26,13 @@ SCIP_RETCODE SCIPincludePresolOnehotfloor(
    SCIP*                 scip                /**< SCIP data structure */
    );
 
+/** whether a paid grid bound is installed in the current tree; SCIP does not restart then, because a restart
+ *  would carry the bound through SCIP's floating-point objective conversions */
+SCIP_EXPORT
+SCIP_Bool SCIPonehotGridBoundActive(
+   SCIP*                 scip                /**< SCIP data structure */
+   );
+
 #ifdef __cplusplus
 }
 #endif

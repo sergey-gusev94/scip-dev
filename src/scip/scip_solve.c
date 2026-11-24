@@ -69,6 +69,7 @@
 #include "scip/primal.h"
 #include "scip/prob.h"
 #include "scip/pump_floors.h"
+#include "scip/presol_onehotfloor.h"
 #include "scip/prop.h"
 #include "scip/pub_branch.h"
 #include "scip/pub_compr.h"
@@ -2756,7 +2757,7 @@ SCIP_RETCODE SCIPsolve(
    /* automatic restarting loop */
    /* Honor the same certificate restart guards when resuming an interrupted solve. */
    restart = scip->set->stage == SCIP_STAGE_SOLVING && scip->stat->userrestart
-      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
+      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip) && !SCIPonehotGridBoundActive(scip);
 
    do
    {
