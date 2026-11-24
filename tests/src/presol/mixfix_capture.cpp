@@ -56,6 +56,9 @@ static void nativeContracts() {
    // Other default plugins may grow; mixfix must never enter or reorder this array.
    SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/milp/priority",-2000));
    assert(SCIPfindPresol(s,"mixfix")==nullptr);
+   SCIP_Bool enabled=FALSE;
+   SCIP_CALL_ABORT(SCIPgetBoolParam(s,"presolving/mixfix/enabled",&enabled));
+   assert(enabled);
    const int npresols=SCIPgetNPresols(s);
    std::vector<SCIP_PRESOL*> presols(SCIPgetPresols(s),SCIPgetPresols(s)+npresols);
    SCIP_CALL_ABORT(SCIPsetBoolParam(s,"presolving/mixfix/enabled",TRUE));
@@ -170,6 +173,8 @@ static void scaledSuprema() {
       // Zero rounds leaves the stored bounds visible, without other tightening.
       captureIntegrationMessages(s);
       SCIP_CALL_ABORT(SCIPsetIntParam(s, "presolving/maxrounds", 0));
+      // The switch turns the feature off completely.
+      SCIP_CALL_ABORT(SCIPsetBoolParam(s, "presolving/mixfix/enabled", FALSE));
       SCIP_CALL_ABORT(SCIPpresolve(s));
       assert(SCIPvarGetUbGlobal(SCIPvarGetTransVar(stock)) == 1.0);
       assert(integrationMessages.find("[feature] name=mixfix ") == std::string::npos);
