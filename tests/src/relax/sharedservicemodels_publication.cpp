@@ -97,7 +97,7 @@ int main(int argc,char** argv) {
    SCIP_CALL_ABORT(SCIPsetRealParam(scip,"numerics/epsilon",1e-6));
    if(fault=="rounded-objective") forcedObjective=asDouble(Q(1LL<<30)/10+Q(-double(1LL<<30)/10+1));
    if(fault=="corrupt-row" || fault=="corrupt-bound" || fault=="corrupt-objective") {
-      auto source=capture(scip);Work work{std::chrono::steady_clock::now()+std::chrono::seconds(2)};
+      auto source=capture(scip,false);Work work{std::chrono::steady_clock::now()+std::chrono::seconds(2)};
       auto proof=solve(source->model,[](const std::vector<Pattern>&){return std::vector<double>{0.};},work);
       if(fault=="corrupt-row") proof.winner[0].items.clear();
       if(fault=="corrupt-bound") source->model.stations[0].lo=2;

@@ -49,16 +49,24 @@ inline Z lcm(const Z &a, const Z &b) { return a / gcd(a, b) * b; }
 struct Work {
    std::chrono::steady_clock::time_point end;
    long long nodes = 0, limit = 2000000;
-   long long setup = 0;
+   long long setup = 0, setupLimit = 2000000;
+   // The work budget (presolving/sharedservicemodels/workbudget): `end` is only the solve's
+   // time limit, retained patterns count by their own storage, the proposal pool's best
+   // cover seeds the upper bound, and cover nodes also pay for the candidates they scan.
+   bool sized = false;
+   size_t bytes = 0;
    void charge(size_t count = 1) {
-      require(count <= 2000000 && setup <= 2000000 - (long long)count, "setup-budget");
+      require(count <= (size_t)setupLimit && setup <= setupLimit - (long long)count,
+              "setup-budget");
       setup += count;
       check();
    }
-   void tick() {
-      if (++nodes > limit)
+   void tick(long long count = 1) {
+      long long before = nodes;
+      nodes += count;
+      if (nodes > limit)
          throw Refuse("node-budget");
-      if ((nodes & 127) == 0 && std::chrono::steady_clock::now() >= end)
+      if (((before ^ nodes) & ~127LL) != 0 && std::chrono::steady_clock::now() >= end)
          throw Refuse("deadline");
    }
    void check() {
@@ -138,6 +146,29 @@ inline Pattern pattern(const Model &m, int j, int k, std::vector<int> items) {
                boost::multiprecision::msb(denominator(p.cost)) < 8192,
            "pattern-bits");
    return p;
+}
+// The work budget counts each retained pattern by its own storage instead of
+// the fixed 4 KiB per copy of retention(): the item list and the two cost
+// integers, at most 1 KiB each by pattern(), plus allocation overhead. Four
+// copies of everything retained must still fit the same 128 MiB half envelope.
+inline size_t footprint(const Pattern &p) {
+   auto bytes = [](Z z) {
+      if (z < 0)
+         z = -z;
+      return z == 0 ? size_t(0) : (size_t)boost::multiprecision::msb(z) / 8 + 1;
+   };
+   return sizeof(Pattern) + sizeof(int) * p.items.size() + bytes(numerator(p.cost)) +
+          bytes(denominator(p.cost)) + 64;
+}
+// Check the storage of `count` retained patterns, the last of which is `added`.
+inline void retain(Work &work, size_t count, int items, const Pattern &added) {
+   if (!work.sized) {
+      retention(count, items);
+      return;
+   }
+   require(count <= 100000, "retention-budget");
+   work.bytes += footprint(added);
+   require(4 * work.bytes <= 128 * 1024 * 1024, "retention-budget");
 }
 inline Q reduced(const Pattern &p, const std::vector<Q> &prices) {
    Q q = p.cost;
@@ -345,8 +376,8 @@ inline Q exactPrice(const Model &model, int j, const std::vector<Q> &pi, Work &w
             for (int i : chosen)
                c -= pi[i];
             if (list && c < *threshold) {
-               retention(list->size() + 1, model.items);
                list->push_back(pattern(model, j, mode, chosen));
+               retain(work, list->size(), model.items, list->back());
             }
             if (c < best)
                best = c;
@@ -410,79 +441,18 @@ struct Certificate {
    std::vector<Pattern> winner;
    long long nodes = 0;
 };
-using LP = std::function<std::vector<double>(const std::vector<Pattern> &)>;
-inline Certificate solve(const Model &model, const LP &lp, Work &work) {
-   require(model.items > 0 && !model.stations.empty(), "empty-model");
-   require(model.items <= 1024, "search-stack-budget");
-   work.charge(model.stations.size() * (size_t)(model.items + 1));
-   auto winner = greedy(model, work);
-   Q upper = model.offset;
-   for (auto &p : winner)
-      upper += p.cost;
-   std::set<Pattern> unique;
-   for (auto &p : winner)
-      unique.insert(p);
-   for (int j = 0; j < (int)model.stations.size(); ++j) {
-      work.check();
-      unique.insert(pattern(model, j, -1, {}));
-      for (int i = 0; i < model.items; ++i)
-         for (int k = 0; k < (int)model.stations[j].modes.size(); ++k) {
-            work.check();
-            Q c;
-            if (value(model.stations[j], k, {i}, c)) {
-               retention(unique.size() + 1, model.items);
-               unique.insert(pattern(model, j, k, {i}));
-            }
-         }
-   }
-   std::vector<double> proposed;
-   for (int pass = 0; pass < 128; ++pass) {
-      work.check();
-      if (work.nodes >= 1500000 && !proposed.empty())
-         break;
-      work.charge(unique.size() * (size_t)(model.items + 1));
-      std::vector<Pattern> pool(unique.begin(), unique.end());
-      proposed = lp(pool);
-      require(proposed.size() == (size_t)model.items, "lp-prices");
-      size_t old = unique.size();
-      for (int j = 0; j < (int)model.stations.size(); ++j)
-         unique.insert(propose(model, j, proposed, work));
-      retention(unique.size(), model.items);
-      if (unique.size() == old)
-         break;
-   }
-   std::vector<Q> prices;
-   for (double v : proposed) {
-      require(std::isfinite(v), "price");
-      prices.emplace_back(v);
-   }
-   std::vector<Q> mu;
-   Q lower = model.offset;
-   for (const Q &p : prices)
-      lower += p;
-   for (int j = 0; j < (int)model.stations.size(); ++j) {
-      mu.push_back(exactPrice(model, j, prices, work));
-      lower += mu.back();
-   }
-   require(lower <= upper, "price-check");
-   std::vector<Pattern> pool;
-   for (int j = 0; j < (int)model.stations.size(); ++j) {
-      Q threshold = upper - lower + mu[j];
-      exactPrice(model, j, prices, work, &threshold, &pool);
-   }
-   // Include the incumbent on ties; threshold lists cover every strict improvement.
-   work.charge((pool.size() + winner.size()) * (size_t)(model.items + 1));
-   retention(pool.size() + winner.size() + unique.size(), model.items);
-   pool.insert(pool.end(), winner.begin(), winner.end());
-   if (!restrictCommon(pool, model.stations.size(), model.items, work))
-      return {upper, winner, work.nodes};
+// Least-excess exact cover of all items by at most one pattern per station,
+// completed by the cheapest item-free pattern of every unused station. `extra`
+// is each pattern's excess over its station's least reduced cost and `lower`
+// the matching Lagrangian value, so a choice costs `lower` plus its excesses.
+// Lowers `upper` and replaces `winner` for every cheaper choice found. Stops
+// early once the node count reaches `stop`, keeping the cheapest choice found.
+inline void bestCover(const Model &model, const std::vector<Pattern> &pool,
+                      const std::vector<Q> &extra, const Q &lower, Q &upper,
+                      std::vector<Pattern> &winner, Work &work, long long stop) {
    std::vector<std::vector<int>> containing(model.items), empty(model.stations.size());
-   std::vector<Q> extra;
    for (int k = 0; k < (int)pool.size(); ++k) {
       auto &p = pool[k];
-      Q e = reduced(p, prices) - mu[p.station];
-      require(e >= 0, "price-certificate");
-      extra.push_back(e);
       if (p.items.empty())
          empty[p.station].push_back(k);
       for (int i : p.items)
@@ -490,7 +460,12 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
    }
    std::vector<bool> used(model.stations.size(), false), covered(model.items, false);
    std::vector<int> selected;
+   bool stopped = false;
    std::function<void(const Q &, int)> cover = [&](const Q &e, int count) {
+      if (work.nodes >= stop) {
+         stopped = true;
+         return;
+      }
       work.tick();
       if (lower + e >= upper)
          return;
@@ -516,9 +491,11 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       }
       std::vector<int> options;
       bool first = true;
+      long long scanned = 0;
       for (int i = 0; i < model.items; ++i)
          if (!covered[i]) {
             std::vector<int> candidates;
+            scanned += containing[i].size();
             for (int k : containing[i]) {
                auto &p = pool[k];
                if (used[p.station])
@@ -539,6 +516,10 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
                options = std::move(candidates);
             }
          }
+      // Under the work budget a node also pays for the candidates it scans, so
+      // the node limit bounds the cover search however large the lists are.
+      if (work.sized)
+         work.tick(scanned / 64);
       std::sort(options.begin(), options.end(), [&](int a, int b) { return extra[a] < extra[b]; });
       for (int k : options) {
          auto &p = pool[k];
@@ -551,9 +532,141 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
          for (int i : p.items)
             covered[i] = false;
          used[p.station] = false;
+         if (stopped)
+            return;
       }
    };
    cover(Q(0), 0);
+}
+// Work-budget start: the best choice among the proposal patterns, priced
+// exactly at the final item prices, within a slice of the node budget. The
+// cheapest choice found, if cheaper, replaces the start choice. It only lowers
+// the upper bound that sets the list thresholds; it never proves anything.
+inline void poolCover(const Model &model, const std::set<Pattern> &unique,
+                      const std::vector<Q> &prices, Q &upper, std::vector<Pattern> &winner,
+                      Work &work) {
+   std::vector<Pattern> pool(unique.begin(), unique.end());
+   work.charge(pool.size() * (size_t)(model.items + 1));
+   std::vector<Q> reduce, mu(model.stations.size());
+   std::vector<bool> seen(model.stations.size(), false);
+   for (auto &p : pool) {
+      reduce.push_back(reduced(p, prices));
+      if (!seen[p.station] || reduce.back() < mu[p.station]) {
+         seen[p.station] = true;
+         mu[p.station] = reduce.back();
+      }
+   }
+   Q lower = model.offset;
+   for (const Q &p : prices)
+      lower += p;
+   for (int j = 0; j < (int)model.stations.size(); ++j) {
+      if (!seen[j])
+         return;
+      lower += mu[j];
+   }
+   std::vector<Q> extra;
+   for (size_t k = 0; k < pool.size(); ++k)
+      extra.push_back(reduce[k] - mu[pool[k].station]);
+   bestCover(model, pool, extra, lower, upper, winner, work,
+             std::min(work.limit, work.nodes + work.limit / 20));
+}
+using LP = std::function<std::vector<double>(const std::vector<Pattern> &)>;
+inline Certificate solve(const Model &model, const LP &lp, Work &work) {
+   require(model.items > 0 && !model.stations.empty(), "empty-model");
+   require(model.items <= 1024, "search-stack-budget");
+   work.charge(model.stations.size() * (size_t)(model.items + 1));
+   auto winner = greedy(model, work);
+   Q upper = model.offset;
+   for (auto &p : winner)
+      upper += p.cost;
+   std::set<Pattern> unique;
+   auto keep = [&](const Pattern &p) {
+      if (unique.insert(p).second && work.sized)
+         retain(work, unique.size(), model.items, p);
+   };
+   for (auto &p : winner)
+      keep(p);
+   for (int j = 0; j < (int)model.stations.size(); ++j) {
+      work.check();
+      keep(pattern(model, j, -1, {}));
+      for (int i = 0; i < model.items; ++i)
+         for (int k = 0; k < (int)model.stations[j].modes.size(); ++k) {
+            work.check();
+            Q c;
+            if (value(model.stations[j], k, {i}, c)) {
+               if (!work.sized)
+                  retention(unique.size() + 1, model.items);
+               keep(pattern(model, j, k, {i}));
+            }
+         }
+   }
+   std::vector<double> proposed;
+   for (int pass = 0; pass < 128; ++pass) {
+      work.check();
+      // Proposals stop at three quarters of the node budget, and under the work
+      // budget also of the setup budget, leaving the rest to the exact phase.
+      if ((work.nodes >= work.limit / 4 * 3 ||
+           (work.sized && work.setup >= work.setupLimit / 4 * 3)) &&
+          !proposed.empty())
+         break;
+      work.charge(unique.size() * (size_t)(model.items + 1));
+      std::vector<Pattern> pool(unique.begin(), unique.end());
+      proposed = lp(pool);
+      require(proposed.size() == (size_t)model.items, "lp-prices");
+      size_t old = unique.size();
+      for (int j = 0; j < (int)model.stations.size(); ++j)
+         keep(propose(model, j, proposed, work));
+      if (!work.sized)
+         retention(unique.size(), model.items);
+      if (unique.size() == old)
+         break;
+   }
+   std::vector<Q> prices;
+   for (double v : proposed) {
+      require(std::isfinite(v), "price");
+      prices.emplace_back(v);
+   }
+   if (work.sized)
+      poolCover(model, unique, prices, upper, winner, work);
+   std::vector<Q> mu;
+   Q lower = model.offset;
+   for (const Q &p : prices)
+      lower += p;
+   for (int j = 0; j < (int)model.stations.size(); ++j) {
+      mu.push_back(exactPrice(model, j, prices, work));
+      lower += mu.back();
+   }
+   require(lower <= upper, "price-check");
+   std::vector<Pattern> pool;
+   for (int j = 0; j < (int)model.stations.size(); ++j) {
+      Q threshold = upper - lower + mu[j];
+      exactPrice(model, j, prices, work, &threshold, &pool);
+   }
+   // Include the incumbent on ties; threshold lists cover every strict improvement.
+   work.charge((pool.size() + winner.size()) * (size_t)(model.items + 1));
+   if (work.sized) {
+      // The start choice can repeat listed patterns; a repeat would double the
+      // cover search's branches without adding a choice.
+      for (auto &p : winner)
+         retain(work, pool.size() + winner.size(), model.items, p);
+      pool.insert(pool.end(), winner.begin(), winner.end());
+      std::sort(pool.begin(), pool.end());
+      pool.erase(std::unique(pool.begin(), pool.end(),
+                             [](const Pattern &a, const Pattern &b) { return !(a < b || b < a); }),
+                 pool.end());
+   } else {
+      retention(pool.size() + winner.size() + unique.size(), model.items);
+      pool.insert(pool.end(), winner.begin(), winner.end());
+   }
+   if (!restrictCommon(pool, model.stations.size(), model.items, work))
+      return {upper, winner, work.nodes};
+   std::vector<Q> extra;
+   for (auto &p : pool) {
+      Q e = reduced(p, prices) - mu[p.station];
+      require(e >= 0, "price-certificate");
+      extra.push_back(e);
+   }
+   bestCover(model, pool, extra, lower, upper, winner, work, std::numeric_limits<long long>::max());
    return {upper, winner, work.nodes};
 }
 inline bool precision(const Q &witness, const Q &transported, double epsilon) {

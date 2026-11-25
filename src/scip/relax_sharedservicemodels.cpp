@@ -61,7 +61,7 @@ Poly affine(SCIP *scip, SCIP_CONS *c, Parser &p, double &lo, double &hi) {
       throw Refuse("constraint-handler");
    return result;
 }
-std::unique_ptr<Source> capture(SCIP *scip) {
+std::unique_ptr<Source> capture(SCIP *scip, bool workbudget) {
    require(!SCIPisExact(scip) && SCIPgetObjsense(scip) == SCIP_OBJSENSE_MINIMIZE &&
                SCIPgetNActivePricers(scip) == 0,
            "solve-mode");
@@ -69,7 +69,8 @@ std::unique_ptr<Source> capture(SCIP *scip) {
    auto out = std::make_unique<Source>();
    auto &m = out->model;
    Parser parser;
-   parser.timed = true;
+   // Under the work budget, recognition is bounded by the parser's operation count alone.
+   parser.timed = !workbudget;
    parser.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
    int nv = SCIPgetNOrigVars(scip);
    require(nv > 0, "empty");
@@ -365,7 +366,7 @@ std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pat
    work.check();
    SCIPlpiSetRealpar(lpi, SCIP_LPPAR_LPTILIM, seconds);
    SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPINFO, 0);
-   int iterations = (int)(2000000 - work.setup);
+   int iterations = (int)(work.setupLimit - work.setup);
    require(iterations > 0, "lp-iteration-budget");
    require(SCIPlpiSetIntpar(lpi, SCIP_LPPAR_LPITLIM, iterations) == SCIP_OKAY, "lp-limit");
    auto status = SCIPlpiSolveDual(lpi);
@@ -374,7 +375,7 @@ std::vector<double> master(SCIP *scip, const Model &model, const std::vector<Pat
    require(SCIPlpiGetIterations(lpi, &used) == SCIP_OKAY && used >= 0 && used <= iterations,
            "lp-iteration-count");
    work.charge(used);
-   require(work.setup < 2000000 && !SCIPlpiIsIterlimExc(lpi), "lp-iteration-budget");
+   require(work.setup < work.setupLimit && !SCIPlpiIsIterlimExc(lpi), "lp-iteration-budget");
    require(status == SCIP_OKAY && SCIPlpiIsDualFeasible(lpi), "lp-solve");
    require(SCIPlpiGetSol(lpi, nullptr, nullptr, dual.data(), nullptr, nullptr) == SCIP_OKAY,
            "lp-dual");
@@ -444,6 +445,7 @@ Q internal(SCIP *scip, const Q &v) {
 // SCIP_RelaxData in the program would break the one-definition rule.
 struct ServiceModelsData {
    SCIP_Bool enabled = TRUE;
+   SCIP_Bool workbudget = FALSE;
    bool tried = false;
    double gate = 0;
    std::unique_ptr<Source> source;
@@ -462,7 +464,7 @@ static SCIP_DECL_RELAXINIT(initServiceModels) {
       return SCIP_OKAY;
    auto start = std::chrono::steady_clock::now();
    try {
-      d->source = capture(scip);
+      d->source = capture(scip, d->workbudget);
    } catch (...) {
    }
    d->gate = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -499,12 +501,17 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
    std::string stop = d->source ? "proof" : "structure";
    long long nodes = 0;
    int guard = 0;
-   double deadline = std::max(0., 2. - d->gate);
+   // Without the work budget, a 2-second cooperative deadline bounds the attempt.
+   // With it, only work counters do, and the clock enforces the solve's time limit.
+   double deadline = d->workbudget ? 1e20 : std::max(0., 2. - d->gate);
    double time;
    SCIPgetRealParam(scip, "limits/time", &time);
    deadline = std::min(deadline, std::max(0., time - SCIPgetSolvingTime(scip)));
    Work work{start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                         std::chrono::duration<double>(deadline))};
+                         std::chrono::duration<double>(std::min(deadline, 1e9)))};
+   work.sized = d->workbudget;
+   if (work.sized)
+      work.setupLimit = 4000000;
    try {
       if (d->source && deadline > 0) {
          auto &s = *d->source;
@@ -627,9 +634,9 @@ static SCIP_DECL_RELAXEXEC(execServiceModels) {
                    "[feature] name=shared-service-models applicable=%d acted=%d seconds=%.9f\n",
                    applicable, acted, elapsed);
    SCIPinfoMessage(scip, nullptr,
-                   "[shared-service-models] nodes=%lld guard_refusals=%d exact_finishes=%d "
-                   "deadline=%.6f elapsed=%.9f\n",
-                   nodes, guard, finished, deadline, elapsed);
+                   "[shared-service-models] nodes=%lld setup=%lld guard_refusals=%d "
+                   "exact_finishes=%d deadline=%.6f elapsed=%.9f\n",
+                   nodes, work.setup, guard, finished, deadline, elapsed);
    return SCIP_OKAY;
 }
 SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
@@ -646,5 +653,10 @@ SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
    SCIP_CALL(SCIPaddBoolParam(scip, "presolving/sharedservicemodels/enabled",
                               "enable root station-pattern optimum certificates", &d->enabled,
                               FALSE, TRUE, nullptr, nullptr));
+   SCIP_CALL(SCIPaddBoolParam(
+       scip, "presolving/sharedservicemodels/workbudget",
+       "bind the certificate on work counters instead of a 2-second deadline, count retained "
+       "patterns by their storage, and start from the best choice among the proposal patterns",
+       &d->workbudget, FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
 }
