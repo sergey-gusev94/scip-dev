@@ -615,8 +615,9 @@ static void dualBarrierTests() {
   data = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
   must(!data->applicable && !data->attempted && !data->acted && fixedNlpCalls == 0);
+  // Other default plugins print their own marker lines; only this feature's count.
   must(infoLog.find("[chordalshor]") == std::string::npos &&
-       infoLog.find("[feature]") == std::string::npos);
+       infoLog.find("[feature] name=chordalshor ") == std::string::npos);
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
