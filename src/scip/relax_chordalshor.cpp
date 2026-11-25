@@ -6,6 +6,7 @@
 #include "scip/pub_expr.h"
 #include "scip/scip_expr.h"
 #include "scip/scip_nlpi.h"
+#include <climits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -1677,8 +1678,11 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
 }
 struct Plugin {
   SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
+  SCIP_RELAX *relax = nullptr;
+  SCIP_HEUR *heur = nullptr; // marks the end of the root heuristics
   std::unique_ptr<Original> original;
   bool applicable = false, acted = false, printed = false, attempted = false;
+  bool afterheuristics = false;
   double seconds = 0, grant = 0;
   long work = 2000000;
   std::string refusal;
@@ -1700,6 +1704,7 @@ SCIP_DECL_RELAXINIT(initChordal) {
     return SCIP_OKAY;
   data->original.reset(new Original);
   data->applicable = data->acted = data->printed = data->attempted = false;
+  data->afterheuristics = false;
   data->seconds = 0;
   data->refusal.clear();
   data->work = 2000000;
@@ -1733,9 +1738,20 @@ SCIP_DECL_RELAXINIT(initChordal) {
 SCIP_DECL_RELAXEXEC(execChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
   *result = SCIP_DIDNOTRUN;
-  // An external probing-relaxation caller must not spend the one root attempt.
-  if (!data->enabled || data->attempted || SCIPinProbing(scip) ||
-      SCIPgetDepth(scip) != 0)
+  // An external probing-relaxation caller must not spend the one attempt.
+  if (!data->enabled || SCIPinProbing(scip))
+    return SCIP_OKAY;
+  // The certificate excludes every point of the original model, so every node
+  // that is still open after it is infeasible as well.
+  if (data->acted) {
+    *result = SCIP_CUTOFF;
+    return SCIP_OKAY;
+  }
+  // The root attempt waits for the root heuristics, so that an incumbent they
+  // find skips it. Without the marking heuristic it runs at once. If SCIP
+  // branches before calling the relaxator again, it runs at the next node.
+  if (data->attempted || (SCIPgetDepth(scip) == 0 && !data->afterheuristics &&
+                          SCIPheurGetFreq(data->heur) >= 0))
     return SCIP_OKAY;
   data->attempted = true;
   if (!data->applicable || !data->original) {
@@ -1800,6 +1816,19 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   marker(scip, *data);
   return SCIP_OKAY;
 }
+// Runs after every other root heuristic (lowest priority) and finds nothing.
+// Without an incumbent it asks SCIP to call the relaxator again at the root.
+SCIP_DECL_HEUREXEC(afterRootHeuristics) {
+  auto data = reinterpret_cast<Plugin *>(SCIPheurGetData(heur));
+  (void)heurtiming, (void)nodeinfeasible;
+  *result = SCIP_DIDNOTRUN;
+  if (!data->enabled || data->attempted || data->afterheuristics)
+    return SCIP_OKAY;
+  data->afterheuristics = true;
+  if (SCIPgetBestSol(scip) == nullptr)
+    SCIPrelaxMarkUnsolved(data->relax);
+  return SCIP_OKAY;
+}
 SCIP_DECL_RELAXEXITSOL(exitSolveChordal) {
   marker(scip, *reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax)));
   return SCIP_OKAY;
@@ -1820,10 +1849,18 @@ SCIP_DECL_RELAXFREE(freeChordal) {
 extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   SCIP_RELAX *relax = nullptr;
   auto data = new Plugin;
+  // Frequency 1: the attempt may fall to the first node after the root, and a
+  // certificate cuts off every later node. Disabled, each call returns at once.
   SCIP_CALL(SCIPincludeRelaxBasic(
       scip, &relax, "chordalshor",
-      "exact original-domain chordal Shor infeasibility certificate", 0, 0, execChordal,
+      "exact original-domain chordal Shor infeasibility certificate", 0, 1, execChordal,
       reinterpret_cast<SCIP_RELAXDATA *>(data)));
+  data->relax = relax;
+  SCIP_CALL(SCIPincludeHeurBasic(
+      scip, &data->heur, "chordalshor",
+      "marks the end of the root heuristics for the chordal Shor relaxator", 'h',
+      INT_MIN / 4, 0, 0, 0, SCIP_HEURTIMING_AFTERNODE, FALSE, afterRootHeuristics,
+      reinterpret_cast<SCIP_HEURDATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
   SCIP_CALL(SCIPsetRelaxExit(scip, relax, exitChordal));
   SCIP_CALL(SCIPsetRelaxExitsol(scip, relax, exitSolveChordal));
