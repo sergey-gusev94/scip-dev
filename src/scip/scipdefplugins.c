@@ -332,6 +332,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
 
    SCIP_CALL( SCIPincludePresolTrimlosscells(scip) );
+   SCIP_CALL( SCIPincludeRelaxChordalShor(scip) );
 
    return SCIP_OKAY;
 }

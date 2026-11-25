@@ -312,6 +312,7 @@ set(scipsources
     scip/benders.c
     scip/benderscut.c
     scip/bendersdefcuts.c
+    scip/relax_chordalshor.cpp
     scip/relax_benders.c
     scip/relax_facilitylagrangian.cpp
     scip/boundstore.c
@@ -569,6 +570,8 @@ set(scipheaders
     scip/benderscut_nogood.h
     scip/benderscut_opt.h
     scip/bendersdefcuts.h
+    scip/relax_chordalshor.h
+    scip/chordal_shor.hpp
     scip/relax_benders.h
     scip/relax_facilitylagrangian.h
     scip/bitencode.h

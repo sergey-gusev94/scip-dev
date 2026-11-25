@@ -281,6 +281,7 @@
 #include "scip/benders_default.h"
 #include "scip/relax_benders.h"
 #include "scip/relax_facilitylagrangian.h"
+#include "scip/relax_chordalshor.h"
 #include "scip/cutsel_hybrid.h"
 #include "scip/cutsel_dynamic.h"
 #include "scip/cutsel_ensemble.h"
