@@ -225,7 +225,7 @@ bool row(SCIP_CONS *cons)
 }
 } // namespace
 SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_Bool *acted,
-                                       int *changes, double maxseconds)
+                                       int *changes, double maxseconds, SCIP_Bool largecap)
 {
    *applicable = FALSE;
    *acted = FALSE;
@@ -452,6 +452,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       if (proposedWidth >= span - shift - 1)
          throw Refusal("window comparison");
       Limits limits;
+      limits.bytes = largecap ? largeLevelBytes : defaultLevelBytes;
       limits.seconds = std::min(maxseconds, std::max(0.0, backstopSeconds -
          std::chrono::duration<double>(std::chrono::steady_clock::now() - attemptBegan).count()));
       bool admitted = false;

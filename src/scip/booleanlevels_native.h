@@ -17,5 +17,5 @@ static inline SCIP_Bool witnessObjectiveCompatible(SCIP* scip, SCIP_Real minimum
 }
 
 SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_Bool *acted,
-                                       int *changes, double maxseconds);
+                                       int *changes, double maxseconds, SCIP_Bool largecap);
 #endif
