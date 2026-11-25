@@ -621,6 +621,92 @@ static void dualBarrierTests() {
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
+// A root heuristic that stores the known feasible point of network(0).
+static SCIP_DECL_HEUREXEC(storeWitness) {
+  (void)heur, (void)heurtiming, (void)nodeinfeasible;
+  *result = SCIP_DIDNOTRUN;
+  if (SCIPgetBestSol(scip)) return SCIP_OKAY;
+  SCIP_SOL *sol = nullptr;
+  SCIP_Bool stored = FALSE;
+  SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+  for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
+    auto var = SCIPgetOrigVars(scip)[i];
+    std::string name = SCIPvarGetName(var);
+    SCIP_CALL(SCIPsetSolVal(scip, sol, var,
+        name == "e" || name == "g" || name == "y" ? 1. : 0.));
+  }
+  SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
+  *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+  return SCIP_OKAY;
+}
+// Records whether the attempt had run when the other root heuristics ran.
+static bool attemptedAtHeuristics = true;
+static SCIP_DECL_HEUREXEC(probeOrder) {
+  (void)heur, (void)heurtiming, (void)nodeinfeasible;
+  attemptedAtHeuristics = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")))->attempted;
+  *result = SCIP_DIDNOTRUN;
+  return SCIP_OKAY;
+}
+// With heuristics on, the attempt waits for the root heuristics.
+static void deferralTests() {
+  auto must = [](bool v) { if (!v) throw std::runtime_error("deferred attempt"); };
+  auto setup = [](SCIP *scip, long long nodes) {
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
+    ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+    ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+    ok(SCIPsetLongintParam(scip, "limits/nodes", nodes));
+    ok(SCIPsetRealParam(scip, "limits/time", 60));
+  };
+  fixedProposal = true;
+  // Infeasible: the attempt runs after the other root heuristics and proves
+  // infeasibility. Here SCIP branches at the root anyway; the relaxator cuts
+  // off both children.
+  SCIP *scip = network(.05);
+  SCIP_HEUR *probe = nullptr;
+  ok(SCIPincludeHeurBasic(scip, &probe, "order-probe", "root heuristic order",
+      'p', 0, 0, 0, 0, SCIP_HEURTIMING_AFTERNODE, FALSE, probeOrder, nullptr));
+  setup(scip, 10);
+  fixedNlpCalls = 0;
+  attemptedAtHeuristics = true;
+  ok(SCIPsolve(scip));
+  auto data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(!attemptedAtHeuristics && data->attempted && data->acted && fixedNlpCalls == 0);
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) <= 3);
+  ok(SCIPfree(&scip));
+  // Feasible: a root heuristic stores a point first, so neither the barrier
+  // nor the NLP proposal runs.
+  scip = network(0);
+  SCIP_HEUR *witness = nullptr;
+  ok(SCIPincludeHeurBasic(scip, &witness, "witness-heuristic-test",
+      "known original-model feasible point", 'w', 0, 0, 0, 0,
+      SCIP_HEURTIMING_AFTERNODE, FALSE, storeWitness, nullptr));
+  collectOutput(scip);
+  setup(scip, 1);
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(data->attempted && !data->acted && fixedNlpCalls == 0);
+  must(data->refusal == "existing feasible witness");
+  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos);
+  ok(SCIPfree(&scip));
+  // When the heuristic does not run at the root, the attempt falls to the
+  // first node after it, and the certificate cuts off every later node.
+  scip = network(.05);
+  setup(scip, 100);
+  ok(SCIPsetIntParam(scip, "heuristics/chordalshor/freqofs", 1));
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  data = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  must(data->attempted && data->acted && fixedNlpCalls == 0);
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) > 1);
+  ok(SCIPfree(&scip));
+  fixedProposal = false;
+}
 int main() {
   try {
     for (double gap : {0., 5e-7, .05}) {
@@ -695,8 +781,9 @@ int main() {
     moreNative();
     infeasibilityTests();
     dualBarrierTests();
+    deferralTests();
     std::cout << "native original rows, accepted boundary, witness veto, "
-                 "epigraph projection, scaled norms and dual barrier passed\n";
+                 "epigraph projection, scaled norms, dual barrier and deferral passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 10;

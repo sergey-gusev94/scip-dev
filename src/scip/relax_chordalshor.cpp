@@ -1679,10 +1679,9 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
 struct Plugin {
   SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
   SCIP_RELAX *relax = nullptr;
-  SCIP_HEUR *heur = nullptr; // marks the end of the root heuristics
+  SCIP_HEUR *heur = nullptr; // runs the attempt after the root heuristics
   std::unique_ptr<Original> original;
   bool applicable = false, acted = false, printed = false, attempted = false;
-  bool afterheuristics = false;
   double seconds = 0, grant = 0;
   long work = 2000000;
   std::string refusal;
@@ -1704,7 +1703,6 @@ SCIP_DECL_RELAXINIT(initChordal) {
     return SCIP_OKAY;
   data->original.reset(new Original);
   data->applicable = data->acted = data->printed = data->attempted = false;
-  data->afterheuristics = false;
   data->seconds = 0;
   data->refusal.clear();
   data->work = 2000000;
@@ -1735,24 +1733,8 @@ SCIP_DECL_RELAXINIT(initChordal) {
           .count();
   return SCIP_OKAY;
 }
-SCIP_DECL_RELAXEXEC(execChordal) {
-  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
-  *result = SCIP_DIDNOTRUN;
-  // An external probing-relaxation caller must not spend the one attempt.
-  if (!data->enabled || SCIPinProbing(scip))
-    return SCIP_OKAY;
-  // The certificate excludes every point of the original model, so every node
-  // that is still open after it is infeasible as well.
-  if (data->acted) {
-    *result = SCIP_CUTOFF;
-    return SCIP_OKAY;
-  }
-  // The root attempt waits for the root heuristics, so that an incumbent they
-  // find skips it. Without the marking heuristic it runs at once. If SCIP
-  // branches before calling the relaxator again, it runs at the next node.
-  if (data->attempted || (SCIPgetDepth(scip) == 0 && !data->afterheuristics &&
-                          SCIPheurGetFreq(data->heur) >= 0))
-    return SCIP_OKAY;
+// The single attempt. A certificate sets acted for the rest of the solve.
+SCIP_RETCODE attempt(SCIP *scip, Plugin *data) {
   data->attempted = true;
   if (!data->applicable || !data->original) {
     marker(scip, *data);
@@ -1775,7 +1757,6 @@ SCIP_DECL_RELAXEXEC(execChordal) {
       data->refusal = "objective limit prevents infeasibility claim";
     } else if (data->dualbarrier &&
                dualBarrierStage(scip, original, domain, accepted, budget)) {
-      *result = SCIP_CUTOFF;
       data->acted = true;
     } else {
       auto proposal = produce(scip, original, budget);
@@ -1795,7 +1776,6 @@ SCIP_DECL_RELAXEXEC(execChordal) {
           SCIPinfoMessage(scip, nullptr,
               "[chordalshor] exact accepted-point infeasibility margin=%s\n",
               cert.value.str().c_str());
-          *result = SCIP_CUTOFF;
           data->acted = true;
         } else if (cert.value > 0) {
           data->refusal = "infeasibility proposal conflicts with feasible witness";
@@ -1816,16 +1796,35 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   marker(scip, *data);
   return SCIP_OKAY;
 }
-// Runs after every other root heuristic (lowest priority) and finds nothing.
-// Without an incumbent it asks SCIP to call the relaxator again at the root.
+SCIP_DECL_RELAXEXEC(execChordal) {
+  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
+  *result = SCIP_DIDNOTRUN;
+  // An external probing-relaxation caller must not spend the one attempt.
+  if (!data->enabled || SCIPinProbing(scip))
+    return SCIP_OKAY;
+  // At the root the heuristic below makes the attempt, after the other root
+  // heuristics. The relaxator makes it only with that heuristic disabled, or
+  // at the first node after the root if the heuristic did not run there.
+  if (!data->attempted &&
+      (SCIPgetDepth(scip) > 0 || SCIPheurGetFreq(data->heur) < 0))
+    SCIP_CALL(attempt(scip, data));
+  // The certificate excludes every point of the original model, so every
+  // node is infeasible, including those still open when it was found.
+  if (data->acted)
+    *result = SCIP_CUTOFF;
+  return SCIP_OKAY;
+}
+// Lowest priority: at the root it runs after every other heuristic, so that
+// an incumbent they find skips the attempt. It never finds a solution. After
+// a certificate SCIP calls the relaxator again at the root, or at each node.
 SCIP_DECL_HEUREXEC(afterRootHeuristics) {
   auto data = reinterpret_cast<Plugin *>(SCIPheurGetData(heur));
   (void)heurtiming, (void)nodeinfeasible;
   *result = SCIP_DIDNOTRUN;
-  if (!data->enabled || data->attempted || data->afterheuristics)
+  if (!data->enabled || data->attempted)
     return SCIP_OKAY;
-  data->afterheuristics = true;
-  if (SCIPgetBestSol(scip) == nullptr)
+  SCIP_CALL(attempt(scip, data));
+  if (data->acted)
     SCIPrelaxMarkUnsolved(data->relax);
   return SCIP_OKAY;
 }
@@ -1850,7 +1849,7 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   SCIP_RELAX *relax = nullptr;
   auto data = new Plugin;
   // Frequency 1: the attempt may fall to the first node after the root, and a
-  // certificate cuts off every later node. Disabled, each call returns at once.
+  // certificate cuts off every node. Disabled, each call returns at once.
   SCIP_CALL(SCIPincludeRelaxBasic(
       scip, &relax, "chordalshor",
       "exact original-domain chordal Shor infeasibility certificate", 0, 1, execChordal,
@@ -1858,7 +1857,7 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   data->relax = relax;
   SCIP_CALL(SCIPincludeHeurBasic(
       scip, &data->heur, "chordalshor",
-      "marks the end of the root heuristics for the chordal Shor relaxator", 'h',
+      "chordal Shor infeasibility attempt after the root heuristics", 'h',
       INT_MIN / 4, 0, 0, 0, SCIP_HEURTIMING_AFTERNODE, FALSE, afterRootHeuristics,
       reinterpret_cast<SCIP_HEURDATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
