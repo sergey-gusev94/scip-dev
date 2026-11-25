@@ -650,7 +650,9 @@ static SCIP_DECL_HEUREXEC(probeOrder) {
 }
 // With heuristics on, the attempt waits for the root heuristics.
 static void deferralTests() {
-  auto must = [](bool v) { if (!v) throw std::runtime_error("deferred attempt"); };
+  auto must = [](bool v, const char *what) {
+    if (!v) throw std::runtime_error(std::string("deferred attempt: ") + what);
+  };
   auto setup = [](SCIP *scip, long long nodes) {
     ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
     ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
@@ -673,12 +675,17 @@ static void deferralTests() {
   ok(SCIPsolve(scip));
   auto data = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  must(!attemptedAtHeuristics && data->attempted && data->acted && fixedNlpCalls == 0);
-  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) <= 3);
+  must(!attemptedAtHeuristics, "order");
+  must(data->attempted && data->acted && fixedNlpCalls == 0, "root certificate");
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) <= 3, "root status");
   ok(SCIPfree(&scip));
   // Feasible: a root heuristic stores a point first, so neither the barrier
-  // nor the NLP proposal runs.
+  // nor the NLP proposal runs. Maximizing y without separation keeps the root
+  // gap open, so SCIP still calls the remaining heuristics after the point is
+  // stored (a closed gap ends the root before them and skips the attempt).
   scip = network(0);
+  ok(SCIPchgVarObj(scip, SCIPfindVar(scip, "y"), -1.));
+  ok(SCIPsetSeparating(scip, SCIP_PARAMSETTING_OFF, TRUE));
   SCIP_HEUR *witness = nullptr;
   ok(SCIPincludeHeurBasic(scip, &witness, "witness-heuristic-test",
       "known original-model feasible point", 'w', 0, 0, 0, 0,
@@ -689,9 +696,9 @@ static void deferralTests() {
   ok(SCIPsolve(scip));
   data = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  must(data->attempted && !data->acted && fixedNlpCalls == 0);
-  must(data->refusal == "existing feasible witness");
-  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos);
+  must(data->attempted && !data->acted && fixedNlpCalls == 0, "skip");
+  must(data->refusal == "existing feasible witness", "skip reason");
+  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos, "no barrier");
   ok(SCIPfree(&scip));
   // When the heuristic does not run at the root, the attempt falls to the
   // first node after it, and the certificate cuts off every later node.
@@ -702,8 +709,8 @@ static void deferralTests() {
   ok(SCIPsolve(scip));
   data = reinterpret_cast<Plugin *>(
       SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
-  must(data->attempted && data->acted && fixedNlpCalls == 0);
-  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) > 1);
+  must(data->attempted && data->acted && fixedNlpCalls == 0, "node certificate");
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) > 1, "node status");
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
