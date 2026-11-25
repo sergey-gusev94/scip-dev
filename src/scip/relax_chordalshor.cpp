@@ -1854,12 +1854,14 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
       scip, &relax, "chordalshor",
       "exact original-domain chordal Shor infeasibility certificate", 0, 1, execChordal,
       reinterpret_cast<SCIP_RELAXDATA *>(data)));
-  // Root only, called last in its round. A distinct name keeps it apart from
-  // the feature's marker name in the statistics tables.
+  // Root only. The highest priority puts it first in the first round, which a
+  // lower one would not guarantee: a round skips the remaining separators once
+  // enough cuts are found. A distinct name keeps it apart from the feature's
+  // marker name in the statistics tables.
   SCIP_CALL(SCIPincludeSepaBasic(
       scip, &data->sepa, "chordalshor-root",
       "chordal Shor infeasibility attempt in the first root separation round",
-      INT_MIN / 4, 0, 1., FALSE, FALSE, rootSeparation, nullptr,
+      INT_MAX / 4, 0, 1., FALSE, FALSE, rootSeparation, nullptr,
       reinterpret_cast<SCIP_SEPADATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
   SCIP_CALL(SCIPsetRelaxExit(scip, relax, exitChordal));
