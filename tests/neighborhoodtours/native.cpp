@@ -543,15 +543,17 @@ int main( int argc, char **argv )
       }
       call( SCIPfree( &s ) );
    }
-   for( int scenario : { 0, 1, 2 } )
+   for( int scenario : { 0, 1, 2, 3 } )
    {
       bool parallel = scenario == 1;
       bool primalcheck = scenario != 2;
+      bool outsidetree = scenario == 3;
       s = parallel ? model( 0, 1 ) : model();
       call( SCIPsetBoolParam( s, "lp/checkprimfeas", primalcheck ) );
       if( !SCIPfindSepa( s, "neighborhoodtours" ) )
          call( SCIPincludeSepaNeighborhoodtours( s ) );
       call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/enabled", TRUE ) );
+      call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/outsidetree", outsidetree ) );
       call( SCIPsetIntParam( s, "presolving/maxrounds", 0 ) );
       call( SCIPsetIntParam( s, "separating/maxroundsroot", 1 ) );
       call( SCIPsetHeuristics( s, SCIP_PARAMSETTING_OFF, TRUE ) );
@@ -573,18 +575,25 @@ int main( int argc, char **argv )
       CHECK( !observation.premature );
       CHECK( observation.branchcalls == 1 );
       CHECK( observation.actedatbranch == acts );
-      if( data->acted )
+      if( data->acted && !outsidetree )
       {
          CHECK( data->publicationlpiterations > 0 );
          CHECK( SCIPgetDualbound( s ) > 55.9 );
          CHECK( observation.children > 0 );
          CHECK( observation.childbounds );
       }
+      if( outsidetree )
+      {
+         // Published outside the tree: reported, but no node bound and no restart guard.
+         CHECK( data->acted && !data->restartguard );
+         CHECK( SCIPgetReportedDualbound( s ) > 55.9 );
+         CHECK( SCIPgetDualbound( s ) < SCIPgetReportedDualbound( s ) );
+      }
       SCIP_RESULT result = SCIP_DIDNOTFIND;
       call( execute( s, SCIPfindSepa( s, "neighborhoodtours" ), &result, FALSE, 0 ) );
       CHECK( result == SCIP_DIDNOTRUN );
       int restarts = -1;
-      if( parallel )
+      if( parallel || outsidetree )
       {
          call( SCIPgetIntParam( s, "presolving/maxrestarts", &restarts ) );
          CHECK( restarts == 4 );

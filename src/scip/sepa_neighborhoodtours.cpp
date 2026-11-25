@@ -48,6 +48,7 @@ namespace
 struct ToursData
 {
    SCIP_Bool enabled = FALSE;
+   SCIP_Bool outsidetree = FALSE; // publish with SCIPpublishLowerbound(): no node bound changes, no restart guard
    int lastrun = -1;
    double seconds = 0;
    bool applicable = false, acted = false, marked = false;
@@ -794,29 +795,38 @@ static SCIP_RETCODE publish( SCIP *scip, SCIP_SEPA *sepa )
          if( !std::isfinite( external ) || SCIPisInfinity( scip, std::fabs( external ) ) ||
              SCIPtransformObj( scip, external ) > internal )
             throw Refusal( "objective conversion" );
-         // The accepted-set certificate belongs to this final presolve model.
-         // Prevent a later presolve restart from silently loosening its premises.
-         // Restore the user's setting at solving-stage exit; off/refused solves
-         // never change it. Bound tightening inside this run remains native.
-         if( !data->restartguard )
-         {
-            SCIP_CALL( SCIPgetIntParam( scip, "presolving/maxrestarts", &data->savedrestarts ) );
-            SCIP_CALL( SCIPsetIntParam( scip, "presolving/maxrestarts", 0 ) );
-            data->restartguard = true;
-         }
-         SCIP_CALL( SCIPupdateLocalDualbound( scip, external ) );
          data->installed = SCIPtransformObj( scip, external );
          data->audited = true;
-         // Children already exist at NODEBRANCHED. Update them now so the
-         // open-node minimum reflects the certificate immediately.
-         SCIP_NODE **children = nullptr;
-         int nchildren = 0;
-         SCIP_CALL( SCIPgetChildren( scip, &children, &nchildren ) );
-         for( int k = 0; k < nchildren; ++k )
-         {
-            SCIP_CALL( SCIPupdateNodeLowerbound( scip, children[k], SCIPtransformObj( scip, external ) ) );
-         }
          data->acted = true;
+         if( data->outsidetree )
+         {
+            // Outside the tree the bound changes no node, and a restart
+            // discards it, so the search and its restarts stay native.
+            SCIP_CALL( SCIPpublishLowerbound( scip, data->installed ) );
+         }
+         else
+         {
+            // The accepted-set certificate belongs to this final presolve model.
+            // Prevent a later presolve restart from silently loosening its premises.
+            // Restore the user's setting at solving-stage exit; off/refused solves
+            // never change it. Bound tightening inside this run remains native.
+            if( !data->restartguard )
+            {
+               SCIP_CALL( SCIPgetIntParam( scip, "presolving/maxrestarts", &data->savedrestarts ) );
+               SCIP_CALL( SCIPsetIntParam( scip, "presolving/maxrestarts", 0 ) );
+               data->restartguard = true;
+            }
+            SCIP_CALL( SCIPupdateLocalDualbound( scip, external ) );
+            // Children already exist at NODEBRANCHED. Update them now so the
+            // open-node minimum reflects the certificate immediately.
+            SCIP_NODE **children = nullptr;
+            int nchildren = 0;
+            SCIP_CALL( SCIPgetChildren( scip, &children, &nchildren ) );
+            for( int k = 0; k < nchildren; ++k )
+            {
+               SCIP_CALL( SCIPupdateNodeLowerbound( scip, children[k], data->installed ) );
+            }
+         }
       }
       data->refusal = "none";
       SCIPinfoMessage( scip, nullptr,
@@ -845,6 +855,8 @@ static SCIP_DECL_EVENTEXEC( rootexit )
    if( SCIPeventGetType( event ) & SCIP_EVENTTYPE_SOLFOUND )
    {
       SCIP_SOL *sol = SCIPeventGetSol( event );
+      if( data->audited && data->outsidetree && data->lastrun != SCIPgetNRuns( scip ) )
+         data->audited = false; // a restart discarded the published bound
       if( data->audited && sol != nullptr && !( SCIPgetSolTransObj( scip, sol ) >= data->installed ) )
       {
          ++data->failures;
@@ -955,5 +967,9 @@ extern "C" SCIP_RETCODE SCIPincludeSepaNeighborhoodtours( SCIP *scip )
    SCIP_CALL( SCIPaddBoolParam( scip, "presolving/neighborhoodtours/enabled",
                                 "enable root neighborhood cycle-cover certificates", &data->enabled, FALSE, TRUE,
                                 nullptr, nullptr ) );
+   SCIP_CALL( SCIPaddBoolParam( scip, "presolving/neighborhoodtours/outsidetree",
+                                "publish the certificate outside the tree, for the reported dual bound and the closing "
+                                "test only",
+                                &data->outsidetree, FALSE, FALSE, nullptr, nullptr ) );
    return SCIP_OKAY;
 }
