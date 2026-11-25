@@ -259,6 +259,65 @@ static void restartCheck()
    SCIPfree(&scip);
    std::cout << "root publication and forced restart preserve a feasible bound and reset conversion work\n";
 }
+struct Solve
+{
+   long long nodes, lpiterations;
+   double primal, dual, reported;
+};
+// A pricer that never adds a column.
+static SCIP_DECL_PRICERREDCOST(priceNothing)
+{
+   (void)scip, (void)pricer, (void)lowerbound, (void)stopearly;
+   *result = SCIP_SUCCESS;
+   return SCIP_OKAY;
+}
+enum class Variant
+{
+   Plain,
+   OtherObjective, // another column has an objective coefficient
+   Pricer          // a pricer is active
+};
+static Solve solveSynthetic(bool enabled, bool outsidetree, Variant variant)
+{
+   SCIP* scip = synthetic("ordinary");
+   SCIPsetBoolParam(scip, "constraints/packingfloors/enabled", enabled);
+   SCIPsetBoolParam(scip, "constraints/packingfloors/outsidetree", outsidetree);
+   SCIPsetRealParam(scip, "limits/time", 1e20);
+   if(variant == Variant::OtherObjective)
+      addVariable(scip, "w", 0, 1, 1);
+   if(variant == Variant::Pricer)
+   {
+      SCIP_PRICER* pricer = nullptr;
+      assert(SCIPincludePricerBasic(scip, &pricer, "nothing", "never adds a column", 0, FALSE, priceNothing, nullptr,
+                                    nullptr) == SCIP_OKAY);
+      assert(SCIPactivatePricer(scip, pricer) == SCIP_OKAY);
+   }
+   assert(SCIPsolve(scip) == SCIP_OKAY);
+   Solve r{SCIPgetNTotalNodes(scip), SCIPgetNLPIterations(scip), SCIPgetPrimalbound(scip), SCIPgetDualbound(scip),
+           SCIPgetReportedDualbound(scip)};
+   SCIPfree(&scip);
+   return r;
+}
+static void outsideTreeCheck()
+{
+   // Outside the tree, the floor changes no node, LP or incumbent and is only reported.
+   for(Variant variant : {Variant::Plain, Variant::OtherObjective, Variant::Pricer})
+   {
+      Solve off = solveSynthetic(false, false, variant);
+      Solve out = solveSynthetic(true, true, variant);
+      assert(out.nodes == off.nodes && out.lpiterations == off.lpiterations);
+      assert(out.primal == off.primal && out.dual == off.dual);
+      assert(off.reported == off.dual);
+      if(variant != Variant::Plain)
+         assert(out.reported == out.dual); // the carrier may not carry the whole objective: nothing is published
+      else
+      {
+         assert(out.reported > 2.5 && out.reported <= 4 - 1.25);
+         assert(out.reported > out.dual || out.dual >= out.primal);
+      }
+   }
+   std::cout << "the floor published outside the tree is reported without changing the search\n";
+}
 int main(int argc, char** argv)
 {
    if(argc == 1)
@@ -267,6 +326,7 @@ int main(int argc, char** argv)
       spreadChecks();
       syntheticChecks();
       restartCheck();
+      outsideTreeCheck();
       Budget b(2000000);
       assert(window(1, 0, 2) <= 2);
       assert(window(1, 0, 2) > 1.999999);

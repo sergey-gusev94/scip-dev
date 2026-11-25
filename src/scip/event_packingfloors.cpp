@@ -1454,9 +1454,28 @@ Certificate certificate(Reader& rd, const std::vector<Row>& rows, const Block& b
    double error = (I(env.allowance(rows[block.product])) + env.allowance(rows[block.link])).h;
    return {block.carrier, (I(area) - block.offset - error).l, inf};
 }
+// The transformed objective floor implied by bounds on an active carrier that
+// carries the whole objective; -inf when another column has an objective coefficient,
+// or when a pricer is active, because columns it has not priced yet may have one.
+double objectiveFloor(SCIP* scip, SCIP_VAR* carrier, double lower, double upper)
+{
+   if(SCIPgetNActivePricers(scip) > 0)
+      return -inf;
+   SCIP_VAR** vars = SCIPgetVars(scip);
+   for(int i = 0; i < SCIPgetNVars(scip); ++i)
+      if(vars[i] != carrier && SCIPvarGetObj(vars[i]) != 0)
+         return -inf;
+   double c = SCIPvarGetObj(carrier);
+   if(c > 0 && std::isfinite(lower))
+      return (I(c) * lower).l;
+   if(c < 0 && std::isfinite(upper))
+      return (I(c) * upper).l;
+   return -inf;
+}
 struct Data
 {
    SCIP_Bool enabled = FALSE;
+   SCIP_Bool outsidetree = FALSE; // publish the objective floor outside the tree instead of carrier bounds
    int filter = -1;
    bool done = false;
 #ifdef PACKINGFLOORS_TEST
@@ -1546,6 +1565,18 @@ SCIP_DECL_EVENTEXEC(execute)
          }
          if(lower > SCIPvarGetUbGlobal(m.var) || upper < SCIPvarGetLbGlobal(m.var))
             throw Refuse(__LINE__);
+         if(d->outsidetree)
+         {
+            double floor = objectiveFloor(scip, m.var, lower, upper);
+            if(floor > -inf && floor > SCIPgetLowerbound(scip) && !SCIPisInfinity(scip, std::abs(floor)))
+            {
+               SCIP_CALL(SCIPpublishLowerbound(scip, floor));
+               SCIPinfoMessage(scip, nullptr, "packingfloors published=%.17g lower=%.17g upper=%.17g\n", floor, lower,
+                               upper);
+               acted = true;
+            }
+            continue;
+         }
          if(std::isfinite(lower) && SCIPisGT(scip, lower, SCIPvarGetLbGlobal(m.var)))
          {
             SCIP_CALL(SCIPchgVarLbGlobal(scip, m.var, lower));
@@ -1614,5 +1645,9 @@ extern "C" SCIP_RETCODE SCIPincludeEventhdlrPackingfloors(SCIP* scip)
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/packingfloors/enabled",
                               "enable certified planar packing carrier bounds", &d->enabled, FALSE, FALSE, nullptr,
                               nullptr));
+   SCIP_CALL(SCIPaddBoolParam(scip, "constraints/packingfloors/outsidetree",
+                              "publish the implied objective floor outside the tree, for the reported dual bound and "
+                              "the closing test only",
+                              &d->outsidetree, FALSE, FALSE, nullptr, nullptr));
    return SCIP_OKAY;
 }
