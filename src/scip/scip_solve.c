@@ -1708,9 +1708,10 @@ SCIP_RETCODE freeSolve(
       scip->stat->inrestart = TRUE;
 
       /* copy the current dual bound into the problem data structure such that it can be used initialize the new search
-       * tree. Transport through the floating-point objective map could strengthen an active fractional bound.
+       * tree. Transport through the floating-point objective map could strengthen an active fractional or
+       * one-hot grid bound.
        */
-      if( !scip->fractionalboundactive )
+      if( !scip->fractionalboundactive && !scip->onehotgridboundactive )
          SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
    }
 
@@ -2756,7 +2757,7 @@ SCIP_RETCODE SCIPsolve(
    /* automatic restarting loop */
    /* Honor the same certificate restart guards when resuming an interrupted solve. */
    restart = scip->set->stage == SCIP_STAGE_SOLVING && scip->stat->userrestart
-      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip);
+      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip) && !scip->onehotgridboundactive;
 
    do
    {

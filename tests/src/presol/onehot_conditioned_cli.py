@@ -56,10 +56,48 @@ def test_paid_assignment_bound_is_refused(tmp_path):
     objective = 3+8*d-8*d*d-200000*d*(1-d)
     solution = "\n".join(f"{v} {x:.17g}" for v, x in
                           [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
-    output = run(tmp_path, ASSIGNMENT, solution)
+    output = run(tmp_path, ASSIGNMENT, solution, ["set presolving onehotfloor gridbound FALSE"])
     assert "applicable=1 acted=0" in output, output
     assert "paid_bound_refused=1" in output
     assert "conditional_bound=" not in output and "attainer_stored=" not in output
+
+
+def test_default_grid_bound_installs_below_accepted_point(tmp_path):
+    d = 5e-7
+    objective = 3+8*d-8*d*d-200000*d*(1-d)
+    solution = "\n".join(f"{v} {x:.17g}" for v, x in
+                          [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
+    # The grid bound is on by default, so this test sets no switch.
+    output = run(tmp_path, ASSIGNMENT, solution,
+                 ["set limits nodes 1",
+                  # Other presolvers would solve this small model before the root.
+                  "set presolving emphasis off", "set presolving onehotfloor maxrounds 1",
+                  "set presolving maxrounds 1"])
+    assert "accepted as candidate" in output, output
+    assert "pending=1" in output and "installed=1 reason=installed" in output, output
+    assert "applicable=1 acted=1" in output, output
+    paid = float(re.search(r"paid_bound=(\S+)", output).group(1))
+    dual = float(re.search(r"Dual Bound\s*:\s*(\S+)", output).group(1))
+    assert 2.5 < paid <= objective-2.5e-7 and dual >= paid, output
+
+
+def test_grid_bound_pays_outward_integrality_radius(tmp_path):
+    # Binary64 0.999999 passes SCIP's integrality test at feastol 1e-6, although its
+    # distance to 1 exceeds the tolerance.
+    d = 1e-6
+    objective = 3+8*d-8*d*d-200000*d*(1-d)
+    solution = "\n".join(f"{v} {x:.17g}" for v, x in
+                          [("a", 1-d), ("b", d), ("c", d), ("d", 1-d), ("z", objective-2.5e-7)])+"\n"
+    output = run(tmp_path, ASSIGNMENT, solution,
+                 ["set presolving onehotfloor gridbound TRUE", "set limits nodes 1",
+                  "set presolving emphasis off", "set presolving onehotfloor maxrounds 1",
+                  "set presolving maxrounds 1"])
+    assert "accepted as candidate" in output, output
+    assert "pending=1" in output and "installed=1 reason=installed" in output, output
+    paid = float(re.search(r"paid_bound=(\S+)", output).group(1))
+    dual = float(re.search(r"Dual Bound\s*:\s*(\S+)", output).group(1))
+    primal = float(re.search(r"Primal Bound\s*:\s*(\S+)", output).group(1))
+    assert paid <= objective-2.5e-7 and paid <= primal and dual >= paid, output
 
 
 def test_nonzero_side_noise_branch_refuses(tmp_path):
@@ -155,7 +193,7 @@ def test_exact_witness_outside_carrier_domain_refuses(tmp_path):
 def test_admitted_scaled_grid_publishes_no_paid_bound(tmp_path, capacity):
     body = ASSIGNMENT.replace("bin1: a + c = 1", "bin1: "+capacity).replace(
         "bin2: b + d = 1", "bin2: "+capacity.replace("a", "b").replace("c", "d"))
-    output = run(tmp_path, body, extra=["set limits nodes 1"])
+    output = run(tmp_path, body, extra=["set presolving onehotfloor gridbound FALSE", "set limits nodes 1"])
     assert "applicable=1 acted=0" in output and "paid_bound_refused=1" in output
     assert "conditional_bound=" not in output
 
