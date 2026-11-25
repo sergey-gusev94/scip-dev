@@ -109,6 +109,31 @@
 #define NINITCALLS 1000L                /**< minimum number of calls to SCIPsolveIsStopped() prior to dynamic clock skips */
 #define SAFETYFACTOR 1e-2               /**< the probability that SCIP skips the clock call after the time limit has already been reached */
 
+/** returns whether the relative or absolute gap limit is reached; a lower bound published outside the tree with
+ *  SCIPpublishLowerbound() counts, capped at the upper bound
+ */
+static
+SCIP_Bool gapLimitReached(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_STAT*            stat                /**< dynamic problem statistics */
+   )
+{
+   SCIP_Real upperbound;
+   SCIP_Real lowerbound;
+
+   if( SCIPsetIsInfinity(set, -stat->publishedlowerbound) )
+      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap)
+         || SCIPsetIsLT(set, (SCIPgetUpperbound(set->scip) - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+
+   upperbound = SCIPgetUpperbound(set->scip);
+   lowerbound = SCIPgetLowerbound(set->scip);
+   lowerbound = MAX(lowerbound, stat->publishedlowerbound);
+   lowerbound = MIN(lowerbound, upperbound);
+
+   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap)
+      || SCIPsetIsLT(set, (upperbound - lowerbound) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+}
+
 /** returns whether the solving process will be / was stopped before proving optimality;
  *  if the solving process was stopped, stores the reason as status in stat
  */
@@ -203,9 +228,7 @@ SCIP_Bool SCIPsolveIsStopped(
    }
    if( SCIPgetConcurrentMemTotal(set->scip) >= set->limit_memory*1048576.0 - stat->externmemestim * (1.0 + SCIPgetNConcurrentSolvers(set->scip)) )
       stat->status = SCIP_STATUS_MEMLIMIT;
-   else if( SCIPgetNLimSolsFound(set->scip) > 0
-      && (SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap)
-         || SCIPsetIsLT(set, (SCIPgetUpperbound(set->scip) - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip), set->limit_absgap )) )
+   else if( SCIPgetNLimSolsFound(set->scip) > 0 && gapLimitReached(set, stat) )
       stat->status = SCIP_STATUS_GAPLIMIT;
    else if( set->limit_primal != SCIP_INVALID && !SCIPsetIsPositive(set, (int)SCIPgetObjsense(set->scip) * (SCIPgetPrimalbound(set->scip) - set->limit_primal)) ) /*lint !e777*/
       stat->status = SCIP_STATUS_PRIMALLIMIT;
@@ -5332,6 +5355,16 @@ SCIP_RETCODE SCIPsolveCIP(
       SCIP_Bool branched;
 
       assert(BMSgetNUsedBufferMemory(mem->buffer) == 0);
+
+      /* a lower bound published outside the tree that reaches the cutoff bound closes the search; this is done here,
+       * outside of any event processing, because cutting off nodes frees them and issues events
+       */
+      if( !SCIPsetIsInfinity(set, -stat->publishedlowerbound) && SCIPtreeGetNNodes(tree) > 0
+         && SCIPsetIsGE(set, stat->publishedlowerbound, primal->cutoffbound) )
+      {
+         SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventqueue, eventfilter, lp, primal->cutoffbound) );
+         nextnode = NULL;
+      }
 
       foundsol = FALSE;
       infeasible = FALSE;
