@@ -461,3 +461,10 @@ if(CHORDALSHOR_HAS_BOOST)
     add_test(NAME chordalshor_exact COMMAND chordalshor_exact)
     add_test(NAME chordalshor_native COMMAND chordalshor_native)
 endif()
+
+# The allocation exact search and its SCIP plugin; does not require Criterion.
+add_executable(allocationexact_test EXCLUDE_FROM_ALL src/event/allocationexact.cpp)
+target_include_directories(allocationexact_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${Boost_INCLUDE_DIRS})
+target_link_libraries(allocationexact_test PRIVATE libscip)
+add_dependencies(unittests allocationexact_test)
+add_test(NAME allocationexact COMMAND allocationexact_test)

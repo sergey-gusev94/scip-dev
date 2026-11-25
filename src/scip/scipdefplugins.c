@@ -45,6 +45,7 @@
 #include "scip/sepa_frustratedcycles.h"
 #include "scip/presol_trimlosscells.h"
 #include "scip/event_dualgap.h"
+#include "scip/event_allocationexact.h"
 #include "scip/event_packingfloors.h"
 
 /** includes default plugins into SCIP with respect to priorities */
@@ -330,6 +331,7 @@ SCIP_RETCODE SCIPincludeDefaultPlugins(
    SCIP_CALL( SCIPincludeRelaxFacilitylagrangian(scip) );
    /* Event handlers append without sorting or a scheduling priority. */
    SCIP_CALL( SCIPincludeEventhdlrDualgap(scip) );
+   SCIP_CALL( SCIPincludeEventhdlrAllocationexact(scip) );
 
    SCIP_CALL( SCIPincludePresolTrimlosscells(scip) );
    SCIP_CALL( SCIPincludeRelaxChordalShor(scip) );
