@@ -903,7 +903,7 @@ static SCIP_RETCODE duplicateFixture(SCIP *scip) {
       return SCIP_OKAY;
    duplicateRan = true;
    state.root = true;
-   state.completion = TRUE; // switched on here, after the root-start search of the production route
+   state.completion = TRUE; // switched on here, so that the production root call stays the paid one
    state.feastol = SCIPfeastol(scip);
    state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
    state.ready = true;
@@ -930,8 +930,11 @@ static void exactCompletionRegressions() {
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/root.cip", nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125 && state.exactStored == 1,
+      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125 && state.exactStored == 1 &&
+                  !state.exactEqualWitness && state.exactWitnessValue == 0.28125,
               "root completion did not close");
+      // The root search runs after the root LP: it reads the LP duals for its multiplier proposal.
+      require(state.engine->counters.lpattempts == 1, "root completion ran before the root LP");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNTotalNodes(scip) == 1 &&
                   SCIPgetPrimalbound(scip) == 0.28125 && SCIPgetDualbound(scip) == 0.28125,
               "root completion did not end the solve at the optimum");
@@ -978,7 +981,7 @@ static void exactCompletionRegressions() {
       auto &state = *data(scip);
       const char *reason = shift < -1e-9 ? "stored solution below the optimum" : "witness not stored";
       require(duplicateRan && state.exactAttempts == 1 && state.closed == (shift > 0) && state.exactStored == 0 &&
-                  (shift > 0 || state.exactRefusal == reason),
+                  (shift > 0 || state.exactRefusal == reason) && state.exactEqualWitness == (shift > 0),
               shift > 0 ? "an exactly feasible stored solution was not used as witness"
                         : "a stored solution below the optimum served as exact witness");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && (shift < 0 || SCIPgetNTotalNodes(scip) == 1),
