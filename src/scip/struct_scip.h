@@ -109,6 +109,8 @@ struct Scip
    SCIP_CONFLICTSTORE*   conflictstore;      /**< storage for conflicts */
    SCIP_CUTPOOL*         cutpool;            /**< global cut pool */
    SCIP_CUTPOOL*         delayedcutpool;     /**< global delayed cut pool */
+   SCIP_Bool             fractionalboundactive; /**< a fractional root bound is in use by this tree */
+   SCIP_Bool             onehotgridboundactive; /**< a paid one-hot grid bound is in use by this tree */
 
    /* PARALLEL */
    SCIP_SYNCSTORE*       syncstore;          /**< the data structure for storing synchronization information */

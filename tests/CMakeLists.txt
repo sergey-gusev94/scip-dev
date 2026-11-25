@@ -28,6 +28,82 @@
 
 include(CTest)
 
+add_executable(unittest-onoffhull-math EXCLUDE_FROM_ALL src/presol/onoffhull_math.cpp)
+target_include_directories(unittest-onoffhull-math PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_test(NAME unittest-onoffhull-math-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-onoffhull-math)
+add_test(NAME unittest-onoffhull-math COMMAND unittest-onoffhull-math)
+set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhull-math-build)
+
+
+# The feature's C++ interval and native acceptance checks need no Criterion.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
+target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
+target_link_libraries(unittest-frustratedcycles-order PRIVATE libscip)
+add_dependencies(unittests unittest-frustratedcycles)
+add_test(NAME frustratedcycles-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
+add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
+set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+
+# The frozen baseline is external to this checkout. Opt in with its public-API
+# probe, built from the same frustratedcycles_order.cpp source.
+set(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE "" CACHE FILEPATH "Frozen-baseline separator-order probe")
+if(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE)
+    if(NOT EXISTS "${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE}")
+        message(FATAL_ERROR "FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE does not exist")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME frustratedcycles-order-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles-order --parallel 4)
+    add_test(NAME frustratedcycles-order
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/sepa/frustratedcycles_order.py
+        ${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE} $<TARGET_FILE:unittest-frustratedcycles-order>)
+    set_tests_properties(frustratedcycles-order-build PROPERTIES RESOURCE_LOCK libscip)
+    set_tests_properties(frustratedcycles-order PROPERTIES DEPENDS frustratedcycles-order-build RESOURCE_LOCK libscip)
+endif()
+add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
+    src/relax/facilitylagrangian.cpp)
+target_include_directories(unittest-relax-facilitylagrangian PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(unittest-relax-facilitylagrangian libscip)
+add_test(NAME facilitylagrangian COMMAND unittest-relax-facilitylagrangian)
+# Header-only arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-dualgap-certificate EXCLUDE_FROM_ALL dualgap_certificate.cpp)
+target_include_directories(unittest-dualgap-certificate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-dualgap-certificate PRIVATE cxx_std_17)
+add_test(NAME dualgap-certificate COMMAND unittest-dualgap-certificate)
+add_executable(dualgap-scan EXCLUDE_FROM_ALL dualgap_scan.cpp)
+target_link_libraries(dualgap-scan PRIVATE libscip)
+add_executable(unittest-dualgap-native EXCLUDE_FROM_ALL dualgap_native.cpp)
+target_link_libraries(unittest-dualgap-native PRIVATE libscip)
+target_compile_definitions(unittest-dualgap-native PRIVATE DUALGAP_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/dualgap")
+add_test(NAME dualgap-native COMMAND unittest-dualgap-native)
+
+# Publication checks run without Criterion or GMP/MPFR.
+add_executable(unittest-reflectionrescue-publication EXCLUDE_FROM_ALL
+    src/presol/reflectionrescue_publication.cpp)
+target_link_libraries(unittest-reflectionrescue-publication PRIVATE libscip)
+target_include_directories(unittest-reflectionrescue-publication PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+add_test(NAME reflectionrescue-publication COMMAND unittest-reflectionrescue-publication)
+add_executable(unittest-booleanlowreach-publication EXCLUDE_FROM_ALL
+    src/presol/booleanlowreach_publication.cpp)
+target_link_libraries(unittest-booleanlowreach-publication PRIVATE libscip)
+target_include_directories(unittest-booleanlowreach-publication PRIVATE
+    ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
+add_test(NAME booleanlowreach-publication COMMAND unittest-booleanlowreach-publication)
+# This exact/native certificate test does not require Criterion.
+if(BUILD_TESTING AND NOT SHARED)
+    add_executable(unittest-optionzonotopes optionzonotopes.cpp)
+    target_include_directories(unittest-optionzonotopes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    target_link_libraries(unittest-optionzonotopes libscip)
+    add_test(NAME optionzonotopes COMMAND unittest-optionzonotopes)
+endif()
+
 #
 # this directory contains unit tests for certain units of SCIP
 #
@@ -56,6 +132,13 @@ if( CRITERION_FOUND )
     #
     file(GLOB_RECURSE TEST_SRCS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+    list(APPEND TEST_SRCS presol/onehot_source_acceptance.cpp)
+    list(APPEND TEST_SRCS presol/booleanlowreach_core.cpp)
+    list(APPEND TEST_SRCS presol/integerenergy_arithmetic.cpp)
+    list(APPEND TEST_SRCS presol/reflectionrescue_core.cpp)
+
+    list(APPEND TEST_SRCS misc/pumpfloors.cpp)
+    list(APPEND TEST_SRCS presol/conditioned_assignment.cpp)
 
     #
     # besides Criterion, we also include the current source directory for test specific implementations,
@@ -95,6 +178,9 @@ if( CRITERION_FOUND )
         # add compile target
         #
         add_executable(${testName} src/${testSrc})
+        if(testName STREQUAL "unittest-presol-conditioned_assignment")
+            target_compile_features(${testName} PRIVATE cxx_std_17)
+        endif()
 
         #
         # link the executable against both criterion and the SCIP library target
@@ -195,6 +281,172 @@ if( CRITERION_FOUND )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
 endif()
+
+# This feature's exact arithmetic tests also run in the benchmark's GMP-off build.
+add_executable(unittest-exclusive-regions EXCLUDE_FROM_ALL exclusive_regions_test.cpp)
+target_link_libraries(unittest-exclusive-regions libscip)
+target_include_directories(unittest-exclusive-regions PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
+target_compile_definitions(unittest-exclusive-regions PRIVATE EXCLUSIVE_REGION_TEST_CIP="${CMAKE_CURRENT_SOURCE_DIR}/data/exclusive_regions_implicit.cip")
+# These C++ certificate tests use assertions, including in release builds.
+foreach(kind core native)
+    set(name unittest-presol-locationallocation-${kind})
+    add_executable(${name} EXCLUDE_FROM_ALL src/presol/locationallocation_${kind}.cpp)
+    target_include_directories(${name} BEFORE PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(${name} PRIVATE -UNDEBUG)
+    endif()
+    if(kind STREQUAL "native")
+        target_link_libraries(${name} libscip)
+    endif()
+    add_test(NAME ${name}-build COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${name})
+    set_tests_properties(${name}-build PROPERTIES RESOURCE_LOCK libscip)
+    add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
+    set_tests_properties(${name} PROPERTIES DEPENDS ${name}-build RESOURCE_LOCK libscip)
+endforeach()
+
+# Header-only rational certificate regressions do not need Criterion.
+add_executable(unittest-presol-mixfix EXCLUDE_FROM_ALL src/presol/mixfix_certificate.cpp)
+target_include_directories(unittest-presol-mixfix PRIVATE ${PROJECT_SOURCE_DIR}/src ${Boost_INCLUDE_DIRS})
+add_test(NAME mixfix-certificate-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix --parallel 4)
+add_test(NAME mixfix-certificate COMMAND unittest-presol-mixfix)
+set_tests_properties(mixfix-certificate-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-certificate PROPERTIES DEPENDS mixfix-certificate-build RESOURCE_LOCK libscip)
+
+# Inspect actual original-constraint flags through the native capture adapter.
+add_executable(unittest-presol-mixfix-capture EXCLUDE_FROM_ALL src/presol/mixfix_capture.cpp)
+target_include_directories(unittest-presol-mixfix-capture PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${Boost_INCLUDE_DIRS})
+target_compile_features(unittest-presol-mixfix-capture PRIVATE cxx_std_14)
+target_link_libraries(unittest-presol-mixfix-capture PRIVATE libscip)
+add_test(NAME mixfix-capture-build
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --config $<CONFIG>
+        --target unittest-presol-mixfix-capture --parallel 4)
+add_test(NAME mixfix-capture COMMAND unittest-presol-mixfix-capture)
+set_tests_properties(mixfix-capture-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(mixfix-capture PROPERTIES DEPENDS mixfix-capture-build RESOURCE_LOCK libscip)
+# The stored-row certificate regression does not require Criterion.
+add_executable(sharedservice-row-test src/sepa/sharedservice_row.cpp)
+target_include_directories(sharedservice-row-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-row-test PRIVATE libscip)
+add_test(NAME sharedservice-row-test COMMAND sharedservice-row-test)
+set_tests_properties(sharedservice-row-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservice-tolerance-test src/sepa/sharedservice_tolerance.cpp)
+target_link_libraries(sharedservice-tolerance-test PRIVATE libscip)
+add_test(NAME sharedservice-tolerance-test COMMAND sharedservice-tolerance-test)
+set_tests_properties(sharedservice-tolerance-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservicemodels-test src/relax/sharedservicemodels.cpp)
+target_include_directories(sharedservicemodels-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME sharedservicemodels-test COMMAND sharedservicemodels-test)
+set_tests_properties(sharedservicemodels-test PROPERTIES TIMEOUT 15)
+
+add_executable(sharedservice-premise-test src/sepa/sharedservice_premise.cpp)
+target_include_directories(sharedservice-premise-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservice-premise-test PRIVATE libscip)
+add_test(NAME sharedservice-premise-test COMMAND sharedservice-premise-test ${PROJECT_SOURCE_DIR}/tests/src/sepa/sharedservice_aggregated.cip)
+set_tests_properties(sharedservice-premise-test PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+
+add_executable(sharedservicemodels-publication-test src/relax/sharedservicemodels_publication.cpp)
+target_include_directories(sharedservicemodels-publication-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(sharedservicemodels-publication-test PRIVATE libscip)
+foreach(case best-within-epsilon native-witness native-objective first-comparison stored-witness-representation stored-native-witness stored-objective post-incumbent final-witness-comparison final-cutoff-comparison corrupt-row corrupt-bound corrupt-objective original-objective original-incumbent native-retransport)
+  add_test(NAME sharedservicemodels-${case} COMMAND sharedservicemodels-publication-test ${case} ${PROJECT_SOURCE_DIR}/tests/src/relax/sharedservicemodels_publication.cip)
+  set_tests_properties(sharedservicemodels-${case} PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip)
+endforeach()
+set_tests_properties(sharedservicemodels-best-within-epsilon PROPERTIES PASS_REGULAR_EXPRESSION "refusal=witness-not-best")
+set_tests_properties(sharedservicemodels-native-witness PROPERTIES PASS_REGULAR_EXPRESSION "refusal=native-witness")
+set_tests_properties(sharedservicemodels-native-objective sharedservicemodels-first-comparison sharedservicemodels-stored-objective PROPERTIES PASS_REGULAR_EXPRESSION "refusal=precision|refusal=does-not-close")
+set_tests_properties(sharedservicemodels-stored-witness-representation PROPERTIES PASS_REGULAR_EXPRESSION "refusal=stored-witness-representation")
+set_tests_properties(sharedservicemodels-stored-native-witness PROPERTIES PASS_REGULAR_EXPRESSION "refusal=stored-native-witness")
+set_tests_properties(sharedservicemodels-post-incumbent PROPERTIES PASS_REGULAR_EXPRESSION "refusal=incumbent-guard")
+set_tests_properties(sharedservicemodels-final-witness-comparison sharedservicemodels-final-cutoff-comparison PROPERTIES PASS_REGULAR_EXPRESSION "refusal=does-not-close")
+add_test(NAME sharedservicemodels-rounded-objective COMMAND sharedservicemodels-publication-test rounded-objective ${PROJECT_SOURCE_DIR}/tests/src/relax/sharedservicemodels_rounded.cip)
+set_tests_properties(sharedservicemodels-rounded-objective PROPERTIES TIMEOUT 30 RESOURCE_LOCK libscip PASS_REGULAR_EXPRESSION "refusal=precision")
+# The fractional certificate regression does not require Criterion.
+add_executable(unittest-presol-fractional src/presol/fractional_test.cpp)
+target_include_directories(unittest-presol-fractional PRIVATE ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(unittest-presol-fractional PRIVATE FRACTIONAL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/src/presol")
+target_link_libraries(unittest-presol-fractional libscip m)
+add_dependencies(unittests unittest-presol-fractional)
+add_test(NAME unittest-presol-fractional COMMAND unittest-presol-fractional)
+# Small exact proof/row tests also run on installations without Criterion.
+add_executable(unittest-termwise EXCLUDE_FROM_ALL termwise.c)
+target_link_libraries(unittest-termwise libscip m)
+target_include_directories(unittest-termwise PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/tests/include)
+add_test(NAME termwise COMMAND unittest-termwise)
+add_executable(unittest-termwise-box EXCLUDE_FROM_ALL termwise_box.cpp)
+target_link_libraries(unittest-termwise-box libscip)
+target_include_directories(unittest-termwise-box PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+add_test(NAME termwise-box COMMAND unittest-termwise-box)
+add_executable(unittest-solution-adoption EXCLUDE_FROM_ALL solution_adoption_test.c)
+target_link_libraries(unittest-solution-adoption libscip)
+target_include_directories(unittest-solution-adoption PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+add_test(NAME solution-adoption COMMAND unittest-solution-adoption)
+# Header-only exact categorical kernel tests do not depend on Criterion.
+add_executable(unittest-presol-pottselimination src/presol/pottselimination.cpp)
+target_include_directories(unittest-presol-pottselimination PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME presol-pottselimination COMMAND unittest-presol-pottselimination)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME presol-potts-native
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression/potts_elimination.py $<TARGET_FILE:scip>)
+endif()
+
+# These source-preservation and tolerance-lift checks use only the public API.
+# Keep them runnable in benchmark builds without the optional Criterion package.
+add_executable(finitelog_test EXCLUDE_FROM_ALL finitelog_test.cpp)
+target_include_directories(finitelog_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(finitelog_test libscip)
+
+# Header-only exact certificate tests do not require Criterion.
+add_executable(unittest-presol-pedigreelift src/presol/pedigreelift_test.cpp)
+target_include_directories(unittest-presol-pedigreelift PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME unittest-presol-pedigreelift COMMAND unittest-presol-pedigreelift)
+add_executable(unittest-pedigreelift-adoption EXCLUDE_FROM_ALL pedigreelift/check_adoption.cpp)
+target_link_libraries(unittest-pedigreelift-adoption libscip)
+target_include_directories(unittest-pedigreelift-adoption PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+add_dependencies(unittests unittest-pedigreelift-adoption)
+add_test(NAME pedigreelift-adoption COMMAND unittest-pedigreelift-adoption)
+# The layout certificate tests do not require Criterion.
+add_executable(rectanglelayouts_test src/presol/rectanglelayouts.cpp)
+target_include_directories(rectanglelayouts_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR})
+target_link_libraries(rectanglelayouts_test PRIVATE libscip)
+add_dependencies(unittests rectanglelayouts_test)
+add_test(NAME rectanglelayouts_certificate COMMAND rectanglelayouts_test)
+
+# Two C++ definitions of one SCIP_* plugin data struct break the one-definition rule; the
+# linker then keeps one constructor for all of them. The check scans the C++ plugin sources
+# and headers that git lists; outside a git checkout it is skipped.
+add_test(NAME cxx-type-names COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/check_cxx_type_names.sh ${PROJECT_SOURCE_DIR})
+set_tests_properties(cxx-type-names PROPERTIES SKIP_RETURN_CODE 77)
+# The solver must start and exit. On a build with assertions this catches plugin
+# registration errors and wrong constructors that run at startup.
+add_test(NAME start-quit COMMAND $<TARGET_FILE:scip> -c quit)
+
+add_executable(booleanlevels_core EXCLUDE_FROM_ALL booleanlevels/core.cpp)
+target_include_directories(booleanlevels_core PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME booleanlevels-core COMMAND booleanlevels_core)
+
+foreach(leveltest publication gate source witness witness_window permission)
+  add_executable(booleanlevels_${leveltest} EXCLUDE_FROM_ALL booleanlevels/${leveltest}.cpp)
+  target_include_directories(booleanlevels_${leveltest} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(booleanlevels_${leveltest} libscip)
+endforeach()
+add_test(NAME booleanlevels-publication COMMAND booleanlevels_publication)
+add_test(NAME booleanlevels-source COMMAND booleanlevels_source)
+add_test(NAME booleanlevels-witness COMMAND booleanlevels_witness)
+add_test(NAME booleanlevels-witness-window COMMAND booleanlevels_witness_window)
+
+add_test(NAME booleanlevels-permission COMMAND booleanlevels_permission)
+set_tests_properties(sharedservicemodels-original-objective sharedservicemodels-native-retransport PROPERTIES PASS_REGULAR_EXPRESSION "refusal=publication-contract")
+
+set_tests_properties(sharedservicemodels-original-incumbent PROPERTIES PASS_REGULAR_EXPRESSION "refusal=incumbent-guard")
 
 # Standalone tests for the default-off exact root certificate. No Criterion
 # dependency: the benchmark build deliberately disables SCIP's GMP backend.

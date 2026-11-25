@@ -37,6 +37,7 @@
 #include "scip/branch.h"
 #include "scip/certificate.h"
 #include "scip/clock.h"
+#include "scip/event_dualgap.h"
 #include "scip/concurrent.h"
 #include "scip/conflict.h"
 #include "scip/cons.h"
@@ -50,6 +51,8 @@
 #include "scip/lpexact_bounding.h"
 #include "scip/nodesel.h"
 #include "scip/pricer.h"
+#include "scip/presol_trimlosscells.h"
+#include "scip/presol_rectanglelayouts.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
@@ -80,7 +83,9 @@
 #include "scip/struct_scip.h"
 #include "scip/set.h"
 #include "scip/sol.h"
+#include "scip/solution_adoption.h"
 #include "scip/solve.h"
+#include "scip/pump_floors.h"
 #include "scip/stat.h"
 #include "scip/struct_cons.h"
 #include "scip/struct_event.h"
@@ -118,6 +123,10 @@ SCIP_Bool SCIPsolveIsStopped(
 
    /* increase the number of calls to this method */
    SCIPstatIncrement(stat, set, nisstoppedcalls);
+
+   /* A solution event must finish before we unwind the solve. Check this before the gap test. */
+   if( set->boundauditfailed )
+      return TRUE;
 
    /* in case lowerbound >= upperbound, we do not want to terminate with SCIP_STATUS_GAPLIMIT but with the ordinary
     * SCIP_STATUS_OPTIMAL/INFEASIBLE/...
@@ -3831,6 +3840,52 @@ SCIP_RETCODE enforceConstraints(
    assert(resolved == (*branched || *cutoff || *propagateagain || *solvelpagain));
    assert(*cutoff || *solvelpagain || SCIPsepastoreGetNCuts(sepastore) == 0);
 
+   /* A solution that every constraint handler accepts can still be refused at storage by an adoption check with its
+    * own enforcement (solution_adoption.h). Enforce that check here, so that the node is branched on or resolved
+    * instead of being closed as solved with its solution discarded.
+    */
+   if( !(*infeasible) && SCIPsetHasAdoptionEnforcement(set) )
+   {
+      SCIP_RETCODE adoptionrc;
+
+      result = SCIP_FEASIBLE;
+      adoptionrc = SCIPsetAdoptionEnforce(set, enforcerelaxsol ? relaxsol : NULL, &result);
+      if( adoptionrc != SCIP_OKAY )
+      {
+         /* unwind the local enforcement state before reporting the error */
+         if( enforcerelaxsol )
+         {
+            SCIP_CALL( SCIPsolFree(&relaxsol, blkmem, primal) );
+         }
+         SCIPsepastoreEndForceCuts(sepastore);
+         return adoptionrc;
+      }
+      switch( result )
+      {
+      case SCIP_FEASIBLE:
+         break;
+      case SCIP_INFEASIBLE:
+         *infeasible = TRUE;
+         break;
+      case SCIP_CUTOFF:
+         assert(tree->nchildren == 0);
+         *cutoff = TRUE;
+         *infeasible = TRUE;
+         break;
+      case SCIP_REDUCEDDOM:
+         assert(tree->nchildren == 0);
+         *infeasible = TRUE;
+         *propagateagain = TRUE;
+         *solvelpagain = TRUE;
+         *solverelaxagain = TRUE;
+         markRelaxsUnsolved(set, relaxation);
+         break;
+      default:
+         SCIPerrorMessage("invalid result code <%d> from adoption enforcement\n", result);
+         return SCIP_INVALIDRESULT;
+      }  /*lint !e788*/
+   }
+
    /* in case the relaxation solution was enforced, free the created solution */
    if( enforcerelaxsol )
    {
@@ -4306,12 +4361,15 @@ SCIP_Bool restartAllowed(
    /**@todo enable certification for restarts */
    return set->nactivepricers == 0 && !set->reopt_enable
       && ( set->presol_maxrestarts == -1 || stat->nruns <= set->presol_maxrestarts )
-      && !(set->exact_enable);
+      && !(set->exact_enable) && !set->scip->fractionalboundactive && !SCIPpumpFloorsActive(set->scip)
+      && !set->scip->onehotgridboundactive;
 }
 #else
 #define restartAllowed(set,stat)             ((set)->nactivepricers == 0 && !set->reopt_enable \
                                                 && ((set)->presol_maxrestarts == -1 || (stat)->nruns <= (set)->presol_maxrestarts)) \
-                                                && (!set->exact_enable)
+                                                && (!set->exact_enable) && !(set)->scip->fractionalboundactive \
+                                                && !SCIPpumpFloorsActive((set)->scip) \
+                                                && !(set)->scip->onehotgridboundactive
 #endif
 
 /** solves the focus node */
@@ -4400,6 +4458,21 @@ SCIP_RETCODE solveNode(
    assert(focusnode != NULL);
    assert(SCIPnodeGetType(focusnode) == SCIP_NODETYPE_FOCUSNODE);
    actdepth = SCIPnodeGetDepth(focusnode);
+
+   /* Rectangle layouts stores its witness here, outside any event dispatch; the hook returns at once unless a
+    * certificate is pending. It runs before the trim-loss hook, as its former node-focus handler did. */
+   if( actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteRectanglelayoutsRoot(set->scip) );
+   }
+   /* Dual-gap budgets runs a search requested by its node-focus handler here, after all node-focus handlers and
+    * outside any event dispatch. It is called whatever the switch, so that a request is always consumed. */
+   SCIP_CALL( SCIPdualGapFocus(set->scip) );
+   if( set->trimlosscells_enabled && actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );
+   }
+
 
    /* invalidate relaxation solution */
    SCIPrelaxationSetSolValid(relaxation, FALSE, FALSE);
@@ -4527,6 +4600,18 @@ SCIP_RETCODE solveNode(
             SCIP_CALL( SCIPprimalHeuristics(set, stat, transprob, primal, tree, lp, NULL,
                   SCIP_HEURTIMING_AFTERLPLOOP | SCIP_HEURTIMING_AFTERNODE, *cutoff, &foundsol, unbounded) );
             *afternodeheur = TRUE; /* the AFTERNODE heuristics should not be called again after the node */
+            if( set->dualgap_enabled && !(*cutoff) )
+            {
+               SCIP_Bool changed;
+               SCIP_CALL( SCIPdualGapRoot(set->scip, &changed) );
+               if( changed )
+               {
+                  propagateagain = TRUE;
+                  solvelpagain = TRUE;
+                  solverelaxagain = TRUE;
+                  markRelaxsUnsolved(set, relaxation);
+               }
+            }
          }
          else if( lpsolved || SCIPrelaxationIsSolValid(relaxation) )
          {
@@ -5640,6 +5725,9 @@ SCIP_RETCODE SCIPsolveCIP(
       SCIP_CALL( SCIPnodeFocus(&focusnode, blkmem, set, messagehdlr, stat, transprob, origprob, primal, tree, reopt, lp,
             branchcand, conflict, conflictstore, eventqueue, eventfilter, cliquetable, &cutoff, FALSE, FALSE) );
    }
+
+   /* a contract failure recorded by an adoption check must not end in a conclusive status */
+   SCIP_CALL( SCIPsetAdoptionFinal(set) );
 
    /* check whether we finished solving */
    if( SCIPtreeGetNNodes(tree) == 0 && SCIPtreeGetCurrentNode(tree) == NULL )

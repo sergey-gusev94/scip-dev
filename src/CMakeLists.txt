@@ -89,7 +89,9 @@ set(scipsources
     scip/dialog_default.c
     scip/event_globalbnd.c
     scip/event_estim.c
+    scip/event_dualgap.cpp
     scip/event_shadowtree.c
+    scip/event_packingfloors.cpp
     scip/event_softtimelimit.c
     scip/event_solvingphase.c
     scip/expr_abs.c
@@ -174,6 +176,7 @@ set(scipsources
     scip/network.c
     scip/nlhdlr_bilinear.c
     scip/nlhdlr_convex.c
+    scip/termwise.cpp
     scip/nlhdlr_default.c
     scip/nlhdlr_perspective.c
     scip/nlhdlr_quadratic.c
@@ -189,29 +192,55 @@ set(scipsources
     scip/nodesel_hybridestim.c
     scip/nodesel_restartdfs.c
     scip/nodesel_uct.c
+    scip/presol_locationallocation.cpp
+    scip/presol_trimlosscells.cpp
+    scip/presol_logspace.cpp
+    scip/presol_pottselimination.cpp
+    scip/presol_integerquadratic.cpp
+    scip/presol_partitionpatterns.cpp
+    scip/presol_rectanglelayouts.cpp
+    scip/presol_onoffhull.cpp
     scip/presol_milp.cpp
+    scip/presol_mixfix.cpp
+    scip/presol_pedigreelift.cpp
+    scip/presol_pedigreedeep.cpp
+    scip/presol_booleanlowreach.cpp
+    scip/presol_booleanlevels.cpp
+    scip/optimum_publication.cpp
+    scip/solution_adoption.c
+    scip/presol_binaryaliases.cpp
     scip/presol_boundshift.c
     scip/presol_convertinttobin.c
     scip/presol_domcol.c
+    scip/presol_finitelog.cpp
     scip/presol_dualagg.c
+    scip/presol_fractional.cpp
     scip/presol_dualcomp.c
     scip/presol_dualinfer.c
     scip/presol_gateextraction.c
     scip/presol_implics.c
     scip/presol_implint.c
     scip/presol_inttobinary.c
+    scip/presol_finitefibers.cpp
     scip/presol_qpkktref.c
     scip/presol_redvub.c
     scip/presol_sparsify.c
     scip/presol_dualsparsify.c
+    scip/presol_reflectionrescue.cpp
     scip/presol_stuffing.c
+    scip/presol_nuclear.cpp
     scip/presol_trivial.c
+    scip/presol_gridcounts.c
+    scip/presol_integerenergy.cpp
+    scip/presol_onehotfloor.c
+    scip/onehot_conditioned.cpp
     scip/presol_tworowbnd.c
     scip/prop_dualfix.c
     scip/prop_genvbounds.c
     scip/prop_nlobbt.c
     scip/prop_obbt.c
     scip/prop_probing.c
+    scip/prop_exclusiveregions.cpp
     scip/prop_pseudoobj.c
     scip/prop_redcost.c
     scip/prop_rootredcost.c
@@ -248,21 +277,28 @@ set(scipsources
     scip/sepa_clique.c
     scip/sepa_closecuts.c
     scip/sepa_aggregation.c
+    scip/relax_sharedservicemodels.cpp
+    scip/sepa_sharedservice.cpp
     scip/sepa_convexproj.c
     scip/sepa_disjunctive.c
     scip/sepa_eccuts.c
     scip/sepa_flower.c
+    scip/sepa_polarpair.c
     scip/sepa_gauge.c
     scip/sepa_gomory.c
     scip/sepa_impliedbounds.c
     scip/sepa_interminor.c
+    scip/sepa_neighborhoodtours.cpp
     scip/sepa_intobj.c
     scip/sepa_lagromory.c
     scip/sepa_mcf.c
+    scip/sepa_sharedscalar.c
     scip/sepa_minor.c
     scip/sepa_mixing.c
     scip/sepa_oddcycle.c
+    scip/sepa_frustratedcycles.cpp
     scip/sepa_rapidlearning.c
+    scip/sepa_optionzonotopes.cpp
     scip/sepa_rlt.c
     scip/sepa_zerohalf.c
     scip/treemodel.c
@@ -278,6 +314,7 @@ set(scipsources
     scip/bendersdefcuts.c
     scip/relax_chordalshor.cpp
     scip/relax_benders.c
+    scip/relax_facilitylagrangian.cpp
     scip/boundstore.c
     scip/branch.c
     scip/clock.c
@@ -378,6 +415,7 @@ set(scipsources
     scip/scip_reopt.c
     scip/scip_sepa.c
     scip/scip_sol.c
+    scip/pump_floors.cpp
     scip/scip_solve.c
     scip/scip_solvingstats.c
     scip/scip_table.c
@@ -415,6 +453,9 @@ set(scipsources
     xml/xmlparse.c
     ${amplsrc}
 )
+
+# The conditioned certificate uses C++17 without changing existing source flags.
+set_property(SOURCE scip/onehot_conditioned.cpp APPEND PROPERTY COMPILE_OPTIONS ${CMAKE_CXX17_STANDARD_COMPILE_OPTION})
 
 set(objscipsources
     objscip/objbenders.cpp
@@ -532,6 +573,7 @@ set(scipheaders
     scip/relax_chordalshor.h
     scip/chordal_shor.hpp
     scip/relax_benders.h
+    scip/relax_facilitylagrangian.h
     scip/bitencode.h
     scip/boundstore.h
     scip/branch_allfullstrong.h
@@ -615,7 +657,10 @@ set(scipheaders
     scip/event_globalbnd.h
     scip/event.h
     scip/event_estim.h
+    scip/event_dualgap.h
+    scip/dual_gap_certificate.hpp
     scip/event_shadowtree.h
+    scip/event_packingfloors.h
     scip/event_softtimelimit.h
     scip/event_solvingphase.h
     scip/expr.h
@@ -738,11 +783,33 @@ set(scipheaders
     scip/nodesel_restartdfs.h
     scip/nodesel_uct.h
     scip/paramset.h
+    scip/presol_mixfix.h
+    scip/presol_pedigreelift.h
+    scip/pedigreelift.hpp
+    scip/presol_pedigreedeep.h
+    scip/pedigreedeep.hpp
+    scip/pedigreedeep_native.hpp
+    scip/mixfix_certificate.hpp
     scip/presol_boundshift.h
+    scip/presol_locationallocation.h
+    scip/locationallocation_core.h
+    scip/presol_trimlosscells.h
+    scip/presol_pottselimination.h
+    scip/presol_booleanlowreach.h
+    scip/presol_integerquadratic.h
+    scip/presol_partitionpatterns.h
+    scip/partition_certificate.hpp
+    scip/fp_environment.hpp
+    scip/floor_audit.hpp
+    scip/partition_scip_adapter.hpp
+    scip/presol_rectanglelayouts.h
     scip/presol_milp.h
+    scip/presol_binaryaliases.h
     scip/presol_convertinttobin.h
     scip/presol_domcol.h
+    scip/presol_finitelog.h
     scip/presol_dualagg.h
+    scip/presol_fractional.h
     scip/presol_dualcomp.h
     scip/presol_dualinfer.h
     scip/presol_gateextraction.h
@@ -750,12 +817,22 @@ set(scipheaders
     scip/presol_implics.h
     scip/presol_implint.h
     scip/presol_inttobinary.h
+    scip/presol_onoffhull.h
+    scip/presol_logspace.h
+    scip/presol_finitefibers.h
     scip/presol_qpkktref.h
     scip/presol_redvub.h
     scip/presol_sparsify.h
     scip/presol_dualsparsify.h
+    scip/presol_reflectionrescue.h
+    scip/reflectionrescue_internal.hpp
     scip/presol_stuffing.h
+    scip/presol_nuclear.h
+    scip/nuclear_certificate.hpp
     scip/presol_trivial.h
+    scip/presol_gridcounts.h
+    scip/presol_integerenergy.h
+    scip/presol_onehotfloor.h
     scip/presol_tworowbnd.h
     scip/presolve.h
     scip/pricer.h
@@ -768,6 +845,8 @@ set(scipheaders
     scip/prop_nlobbt.h
     scip/prop_obbt.h
     scip/prop_probing.h
+    scip/prop_exclusiveregions.h
+    scip/exclusive_regions.hpp
     scip/prop_pseudoobj.h
     scip/prop_redcost.h
     scip/prop_rootredcost.h
@@ -917,10 +996,15 @@ set(scipheaders
     scip/sepa_clique.h
     scip/sepa_closecuts.h
     scip/sepa_aggregation.h
+    scip/relax_sharedservicemodels.h
+    scip/shared_service_models.hpp
+    scip/shared_service_structure.hpp
+    scip/sepa_sharedservice.h
     scip/sepa_convexproj.h
     scip/sepa_disjunctive.h
     scip/sepa_eccuts.h
     scip/sepa_flower.h
+    scip/sepa_polarpair.h
     scip/sepa_gauge.h
     scip/sepa_gomory.h
     scip/sepa.h
@@ -929,10 +1013,13 @@ set(scipheaders
     scip/sepa_intobj.h
     scip/sepa_lagromory.h
     scip/sepa_mcf.h
+    scip/sepa_sharedscalar.h
     scip/sepa_minor.h
     scip/sepa_mixing.h
     scip/sepa_oddcycle.h
+    scip/sepa_frustratedcycles.h
     scip/sepa_rapidlearning.h
+    scip/sepa_optionzonotopes.h
     scip/sepa_rlt.h
     scip/sepastore.h
     scip/sepastoreexact.h
@@ -1133,6 +1220,13 @@ add_library(librectlu EXCLUDE_FROM_ALL
     scip/bitencode.c)
 setLibProperties(librectlu "rectlu")
 
+# The certified box engine is versioned and built with this solver.
+list(APPEND scipsources scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp)
+# presol_logspace.cpp instantiates the same lowdim/interval.hpp enclosures; the
+# linker keeps one copy of each inline function, so it needs the same flags.
+set_source_files_properties(scip/presol_lowdim.cpp scip/lowdim/lowdim.cpp scip/presol_logspace.cpp
+    PROPERTIES COMPILE_FLAGS "-std=c++17 -ffp-contract=off -fno-fast-math")
+
 add_library(libscip ${scipsources} ${objscipsources} ${lpisources} ${lpiexactsources} ${rectlusources} ${tpisources} ${symsources})
 if(MSVC)
    # msvc otherwise is not smart enough and tries to link the scip.exe binary as a library
@@ -1326,3 +1420,8 @@ if(SCIP_WITH_MPFR)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/scip)
 endif()
 
+
+# Guard isolation uses the real adapter with compile-time native-call wrappers.
+add_executable(lowdim_guard_test EXCLUDE_FROM_ALL ../tests/lowdim/guards.cpp)
+target_link_libraries(lowdim_guard_test PRIVATE libscip)
+target_compile_options(lowdim_guard_test PRIVATE -std=c++17 -ffp-contract=off -fno-fast-math)

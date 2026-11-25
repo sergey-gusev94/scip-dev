@@ -383,6 +383,13 @@ SCIP_RETCODE SCIPclassifyConstraintTypesLinear(
    );
 
 
+/** whether a linear constraint uses the absolute feasibility check */
+SCIP_EXPORT
+SCIP_Bool SCIPisCheckabsoluteLinear(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_CONS*            cons                /**< constraint data */
+   );
+
 /** cleans up (multi-)aggregations and fixings from linear constraints */
 SCIP_EXPORT
 SCIP_RETCODE SCIPcleanupConssLinear(

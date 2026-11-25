@@ -62,9 +62,13 @@
 #include "scip/lpexact.h"
 #include "scip/nlp.h"
 #include "scip/presol.h"
+#include "scip/presol_locationallocation.h"
+#include "scip/presol_trimlosscells.h"
+#include "scip/presol_finitelog.h"
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
+#include "scip/pump_floors.h"
 #include "scip/prop.h"
 #include "scip/pub_branch.h"
 #include "scip/pub_compr.h"
@@ -95,6 +99,7 @@
 #include "scip/scip_randnumgen.h"
 #include "scip/scip_sol.h"
 #include "scip/scip_solve.h"
+#include "scip/presol_nuclear.h"
 #include "scip/scip_solvingstats.h"
 #include "scip/scip_timing.h"
 #include "scip/scip_tree.h"
@@ -103,6 +108,7 @@
 #include "scip/sepastoreexact.h"
 #include "scip/set.h"
 #include "scip/sol.h"
+#include "scip/solution_adoption.h"
 #include "scip/solve.h"
 #include "scip/stat.h"
 #include "scip/struct_event.h"
@@ -118,6 +124,26 @@
 #include "scip/var.h"
 #include "scip/visual.h"
 #include "tpi/tpi.h"
+
+/** Preserve cache identities of expressions borrowed by the active original extension. */
+static
+void resetStatistics(
+   SCIP*                 scip
+   )
+{
+   SCIP_Bool keepids = SCIPfinitelogHasOriginal(scip);
+   SCIP_Longint soltag = scip->stat->exprlastsoltag;
+   SCIP_Longint difftag = scip->stat->exprlastdifftag;
+   SCIP_Longint visitedtag = scip->stat->exprlastvisitedtag;
+
+   SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+   if( keepids )
+   {
+      scip->stat->exprlastsoltag = MAX(scip->stat->exprlastsoltag, soltag);
+      scip->stat->exprlastdifftag = MAX(scip->stat->exprlastdifftag, difftag);
+      scip->stat->exprlastvisitedtag = MAX(scip->stat->exprlastvisitedtag, visitedtag);
+   }
+}
 
 /** calculates number of nonzeros in problem */
 static
@@ -508,6 +534,11 @@ SCIP_RETCODE initPresolve(
    nusedbuffers = BMSgetNUsedBufferMemory(SCIPbuffer(scip));
    nusedcleanbuffers = BMSgetNUsedBufferMemory(SCIPcleanbuffer(scip));
 #endif
+
+   if( scip->set->trimlosscells_enabled )
+   {
+      SCIP_CALL( SCIPexecuteTrimLossCellsPresolve(scip) );
+   }
 
    /* inform plugins that the presolving is abound to begin */
    SCIP_CALL( SCIPsetInitprePlugins(scip->set, scip->mem->probmem, scip->stat) );
@@ -1145,6 +1176,9 @@ SCIP_RETCODE presolve(
    SCIPclockStart(scip->stat->presolvingtime, scip->set);
    SCIPclockStart(scip->stat->presolvingtimeoverall, scip->set);
 
+   /* certified pump rows of an earlier run must not enter presolving; they are certified again afterwards */
+   SCIP_CALL( SCIPresetPumpFloors(scip) );
+
    /* initialize presolving */
    if( scip->set->stage == SCIP_STAGE_TRANSFORMED )
    {
@@ -1557,12 +1591,23 @@ SCIP_RETCODE initSolve(
       SCIP_CALL( transformSols(scip) );
    }
 
+   /* Certify this feature's bound in the final objective map. The returned
+    * internal value is outward rounded; do not convert it again in binary64. */
+   SCIP_Real locationexternal = SCIP_INVALID;
+   SCIP_Real locationinternal = -SCIPinfinity(scip);
+   SCIP_Bool locationvalid = FALSE;
+   SCIP_CALL( SCIPgetLocationallocationRootCertificate(scip, &locationexternal, &locationinternal, &locationvalid) );
+   if( locationvalid )
+      SCIPprobUpdateDualbound(scip->transprob, locationexternal);
+
    /* restore lower bound of the root node if a valid dual bound is at hand */
    if( scip->transprob->dualbound != SCIP_INVALID ) /*lint !e777*/
    {
       SCIP_EVENT event;
 
-      scip->tree->root->lowerbound = SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
+      scip->tree->root->lowerbound = locationvalid && scip->transprob->dualbound == locationexternal
+         ? locationinternal
+         : SCIPprobInternObjval(scip->transprob, scip->origprob, scip->set, scip->transprob->dualbound);
       scip->tree->root->estimate = scip->tree->root->lowerbound;
       scip->stat->rootlowerbound = scip->tree->root->lowerbound;
       if( scip->set->exact_enable )
@@ -1663,9 +1708,11 @@ SCIP_RETCODE freeSolve(
       scip->stat->inrestart = TRUE;
 
       /* copy the current dual bound into the problem data structure such that it can be used initialize the new search
-       * tree
+       * tree. Transport through the floating-point objective map could strengthen an active fractional or
+       * one-hot grid bound.
        */
-      SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
+      if( !scip->fractionalboundactive && !scip->onehotgridboundactive )
+         SCIPprobUpdateDualbound(scip->transprob, SCIPgetDualbound(scip));
    }
 
    /* remove focus from the current focus node */
@@ -1867,7 +1914,7 @@ SCIP_RETCODE freeReoptSolve(
    if( scip->set->misc_resetstat )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -1900,6 +1947,11 @@ SCIP_RETCODE freeTransform(
     * installed but the solve was not started.
     */
    reducedfree = (scip->set->stage == SCIP_STAGE_PRESOLVED && scip->set->reopt_enable);
+
+   scip->set->boundauditfailed = FALSE;
+
+   /* release the references to pump rows of the transformed problem before it is freed */
+   SCIP_CALL( SCIPresetPumpFloors(scip) );
 
    if( !reducedfree )
    {
@@ -2030,7 +2082,7 @@ SCIP_RETCODE freeTransform(
    if( scip->set->misc_resetstat && !reducedfree )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -2083,7 +2135,7 @@ SCIP_RETCODE freeTransforming(
    if( scip->set->misc_resetstat )
    {
       /* reset statistics to the point before the problem was transformed */
-      SCIPstatReset(scip->stat, scip->set, scip->transprob, scip->origprob);
+      resetStatistics(scip);
    }
    else
    {
@@ -2431,6 +2483,13 @@ SCIP_RETCODE SCIPpresolve(
    SCIP_Bool vanished;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpresolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE) );
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
+   }
+
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
    /* start solving timer */
    SCIPclockStart(scip->stat->solvingtime, scip->set);
@@ -2447,8 +2506,23 @@ SCIP_RETCODE SCIPpresolve(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_PROBLEM:
-      /* initialize solving data structures and transform problem */
-      SCIP_CALL( SCIPtransformProb(scip) );
+      SCIP_CALL( SCIPpresolveFinitelogOriginal(scip) );
+      {
+         SCIP_VAR* nuclearvar = NULL;
+         SCIP_Real nuclearcap = 0.0;
+         SCIP_Real nuclearfeastol = 0.0;
+         if( SCIPnuclearEnabled(scip) )
+         {
+            nuclearfeastol = SCIPfeastol(scip);
+            SCIP_CALL( SCIPnuclearRecognize(scip, &nuclearvar, &nuclearcap) );
+         }
+         /* The borrowed original pointer remains problem-owned across this synchronous transform. */
+         SCIP_CALL( SCIPtransformProb(scip) );
+         if( nuclearvar != NULL )
+         {
+            SCIP_CALL( SCIPnuclearArm(scip, nuclearvar, nuclearcap, nuclearfeastol) );
+         }
+      }
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMED);
       /*lint -fallthrough*/
 
@@ -2456,6 +2530,8 @@ SCIP_RETCODE SCIPpresolve(
    case SCIP_STAGE_PRESOLVING:
       /* presolve problem */
       SCIP_CALL( presolve(scip, &unbounded, &infeasible, &vanished) );
+      if( scip->set->boundauditfailed )
+         break;
       assert(scip->set->stage == SCIP_STAGE_PRESOLVED || scip->set->stage == SCIP_STAGE_PRESOLVING);
 
       if( infeasible || unbounded || vanished )
@@ -2464,6 +2540,8 @@ SCIP_RETCODE SCIPpresolve(
 
          /* initialize solving process data structures to be able to switch to SOLVED stage */
          SCIP_CALL( initSolve(scip, TRUE) );
+         if( scip->set->boundauditfailed )
+            break;
 
          /* switch stage to SOLVED */
          scip->set->stage = SCIP_STAGE_SOLVED;
@@ -2570,6 +2648,12 @@ SCIP_RETCODE SCIPpresolve(
    SCIPclockStop(scip->stat->solvingtime, scip->set);
    SCIPclockStop(scip->stat->solvingtimeoverall, scip->set);
 
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
+   }
+
    if( scip->set->stage == SCIP_STAGE_SOLVED )
    {
       /* display most relevant statistics */
@@ -2612,6 +2696,7 @@ SCIP_RETCODE SCIPsolve(
    SCIP*                 scip                /**< SCIP data structure */
    )
 {
+   SCIP_RETCODE adoptioncode = SCIP_OKAY;
    SCIP_Longint cutpoolncutsfoundbeforerestart = 0;
    SCIP_Longint cutpoolncutsaddedbeforerestart = 0;
    SCIP_Longint cutpoolncallsbeforerestart = 0;
@@ -2623,6 +2708,13 @@ SCIP_RETCODE SCIPsolve(
    SCIP_Bool transferstatistics = FALSE;
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPsolve", FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
+   }
+
+   SCIP_CALL( SCIPrefreshPumpFloors(scip) );
 
    /* if the stage is already SCIP_STAGE_SOLVED do nothing */
    if( scip->set->stage == SCIP_STAGE_SOLVED )
@@ -2663,7 +2755,9 @@ SCIP_RETCODE SCIPsolve(
    SCIP_CALL( SCIPinterruptLP(scip, FALSE) );
 
    /* automatic restarting loop */
-   restart = scip->stat->userrestart;
+   /* Honor the same certificate restart guards when resuming an interrupted solve. */
+   restart = scip->set->stage == SCIP_STAGE_SOLVING && scip->stat->userrestart
+      && !scip->fractionalboundactive && !SCIPpumpFloorsActive(scip) && !scip->onehotgridboundactive;
 
    do
    {
@@ -2707,7 +2801,15 @@ SCIP_RETCODE SCIPsolve(
       case SCIP_STAGE_PRESOLVING:
          /* initialize solving data structures, transform and problem */
 
-         SCIP_CALL( SCIPpresolve(scip) );
+         {
+            SCIP_RETCODE presolvecode = SCIPpresolve(scip);
+            if( scip->set->boundauditfailed )
+            {
+               adoptioncode = SCIP_INVALIDDATA;
+               break;
+            }
+            SCIP_CALL( presolvecode );
+         }
          /* remember that we already printed the relevant statistics */
          if( scip->set->stage == SCIP_STAGE_SOLVED )
             statsprinted = TRUE;
@@ -2733,6 +2835,9 @@ SCIP_RETCODE SCIPsolve(
          {
             SCIP_CALL( prepareReoptimization(scip) );
          }
+
+         /* certify pump rows against the checks of the presolved model, as it stands when the search starts */
+         SCIP_CALL( SCIPinstallPumpFloors(scip) );
 
          /* initialize solving process data structures */
          SCIP_CALL( initSolve(scip, FALSE) );
@@ -2760,10 +2865,22 @@ SCIP_RETCODE SCIPsolve(
          if( SCIPisExact(scip) )
             SCIPinfoMessage(scip, NULL, "solving problem in exact solving mode\n\n");
 
-         SCIP_CALL( SCIPsolveCIP(scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->mem, scip->origprob, scip->transprob,
-               scip->primal, scip->tree, scip->reopt, scip->lp, scip->relaxation, scip->pricestore, scip->sepastore,
-               scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict, scip->conflictstore,
-               scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart) );
+         {
+            SCIP_RETCODE solvecode = SCIPsolveCIP(scip->mem->probmem, scip->set, scip->messagehdlr, scip->stat, scip->mem,
+               scip->origprob, scip->transprob, scip->primal, scip->tree, scip->reopt, scip->lp, scip->relaxation,
+               scip->pricestore, scip->sepastore, scip->cutpool, scip->delayedcutpool, scip->branchcand, scip->conflict,
+               scip->conflictstore, scip->eventqueue, scip->eventfilter, scip->cliquetable, &restart);
+
+            /* a contract stop of an adoption check leaves the solve through the normal cleanup below, without a
+             * conclusive status */
+            if( solvecode != SCIP_OKAY && SCIPsetAdoptionFinal(scip->set) != SCIP_OKAY )
+            {
+               adoptioncode = solvecode;
+               restart = FALSE;
+               break;
+            }
+            SCIP_CALL( solvecode );
+         }
 
          /* detect, whether problem is solved */
          if( SCIPtreeGetNNodes(scip->tree) == 0 && SCIPtreeGetCurrentNode(scip->tree) == NULL )
@@ -2793,6 +2910,11 @@ SCIP_RETCODE SCIPsolve(
       }  /*lint !e788*/
    }
    while( restart && !SCIPsolveIsStopped(scip->set, scip->stat, TRUE) );
+
+   /* a contract failure of an adoption check recorded in a presolve that finished the problem must not end in a
+    * conclusive status either; the error is returned after the normal cleanup */
+   if( adoptioncode == SCIP_OKAY )
+      adoptioncode = SCIPsetAdoptionFinal(scip->set);
 
    /* we have to store all unprocessed nodes if reoptimization is enabled */
    if( scip->set->reopt_enable && scip->set->stage != SCIP_STAGE_PRESOLVING
@@ -2901,7 +3023,16 @@ SCIP_RETCODE SCIPsolve(
       SCIP_CALL( SCIPsetRealParam(scip, "limits/time", timelimit) );
    }
 
-   if( !statsprinted )
+   /* A contradicted bound must not be reported or saved as a certificate. */
+   if( scip->set->boundauditfailed )
+   {
+      scip->stat->status = SCIP_STATUS_UNKNOWN;
+      return SCIP_INVALIDDATA;
+   }
+
+   /* after a contract stop of an adoption check no status is displayed, so that the run reads as an error, not as
+    * a limit */
+   if( !statsprinted && adoptioncode == SCIP_OKAY )
    {
       /* display most relevant statistics */
       SCIP_CALL( displayRelevantStats(scip) );
@@ -2910,7 +3041,7 @@ SCIP_RETCODE SCIPsolve(
    /* we can't call SCIPgetDualbound after exitsolve, so we save the final dual bound here */
    SCIP_CALL( SCIPcertificateSaveFinalbound(scip, SCIPgetCertificate(scip)) );
 
-   return SCIP_OKAY;
+   return adoptioncode;
 }
 
 /** transforms, presolves, and solves problem using the configured concurrent solvers
@@ -3480,6 +3611,9 @@ SCIP_RETCODE SCIPfreeTransform(
 
    SCIP_CALL( SCIPcheckStage(scip, "SCIPfreeTransform", TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
+   if( scip->set->trimlosscellsplugin != NULL )
+      SCIPresetTrimLossCells(scip);
+
    /* release variables and constraints captured by reoptimization */
    if( scip->reopt != NULL )
    {
@@ -3489,8 +3623,9 @@ SCIP_RETCODE SCIPfreeTransform(
    switch( scip->set->stage )
    {
    case SCIP_STAGE_INIT:
-   case SCIP_STAGE_PROBLEM:
       return SCIP_OKAY;
+   case SCIP_STAGE_PROBLEM:
+      return SCIPfreeFinitelogOriginal(scip);
 
    case SCIP_STAGE_PRESOLVING:
    {
@@ -3523,13 +3658,13 @@ SCIP_RETCODE SCIPfreeTransform(
       /* free transformed problem data structures */
       SCIP_CALL( freeTransform(scip) );
       assert(scip->set->stage == SCIP_STAGE_PROBLEM);
-      return SCIP_OKAY;
+      return SCIPfreeFinitelogOriginal(scip);
 
    case SCIP_STAGE_TRANSFORMING:
       assert(scip->set->stage == SCIP_STAGE_TRANSFORMING);
       SCIP_CALL( freeTransforming(scip) );
       assert(scip->set->stage == SCIP_STAGE_PROBLEM);
-      return SCIP_OKAY;
+      return SCIPfreeFinitelogOriginal(scip);
 
    default:
       SCIPerrorMessage("invalid SCIP stage <%d>\n", scip->set->stage);

@@ -1,0 +1,22 @@
+STATISTICS
+  Problem name     : offsethead
+  Variables        : 7 (1 binary, 0 integer, 0 implicit integer, 6 continuous)
+  Constraints      : 0 initial, 6 maximal
+OBJECTIVE
+  Sense            : minimize
+VARIABLES
+  [continuous] <w>: obj=0, original bounds=[0.5,2]
+  [continuous] <q>: obj=0, original bounds=[0,1]
+  [continuous] <H>: obj=0, original bounds=[0,10]
+  [continuous] <D>: obj=-0.001, original bounds=[2,5]
+  [continuous] <V>: obj=0, original bounds=[1000,1010]
+  [continuous] <P>: obj=1, original bounds=[0,10]
+  [binary] <y>: obj=0, original bounds=[0,1]
+CONSTRAINTS
+  [linear] <lo>: <q> -0.25<y> >= 0;
+  [linear] <hi>: <q> -<y> <= 0;
+  [nonlinear] <head>: <H> - <w>^2 - <q>^2 == 0;
+  [nonlinear] <power>: <P> - <q>*<w>^2 - <q>^3 >= 0;
+  [linear] <link>: <H> -<D> -10<y> >= -10;
+  [linear] <alias>: <V> -<D> == 1000;
+END

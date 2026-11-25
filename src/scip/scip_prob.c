@@ -55,6 +55,7 @@
 #include "scip/pricestore.h"
 #include "scip/primal.h"
 #include "scip/prob.h"
+#include "scip/pump_floors.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_event.h"
 #include "scip/pub_message.h"
@@ -845,6 +846,7 @@ SCIP_RETCODE SCIPfreeProb(
    scip->set->misc_transsolsorig = FALSE;
 
    SCIP_CALL( SCIPfreeTransform(scip) );
+   SCIP_CALL( SCIPresetPumpFloors(scip) );
    /* for some reason the free transform can generate events caught in the globalbnd eventhander
     * which requires the concurrent so it must be freed afterwards this happened o instance fiber
     */

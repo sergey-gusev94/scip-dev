@@ -35,10 +35,20 @@
 #define __SCIP_NLHDLR_CONVEX_H__
 
 #include "scip/scip.h"
+#include "scip/type_nlhdlr.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** validates a cleaned row produced by an exact termwise certificate, if any */
+SCIP_EXPORT
+SCIP_Bool SCIPvalidateTermwiseRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr,
+   SCIP_VAR* auxvar, SCIP_ROWPREP* rowprep);
+
+/** whether the convex handler's expression data owns a termwise proof */
+SCIP_EXPORT
+SCIP_Bool SCIPusesTermwiseProofConvex(SCIP_NLHDLR* nlhdlr, SCIP_NLHDLREXPRDATA* exprdata);
 
 /** includes convex nonlinear handler in nonlinear constraint handler
  *
@@ -85,6 +95,14 @@ SCIP_RETCODE SCIPhasExprCurvature(
   * @}
   */
 
+/** Whether this handler has a complete retained-domain proof for a protected subtree. */
+SCIP_EXPORT
+SCIP_Bool SCIPallowTermwiseDomainZeroConvex(SCIP* scip, SCIP_NLHDLR* nlhdlr,
+   SCIP_EXPR* expr, SCIP_NLHDLR_METHOD enforcing);
+
+/** validates the converted stored row against the exact termwise support, if any */
+SCIP_EXPORT
+SCIP_Bool SCIPvalidateTermwiseStoredRowConvex(SCIP_NLHDLR* nlhdlr, SCIP_EXPR* expr, SCIP_VAR* auxvar, SCIP_ROW* row);
 #ifdef __cplusplus
 }
 #endif
