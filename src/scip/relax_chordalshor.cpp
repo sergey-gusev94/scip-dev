@@ -1678,8 +1678,7 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
 }
 struct Plugin {
   SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
-  SCIP_RELAX *relax = nullptr;
-  SCIP_HEUR *heur = nullptr; // runs the attempt after the root heuristics
+  SCIP_SEPA *sepa = nullptr; // runs the attempt in the first root round
   std::unique_ptr<Original> original;
   bool applicable = false, acted = false, printed = false, attempted = false;
   double seconds = 0, grant = 0;
@@ -1802,11 +1801,11 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   // An external probing-relaxation caller must not spend the one attempt.
   if (!data->enabled || SCIPinProbing(scip))
     return SCIP_OKAY;
-  // At the root the heuristic below makes the attempt, after the other root
-  // heuristics. The relaxator makes it only with that heuristic disabled, or
-  // at the first node after the root if the heuristic did not run there.
+  // At the root the separator below makes the attempt. The relaxator makes it
+  // only with that separator disabled, or at the first node after the root if
+  // the separator did not run there.
   if (!data->attempted &&
-      (SCIPgetDepth(scip) > 0 || SCIPheurGetFreq(data->heur) < 0))
+      (SCIPgetDepth(scip) > 0 || SCIPsepaGetFreq(data->sepa) < 0))
     SCIP_CALL(attempt(scip, data));
   // The certificate excludes every point of the original model, so every
   // node is infeasible, including those still open when it was found.
@@ -1814,18 +1813,19 @@ SCIP_DECL_RELAXEXEC(execChordal) {
     *result = SCIP_CUTOFF;
   return SCIP_OKAY;
 }
-// Lowest priority: at the root it runs after every other heuristic, so that
-// an incumbent they find skips the attempt. It never finds a solution. After
-// a certificate SCIP calls the relaxator again at the root, or at each node.
-SCIP_DECL_HEUREXEC(afterRootHeuristics) {
-  auto data = reinterpret_cast<Plugin *>(SCIPheurGetData(heur));
-  (void)heurtiming, (void)nodeinfeasible;
+// The first root separation round follows the first root LP and the
+// heuristics SCIP runs right after it (subnlp among them), so an incumbent
+// they find skips the attempt, while a certificate cuts off the root at once.
+// It never separates a cut.
+SCIP_DECL_SEPAEXECLP(rootSeparation) {
+  auto data = reinterpret_cast<Plugin *>(SCIPsepaGetData(sepa));
+  (void)allowlocal, (void)depth;
   *result = SCIP_DIDNOTRUN;
-  if (!data->enabled || data->attempted)
+  if (!data->enabled || data->attempted || SCIPinProbing(scip))
     return SCIP_OKAY;
   SCIP_CALL(attempt(scip, data));
   if (data->acted)
-    SCIPrelaxMarkUnsolved(data->relax);
+    *result = SCIP_CUTOFF;
   return SCIP_OKAY;
 }
 SCIP_DECL_RELAXEXITSOL(exitSolveChordal) {
@@ -1854,12 +1854,13 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
       scip, &relax, "chordalshor",
       "exact original-domain chordal Shor infeasibility certificate", 0, 1, execChordal,
       reinterpret_cast<SCIP_RELAXDATA *>(data)));
-  data->relax = relax;
-  SCIP_CALL(SCIPincludeHeurBasic(
-      scip, &data->heur, "chordalshor",
-      "chordal Shor infeasibility attempt after the root heuristics", 'h',
-      INT_MIN / 4, 0, 0, 0, SCIP_HEURTIMING_AFTERNODE, FALSE, afterRootHeuristics,
-      reinterpret_cast<SCIP_HEURDATA *>(data)));
+  // Root only, called last in its round. A distinct name keeps it apart from
+  // the feature's marker name in the statistics tables.
+  SCIP_CALL(SCIPincludeSepaBasic(
+      scip, &data->sepa, "chordalshor-root",
+      "chordal Shor infeasibility attempt in the first root separation round",
+      INT_MIN / 4, 0, 1., FALSE, FALSE, rootSeparation, nullptr,
+      reinterpret_cast<SCIP_SEPADATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
   SCIP_CALL(SCIPsetRelaxExit(scip, relax, exitChordal));
   SCIP_CALL(SCIPsetRelaxExitsol(scip, relax, exitSolveChordal));
