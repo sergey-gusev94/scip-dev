@@ -509,15 +509,19 @@ inline void bestCover(const Model &model, const std::vector<Pattern> &pool,
                if (ok)
                   candidates.push_back(k);
             }
-            if (candidates.empty())
+            if (candidates.empty()) {
+               if (work.sized)
+                  work.tick(scanned / 64);
                return;
+            }
             if (first || candidates.size() < options.size()) {
                first = false;
                options = std::move(candidates);
             }
          }
       // Under the work budget a node also pays for the candidates it scans, so
-      // the node limit bounds the cover search however large the lists are.
+      // the node limit bounds the cover search however large the lists are. A
+      // dead end above pays for its scan before returning.
       if (work.sized)
          work.tick(scanned / 64);
       std::sort(options.begin(), options.end(), [&](int a, int b) { return extra[a] < extra[b]; });
@@ -626,8 +630,12 @@ inline Certificate solve(const Model &model, const LP &lp, Work &work) {
       require(std::isfinite(v), "price");
       prices.emplace_back(v);
    }
-   if (work.sized)
+   if (work.sized) {
       poolCover(model, unique, prices, upper, winner, work);
+      // The proposal set is dead from here; release it so that the declared
+      // pattern count bounds the patterns that are live at once.
+      std::set<Pattern>().swap(unique);
+   }
    std::vector<Q> mu;
    Q lower = model.offset;
    for (const Q &p : prices)

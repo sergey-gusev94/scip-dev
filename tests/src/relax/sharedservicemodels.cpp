@@ -196,5 +196,18 @@ int main() {
          total += p.cost;
       check(upper == expected && total == expected);
    }
+   // A cover node that scans a long list and then meets an item without a
+   // candidate pays for its scan under the work budget, and only there.
+   for (bool charged : {false, true}) {
+      auto deadend = budget();
+      deadend.sized = charged;
+      std::vector<Pattern> repeated(640, Pattern{0, 0, {0}, Q(1)});
+      std::vector<Q> zero(repeated.size(), Q(0));
+      Q upper = 1000;
+      std::vector<Pattern> kept;
+      bestCover(model, repeated, zero, Q(0), upper, kept, deadend,
+                std::numeric_limits<long long>::max());
+      check(deadend.nodes == (charged ? 1 + 640 / 64 : 1) && upper == 1000 && kept.empty());
+   }
    std::cout << "exact oracle, cover, precision and resource regressions passed\n";
 }
