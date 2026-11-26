@@ -3,6 +3,7 @@
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <cstdio>
+#include <string>
 #define CALL(x)                                                                                    \
    do                                                                                              \
    {                                                                                               \
@@ -17,7 +18,8 @@ static SCIP_DECL_PRESOLEXEC(stopAfterGate)
 }
 int main(int argc, char **argv)
 {
-   if (argc != 2)
+   // Usage: booleanlevels_gate MODEL [largecap]
+   if (argc < 2 || argc > 3 || (argc == 3 && std::string(argv[2]) != "largecap"))
       return 2;
    SCIP *scip = nullptr;
    CALL(SCIPcreate(&scip));
@@ -25,6 +27,7 @@ int main(int argc, char **argv)
    CALL(SCIPsetBoolParam(scip, "presolving/booleanlowreach/enabled", TRUE));
    CALL(SCIPsetBoolParam(scip, "presolving/booleanlowreach/levels", TRUE));
    CALL(SCIPsetRealParam(scip, "presolving/booleanlowreach/levelseconds", 0));
+   CALL(SCIPsetBoolParam(scip, "presolving/booleanlowreach/largelevelcap", argc == 3));
    CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    CALL(SCIPsetRealParam(scip, "limits/time", 30));
    SCIP_PRESOL *stop = nullptr;
