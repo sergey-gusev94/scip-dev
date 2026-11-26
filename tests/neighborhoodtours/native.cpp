@@ -274,6 +274,9 @@ static void reflectionPresolve( bool enabled, const char *filename = nullptr, do
    CHECK( SCIPfindPresol( s, "reflectionrescue" ) != nullptr );
    call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/enabled", enabled ) );
    call( SCIPsetIntParam( s, "presolving/maxrestarts", 7 ) );
+   // Dual-gap completion, on by default, closes this model before
+   // reflection-rescue's presolve proof, which this check needs to run.
+   call( SCIPsetBoolParam( s, "constraints/dualgap/enabled", FALSE ) );
    call( SCIPsetRealParam( s, "limits/time", 10 ) );
    call( SCIPsetRealParam( s, "limits/memory", 4096 ) );
    call( SCIPsetIntParam( s, "parallel/maxnthreads", 1 ) );
