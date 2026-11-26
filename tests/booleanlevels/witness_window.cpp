@@ -39,7 +39,7 @@ template<class... A> static SCIP_RETCODE checkedSubmit(A... a)
 // Rename the exported inclusion function so this test does not interpose on
 // libscip. Register the actual legacy callback locally, with its own data.
 SCIP_RETCODE testIncludeBooleanlowreach(SCIP* scip);
-static SCIP_RETCODE unusedLevelRoute(SCIP*, SCIP_Bool*, SCIP_Bool*, int*, double)
+static SCIP_RETCODE unusedLevelRoute(SCIP*, SCIP_Bool*, SCIP_Bool*, int*, double, SCIP_Bool)
 {
    std::abort(); // Only the legacy callback is registered in this test.
 }

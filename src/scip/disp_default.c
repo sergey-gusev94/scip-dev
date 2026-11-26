@@ -1138,7 +1138,7 @@ SCIP_DECL_DISPOUTPUT(SCIPdispOutputDualbound)
 
    SCIP_STRINGEQ( SCIPdispGetName(disp), DISP_NAME_DUALBOUND, SCIP_INVALIDCALL );
 
-   dualbound = SCIPgetDualbound(scip);
+   dualbound = SCIPgetReportedDualbound(scip);
 
    if( SCIPisInfinity(scip, (SCIP_Real) SCIPgetObjsense(scip) * dualbound ) )
       SCIPinfoMessage(scip, file, "    cutoff    ");
@@ -1244,7 +1244,7 @@ SCIP_DECL_DISPOUTPUT(SCIPdispOutputGap)
 
    SCIP_STRINGEQ( SCIPdispGetName(disp), DISP_NAME_GAP, SCIP_INVALIDCALL );
 
-   gap = SCIPgetGap(scip);
+   gap = SCIPgetReportedGap(scip);
 
    if( SCIPisInfinity(scip, gap) )
       SCIPinfoMessage(scip, file, "    Inf ");
@@ -1305,7 +1305,7 @@ SCIP_DECL_DISPOUTPUT(SCIPdispOutputPrimalgap)
    else
    {
       primalbound = SCIPgetPrimalbound(scip);
-      dualbound = SCIPgetDualbound(scip);
+      dualbound = SCIPgetReportedDualbound(scip);
 
       if( SCIPisEQ(scip, primalbound, dualbound) )
          gap = 0.0;

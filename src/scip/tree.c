@@ -5930,6 +5930,21 @@ SCIP_RETCODE SCIPtreeCutoff(
 
    tree->cutoffdelayed = FALSE;
 
+   /* A lower bound published outside the tree (SCIPpublishLowerbound()) that reaches the cutoff bound closes the
+    * search: every node is cut off, as it would be with that bound on each node. The focus node receives the bound, so
+    * that its processing ends as for any node whose lower bound reaches the cutoff bound.
+    */
+   if( !set->exact_enable && stat->publishedlowerbound > -SCIPsetInfinity(set)
+      && SCIPsetIsGE(set, stat->publishedlowerbound, cutoffbound) )
+   {
+      if( tree->focusnode != NULL && !tree->focusnode->cutoff && tree->focusnode->lowerbound < stat->publishedlowerbound )
+      {
+         SCIP_CALL( SCIPnodeUpdateLowerbound(tree->focusnode, stat, set, eventfilter, tree, set->scip->transprob,
+               set->scip->origprob, stat->publishedlowerbound, NULL) );
+      }
+      cutoffbound = -SCIPsetInfinity(set);
+   }
+
    /* cut off leaf nodes in the queue */
    SCIP_CALL( SCIPnodepqBound(tree->leaves, blkmem, set, stat, eventqueue, eventfilter, tree, reopt, lp, cutoffbound) );
 
