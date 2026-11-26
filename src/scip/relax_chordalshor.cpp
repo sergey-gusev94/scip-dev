@@ -1677,7 +1677,7 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
   return acted;
 }
 struct Plugin {
-  SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
+  SCIP_Bool enabled = TRUE, dualbarrier = TRUE;
   SCIP_SEPA *sepa = nullptr; // runs the attempt in the first root round
   SCIP_RELAX *relax = nullptr; // its frequency -1 disables the feature
   std::unique_ptr<Original> original;
@@ -1891,10 +1891,10 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   SCIP_CALL(
       SCIPaddBoolParam(scip, "relaxing/chordalshor/enabled",
                        "enable the exact original-domain Shor infeasibility certificate",
-                       &data->enabled, FALSE, FALSE, nullptr, nullptr));
+                       &data->enabled, FALSE, TRUE, nullptr, nullptr));
   SCIP_CALL(SCIPaddBoolParam(
       scip, "relaxing/chordalshor/dualbarrier",
       "try the dual barrier infeasibility proposal before the NLP proposal",
-      &data->dualbarrier, FALSE, FALSE, nullptr, nullptr));
+      &data->dualbarrier, FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
 }

@@ -193,6 +193,7 @@ static void infeasibilityTests() {
     }
     if (mode == 5) ok(SCIPsetObjlimit(scip, 1e9));
     ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
     ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
     ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
     ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -219,6 +220,7 @@ static void infeasibilityTests() {
       "known original-model feasible point", 1000, 0, insertWitness, nullptr));
   fixedNlpCalls = 0;
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -457,6 +459,7 @@ static void moreNative() {
                            "stronger native bound", 1000, 0, testNativeBound,
                            nullptr));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -472,6 +475,7 @@ static void moreNative() {
   scip = network(.05);
   ok(SCIPsetObjlimit(scip, 1e9));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
@@ -604,10 +608,16 @@ static void dualBarrierTests() {
   must(infoLog.find("[chordalshor] dual barrier steps=0 margin=-inf: dual barrier size\n") !=
        std::string::npos);
   ok(SCIPfree(&scip));
-  // The stage switch alone does nothing: the feature stays off.
+  // Both switches are on by default.
   scip = network(.05);
+  SCIP_Bool enabled = FALSE, barrier = FALSE;
+  ok(SCIPgetBoolParam(scip, "relaxing/chordalshor/enabled", &enabled));
+  ok(SCIPgetBoolParam(scip, "relaxing/chordalshor/dualbarrier", &barrier));
+  must(enabled && barrier);
+  // The stage switch alone does nothing: the feature stays off.
   collectOutput(scip);
   fixedNlpCalls = 0;
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", FALSE));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
