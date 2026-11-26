@@ -64,7 +64,7 @@ using Poly = std::map<Key, Q>;
 /** Expression nodes visited while parsing, per original variable: the .nl reader writes four nodes per square
  *  ((c x) x). The cap keeps the gate linear in the model size. */
 constexpr long long VISITS_PER_VAR = 8;
-/** Deepest expression nesting parsed; the .nl reader writes squfl's epigraph four levels deep. */
+/** Expression levels parsed, the root included; the .nl reader writes squfl's epigraph four levels deep. */
 constexpr int MAX_DEPTH = 64;
 /** Share of the remaining time limit the search may use. */
 constexpr double TIME_SHARE = 0.5;
@@ -131,7 +131,7 @@ Poly parse(SCIP* scip, SCIP_EXPR* expr, const std::unordered_map<SCIP_VAR*, int>
    int depth = 0)
 {
    need(--visits >= 0, "expression size");
-   need(depth <= MAX_DEPTH, "expression depth");
+   need(depth < MAX_DEPTH, "expression depth");
    Poly poly;
    if( SCIPisExprVar(scip, expr) )
    {
@@ -343,6 +343,8 @@ Plan capture(SCIP* scip)
       need(binaryVar(y), "opening type");
       if( openingOf[other] < 0 )
       {
+         // Checked here so that a wide model is refused for its openings before the dense data is built.
+         need(int(plan.openings.size()) < MAX_OPENINGS, "opening count");
          openingOf[other] = int(plan.openings.size());
          plan.openings.push_back(other);
       }
@@ -594,13 +596,11 @@ SCIP_RETCODE attempt(SCIP* scip, Attempt& record)
       need(!SCIPisStopped(scip), "solve stopped");
       need(scip_optimum::publicationAllowed(scip, internal, best, best != nullptr), "optimum guard");
       // The installed bound L and the upper bound U are binary64 numbers. Once the root is cut off, SCIP reports
-      // both as its retransform of U, and closes on L by its own epsilon. Both must lie within epsilon of the
-      // witness and of m, in transformed units and as SCIP reports them in original units.
+      // both as its retransform of U, and closes on L by its own epsilon. Both must lie within epsilon of m and of
+      // the witness, in transformed units and as SCIP reports them in original units.
       const double lower = lowerDouble(internal), upper = SCIPgetUpperbound(scip);
-      const double lowerOrig = SCIPretransformObj(scip, lower), upperOrig = SCIPretransformObj(scip, upper);
-      need(std::isfinite(lower) && std::isfinite(upper) && std::isfinite(lowerOrig) && std::isfinite(upperOrig)
-         && Q(upper) - Q(lower) <= epsilon && Q(scale) * (Q(upper) - Q(lower)) <= epsilon
-         && abs(Q(upperOrig) - m) <= epsilon && abs(Q(lowerOrig) - m) <= epsilon, "published bound precision");
+      need(publishedBoundsWithin(lower, upper, scale, SCIPretransformObj(scip, lower),
+         SCIPretransformObj(scip, upper), SCIPgetSolOrigObj(scip, best), m, epsilon), "published bound precision");
       SCIP_CALL(SCIPupdateLocalLowerbound(scip, lower));
       record.closed = true;
    }

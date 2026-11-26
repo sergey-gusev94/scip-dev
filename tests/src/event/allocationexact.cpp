@@ -4,14 +4,16 @@
  * SCIP plugin on small models built like the .nl reader builds squfl (a cost epigraph with carrier nlobjvar): it
  * closes at the enumerated optimum with the switch on, also with an objective offset, a fixed priced variable, a
  * reversed link and an opening-only row; it refuses when a stored solution lies below the optimum, when the model
- * leaves the class (also through an unchecked or modifiable row or an implied integral opening), and when the
- * installed bound would lie more than 1e-9 from the witness; it does nothing with the switch off. */
+ * leaves the class (also through an unchecked or modifiable row, an implied integral opening or too many openings),
+ * and when the installed bound or its retransform, also through cancelling offsets, would lie more than 1e-9 from
+ * the witness; it does nothing with the switch off. */
 
 #include "scip/allocation_exact.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <stdexcept>
@@ -167,6 +169,23 @@ static void budgetsRefuse()
       reason = refusal.what();
    }
    check(reason == "search budget", "deadline in the greedy start not refused");
+}
+
+/** Transformed offset 2^23 and original offset -2^23 cancel, and SCIP's binary64 retransform
+ *  s (x + 2^23) - 2^23 rounds to multiples of 2^-29. With m = L = 2^-30 and a witness at W = U = 2^-29 in both
+ *  units, L' = 0 and U' = W lie within 2^-30 < 1e-9 of m, but L' lies 2^-29 > 1e-9 from W: refused. The same
+ *  offsets with m = L = U = W = 2^-29 are accepted. */
+static void cancellingOffsets()
+{
+   const double half = std::ldexp(1.0, -30), one = std::ldexp(1.0, -29), offset = std::ldexp(1.0, 23);
+   volatile double transoffset = offset, origoffset = -offset;
+   auto retransform = [&](double x) { return 1.0 * (x + transoffset) + origoffset; };
+   const Q epsilon(1e-9);
+   check(retransform(half) == 0.0 && retransform(one) == one, "cancelling offsets: retransform");
+   check(!publishedBoundsWithin(half, one, 1.0, retransform(half), retransform(one), one, Q(half), epsilon),
+      "cancelling offsets: endpoint far from the witness accepted");
+   check(publishedBoundsWithin(one, one, 1.0, retransform(one), retransform(one), one, Q(one), epsilon),
+      "cancelling offsets: exact endpoints refused");
 }
 
 /* ---------------------------------------------------------------------------------------------------------- */
@@ -435,6 +454,61 @@ static SCIP_RETCODE solveTiny(bool enabled, double q, bool unchecked, double eps
    return SCIP_OKAY;
 }
 
+/** MAX_OPENINGS + 1 openings serve one customer; the last link x - y / 2 <= 0 cannot carry the demand 1, which
+ *  the capture finds after it has collected the openings. The solve stops after the root. */
+static SCIP_RETCODE solveWide(Outcome& outcome)
+{
+   SCIP* scip = nullptr;
+   SCIP_CALL(createScip(&scip, true, outcome));
+   SCIP_CALL(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL(SCIPsetLongintParam(scip, "limits/nodes", 1));
+   SCIP_CALL(SCIPcreateProbBasic(scip, "wide-allocation"));
+   const int F = MAX_OPENINGS + 1;
+   std::vector<SCIP_VAR*> x(F), y(F);
+   for( int i = 0; i < F; ++i )
+   {
+      SCIP_CALL(SCIPcreateVarBasic(scip, &y[i], ("y" + std::to_string(i)).c_str(), 0.0, 1.0, 1.0,
+         SCIP_VARTYPE_BINARY));
+      SCIP_CALL(SCIPcreateVarBasic(scip, &x[i], ("x" + std::to_string(i)).c_str(), 0.0, SCIPinfinity(scip), 0.0,
+         SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL(SCIPaddVar(scip, y[i]));
+      SCIP_CALL(SCIPaddVar(scip, x[i]));
+   }
+   SCIP_VAR* t;
+   SCIP_CALL(SCIPcreateVarBasic(scip, &t, "nlobjvar", -SCIPinfinity(scip), SCIPinfinity(scip), 1.0,
+      SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL(SCIPaddVar(scip, t));
+   SCIP_CONS* row;
+   std::vector<double> ones(F, 1.0);
+   SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "demand", F, x.data(), ones.data(), 1.0, 1.0));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   for( int i = 0; i < F; ++i )
+   {
+      SCIP_VAR* link[2] = {x[i], y[i]};
+      double vals[2] = {1.0, i == F - 1 ? -0.5 : -1.0};
+      SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "link", 2, link, vals, -SCIPinfinity(scip), 0.0));
+      SCIP_CALL(SCIPaddCons(scip, row));
+      SCIP_CALL(SCIPreleaseCons(scip, &row));
+   }
+   double lin = -1.0;
+   SCIP_CALL(SCIPcreateConsBasicQuadraticNonlinear(scip, &row, "objcons", 1, &t, &lin, F, x.data(), x.data(),
+      ones.data(), -SCIPinfinity(scip), 0.0));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   for( int i = 0; i < F; ++i )
+   {
+      SCIP_CALL(SCIPreleaseVar(scip, &x[i]));
+      SCIP_CALL(SCIPreleaseVar(scip, &y[i]));
+   }
+   SCIP_CALL(SCIPreleaseVar(scip, &t));
+   SCIP_CALL(SCIPsolve(scip));
+   record(scip, outcome);
+   SCIP_CALL(SCIPfree(&scip));
+   return SCIP_OKAY;
+}
+
 static bool contains(const std::string& text, const char* part)
 {
    return text.find(part) != std::string::npos;
@@ -519,6 +593,10 @@ static void nativeSolves()
    check(contains(scaled.output, "closed=0 reason=published bound precision"), "scaled cost: not refused");
    check(scaled.status == SCIP_STATUS_OPTIMAL, "scaled cost: status");
 
+   Outcome wide;
+   check(solveWide(wide) == SCIP_OKAY, "solve with too many openings");
+   checkOutside(wide, "opening count", "too many openings");
+
    Outcome below;
    check(solveSmall(true, Variant(), true, below) == SCIP_OKAY, "solve with a stored point below the optimum");
    check(contains(below.output, "[feature] name=allocationexact applicable=1 acted=0"), "below: marker");
@@ -531,6 +609,7 @@ int main()
    {
       searchMatchesEnumeration();
       budgetsRefuse();
+      cancellingOffsets();
       nativeSolves();
    }
    catch( const std::exception& error )

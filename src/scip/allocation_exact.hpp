@@ -74,9 +74,32 @@ inline double up(const Q& q)
    return -down(-q);
 }
 
+/** Once the root is cut off, SCIP closes on the installed bound L and reports the upper bound U, both binary64
+ *  numbers in transformed units with positive scale s, through its binary64 retransforms L' and U' in original
+ *  units. Every reported number must lie within epsilon of the exact optimum m and of the witness's objective W
+ *  as SCIP reports it: U - L <= epsilon unscaled and scaled, and L' and U' within epsilon of both m and W. A
+ *  retransform through cancelling offsets rounds to a coarse grid, so L' and W can lie on opposite sides of m,
+ *  each within epsilon of m but not of each other. */
+inline bool publishedBoundsWithin(double lower, double upper, double scale, double lowerOrig, double upperOrig,
+   double witnessOrig, const Q& m, const Q& epsilon)
+{
+   for( double value : {lower, upper, scale, lowerOrig, upperOrig, witnessOrig} )
+      if( !std::isfinite(value) )
+         return false;
+   const Q gap = Q(upper) - Q(lower);
+   if( gap > epsilon || Q(scale) * gap > epsilon )
+      return false;
+   for( double end : {lowerOrig, upperOrig} )
+      for( const Q& target : {m, Q(witnessOrig)} )
+         if( abs(Q(end) - target) > epsilon )
+            return false;
+   return true;
+}
+
 /** Search work: nodes visited. */
 constexpr long long NODE_CAP = 2000000;
-/** Openings: at most this many. The greedy start costs F^2 J operations, and the search stack holds F^2 bytes. */
+/** Openings: at most this many. The greedy start costs F^2 J operations, and the search stack holds F^2 bytes. The
+ *  constructor of Instance checks the count; a caller that collects openings should check it as it goes. */
 constexpr int MAX_OPENINGS = 1024;
 /** Dense opening-by-customer data: at most this many entries. */
 constexpr long long MAX_ENTRIES = 1LL << 20;
