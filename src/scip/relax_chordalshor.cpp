@@ -6,6 +6,7 @@
 #include "scip/pub_expr.h"
 #include "scip/scip_expr.h"
 #include "scip/scip_nlpi.h"
+#include <climits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -1676,7 +1677,9 @@ bool dualBarrierStage(SCIP *scip, const Original &original, Domain &domain,
   return acted;
 }
 struct Plugin {
-  SCIP_Bool enabled = FALSE, dualbarrier = FALSE;
+  SCIP_Bool enabled = TRUE, dualbarrier = TRUE;
+  SCIP_SEPA *sepa = nullptr; // runs the attempt in the first root round
+  SCIP_RELAX *relax = nullptr; // its frequency -1 disables the feature
   std::unique_ptr<Original> original;
   bool applicable = false, acted = false, printed = false, attempted = false;
   double seconds = 0, grant = 0;
@@ -1696,13 +1699,16 @@ void marker(SCIP *scip, Plugin &data) {
 }
 SCIP_DECL_RELAXINIT(initChordal) {
   auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
-  if (!data->enabled)
-    return SCIP_OKAY;
-  data->original.reset(new Original);
+  // Reset even with the switch off, so no state of an earlier problem
+  // survives if the switch is turned on before this problem is solved.
+  data->original.reset();
   data->applicable = data->acted = data->printed = data->attempted = false;
   data->seconds = 0;
   data->refusal.clear();
   data->work = 2000000;
+  if (!data->enabled)
+    return SCIP_OKAY;
+  data->original.reset(new Original);
   double limit = SCIPinfinity(scip);
   SCIP_CALL(SCIPgetRealParam(scip, "limits/time", &limit));
   data->grant =
@@ -1730,14 +1736,11 @@ SCIP_DECL_RELAXINIT(initChordal) {
           .count();
   return SCIP_OKAY;
 }
-SCIP_DECL_RELAXEXEC(execChordal) {
-  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
-  *result = SCIP_DIDNOTRUN;
-  // An external probing-relaxation caller must not spend the one root attempt.
-  if (!data->enabled || data->attempted || SCIPinProbing(scip) ||
-      SCIPgetDepth(scip) != 0)
-    return SCIP_OKAY;
+// The single attempt. A certificate sets acted for the rest of the solve.
+// searched tells whether the barrier or the NLP proposal ran.
+SCIP_RETCODE attempt(SCIP *scip, Plugin *data, bool &searched) {
   data->attempted = true;
+  searched = false;
   if (!data->applicable || !data->original) {
     marker(scip, *data);
     return SCIP_OKAY;
@@ -1753,13 +1756,13 @@ SCIP_DECL_RELAXEXEC(execChordal) {
     auto &original = *data->original;
     Domain domain;
     bool accepted = false;
-    if (SCIPgetBestSol(scip) != nullptr) {
-      data->refusal = "existing feasible witness";
-    } else if (!SCIPisInfinity(scip, std::abs(SCIPgetObjlimit(scip)))) {
-      data->refusal = "objective limit prevents infeasibility claim";
-    } else if (data->dualbarrier &&
-               dualBarrierStage(scip, original, domain, accepted, budget)) {
-      *result = SCIP_CUTOFF;
+    if (SCIPgetBestSol(scip) != nullptr)
+      throw Refusal("existing feasible witness");
+    if (!SCIPisInfinity(scip, std::abs(SCIPgetObjlimit(scip))))
+      throw Refusal("objective limit prevents infeasibility claim");
+    searched = true;
+    if (data->dualbarrier &&
+        dualBarrierStage(scip, original, domain, accepted, budget)) {
       data->acted = true;
     } else {
       auto proposal = produce(scip, original, budget);
@@ -1779,7 +1782,6 @@ SCIP_DECL_RELAXEXEC(execChordal) {
           SCIPinfoMessage(scip, nullptr,
               "[chordalshor] exact accepted-point infeasibility margin=%s\n",
               cert.value.str().c_str());
-          *result = SCIP_CUTOFF;
           data->acted = true;
         } else if (cert.value > 0) {
           data->refusal = "infeasibility proposal conflicts with feasible witness";
@@ -1800,8 +1802,54 @@ SCIP_DECL_RELAXEXEC(execChordal) {
   marker(scip, *data);
   return SCIP_OKAY;
 }
+SCIP_DECL_RELAXEXEC(execChordal) {
+  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
+  *result = SCIP_DIDNOTRUN;
+  // An external probing-relaxation caller must not spend the one attempt.
+  if (!data->enabled || SCIPinProbing(scip))
+    return SCIP_OKAY;
+  // At the root the separator below makes the attempt. The relaxator makes it
+  // only with that separator disabled, or at the first node after the root if
+  // the separator did not run there.
+  bool searched = false;
+  if (!data->attempted &&
+      (SCIPgetDepth(scip) > 0 || SCIPsepaGetFreq(data->sepa) < 0))
+    SCIP_CALL(attempt(scip, data, searched));
+  // The certificate excludes every point of the original model, so every
+  // node is infeasible, including those still open when it was found.
+  if (data->acted)
+    *result = SCIP_CUTOFF;
+  return SCIP_OKAY;
+}
+// The first root separation round follows the first root LP and the
+// heuristics SCIP runs right after it (subnlp among them), so an incumbent
+// they find skips the attempt, while a certificate cuts off the root at once.
+// It never separates a cut.
+SCIP_DECL_SEPAEXECLP(rootSeparation) {
+  auto data = reinterpret_cast<Plugin *>(SCIPsepaGetData(sepa));
+  (void)allowlocal, (void)depth;
+  *result = SCIP_DIDNOTRUN;
+  // A relaxator frequency of -1 turns the feature off, as before.
+  if (!data->enabled || data->attempted || SCIPinProbing(scip) ||
+      SCIPrelaxGetFreq(data->relax) < 0)
+    return SCIP_OKAY;
+  bool searched = false;
+  SCIP_CALL(attempt(scip, data, searched));
+  if (data->acted)
+    *result = SCIP_CUTOFF;
+  else if (searched)
+    *result = SCIP_DIDNOTFIND;
+  return SCIP_OKAY;
+}
 SCIP_DECL_RELAXEXITSOL(exitSolveChordal) {
-  marker(scip, *reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax)));
+  auto data = reinterpret_cast<Plugin *>(SCIPrelaxGetData(relax));
+  // A restart before the attempt leaves it, and the marker, to the next run.
+  if (SCIPisInRestart(scip) && !data->attempted)
+    return SCIP_OKAY;
+  marker(scip, *data);
+  // A certificate holds for this solve only; a restart keeps the same model.
+  if (!SCIPisInRestart(scip))
+    data->acted = false;
   return SCIP_OKAY;
 }
 SCIP_DECL_RELAXEXIT(exitChordal) {
@@ -1820,10 +1868,22 @@ SCIP_DECL_RELAXFREE(freeChordal) {
 extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   SCIP_RELAX *relax = nullptr;
   auto data = new Plugin;
+  // Frequency 1: the attempt may fall to the first node after the root, and a
+  // certificate cuts off every node. Disabled, each call returns at once.
   SCIP_CALL(SCIPincludeRelaxBasic(
       scip, &relax, "chordalshor",
-      "exact original-domain chordal Shor infeasibility certificate", 0, 0, execChordal,
+      "exact original-domain chordal Shor infeasibility certificate", 0, 1, execChordal,
       reinterpret_cast<SCIP_RELAXDATA *>(data)));
+  data->relax = relax;
+  // Root only. The highest priority puts it first in the first round, which a
+  // lower one would not guarantee: a round skips the remaining separators once
+  // enough cuts are found. A distinct name keeps it apart from the feature's
+  // marker name in the statistics tables.
+  SCIP_CALL(SCIPincludeSepaBasic(
+      scip, &data->sepa, "chordalshor-root",
+      "chordal Shor infeasibility attempt in the first root separation round",
+      INT_MAX / 4, 0, 1., FALSE, FALSE, rootSeparation, nullptr,
+      reinterpret_cast<SCIP_SEPADATA *>(data)));
   SCIP_CALL(SCIPsetRelaxInit(scip, relax, initChordal));
   SCIP_CALL(SCIPsetRelaxExit(scip, relax, exitChordal));
   SCIP_CALL(SCIPsetRelaxExitsol(scip, relax, exitSolveChordal));
@@ -1831,10 +1891,10 @@ extern "C" SCIP_RETCODE SCIPincludeRelaxChordalShor(SCIP *scip) {
   SCIP_CALL(
       SCIPaddBoolParam(scip, "relaxing/chordalshor/enabled",
                        "enable the exact original-domain Shor infeasibility certificate",
-                       &data->enabled, FALSE, FALSE, nullptr, nullptr));
+                       &data->enabled, FALSE, TRUE, nullptr, nullptr));
   SCIP_CALL(SCIPaddBoolParam(
       scip, "relaxing/chordalshor/dualbarrier",
       "try the dual barrier infeasibility proposal before the NLP proposal",
-      &data->dualbarrier, FALSE, FALSE, nullptr, nullptr));
+      &data->dualbarrier, FALSE, TRUE, nullptr, nullptr));
   return SCIP_OKAY;
 }
