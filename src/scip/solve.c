@@ -32,6 +32,7 @@
  */
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 #include <assert.h>
+#include <math.h>
 
 #include "lpi/lpi.h"
 #include "scip/branch.h"
@@ -111,8 +112,9 @@
 #define SAFETYFACTOR 1e-2               /**< the probability that SCIP skips the clock call after the time limit has already been reached */
 
 /** returns whether the relative or absolute gap limit is reached; a lower bound published outside the tree with
- *  SCIPpublishLowerbound() counts as SCIP reports it (SCIPgetReportedDualbound()), rounded outward and capped at the
- *  primal bound
+ *  SCIPpublishLowerbound() counts, capped at the upper bound: for the relative gap as SCIP reports it
+ *  (SCIPgetReportedGap()), and for the absolute gap computed in the transformed space, where no offset cancels, and
+ *  rounded up per operation
  */
 static
 SCIP_Bool gapLimitReached(
@@ -120,13 +122,24 @@ SCIP_Bool gapLimitReached(
    SCIP_STAT*            stat                /**< dynamic problem statistics */
    )
 {
+   SCIP_Real upperbound;
    SCIP_Real absgap;
+   SCIP_Real difference;
+
+   upperbound = SCIPgetUpperbound(set->scip);
+   absgap = (upperbound - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip);
 
    if( !stat->haspublishedbound )
-      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap)
-         || SCIPsetIsLT(set, (SCIPgetUpperbound(set->scip) - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
 
-   absgap = (SCIP_Real)SCIPgetObjsense(set->scip) * (SCIPgetPrimalbound(set->scip) - SCIPgetReportedDualbound(set->scip));
+   /* each rounded-to-nearest operation is within half an ulp of its exact value, so one ulp upward gives a value at
+    * least the exact gap between the incumbent and the published bound
+    */
+   if( !SCIPsetIsInfinity(set, upperbound) )
+   {
+      difference = nextafter(upperbound - stat->publishedlowerbound, HUGE_VAL);
+      absgap = MIN(absgap, difference <= 0.0 ? 0.0 : nextafter(SCIPgetTransObjscale(set->scip) * difference, HUGE_VAL));
+   }
 
    return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
 }

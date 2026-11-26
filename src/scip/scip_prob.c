@@ -4401,7 +4401,7 @@ SCIP_RETCODE SCIPpublishLowerbound(
 {
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpublishLowerbound", FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
 
-   if( SCIPsetIsInfinity(scip->set, REALABS(newbound)) )
+   if( !SCIPisFinite(newbound) || SCIPsetIsInfinity(scip->set, REALABS(newbound)) )
       return SCIP_INVALIDDATA;
 
    if( scip->set->exact_enable || (scip->stat->haspublishedbound && !(newbound > scip->stat->publishedlowerbound)) )

@@ -741,8 +741,8 @@ SCIP_Real SCIPstatGetPublishedDualbound(
    if( !isfinite(lower) || !isfinite(directed) || SCIPsetIsInfinity(set, REALABS(directed)) )
       return -objsense * SCIPsetInfinity(set);
 
-   /* The conversion with a relative margin is outward except where the margin underflows. Of the two, the outer one
-    * is reported, so that results where the margin form was already outward stay as they were.
+   /* The conversion with a relative margin is outward except where the margin underflows. The more outward of the
+    * two is reported.
     */
    margin = 4.0 * DBL_EPSILON * (REALABS(origprob->objoffset) + transprob->objscale * (REALABS(transprob->objoffset) + REALABS(bound)));
    plain = SCIPprobExternObjval(transprob, origprob, set, bound) - objsense * margin;

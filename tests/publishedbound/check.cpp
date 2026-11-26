@@ -5,6 +5,7 @@
 #include "scip/scipdefplugins.h"
 #include "scip/struct_prob.h"
 #include "scip/struct_scip.h"
+#include "scip/struct_set.h"
 #include "scip/struct_stat.h"
 #include <cfloat>
 #include <chrono>
@@ -47,8 +48,9 @@ struct Publication
    When when = When::AtRoot;
    double nudge = 0; // added to the transformed value, to give it bits below the offsets' last place
    double optimum = 0; // for AtOptimum
+   bool transformed = false; // value is in the transformed space
    bool restart = false;
-   bool lowerinfinity = false; // lower numerics/infinity below the bound's magnitude through the restart
+   bool lowerinfinity = false; // lower SCIP's infinity below the bound's magnitude through the restart
    bool published = false;
    int run = 0; // the run that published
    SCIP_RETCODE retcode = SCIP_OKAY;
@@ -80,7 +82,7 @@ static SCIP_DECL_EVENTEXEC( publishBound )
       if( p->restart && p->published && !p->read2 && SCIPgetNRuns( scip ) == p->run + 1 && SCIPgetDepth( scip ) == 0 )
       {
          if( p->lowerinfinity )
-            SCIP_CALL( SCIPsetRealParam( scip, "numerics/infinity", 1e20 ) );
+            scip->set->num_infinity = SCIP_DEFAULT_INFINITY;
          p->read2 = true;
          p->cleared2 = !scip->stat->haspublishedbound;
          p->reported2 = SCIPgetReportedDualbound( scip );
@@ -92,7 +94,7 @@ static SCIP_DECL_EVENTEXEC( publishBound )
    }
    if( p->published )
       return SCIP_OKAY;
-   double internal = SCIPtransformObj( scip, p->value ) + p->nudge;
+   double internal = ( p->transformed ? p->value : SCIPtransformObj( scip, p->value ) ) + p->nudge;
    if( p->when == When::AtRoot && SCIPgetDepth( scip ) != 0 )
       return SCIP_OKAY;
    if( p->when == When::AtCutoff
@@ -113,7 +115,7 @@ static SCIP_DECL_EVENTEXEC( publishBound )
       p->integral1 = SCIPgetPrimalDualIntegral( scip );
       p->time1 = SCIPgetSolvingTime( scip );
       if( p->lowerinfinity )
-         SCIP_CALL( SCIPsetRealParam( scip, "numerics/infinity", 1e10 ) );
+         scip->set->num_infinity = 1e10;
       p->retcode = SCIPrestartSolve( scip );
    }
    return SCIP_OKAY;
@@ -155,6 +157,7 @@ struct Setup
    double fixedobjective = 0; // objective of a variable fixed to 1, which presolve moves to the transformed offset
    bool presolve = false;
    bool heuristics = false;
+   double absgap = 0; // limits/absgap
 };
 
 struct Result
@@ -193,6 +196,7 @@ static Result solve( Publication *publication, const Setup &setup = Setup() )
    if( !setup.heuristics )
       call( SCIPsetHeuristics( scip, SCIP_PARAMSETTING_OFF, TRUE ) );
    call( SCIPsetLongintParam( scip, "limits/nodes", setup.nodelimit ) );
+   call( SCIPsetRealParam( scip, "limits/absgap", setup.absgap ) );
    call( SCIPcreateProbBasic( scip, "multiknapsack" ) );
    if( setup.maximize )
       call( SCIPsetObjsense( scip, SCIP_OBJSENSE_MAXIMIZE ) );
@@ -281,17 +285,22 @@ static void checkReported( const Setup &setup, double optimum, double distance, 
    CHECK( r.reportedgap < r.gap );
 }
 
-/* At the root, publishes three minimal subnormals and reads the reported bound with the transformed scale set to 1/2
- * and zero offsets. The exact original value is 1.5 minimal subnormals; binary64 rounds the plain conversion to 2,
- * and a relative margin underflows to zero. */
+/* At the root, first tries to publish NaN, which must be refused and leave nothing published. Then publishes three
+ * minimal subnormals and reads the reported bound with the transformed scale set to 1/2 and zero offsets. The exact
+ * original value is 1.5 minimal subnormals; binary64 rounds the plain conversion to 2, and a relative margin
+ * underflows to zero. */
 static double subnormalReported = 0;
 static bool subnormalRead = false;
+static SCIP_RETCODE nanRetcode = SCIP_OKAY;
+static bool nanPublished = true;
 static SCIP_DECL_EVENTEXEC( publishSubnormal )
 {
    (void)eventhdlr, (void)event, (void)eventdata;
    if( subnormalRead || SCIPgetDepth( scip ) != 0 )
       return SCIP_OKAY;
    subnormalRead = true;
+   nanRetcode = SCIPpublishLowerbound( scip, std::nan( "" ) );
+   nanPublished = scip->stat->haspublishedbound;
    SCIP_CALL( SCIPpublishLowerbound( scip, 3 * DBL_TRUE_MIN ) );
    double scale = scip->transprob->objscale;
    scip->transprob->objscale = 0.5;
@@ -322,7 +331,9 @@ static void checkSubnormal()
    call( SCIPsolve( scip ) );
    CHECK( subnormalRead && SCIPgetTransObjoffset( scip ) == 0 && SCIPgetOrigObjoffset( scip ) == 0 );
    CHECK( SCIPgetStatus( scip ) == SCIP_STATUS_OPTIMAL && SCIPgetPrimalbound( scip ) == 1 );
-   CHECK( 2 * subnormalReported <= 3 * DBL_TRUE_MIN ); // exact: at most 1.5 minimal subnormals
+   CHECK( nanRetcode == SCIP_INVALIDDATA && !nanPublished );
+   // exact: 1.5 minimal subnormals; the bound is published, not declined
+   CHECK( std::isfinite( subnormalReported ) && subnormalReported > -1 && 2 * subnormalReported <= 3 * DBL_TRUE_MIN );
    call( SCIPreleaseVar( scip, &x ) );
    call( SCIPfree( &scip ) );
 }
@@ -414,8 +425,9 @@ int main()
       double meangap = ( restarted.integral2 - restarted.integral1 ) / ( restarted.time2 - restarted.time1 );
       CHECK( meangap > 0.5 * ( restarted.gappublished + restarted.gaptree ) );
 
-      // A restart discards the published bound whatever numerics/infinity is: lowered below the bound's magnitude
-      // through the restart and raised again at the next run's root, it leaves no bound behind. The bound is held
+      // A restart discards the published bound whatever SCIP's infinity is: lowered below the bound's magnitude
+      // through the restart and raised again at the next run's root, it leaves no bound behind. The threshold is set
+      // directly, because the parameter numerics/infinity aborts in a thread-safe debug build. The bound is held
       // internally only: a stale bound could only show if it were above SCIP's own bound, which needs objective
       // values beyond the smallest allowed infinity, 1e10.
       Publication large{ -5e10 };
@@ -425,6 +437,31 @@ int main()
       CHECK( large.published && large.retcode == SCIP_OKAY && large.read2 );
       CHECK( r.status == SCIP_STATUS_OPTIMAL && r.primal == optimum && r.nruns > large.run );
       CHECK( large.cleared2 && large.reported2 == large.dual2 );
+
+      // The absolute gap limit counts the published bound. Published at the root 1.5 below the optimum, the bound
+      // stays below the cutoff bound (the objective is integral, so the cutoff bound is the incumbent minus 1) and
+      // does not close the search. It stops the search at a limit just above that gap, once the incumbent is
+      // optimal; at a limit just below it, the search runs as without the bound. With an original offset of 2^65,
+      // where an ulp of the original values is 8192, the same holds: the gap is computed without the offsets. (Taken
+      // as the difference of the original primal and reported dual values, it vanished, and the search stopped at the
+      // root.)
+      for( double origoffset : { 0.0, std::ldexp( 1.0, 65 ) } )
+      {
+         Setup above;
+         above.origoffset = origoffset;
+         above.absgap = 1.5 + 1e-3;
+         Setup below = above;
+         below.absgap = 1.5 - 1e-3;
+         Result controlabove = solve( nullptr, above ), controlbelow = solve( nullptr, below );
+         Publication hit{ optimum - 1.5 }, refused{ optimum - 1.5 };
+         hit.transformed = refused.transformed = true;
+         Result rhit = solve( &hit, above ), rrefused = solve( &refused, below );
+         CHECK( hit.published && hit.retcode == SCIP_OKAY && refused.published && refused.retcode == SCIP_OKAY );
+         CHECK( rhit.status == SCIP_STATUS_GAPLIMIT && rhit.nodes < controlabove.nodes );
+         CHECK( controlabove.status == SCIP_STATUS_OPTIMAL && rhit.primal == controlabove.primal );
+         CHECK( rrefused.status == controlbelow.status && rrefused.nodes == controlbelow.nodes );
+         CHECK( rrefused.lpiterations == controlbelow.lpiterations && rrefused.primal == controlbelow.primal );
+      }
 
       // Outward per operation, also where the conversion underflows.
       checkSubnormal();
