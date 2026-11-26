@@ -325,6 +325,14 @@ static void outsideTreeCheck()
          assert(out.reported > out.dual || out.dual >= out.primal);
       }
    }
+   // Both switches default to TRUE: the outside-tree mode is the default.
+   SCIP* scip = nullptr;
+   assert(SCIPcreate(&scip) == SCIP_OKAY);
+   SCIPincludeDefaultPlugins(scip);
+   SCIP_Bool enabled = FALSE, outsidetree = FALSE;
+   assert(SCIPgetBoolParam(scip, "constraints/packingfloors/enabled", &enabled) == SCIP_OKAY && enabled);
+   assert(SCIPgetBoolParam(scip, "constraints/packingfloors/outsidetree", &outsidetree) == SCIP_OKAY && outsidetree);
+   SCIPfree(&scip);
    std::cout << "the floor published outside the tree is reported without changing the search\n";
 }
 int main(int argc, char** argv)

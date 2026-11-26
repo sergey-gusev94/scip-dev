@@ -45,6 +45,8 @@ static SCIP* synthetic(const std::string& variant, int blocks = 1, int n = 4)
    SCIPsetRealParam(scip, "limits/memory", 4000);
    SCIPsetIntParam(scip, "lp/threads", 1);
    SCIPsetBoolParam(scip, "constraints/packingfloors/enabled", TRUE);
+   // These fixtures check the carrier-bound mode; the outside-tree default is checked separately.
+   SCIPsetBoolParam(scip, "constraints/packingfloors/outsidetree", FALSE);
    bool fixed = variant == "fixed carrier";
    if(fixed)
       SCIPsetIntParam(scip, "presolving/maxrounds", 1);

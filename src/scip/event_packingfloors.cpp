@@ -1475,8 +1475,8 @@ double objectiveFloor(SCIP* scip, SCIP_VAR* carrier, double lower, double upper)
 }
 struct Data
 {
-   SCIP_Bool enabled = FALSE;
-   SCIP_Bool outsidetree = FALSE; // publish the objective floor outside the tree instead of carrier bounds
+   SCIP_Bool enabled = TRUE;
+   SCIP_Bool outsidetree = TRUE; // publish the objective floor outside the tree instead of carrier bounds
    int filter = -1;
    bool done = false;
 #ifdef PACKINGFLOORS_TEST
@@ -1656,11 +1656,11 @@ extern "C" SCIP_RETCODE SCIPincludeEventhdlrPackingfloors(SCIP* scip)
    SCIP_CALL(SCIPsetEventhdlrInitsol(scip, h, startSolve));
    SCIP_CALL(SCIPsetEventhdlrFree(scip, h, freeEvent));
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/packingfloors/enabled",
-                              "enable certified planar packing carrier bounds", &d->enabled, FALSE, FALSE, nullptr,
+                              "enable certified planar packing carrier bounds", &d->enabled, FALSE, TRUE, nullptr,
                               nullptr));
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/packingfloors/outsidetree",
                               "publish the implied objective floor outside the tree, for the reported dual bound and "
                               "the closing test only",
-                              &d->outsidetree, FALSE, FALSE, nullptr, nullptr));
+                              &d->outsidetree, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
