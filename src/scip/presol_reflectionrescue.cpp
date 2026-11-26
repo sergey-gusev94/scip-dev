@@ -16,6 +16,8 @@
 #include "scip/pub_expr.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
+#include "scip/event_packingfloors.h"
+#include "scip/sepa_frustratedcycles.h"
 
 #include <chrono>
 #include <cmath>
@@ -208,9 +210,16 @@ void plugins(SCIP* scip)
       "location-allocation", "partitionpatterns",
       /* Onehotfloorcheck only audits incumbents and never changes a domain. */
       "onehotfloorcheck", nullptr};
-   const struct { const char* name; const char* parameter; } domain_events[] = {
-      {"packingfloors", "constraints/packingfloors/enabled"},
-      {"frustratedcycles", "separating/frustratedcycles/enabled"}};
+   /* Both features capture their class from the original model in INIT,
+    * before this presolve, and install their hooks only on success. The
+    * built-in handler is inert only when it holds no capture: its switch was
+    * off at transformation or its capture refused this model. A retained
+    * capture refuses even with the switch off now, since the switch can be
+    * turned back on during the solve. Another handler under its name is
+    * custom. */
+   const struct { SCIP_Bool (*builtin)(SCIP_EVENTHDLR*); SCIP_Bool (*active)(SCIP*); } domain_events[] = {
+      {SCIPpackingfloorsIsBuiltin, SCIPpackingfloorsCaptured},
+      {SCIPfrustratedcyclesIsBuiltin, SCIPfrustratedcyclesCaptured}};
    for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
    {
       SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];
@@ -229,9 +238,7 @@ void plugins(SCIP* scip)
       bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapActive(scip);
       for( const auto& handler : domain_events )
       {
-         if( std::strcmp(name, handler.name) != 0 ) continue;
-         SCIP_Bool enabled = TRUE;
-         if( SCIPgetBoolParam(scip, handler.parameter, &enabled) == SCIP_OKAY && !enabled ) inactive = true;
+         if( handler.builtin(eventhdlr) && !handler.active(scip) ) inactive = true;
       }
       /* Later domain changes and admission callbacks are not part of the
        * closed source model. A registered but disabled handler has no effect. */

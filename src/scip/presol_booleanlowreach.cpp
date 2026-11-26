@@ -30,6 +30,7 @@ struct PresolData
    SCIP_Bool enabled;
    SCIP_Bool copied;
    SCIP_Bool levels;
+   SCIP_Bool largelevelcap;
    SCIP_Bool applicable;
    SCIP_Bool acted;
    SCIP_Real levelseconds;
@@ -513,7 +514,8 @@ static SCIP_DECL_PRESOLEXEC(presolExecBooleanLevels)
    SCIP_Bool applicable = FALSE;
    SCIP_Bool acted = FALSE;
    int before = *nchgbds;
-   SCIP_CALL( SCIPpresolveBooleanLevels(scip, &applicable, &acted, nchgbds, data->levelseconds) );
+   SCIP_CALL( SCIPpresolveBooleanLevels(scip, &applicable, &acted, nchgbds, data->levelseconds,
+      data->largelevelcap) );
    if( *nchgbds > before )
       *result = SCIP_SUCCESS;
    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
@@ -531,6 +533,7 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
    data->enabled = FALSE;
    data->copied = FALSE;
    data->levels = FALSE;
+   data->largelevelcap = FALSE;
    data->levelseconds = 300.0;
    data->applicable = FALSE;
    data->acted = FALSE;
@@ -551,5 +554,8 @@ SCIP_RETCODE SCIPincludePresolBooleanlowreach(SCIP* scip)
       "enable the exact thin-level extension", &data->levels, FALSE, TRUE, nullptr, nullptr) );
    SCIP_CALL( SCIPaddRealParam(scip, "presolving/booleanlowreach/levelseconds",
       "cap optional level action time (zero measures detection only)", &data->levelseconds, FALSE, 300.0, 0.0, 300.0, nullptr, nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip, "presolving/booleanlowreach/largelevelcap",
+      "raise the level storage cap from 1024 MiB to 2000 MiB", &data->largelevelcap, FALSE, FALSE,
+      nullptr, nullptr) );
    return SCIP_OKAY;
 }

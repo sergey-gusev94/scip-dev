@@ -15,6 +15,7 @@
 #include "scip/expr_sum.h"
 #include "scip/expr_value.h"
 #include "scip/expr_var.h"
+#include "scip/struct_event.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1632,6 +1633,18 @@ SCIP_DECL_EVENTFREE(freeEvent)
    return SCIP_OKAY;
 }
 } // namespace
+extern "C" SCIP_Bool SCIPpackingfloorsIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
+{
+   return eventhdlr->eventexec == execute;
+}
+extern "C" SCIP_Bool SCIPpackingfloorsCaptured(SCIP* scip)
+{
+   SCIP_EVENTHDLR* h = SCIPfindEventhdlr(scip, "packingfloors");
+   if(h == nullptr || !SCIPpackingfloorsIsBuiltin(h))
+      return FALSE;
+   auto* d = reinterpret_cast<Data*>(SCIPeventhdlrGetData(h));
+   return d->filter >= 0;
+}
 extern "C" SCIP_RETCODE SCIPincludeEventhdlrPackingfloors(SCIP* scip)
 {
    SCIP_EVENTHDLR* h = nullptr;
