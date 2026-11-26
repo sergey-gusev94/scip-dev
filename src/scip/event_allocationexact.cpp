@@ -668,10 +668,9 @@ extern "C" SCIP_Bool SCIPallocationExactIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
    return eventhdlr != nullptr && eventhdlr->eventexec == execAllocationexact;
 }
 
-extern "C" SCIP_Bool SCIPallocationExactActive(SCIP* scip)
+extern "C" SCIP_Bool SCIPallocationExactCaptures(SCIP* scip)
 {
-   State* state = stateOf(scip);
-   if( state == nullptr || !state->enabled )
+   if( stateOf(scip) == nullptr )
       return FALSE;
    try
    {

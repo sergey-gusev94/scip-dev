@@ -309,7 +309,7 @@ Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
 
 /* The allocation search registers an event handler that catches no event.
  * Its presence once refused every reflection source, with its switch on or
- * off. With the switch on, its capture refuses this single-row source. */
+ * off. Its capture refuses this single-row source, whatever the switch. */
 Test(reflectionrescue, allocation_handler_is_admitted)
 {
    int enabled;
@@ -320,7 +320,7 @@ Test(reflectionrescue, allocation_handler_is_admitted)
       cr_assert(SCIPallocationExactIsBuiltin(SCIPfindEventhdlr(scip, "allocationexact")));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/allocationexact/enabled", enabled));
       SCIP_CALL_ABORT(SCIPtransformProb(scip));
-      cr_assert_not(SCIPallocationExactActive(scip), "enabled=%d", enabled);
+      cr_assert_not(SCIPallocationExactCaptures(scip), "enabled=%d", enabled);
       SCIP_CALL_ABORT(SCIPsolve(scip));
       cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "enabled=%d", enabled);
       cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL, "enabled=%d", enabled);
@@ -593,7 +593,7 @@ Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
          cr_assert_not(SCIPdualGapIsBuiltin(handler));
          cr_assert_not(SCIPdualGapActive(scip));
          cr_assert_not(SCIPallocationExactIsBuiltin(handler));
-         cr_assert_not(SCIPallocationExactActive(scip));
+         cr_assert_not(SCIPallocationExactCaptures(scip));
       }
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", TRUE));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));

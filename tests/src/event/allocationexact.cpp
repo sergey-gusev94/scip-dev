@@ -6,8 +6,8 @@
  * reversed link and an opening-only row; it refuses when a stored solution lies below the optimum, when the model
  * leaves the class (also through an unchecked or modifiable row, an implied integral opening or too many openings),
  * and when the installed bound or its retransform, also through cancelling offsets, would lie more than 1e-9 from
- * the witness; it does nothing with the switch off. SCIPallocationExactActive() is true exactly when the switch is on
- * and the model is in the class, and refuses a one-row model before it reads the expression. */
+ * the witness; it does nothing with the switch off. SCIPallocationExactCaptures() is true exactly when the model is in
+ * the class, whatever the switch, and refuses a one-row model before it reads the expression. */
 
 #include "scip/allocation_exact.hpp"
 #include "scip/cons_linear.h"
@@ -345,7 +345,7 @@ struct Outcome
    SCIP_STATUS status = SCIP_STATUS_UNKNOWN;
    double primal = 0, dual = 0;
    SCIP_Longint nodes = 0;
-   bool active = false;                     /**< SCIPallocationExactActive() before the solve */
+   bool active = false;                     /**< SCIPallocationExactCaptures() before the solve */
 };
 
 /** Solves the small model. below adds, before the solve, a solution SCIP accepts within its tolerances whose
@@ -412,7 +412,7 @@ static SCIP_RETCODE solveSmall(bool enabled, const Variant& variant, bool below,
    }
    SCIP_CALL(SCIPtransformProb(scip));
    check(SCIPallocationExactIsBuiltin(SCIPfindEventhdlr(scip, "allocationexact")), "built-in handler");
-   outcome.active = SCIPallocationExactActive(scip);
+   outcome.active = SCIPallocationExactCaptures(scip);
    SCIP_CALL(SCIPsolve(scip));
    record(scip, outcome);
    for( SCIP_VAR*& v : x )
@@ -567,7 +567,7 @@ static SCIP_RETCODE oneRowPredicate(bool& active, double& seconds)
    SCIP_CALL(SCIPreleaseVar(scip, &t));
    SCIP_CALL(SCIPtransformProb(scip));
    const auto start = std::chrono::steady_clock::now();
-   active = SCIPallocationExactActive(scip);
+   active = SCIPallocationExactCaptures(scip);
    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
    SCIP_CALL(SCIPfree(&scip));
    return SCIP_OKAY;
@@ -612,7 +612,8 @@ static void nativeSolves()
    Outcome off;
    check(solveSmall(false, Variant(), false, off) == SCIP_OKAY, "solve with the switch off");
    check(!contains(off.output, "allocationexact"), "switch off: output");
-   check(!off.active, "switch off: active");
+   // The switch can be turned on after reflection rescue asks, so the answer must not depend on it.
+   check(off.active, "switch off: capture not reported");
 
    Variant variant;
    variant.offset = true;

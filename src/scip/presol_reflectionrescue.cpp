@@ -238,11 +238,11 @@ void plugins(SCIP* scip)
        * during the solve. Another handler under the name dualgap is custom. */
       bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapActive(scip);
       /* The allocation search catches no event and acts only at the root.
-       * SCIPallocationExactActive is false when its switch is off now or its
-       * capture refuses this original model, as it refuses every reflection
-       * source: its class needs link rows, and this source has one row.
-       * Another handler under the name allocationexact is custom. */
-      if( SCIPallocationExactIsBuiltin(eventhdlr) && !SCIPallocationExactActive(scip) ) inactive = true;
+       * SCIPallocationExactCaptures is false when its capture refuses this
+       * original model, whatever the switch says, as it refuses every
+       * reflection source: its class needs link rows, and this source has one
+       * row. Another handler under the name allocationexact is custom. */
+      if( SCIPallocationExactIsBuiltin(eventhdlr) && !SCIPallocationExactCaptures(scip) ) inactive = true;
       for( const auto& handler : domain_events )
       {
          if( handler.builtin(eventhdlr) && !handler.active(scip) ) inactive = true;
