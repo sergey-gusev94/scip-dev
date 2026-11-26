@@ -12,6 +12,7 @@
 #include "scip/struct_prob.h"
 #include "scip/sol.h"
 #include "scip/struct_set.h"
+#include "scip/struct_event.h"
 #include <chrono>
 #include <memory>
 
@@ -364,6 +365,15 @@ SCIP_DECL_SEPAEXECLP(separate)
    return SCIP_OKAY;
 }
 
+}
+extern "C" SCIP_Bool SCIPfrustratedcyclesIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
+{
+   return eventhdlr->eventexec == focus;
+}
+extern "C" SCIP_Bool SCIPfrustratedcyclesCaptured(SCIP* scip)
+{
+   State* s=state(scip);
+   return s && s->model;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {

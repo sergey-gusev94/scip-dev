@@ -77,6 +77,8 @@ static void run(SCIP_Real offset, SCIP_Real delta, bool incumbent, bool worse, b
    CALL(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
    CALL(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
    CALL(SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", TRUE));
+   // Dual gap, on by default, captures this quadratic source and refuses the proof.
+   CALL(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", FALSE));
    CALL(SCIPsetLongintParam(scip, "limits/nodes", 0));
    SCIP_VAR* vars[26];
    for( int i = 0; i < 26; ++i )
