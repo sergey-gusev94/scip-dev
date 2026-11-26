@@ -11,6 +11,7 @@
 #include "scip/scip.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/event_dualgap.h"
+#include "scip/event_allocationexact.h"
 #include "scip/pub_cons.h"
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
@@ -236,6 +237,12 @@ void plugins(SCIP* scip)
        * It cannot rule out a later change if the switch is turned back on
        * during the solve. Another handler under the name dualgap is custom. */
       bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapActive(scip);
+      /* The allocation search catches no event and acts only at the root.
+       * SCIPallocationExactCaptures is false when its capture refuses this
+       * original model, whatever the switch says, as it refuses every
+       * reflection source: its class needs link rows, and this source has one
+       * row. Another handler under the name allocationexact is custom. */
+      if( SCIPallocationExactIsBuiltin(eventhdlr) && !SCIPallocationExactCaptures(scip) ) inactive = true;
       for( const auto& handler : domain_events )
       {
          if( handler.builtin(eventhdlr) && !handler.active(scip) ) inactive = true;

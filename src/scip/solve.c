@@ -38,6 +38,7 @@
 #include "scip/certificate.h"
 #include "scip/clock.h"
 #include "scip/event_dualgap.h"
+#include "scip/event_allocationexact.h"
 #include "scip/concurrent.h"
 #include "scip/conflict.h"
 #include "scip/cons.h"
@@ -4491,6 +4492,12 @@ SCIP_RETCODE solveNode(
    /* Dual-gap budgets runs a search requested by its node-focus handler here, after all node-focus handlers and
     * outside any event dispatch. It is called whatever the switch, so that a request is always consumed. */
    SCIP_CALL( SCIPdualGapFocus(set->scip) );
+   /* The allocation exact search runs once, at the start of the root, before the root LP and heuristics: it
+    * refuses if a stored solution lies below the optimum it proves. It returns at once when switched off. */
+   if( actdepth == 0 )
+   {
+      SCIP_CALL( SCIPexecuteAllocationExactRoot(set->scip) );
+   }
    if( set->trimlosscells_enabled && actdepth == 0 )
    {
       SCIP_CALL( SCIPexecuteTrimLossCellsRoot(set->scip) );

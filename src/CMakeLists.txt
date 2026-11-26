@@ -90,6 +90,7 @@ set(scipsources
     scip/event_globalbnd.c
     scip/event_estim.c
     scip/event_dualgap.cpp
+    scip/event_allocationexact.cpp
     scip/event_shadowtree.c
     scip/event_packingfloors.cpp
     scip/event_softtimelimit.c
@@ -658,6 +659,8 @@ set(scipheaders
     scip/event.h
     scip/event_estim.h
     scip/event_dualgap.h
+    scip/event_allocationexact.h
+    scip/allocation_exact.hpp
     scip/dual_gap_certificate.hpp
     scip/event_shadowtree.h
     scip/event_packingfloors.h
