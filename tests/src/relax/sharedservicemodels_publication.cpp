@@ -89,6 +89,9 @@ int main(int argc,char** argv) {
    if(argc!=3) return 2;fault=argv[1];
    SCIP* scip=nullptr;SCIP_CALL_ABORT(SCIPcreate(&scip));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));
+   // The work budget is the default since the SCIP decision on it.
+   SCIP_Bool workbudget=FALSE;SCIP_CALL_ABORT(SCIPgetBoolParam(scip,"presolving/sharedservicemodels/workbudget",&workbudget));
+   if(!workbudget) std::abort();
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"presolving/maxrounds",0));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"propagating/maxroundsroot",0));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"propagating/maxrounds",0));
@@ -97,7 +100,7 @@ int main(int argc,char** argv) {
    SCIP_CALL_ABORT(SCIPsetRealParam(scip,"numerics/epsilon",1e-6));
    if(fault=="rounded-objective") forcedObjective=asDouble(Q(1LL<<30)/10+Q(-double(1LL<<30)/10+1));
    if(fault=="corrupt-row" || fault=="corrupt-bound" || fault=="corrupt-objective") {
-      auto source=capture(scip);Work work{std::chrono::steady_clock::now()+std::chrono::seconds(2)};
+      auto source=capture(scip,false);Work work{std::chrono::steady_clock::now()+std::chrono::seconds(2)};
       auto proof=solve(source->model,[](const std::vector<Pattern>&){return std::vector<double>{0.};},work);
       if(fault=="corrupt-row") proof.winner[0].items.clear();
       if(fault=="corrupt-bound") source->model.stations[0].lo=2;
