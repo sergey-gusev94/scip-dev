@@ -3,6 +3,10 @@
  */
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include "scip/struct_prob.h"
+#include "scip/struct_scip.h"
+#include "scip/struct_stat.h"
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -44,6 +48,7 @@ struct Publication
    double nudge = 0; // added to the transformed value, to give it bits below the offsets' last place
    double optimum = 0; // for AtOptimum
    bool restart = false;
+   bool lowerinfinity = false; // lower numerics/infinity below the bound's magnitude through the restart
    bool published = false;
    int run = 0; // the run that published
    SCIP_RETCODE retcode = SCIP_OKAY;
@@ -52,6 +57,7 @@ struct Publication
    // restart readings: integral and time when the restart is requested, and at the second run's root
    double integral1 = 0, time1 = 0, integral2 = 0, time2 = 0, gappublished = 0, gaptree = 0;
    double reported2 = 0, dual2 = 0;
+   bool cleared2 = false; // no published bound is held at the next run's root
    bool read2 = false, waited = false;
 };
 
@@ -73,7 +79,10 @@ static SCIP_DECL_EVENTEXEC( publishBound )
    {
       if( p->restart && p->published && !p->read2 && SCIPgetNRuns( scip ) == p->run + 1 && SCIPgetDepth( scip ) == 0 )
       {
+         if( p->lowerinfinity )
+            SCIP_CALL( SCIPsetRealParam( scip, "numerics/infinity", 1e20 ) );
          p->read2 = true;
+         p->cleared2 = !scip->stat->haspublishedbound;
          p->reported2 = SCIPgetReportedDualbound( scip );
          p->dual2 = SCIPgetDualbound( scip );
          p->integral2 = SCIPgetPrimalDualIntegral( scip );
@@ -103,6 +112,8 @@ static SCIP_DECL_EVENTEXEC( publishBound )
       p->gaptree = integralGap( SCIPgetPrimalbound( scip ), SCIPgetDualbound( scip ) );
       p->integral1 = SCIPgetPrimalDualIntegral( scip );
       p->time1 = SCIPgetSolvingTime( scip );
+      if( p->lowerinfinity )
+         SCIP_CALL( SCIPsetRealParam( scip, "numerics/infinity", 1e10 ) );
       p->retcode = SCIPrestartSolve( scip );
    }
    return SCIP_OKAY;
@@ -270,6 +281,52 @@ static void checkReported( const Setup &setup, double optimum, double distance, 
    CHECK( r.reportedgap < r.gap );
 }
 
+/* At the root, publishes three minimal subnormals and reads the reported bound with the transformed scale set to 1/2
+ * and zero offsets. The exact original value is 1.5 minimal subnormals; binary64 rounds the plain conversion to 2,
+ * and a relative margin underflows to zero. */
+static double subnormalReported = 0;
+static bool subnormalRead = false;
+static SCIP_DECL_EVENTEXEC( publishSubnormal )
+{
+   (void)eventhdlr, (void)event, (void)eventdata;
+   if( subnormalRead || SCIPgetDepth( scip ) != 0 )
+      return SCIP_OKAY;
+   subnormalRead = true;
+   SCIP_CALL( SCIPpublishLowerbound( scip, 3 * DBL_TRUE_MIN ) );
+   double scale = scip->transprob->objscale;
+   scip->transprob->objscale = 0.5;
+   subnormalReported = SCIPgetReportedDualbound( scip );
+   scip->transprob->objscale = scale;
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT( catchFocus )
+{
+   SCIP_CALL( SCIPcatchEvent( scip, SCIP_EVENTTYPE_NODEFOCUSED, eventhdlr, nullptr, nullptr ) );
+   return SCIP_OKAY;
+}
+static void checkSubnormal()
+{
+   SCIP *scip = nullptr;
+   call( SCIPcreate( &scip ) );
+   call( SCIPincludeDefaultPlugins( scip ) );
+   SCIPsetMessagehdlrQuiet( scip, TRUE );
+   SCIP_EVENTHDLR *h = nullptr;
+   call( SCIPincludeEventhdlrBasic( scip, &h, "subnormal", "publishes a subnormal bound", publishSubnormal, nullptr ) );
+   call( SCIPsetEventhdlrInit( scip, h, catchFocus ) );
+   call( SCIPsetIntParam( scip, "presolving/maxrounds", 0 ) );
+   call( SCIPsetHeuristics( scip, SCIP_PARAMSETTING_OFF, TRUE ) );
+   call( SCIPcreateProbBasic( scip, "subnormal" ) );
+   SCIP_VAR *x = nullptr;
+   call( SCIPcreateVarBasic( scip, &x, "x", 1, 2, 1, SCIP_VARTYPE_CONTINUOUS ) ); // optimum 1: the bound is valid
+   call( SCIPaddVar( scip, x ) );
+   call( SCIPsolve( scip ) );
+   CHECK( subnormalRead && SCIPgetTransObjoffset( scip ) == 0 && SCIPgetOrigObjoffset( scip ) == 0 );
+   CHECK( SCIPgetStatus( scip ) == SCIP_STATUS_OPTIMAL && SCIPgetPrimalbound( scip ) == 1 );
+   CHECK( 2 * subnormalReported <= 3 * DBL_TRUE_MIN ); // exact: at most 1.5 minimal subnormals
+   call( SCIPreleaseVar( scip, &x ) );
+   call( SCIPfree( &scip ) );
+}
+
 int main()
 {
    try
@@ -356,6 +413,21 @@ int main()
       CHECK( restarted.gaptree > 2 * restarted.gappublished );
       double meangap = ( restarted.integral2 - restarted.integral1 ) / ( restarted.time2 - restarted.time1 );
       CHECK( meangap > 0.5 * ( restarted.gappublished + restarted.gaptree ) );
+
+      // A restart discards the published bound whatever numerics/infinity is: lowered below the bound's magnitude
+      // through the restart and raised again at the next run's root, it leaves no bound behind. The bound is held
+      // internally only: a stale bound could only show if it were above SCIP's own bound, which needs objective
+      // values beyond the smallest allowed infinity, 1e10.
+      Publication large{ -5e10 };
+      large.restart = true;
+      large.lowerinfinity = true;
+      r = solve( &large, restart );
+      CHECK( large.published && large.retcode == SCIP_OKAY && large.read2 );
+      CHECK( r.status == SCIP_STATUS_OPTIMAL && r.primal == optimum && r.nruns > large.run );
+      CHECK( large.cleared2 && large.reported2 == large.dual2 );
+
+      // Outward per operation, also where the conversion underflows.
+      checkSubnormal();
 
       std::printf( "published-bound checks passed: %d (nodes %lld, closed after %lld, restart gaps %.3g%% published, "
                    "%.3g%% tree, mean after the restart %.3g%%)\n",

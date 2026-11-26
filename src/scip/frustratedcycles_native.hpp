@@ -157,9 +157,10 @@ class Native
    { Interval nu=Interval(static_cast<double>(n))*Interval(std::ldexp(1.0,-53)); return (nu/(Interval(1)-nu)).hi(); }
    double residual(SCIP_CONS* cons,const Polynomial& expected,double side,bool lower)
    {
-      // If presolve removed a row, the surviving bounds must supply its entire
-      // missing premise. This is often too weak, but can never invent a row.
-      if( !cons || SCIPconsIsDeleted(cons) || !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) )
+      // If presolve removed a row, or it holds only in the focused subtree, the
+      // global bounds must supply its entire missing premise. This is often too
+      // weak, but can never invent a row.
+      if( !cons || SCIPconsIsDeleted(cons) || !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) )
       {
          Interval activity=range(expected)-Interval(side);
          return std::max(0.0,lower ? -activity.lo() : activity.hi());
@@ -220,7 +221,8 @@ public:
       if( handler ) for( int i=0;i<SCIPconshdlrGetNConss(handler);++i )
       {
          SCIP_CONS* cons=SCIPconshdlrGetConss(handler)[i];
-         if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPgetNVarsAnd(scip,cons)!=2 ) continue;
+         // A priced substitution must hold globally, not only in the focused subtree.
+         if( !SCIPconsIsActive(cons) || !SCIPconsIsChecked(cons) || SCIPconsIsLocal(cons) || SCIPgetNVarsAnd(scip,cons)!=2 ) continue;
          SCIP_VAR** vars=SCIPgetVarsAnd(scip,cons); SCIP_VAR* y=SCIPgetResultantAnd(scip,cons);
          try
          {

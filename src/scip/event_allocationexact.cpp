@@ -602,10 +602,10 @@ SCIP_RETCODE attempt(SCIP* scip, Attempt& record)
       need(scip_optimum::publicationAllowed(scip, internal, best, best != nullptr), "optimum guard");
       // The installed bound L and the upper bound U are binary64 numbers. Once the root is cut off, SCIP reports
       // both as its retransform of U, and closes on L by its own epsilon. Both must lie within epsilon of m and of
-      // the witness, in transformed units and as SCIP reports them in original units.
+      // the witness, its exact value and its price, in transformed units and as SCIP reports them in original units.
       const double lower = lowerDouble(internal), upper = SCIPgetUpperbound(scip);
       need(publishedBoundsWithin(lower, upper, scale, SCIPretransformObj(scip, lower),
-         SCIPretransformObj(scip, upper), SCIPgetSolOrigObj(scip, best), m, epsilon), "published bound precision");
+         SCIPretransformObj(scip, upper), SCIPgetSolOrigObj(scip, best), m, v, epsilon), "published bound precision");
       SCIP_CALL(SCIPupdateLocalLowerbound(scip, lower));
       record.closed = true;
    }

@@ -111,7 +111,8 @@
 #define SAFETYFACTOR 1e-2               /**< the probability that SCIP skips the clock call after the time limit has already been reached */
 
 /** returns whether the relative or absolute gap limit is reached; a lower bound published outside the tree with
- *  SCIPpublishLowerbound() counts, capped at the upper bound
+ *  SCIPpublishLowerbound() counts as SCIP reports it (SCIPgetReportedDualbound()), rounded outward and capped at the
+ *  primal bound
  */
 static
 SCIP_Bool gapLimitReached(
@@ -119,20 +120,15 @@ SCIP_Bool gapLimitReached(
    SCIP_STAT*            stat                /**< dynamic problem statistics */
    )
 {
-   SCIP_Real upperbound;
-   SCIP_Real lowerbound;
+   SCIP_Real absgap;
 
-   if( SCIPsetIsInfinity(set, -stat->publishedlowerbound) )
+   if( !stat->haspublishedbound )
       return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap)
          || SCIPsetIsLT(set, (SCIPgetUpperbound(set->scip) - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
 
-   upperbound = SCIPgetUpperbound(set->scip);
-   lowerbound = SCIPgetLowerbound(set->scip);
-   lowerbound = MAX(lowerbound, stat->publishedlowerbound);
-   lowerbound = MIN(lowerbound, upperbound);
+   absgap = (SCIP_Real)SCIPgetObjsense(set->scip) * (SCIPgetPrimalbound(set->scip) - SCIPgetReportedDualbound(set->scip));
 
-   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap)
-      || SCIPsetIsLT(set, (upperbound - lowerbound) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
 }
 
 /** returns whether the solving process will be / was stopped before proving optimality;
@@ -5366,7 +5362,7 @@ SCIP_RETCODE SCIPsolveCIP(
       /* a lower bound published outside the tree that reaches the cutoff bound closes the search; this is done here,
        * outside of any event processing, because cutting off nodes frees them and issues events
        */
-      if( !SCIPsetIsInfinity(set, -stat->publishedlowerbound) && SCIPtreeGetNNodes(tree) > 0
+      if( stat->haspublishedbound && SCIPtreeGetNNodes(tree) > 0
          && SCIPsetIsGE(set, stat->publishedlowerbound, primal->cutoffbound) )
       {
          SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventqueue, eventfilter, lp, primal->cutoffbound) );

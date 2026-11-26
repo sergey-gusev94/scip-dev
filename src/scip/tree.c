@@ -5934,8 +5934,7 @@ SCIP_RETCODE SCIPtreeCutoff(
     * search: every node is cut off, as it would be with that bound on each node. The focus node receives the bound, so
     * that its processing ends as for any node whose lower bound reaches the cutoff bound.
     */
-   if( !set->exact_enable && stat->publishedlowerbound > -SCIPsetInfinity(set)
-      && SCIPsetIsGE(set, stat->publishedlowerbound, cutoffbound) )
+   if( !set->exact_enable && stat->haspublishedbound && SCIPsetIsGE(set, stat->publishedlowerbound, cutoffbound) )
    {
       if( tree->focusnode != NULL && !tree->focusnode->cutoff && tree->focusnode->lowerbound < stat->publishedlowerbound )
       {

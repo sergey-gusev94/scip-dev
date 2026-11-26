@@ -76,12 +76,12 @@ inline double up(const Q& q)
 
 /** Once the root is cut off, SCIP closes on the installed bound L and reports the upper bound U, both binary64
  *  numbers in transformed units with positive scale s, through its binary64 retransforms L' and U' in original
- *  units. Every reported number must lie within epsilon of the exact optimum m and of the witness's objective W
- *  as SCIP reports it: U - L <= epsilon unscaled and scaled, and L' and U' within epsilon of both m and W. A
- *  retransform through cancelling offsets rounds to a coarse grid, so L' and W can lie on opposite sides of m,
- *  each within epsilon of m but not of each other. */
+ *  units. Every reported number must lie within epsilon of the exact optimum m, of the witness's exact objective v
+ *  and of its objective W as SCIP reports it: U - L <= epsilon unscaled and scaled, and L' and U' within epsilon of
+ *  m, v and W. A retransform through cancelling offsets rounds to a coarse grid, so L' and W can lie on opposite
+ *  sides of m, each within epsilon of m but not of each other, and W can round to L' while v lies farther away. */
 inline bool publishedBoundsWithin(double lower, double upper, double scale, double lowerOrig, double upperOrig,
-   double witnessOrig, const Q& m, const Q& epsilon)
+   double witnessOrig, const Q& m, const Q& v, const Q& epsilon)
 {
    for( double value : {lower, upper, scale, lowerOrig, upperOrig, witnessOrig} )
       if( !std::isfinite(value) )
@@ -90,7 +90,7 @@ inline bool publishedBoundsWithin(double lower, double upper, double scale, doub
    if( gap > epsilon || Q(scale) * gap > epsilon )
       return false;
    for( double end : {lowerOrig, upperOrig} )
-      for( const Q& target : {m, Q(witnessOrig)} )
+      for( const Q& target : {m, v, Q(witnessOrig)} )
          if( abs(Q(end) - target) > epsilon )
             return false;
    return true;

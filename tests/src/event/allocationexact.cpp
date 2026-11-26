@@ -189,10 +189,20 @@ static void cancellingOffsets()
    auto retransform = [&](double x) { return 1.0 * (x + transoffset) + origoffset; };
    const Q epsilon(1e-9);
    check(retransform(half) == 0.0 && retransform(one) == one, "cancelling offsets: retransform");
-   check(!publishedBoundsWithin(half, one, 1.0, retransform(half), retransform(one), one, Q(half), epsilon),
+   check(!publishedBoundsWithin(half, one, 1.0, retransform(half), retransform(one), one, Q(half), Q(one), epsilon),
       "cancelling offsets: endpoint far from the witness accepted");
-   check(publishedBoundsWithin(one, one, 1.0, retransform(one), retransform(one), one, Q(one), epsilon),
+   check(publishedBoundsWithin(one, one, 1.0, retransform(one), retransform(one), one, Q(one), Q(one), epsilon),
       "cancelling offsets: exact endpoints refused");
+
+   // Offsets 2^24 and -2^24 round the retransform to multiples of 2^-28, so L = m = 2^-30 and U = v = 3 * 2^-31
+   // both map to 0, and a witness priced at 0 agrees with them. The exact witness value v lies 1.4e-9 > 1e-9 above
+   // the reported 0: refused.
+   const double wide = std::ldexp(1.0, 24), upper = 3 * std::ldexp(1.0, -31);
+   volatile double transwide = wide, origwide = -wide;
+   auto retransformWide = [&](double x) { return 1.0 * (x + transwide) + origwide; };
+   check(retransformWide(half) == 0.0 && retransformWide(upper) == 0.0, "cancelling offsets 2^24: retransform");
+   check(!publishedBoundsWithin(half, upper, 1.0, retransformWide(half), retransformWide(upper), 0.0, Q(half),
+      Q(upper), epsilon), "cancelling offsets 2^24: endpoints far from the exact witness accepted");
 }
 
 /* ---------------------------------------------------------------------------------------------------------- */
