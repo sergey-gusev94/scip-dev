@@ -286,6 +286,7 @@ static void retainedSubscriptionRegression() {
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
@@ -483,6 +484,7 @@ static void publicationGuardRegressions() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
@@ -508,6 +510,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 5));
@@ -539,6 +542,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
@@ -562,6 +566,7 @@ static void publicationGuardRegressions() {
    SCIP_CALL_ABORT(SCIPcreate(&scip));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
@@ -588,6 +593,7 @@ static void publicationGuardRegressions() {
                                                   stopperLock, nullptr));
       }
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", FALSE));
@@ -660,6 +666,7 @@ static void integrationRegressions() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/deferred.cip", nullptr));
       SCIP_VAR *x = SCIPfindVar(scip, "x");
       SCIP_CALL_ABORT(SCIPchgVarLb(scip, x, 2));
@@ -682,6 +689,7 @@ static void integrationRegressions() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/nonunit.cip", nullptr));
       SCIP_CALL_ABORT(SCIPtransformProb(scip));
       SCIP_Bool applicable = TRUE;
@@ -694,6 +702,7 @@ static void integrationRegressions() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/ties.cip", nullptr));
       SCIP_CALL_ABORT(SCIPtransformProb(scip));
       auto &state = *data(scip);
@@ -719,6 +728,7 @@ static void integrationRegressions() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "misc/allowweakdualreds", testMode != 1 && testMode != 3));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -795,6 +805,7 @@ static void productionDeferredRegression() {
       SCIP_CALL_ABORT(SCIPcreate(&scip));
       SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/completion", FALSE)); // paid route
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetLongintParam(scip, "limits/nodes", 1));
@@ -903,7 +914,7 @@ static SCIP_RETCODE duplicateFixture(SCIP *scip) {
       return SCIP_OKAY;
    duplicateRan = true;
    state.root = true;
-   state.completion = TRUE; // switched on here, after the root-start search of the production route
+   state.completion = TRUE; // switched on here, so that the production root call stays the paid one
    state.feastol = SCIPfeastol(scip);
    state.engine->setup(dyadic(state.feastol), dyadic(state.feastol));
    state.ready = true;
@@ -924,14 +935,28 @@ static SCIP_RETCODE duplicateFixture(SCIP *scip) {
    return SCIP_OKAY;
 }
 static void exactCompletionRegressions() {
+   // Exact completion is on by default: both switches default to TRUE.
+   {
+      SCIP *scip = nullptr;
+      SCIP_CALL_ABORT(SCIPcreate(&scip));
+      SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
+      SCIP_Bool enabled = FALSE, completion = FALSE;
+      SCIP_CALL_ABORT(SCIPgetBoolParam(scip, "constraints/dualgap/enabled", &enabled));
+      SCIP_CALL_ABORT(SCIPgetBoolParam(scip, "constraints/dualgap/completion", &completion));
+      require(enabled && completion, "exact completion is not on by default");
+      SCIP_CALL_ABORT(SCIPfree(&scip));
+   }
    // root.cip: the exact optimum 0.28125 at (1, 1) closes the root; the paid fixing is not needed.
    {
       SCIP *scip = completionScip(true, true);
       SCIP_CALL_ABORT(SCIPreadProb(scip, DUALGAP_DATA_DIR "/root.cip", nullptr));
       SCIP_CALL_ABORT(SCIPsolve(scip));
       auto &state = *data(scip);
-      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125 && state.exactStored == 1,
+      require(state.closed && state.closedNode == 1 && state.exactLower == 0.28125 && state.exactStored == 1 &&
+                  !state.exactEqualWitness && state.exactWitnessValue == 0.28125,
               "root completion did not close");
+      // The root search runs after the root LP: it reads the LP duals for its multiplier proposal.
+      require(state.engine->counters.lpattempts == 1, "root completion ran before the root LP");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNTotalNodes(scip) == 1 &&
                   SCIPgetPrimalbound(scip) == 0.28125 && SCIPgetDualbound(scip) == 0.28125,
               "root completion did not end the solve at the optimum");
@@ -978,7 +1003,7 @@ static void exactCompletionRegressions() {
       auto &state = *data(scip);
       const char *reason = shift < -1e-9 ? "stored solution below the optimum" : "witness not stored";
       require(duplicateRan && state.exactAttempts == 1 && state.closed == (shift > 0) && state.exactStored == 0 &&
-                  (shift > 0 || state.exactRefusal == reason),
+                  (shift > 0 || state.exactRefusal == reason) && state.exactEqualWitness == (shift > 0),
               shift > 0 ? "an exactly feasible stored solution was not used as witness"
                         : "a stored solution below the optimum served as exact witness");
       require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && (shift < 0 || SCIPgetNTotalNodes(scip) == 1),
@@ -1115,6 +1140,7 @@ int main() {
              << '\n';
    SCIP_CALL_ABORT(SCIPfree(&a));
    SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPcreateProbBasic(b, "accepted-band"));
    SCIP_VAR *x = nullptr, *z = nullptr;
    SCIP_CALL_ABORT(SCIPcreateVarBasic(b, &x, "x", 0, 2, 0, SCIP_VARTYPE_INTEGER));
@@ -1165,6 +1191,7 @@ int main() {
    SCIP_CALL_ABORT(SCIPcreate(&b));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(b));
    SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPsetIntParam(b, "presolving/maxrounds", 0));
    SCIP_CALL_ABORT(SCIPsetHeuristics(b, SCIP_PARAMSETTING_OFF, TRUE));
    SCIP_CALL_ABORT(SCIPsetIntParam(b, "separating/maxroundsroot", 0));
@@ -1181,6 +1208,7 @@ int main() {
    SCIP_CALL_ABORT(SCIPcreate(&b));
    SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(b));
    SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(b, "constraints/dualgap/completion", FALSE)); // paid route
    SCIP_CALL_ABORT(SCIPreadProb(b, DUALGAP_DATA_DIR "/root.cip", nullptr));
    SCIP_PRICER *pricer = nullptr;
    SCIP_CALL_ABORT(SCIPincludePricerBasic(b, &pricer, "refusal-test", "pricing refusal", 123457, FALSE,
