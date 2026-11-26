@@ -102,7 +102,7 @@ static SCIP_DECL_PRESOLEXEC(testAdapter)
       CALL(SCIPchgVarLbGlobal(scip, z, -126));
       ++*nchgbds;
    }
-   CALL(testedLevels(scip, &admitted, &acted, &changes, 10));
+   CALL(testedLevels(scip, &admitted, &acted, &changes, 10, FALSE));
    observedAdmission = admitted;
    *result = changes || fault == CARRIER_BOUND ? SCIP_SUCCESS : SCIP_DIDNOTFIND;
    return SCIP_OKAY;
