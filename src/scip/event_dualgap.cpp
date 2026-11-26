@@ -1627,10 +1627,10 @@ SCIP_RETCODE SCIPincludeEventhdlrDualgap(SCIP *scip) {
    SCIP_CALL(SCIPsetEventhdlrExitsol(scip, handler, statsDualgap));
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/dualgap/enabled",
                               "certify bounded original integer-quadratic regions",
-                              &scip->set->dualgap_enabled, FALSE, FALSE, nullptr, nullptr));
+                              &scip->set->dualgap_enabled, FALSE, TRUE, nullptr, nullptr));
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/dualgap/completion",
                               "publish the exact optimum where the search proves it, instead of the paid bound, "
                               "fixing and incumbent (read when the solve starts)",
-                              nullptr, FALSE, FALSE, nullptr, nullptr));
+                              nullptr, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
