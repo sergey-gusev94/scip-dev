@@ -44,6 +44,9 @@ The full-set census uses exactly the production capture and recognition entry:
 
 The remaining command form is `scip-check FILE ENABLED NODES SECONDS`. It solves
 the original model and prints status, objective, bound, nodes and LP iterations.
+`constraints/packingfloors/outsidetree` keeps its default, TRUE, so `ENABLED=1`
+runs the outside-tree mode. The synthetic fixtures set it to FALSE, because
+they check the carrier-bound mode; the no-argument checks pin both defaults.
 Production-binary off-checks should also compare these quantities against the
 baseline under a fixed node budget and a nonbinding time limit.
 
