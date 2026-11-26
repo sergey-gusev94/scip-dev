@@ -393,7 +393,10 @@ int main( int argc, char **argv )
       event.eventtype = SCIP_EVENTTYPE_BESTSOLFOUND;
       event.data.sol = sol;
       SCIPsetMessagehdlrQuiet( s, TRUE );
+      // Published in this run, as publish() records it; the default
+      // outside-tree mode audits only the run that published.
       data->audited = true;
+      data->lastrun = SCIPgetNRuns( s );
       data->installed = SCIPgetSolTransObj( s, sol );
       CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_OKAY && data->audited );
       data->installed += 1;
@@ -541,6 +544,18 @@ int main( int argc, char **argv )
       {
          CHECK( std::string( e.what() ) == "knapsack enforcement limits" );
       }
+      call( SCIPfree( &s ) );
+   }
+   {
+      // Both the feature and its outside-tree publication are on by default.
+      s = model();
+      if( !SCIPfindSepa( s, "neighborhoodtours" ) )
+         call( SCIPincludeSepaNeighborhoodtours( s ) );
+      SCIP_Bool enabled = FALSE;
+      SCIP_Bool outside = FALSE;
+      call( SCIPgetBoolParam( s, "presolving/neighborhoodtours/enabled", &enabled ) );
+      call( SCIPgetBoolParam( s, "presolving/neighborhoodtours/outsidetree", &outside ) );
+      CHECK( enabled && outside );
       call( SCIPfree( &s ) );
    }
    for( int scenario : { 0, 1, 2, 3 } )

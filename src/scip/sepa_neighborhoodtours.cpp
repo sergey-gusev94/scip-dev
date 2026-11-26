@@ -970,6 +970,6 @@ extern "C" SCIP_RETCODE SCIPincludeSepaNeighborhoodtours( SCIP *scip )
    SCIP_CALL( SCIPaddBoolParam( scip, "presolving/neighborhoodtours/outsidetree",
                                 "publish the certificate outside the tree, for the reported dual bound and the closing "
                                 "test only",
-                                &data->outsidetree, FALSE, FALSE, nullptr, nullptr ) );
+                                &data->outsidetree, FALSE, TRUE, nullptr, nullptr ) );
    return SCIP_OKAY;
 }
