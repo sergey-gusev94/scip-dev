@@ -89,6 +89,9 @@ int main(int argc,char** argv) {
    if(argc!=3) return 2;fault=argv[1];
    SCIP* scip=nullptr;SCIP_CALL_ABORT(SCIPcreate(&scip));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(scip));
    SCIP_CALL_ABORT(SCIPreadProb(scip,argv[2],nullptr));
+   // The work budget is the default since the SCIP decision on it.
+   SCIP_Bool workbudget=FALSE;SCIP_CALL_ABORT(SCIPgetBoolParam(scip,"presolving/sharedservicemodels/workbudget",&workbudget));
+   if(!workbudget) std::abort();
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"presolving/maxrounds",0));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"propagating/maxroundsroot",0));
    SCIP_CALL_ABORT(SCIPsetIntParam(scip,"propagating/maxrounds",0));

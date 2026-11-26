@@ -445,7 +445,7 @@ Q internal(SCIP *scip, const Q &v) {
 // SCIP_RelaxData in the program would break the one-definition rule.
 struct ServiceModelsData {
    SCIP_Bool enabled = TRUE;
-   SCIP_Bool workbudget = FALSE;
+   SCIP_Bool workbudget = TRUE;
    bool tried = false;
    double gate = 0;
    std::unique_ptr<Source> source;
@@ -657,6 +657,6 @@ SCIP_RETCODE SCIPincludeRelaxSharedservicemodels(SCIP *scip) {
        scip, "presolving/sharedservicemodels/workbudget",
        "bind the certificate on work counters instead of a 2-second deadline, count retained "
        "patterns by their storage, and start from the best choice among the proposal patterns",
-       &d->workbudget, FALSE, FALSE, nullptr, nullptr));
+       &d->workbudget, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
