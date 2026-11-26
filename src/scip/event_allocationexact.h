@@ -32,9 +32,16 @@ SCIP_Bool SCIPallocationExactIsBuiltin(
    );
 
 /** can the root attempt still act? TRUE if the switch is on now and the class capture accepts the stored original
- *  model, or fails for a reason other than a refusal. The capture reads only the original model, which the solve
- *  does not change, so a refusal here is a refusal at the root. The plugin catches no events. It cannot rule out a
- *  later change if the switch is turned on during the solve. Cost: one capture, linear in the original model. */
+ *  model, or fails for a reason other than a refusal. Valid in stages PROBLEM to SOLVED.
+ *
+ *  The answer is a snapshot at the time of the call. The capture reads only the original model, which the solve
+ *  does not change, so a refusal here is a refusal at the root, unless the original model is changed afterwards.
+ *  The plugin catches no events. The answer can change if the switch is turned on later in the solve, and the
+ *  capture compares with SCIP's infinity value at the time of the call.
+ *
+ *  Cost: a model with fewer than three original rows or three original variables is refused before any expression
+ *  is read. Otherwise the call runs one full capture, which reads the cost expression exactly and builds a dense
+ *  table of openings by demand rows. */
 SCIP_EXPORT
 SCIP_Bool SCIPallocationExactActive(
    SCIP*                 scip                /**< SCIP data structure */

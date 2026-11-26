@@ -208,6 +208,10 @@ Plan capture(SCIP* scip)
    SCIP_CONSHDLR* nonlinear = SCIPfindConshdlr(scip, "nonlinear");
    const int nconss = SCIPgetNOrigConss(scip);
    SCIP_CONS** conss = SCIPgetOrigConss(scip);
+   // Necessary counts, checked before any expression is read: the epigraph, a demand balance and a link; the
+   // carrier, a flow and an opening.
+   need(nconss >= 3, "row count");
+   need(SCIPgetNOrigVars(scip) >= 3, "variable count");
    SCIP_CONS* epigraph = nullptr;
    for( int c = 0; c < nconss; ++c )
    {

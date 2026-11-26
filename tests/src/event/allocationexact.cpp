@@ -7,14 +7,19 @@
  * leaves the class (also through an unchecked or modifiable row, an implied integral opening or too many openings),
  * and when the installed bound or its retransform, also through cancelling offsets, would lie more than 1e-9 from
  * the witness; it does nothing with the switch off. SCIPallocationExactActive() is true exactly when the switch is on
- * and the model is in the class. */
+ * and the model is in the class, and refuses a one-row model before it reads the expression. */
 
 #include "scip/allocation_exact.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
 #include "scip/event_allocationexact.h"
+#include "scip/expr_pow.h"
+#include "scip/expr_sum.h"
+#include "scip/expr_value.h"
+#include "scip/expr_var.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -515,6 +520,59 @@ static SCIP_RETCODE solveWide(Outcome& outcome)
    return SCIP_OKAY;
 }
 
+/** One row, t >= 3^(2^27), the constant written as 27 nested squares of 3, as reflection rescue's one-row models
+ *  reach the predicate. Read exactly, the constant has about 2^27 * 1.585 bits, and squaring it level by level takes
+ *  the parser about half a minute; the predicate must refuse on the row count before it reads the expression.
+ *  Returns the seconds the predicate took. */
+static SCIP_RETCODE oneRowPredicate(bool& active, double& seconds)
+{
+   Outcome outcome;
+   SCIP* scip = nullptr;
+   SCIP_CALL(createScip(&scip, true, outcome));
+   SCIP_CALL(SCIPcreateProbBasic(scip, "one-row"));
+   SCIP_VAR* t;
+   SCIP_CALL(SCIPcreateVarBasic(scip, &t, "nlobjvar", -SCIPinfinity(scip), SCIPinfinity(scip), 1.0,
+      SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL(SCIPaddVar(scip, t));
+   for( int i = 0; i < 2; ++i )
+   {
+      SCIP_VAR* y;
+      SCIP_CALL(SCIPcreateVarBasic(scip, &y, ("y" + std::to_string(i)).c_str(), 0.0, 1.0, 1.0,
+         SCIP_VARTYPE_BINARY));
+      SCIP_CALL(SCIPaddVar(scip, y));
+      SCIP_CALL(SCIPreleaseVar(scip, &y));
+   }
+   SCIP_EXPR* constant;
+   SCIP_CALL(SCIPcreateExprValue(scip, &constant, 3.0, nullptr, nullptr));
+   for( int level = 0; level < 27; ++level )
+   {
+      SCIP_EXPR* square;
+      SCIP_CALL(SCIPcreateExprPow(scip, &square, constant, 2.0, nullptr, nullptr));
+      SCIP_CALL(SCIPreleaseExpr(scip, &constant));
+      constant = square;
+   }
+   SCIP_EXPR* carrier;
+   SCIP_CALL(SCIPcreateExprVar(scip, &carrier, t, nullptr, nullptr));
+   SCIP_EXPR* children[2] = {carrier, constant};
+   double coefs[2] = {-1.0, 1.0};
+   SCIP_EXPR* root;
+   SCIP_CALL(SCIPcreateExprSum(scip, &root, 2, children, coefs, 0.0, nullptr, nullptr));
+   SCIP_CONS* row;
+   SCIP_CALL(SCIPcreateConsBasicNonlinear(scip, &row, "objcons", root, -SCIPinfinity(scip), 0.0));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   SCIP_CALL(SCIPreleaseExpr(scip, &root));
+   SCIP_CALL(SCIPreleaseExpr(scip, &carrier));
+   SCIP_CALL(SCIPreleaseExpr(scip, &constant));
+   SCIP_CALL(SCIPreleaseVar(scip, &t));
+   SCIP_CALL(SCIPtransformProb(scip));
+   const auto start = std::chrono::steady_clock::now();
+   active = SCIPallocationExactActive(scip);
+   seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+   SCIP_CALL(SCIPfree(&scip));
+   return SCIP_OKAY;
+}
+
 static bool contains(const std::string& text, const char* part)
 {
    return text.find(part) != std::string::npos;
@@ -606,6 +664,12 @@ static void nativeSolves()
    Outcome wide;
    check(solveWide(wide) == SCIP_OKAY, "solve with too many openings");
    checkOutside(wide, "opening count", "too many openings");
+
+   bool oneRowActive = true;
+   double oneRowSeconds = 0;
+   check(oneRowPredicate(oneRowActive, oneRowSeconds) == SCIP_OKAY, "predicate on one row");
+   check(!oneRowActive, "one row: active");
+   check(oneRowSeconds < 1.0, "one row: the predicate read the expression");
 
    Outcome below;
    check(solveSmall(true, Variant(), true, below) == SCIP_OKAY, "solve with a stored point below the optimum");
