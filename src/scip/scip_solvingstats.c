@@ -1944,7 +1944,7 @@ SCIP_Real SCIPgetReportedDualbound(
    SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetReportedDualbound", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
    dualbound = SCIPgetDualbound(scip);
-   if( scip->set->stage < SCIP_STAGE_SOLVING || SCIPsetIsInfinity(scip->set, -scip->stat->publishedlowerbound) )
+   if( scip->set->stage < SCIP_STAGE_SOLVING || !scip->stat->haspublishedbound )
       return dualbound;
 
    /* the better of the two bounds, the published one rounded outward and capped at the primal bound */

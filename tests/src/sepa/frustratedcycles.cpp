@@ -328,6 +328,74 @@ static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=
  return latePackings;
 }
 
+// A native substitution must hold globally. At a node below the root, an AND w = x*y added for the focused subtree
+// only gives no priced product for the edge (x,y); the same AND added globally does.
+static SCIP_VAR* andvars[3];static bool localAnd=false,andExercised=false,andMapped=false;
+static SCIP_DECL_EVENTEXEC(addAndBelowRoot)
+{
+   (void)eventhdlr,(void)event,(void)eventdata;
+   if(andExercised || SCIPgetDepth(scip)<1) return SCIP_OKAY;
+   andExercised=true;
+   SCIP_VAR* t[3]; for(int i=0;i<3;++i) SCIP_CALL(SCIPgetTransformedVar(scip,andvars[i],&t[i]));
+   SCIP_CONS* c=nullptr;
+   SCIP_CALL(SCIPcreateConsAnd(scip,&c,"subtree_and",t[2],2,t,TRUE,TRUE,TRUE,TRUE,TRUE,localAnd,FALSE,FALSE,FALSE,FALSE));
+   SCIP_CALL(SCIPaddCons(scip,c));
+   check(SCIPconsIsLocal(c)==(localAnd ? TRUE : FALSE) && SCIPconsIsActive(c) && SCIPconsIsChecked(c),"AND premise not added as intended");
+   SCIP_CALL(SCIPreleaseCons(scip,&c));
+   Model source; source.variables={andvars[0],andvars[1]};
+   double payment=0;
+   try { Native(scip,source,{}).disagreement({0,1,1,true},payment); andMapped=true; }
+   catch(const Refusal& e) { check(std::strcmp(e.what(),"missing native cycle product")==0,"unexpected AND premise refusal"); }
+   SCIP_CALL(SCIPinterruptSolve(scip));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(catchAndFocus){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
+static bool globalPremiseTest(bool local)
+{
+   localAnd=local;andExercised=false;andMapped=false;
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"subtree AND"));
+   call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",0));
+   call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
+   // Strong branching and a restart would close this small model at the root; pseudo-cost branching reaches depth 1.
+   call(SCIPsetIntParam(s,"presolving/maxrestarts",0));call(SCIPsetIntParam(s,"branching/pscost/priority",1000000));
+   const char* names[3]={"x","y","w"};
+   for(int i=0;i<3;++i) andvars[i]=variable(s,names[i],0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* z=variable(s,"z",0,1,SCIP_VARTYPE_BINARY);
+   SCIP_VAR* knap[3]={andvars[0],andvars[1],z};double weights[3]={2,2,2};
+   for(SCIP_VAR* v:knap) call(SCIPchgVarObj(s,v,-1));
+   SCIP_CONS* c=nullptr;call(SCIPcreateConsBasicLinear(s,&c,"fractional",3,knap,weights,-SCIPinfinity(s),3));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+   SCIP_EVENTHDLR* h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"subtreeand","adds an AND below the root",addAndBelowRoot,nullptr));call(SCIPsetEventhdlrInit(s,h,catchAndFocus));
+   call(SCIPsolve(s));
+   check(andExercised,"no node below the root was focused");
+   for(auto*& v:andvars) call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
+   return andMapped;
+}
+
+// The floor bounds the objective over the current columns only, so with an active pricer nothing is published, in
+// the tree as outside it.
+static SCIP_DECL_PRICERREDCOST(priceNothing){(void)scip,(void)pricer,(void)lowerbound,(void)stopearly;*result=SCIP_SUCCESS;return SCIP_OKAY;}
+static int pricerTest(bool pricer,bool outside)
+{
+ publications=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ SCIP_MESSAGEHDLR* messages=nullptr;
+ call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
+ call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+ call(SCIPcreateProbBasic(s,"pricer guard"));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));
+ call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+ if(pricer){SCIP_PRICER* p=nullptr;call(SCIPincludePricerBasic(s,&p,"nothing","never adds a column",0,FALSE,priceNothing,nullptr,nullptr));call(SCIPactivatePricer(s,p));}
+ SCIP_VAR* y[3];
+ for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
+ SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-10,10,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));
+ SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
+ call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,0,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ call(SCIPsolve(s));
+ check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"pricer guard broke the solve");
+ for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
+ return publications;
+}
+
 static bool refusalMarkerSeen=false;
 static SCIP_DECL_MESSAGEINFO(checkRefusalMarker)
 {
@@ -366,7 +434,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); check(latePackingTest(1e20,false)==0 && latePackingTest(30,false)==0 && latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); check(latePackingTest(1e20,false)==0 && latePackingTest(30,false)==0 && latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

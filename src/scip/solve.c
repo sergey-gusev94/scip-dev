@@ -32,6 +32,7 @@
  */
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 #include <assert.h>
+#include <math.h>
 
 #include "lpi/lpi.h"
 #include "scip/branch.h"
@@ -111,7 +112,9 @@
 #define SAFETYFACTOR 1e-2               /**< the probability that SCIP skips the clock call after the time limit has already been reached */
 
 /** returns whether the relative or absolute gap limit is reached; a lower bound published outside the tree with
- *  SCIPpublishLowerbound() counts, capped at the upper bound
+ *  SCIPpublishLowerbound() counts, capped at the upper bound: for the relative gap as SCIP reports it
+ *  (SCIPgetReportedGap()), and for the absolute gap computed in the transformed space, where no offset cancels, and
+ *  rounded up per operation
  */
 static
 SCIP_Bool gapLimitReached(
@@ -120,19 +123,25 @@ SCIP_Bool gapLimitReached(
    )
 {
    SCIP_Real upperbound;
-   SCIP_Real lowerbound;
-
-   if( SCIPsetIsInfinity(set, -stat->publishedlowerbound) )
-      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap)
-         || SCIPsetIsLT(set, (SCIPgetUpperbound(set->scip) - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+   SCIP_Real absgap;
+   SCIP_Real difference;
 
    upperbound = SCIPgetUpperbound(set->scip);
-   lowerbound = SCIPgetLowerbound(set->scip);
-   lowerbound = MAX(lowerbound, stat->publishedlowerbound);
-   lowerbound = MIN(lowerbound, upperbound);
+   absgap = (upperbound - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip);
 
-   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap)
-      || SCIPsetIsLT(set, (upperbound - lowerbound) * SCIPgetTransObjscale(set->scip), set->limit_absgap );
+   if( !stat->haspublishedbound )
+      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
+
+   /* each rounded-to-nearest operation is within half an ulp of its exact value, so one ulp upward gives a value at
+    * least the exact gap between the incumbent and the published bound
+    */
+   if( !SCIPsetIsInfinity(set, upperbound) )
+   {
+      difference = nextafter(upperbound - stat->publishedlowerbound, HUGE_VAL);
+      absgap = MIN(absgap, difference <= 0.0 ? 0.0 : nextafter(SCIPgetTransObjscale(set->scip) * difference, HUGE_VAL));
+   }
+
+   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
 }
 
 /** returns whether the solving process will be / was stopped before proving optimality;
@@ -5366,7 +5375,7 @@ SCIP_RETCODE SCIPsolveCIP(
       /* a lower bound published outside the tree that reaches the cutoff bound closes the search; this is done here,
        * outside of any event processing, because cutting off nodes frees them and issues events
        */
-      if( !SCIPsetIsInfinity(set, -stat->publishedlowerbound) && SCIPtreeGetNNodes(tree) > 0
+      if( stat->haspublishedbound && SCIPtreeGetNNodes(tree) > 0
          && SCIPsetIsGE(set, stat->publishedlowerbound, primal->cutoffbound) )
       {
          SCIP_CALL( SCIPtreeCutoff(tree, reopt, blkmem, set, stat, eventqueue, eventfilter, lp, primal->cutoffbound) );

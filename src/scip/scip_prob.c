@@ -4401,16 +4401,17 @@ SCIP_RETCODE SCIPpublishLowerbound(
 {
    SCIP_CALL( SCIPcheckStage(scip, "SCIPpublishLowerbound", FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
 
-   if( SCIPsetIsInfinity(scip->set, REALABS(newbound)) )
+   if( !SCIPisFinite(newbound) || SCIPsetIsInfinity(scip->set, REALABS(newbound)) )
       return SCIP_INVALIDDATA;
 
-   if( scip->set->exact_enable || !(newbound > scip->stat->publishedlowerbound) )
+   if( scip->set->exact_enable || (scip->stat->haspublishedbound && !(newbound > scip->stat->publishedlowerbound)) )
       return SCIP_OKAY;
 
    /* integrate the gap up to now with the previous bound, then evaluate it with the new one */
    if( scip->set->misc_calcintegral )
       SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPsetInfinity(scip->set), -SCIPsetInfinity(scip->set));
    scip->stat->publishedlowerbound = newbound;
+   scip->stat->haspublishedbound = TRUE;
    if( scip->set->misc_calcintegral )
       SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPsetInfinity(scip->set), -SCIPsetInfinity(scip->set));
 

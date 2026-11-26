@@ -150,7 +150,8 @@ SCIP_Real SCIPstatGetPrimalDualIntegral(
    );
 
 /** returns the lower bound published outside the tree (see SCIPpublishLowerbound()) in the original objective space,
- *  rounded outward by a bound on the binary64 error of the conversion; the bound must be finite
+ *  rounded outward, or the trivial bound (-infinity when minimizing, +infinity when maximizing) if the bound or its
+ *  conversion is not finite
  */
 SCIP_Real SCIPstatGetPublishedDualbound(
    SCIP_STAT*            stat,               /**< problem statistics data */

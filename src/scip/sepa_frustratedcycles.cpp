@@ -103,8 +103,8 @@ double cutoffEpsilon(SCIP* scip)
 SCIP_RETCODE publish(SCIP* scip,State& s)
 {
    if(!s.packed || !s.bounds) return SCIP_OKAY;
-   // Outside the tree, the floor bounds the objective over the current columns only; an active pricer can add more.
-   if(s.outsidetree && SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
+   // The floor bounds the objective over the current columns only; an active pricer can add more.
+   if(SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
    // A restart discards a floor published outside the tree; nothing is retained.
    if(s.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
       try

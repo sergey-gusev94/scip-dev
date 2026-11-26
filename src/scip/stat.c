@@ -36,6 +36,7 @@
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
 #include <float.h>
+#include <math.h>
 
 #include "scip/clock.h"
 #include "scip/history.h"
@@ -128,6 +129,7 @@ SCIP_RETCODE SCIPstatCreate(
    (*stat)->exprlastsoltag = 0;
    (*stat)->exprlastdifftag = 0;
    (*stat)->publishedlowerbound = -SCIPsetInfinity(set);
+   (*stat)->haspublishedbound = FALSE;
 
    SCIPstatReset(*stat, set, transprob, origprob);
 
@@ -577,13 +579,15 @@ void SCIPstatUpdatePrimalDualIntegrals(
    /* a lower bound published outside the tree counts for the gaps, while the stored last lower bound stays the tree's */
    gaplowerbound = lowerbound;
    gapdualbound = dualbound;
-   if( stat->publishedlowerbound > lowerbound )
+   if( stat->haspublishedbound && stat->publishedlowerbound > lowerbound )
    {
-      gaplowerbound = stat->publishedlowerbound;
-      gapdualbound = SCIPstatGetPublishedDualbound(stat, set, transprob, origprob);
+      SCIP_Real published = SCIPstatGetPublishedDualbound(stat, set, transprob, origprob);
 
-      if( SCIPsetIsZero(set, gapdualbound) )
-         gapdualbound = 0.0;
+      if( !SCIPsetIsInfinity(set, REALABS(published)) )
+      {
+         gaplowerbound = stat->publishedlowerbound;
+         gapdualbound = SCIPsetIsZero(set, published) ? 0.0 : published;
+      }
    }
 
    /* calculate primal-dual and dual reference gap */
@@ -686,8 +690,20 @@ SCIP_Real SCIPstatGetPrimalDualIntegral(
    return stat->primaldualintegral;
 }
 
+/** a binary64 number at most the exact value of the operation whose rounded-to-nearest result is x, or -infinity:
+ *  the rounding error, also of an underflow, is at most half an ulp of x, and the step is one ulp
+ */
+static
+SCIP_Real roundedDown(
+   SCIP_Real             x                   /**< rounded-to-nearest result of one operation */
+   )
+{
+   return nextafter(x, -HUGE_VAL);
+}
+
 /** returns the lower bound published outside the tree (see SCIPpublishLowerbound()) in the original objective space,
- *  rounded outward by a bound on the binary64 error of the conversion; the bound must be finite
+ *  rounded outward, or the trivial bound (-infinity when minimizing, +infinity when maximizing) if the bound or its
+ *  conversion is not finite
  */
 SCIP_Real SCIPstatGetPublishedDualbound(
    SCIP_STAT*            stat,               /**< problem statistics data */
@@ -696,20 +712,42 @@ SCIP_Real SCIPstatGetPublishedDualbound(
    SCIP_PROB*            origprob            /**< original problem */
    )
 {
+   SCIP_Real objsense;
    SCIP_Real bound;
+   SCIP_Real lower;
+   SCIP_Real directed;
    SCIP_Real margin;
+   SCIP_Real plain;
 
    assert(stat != NULL);
+   assert(stat->haspublishedbound);
    assert(transprob != NULL);
    assert(origprob != NULL);
+   assert(transprob->objscale > 0.0);
 
+   objsense = (SCIP_Real)transprob->objsense;
    bound = stat->publishedlowerbound;
-   assert(!SCIPsetIsInfinity(set, REALABS(bound)));
+   if( SCIPsetIsInfinity(set, REALABS(bound)) )
+      return -objsense * SCIPsetInfinity(set);
 
-   /* each of the three operations of SCIPprobExternObjval() errs by at most half an ulp of its result */
+   /* the exact value objsense * objscale * (bound + transoffset) + origoffset, rounded outward per operation:
+    * lower is at most objscale * (bound + transoffset), which the sense then negates
+    */
+   lower = roundedDown(transprob->objscale * roundedDown(bound + transprob->objoffset));
+   if( objsense > 0.0 )
+      directed = roundedDown(lower + origprob->objoffset);
+   else
+      directed = -roundedDown(-origprob->objoffset + lower);
+   if( !isfinite(lower) || !isfinite(directed) || SCIPsetIsInfinity(set, REALABS(directed)) )
+      return -objsense * SCIPsetInfinity(set);
+
+   /* The conversion with a relative margin is outward except where the margin underflows. The more outward of the
+    * two is reported.
+    */
    margin = 4.0 * DBL_EPSILON * (REALABS(origprob->objoffset) + transprob->objscale * (REALABS(transprob->objoffset) + REALABS(bound)));
+   plain = SCIPprobExternObjval(transprob, origprob, set, bound) - objsense * margin;
 
-   return SCIPprobExternObjval(transprob, origprob, set, bound) - (SCIP_Real)transprob->objsense * margin;
+   return objsense > 0.0 ? MIN(plain, directed) : MAX(plain, directed);
 }
 
 /** reset current branch and bound run specific statistics */
@@ -721,6 +759,8 @@ void SCIPstatResetCurrentRun(
    SCIP_Bool             solved              /**< is problem already solved? */
    )
 {
+   SCIP_Bool published;
+
    assert(stat != NULL);
 
    stat->nnodes = 0;
@@ -738,13 +778,14 @@ void SCIPstatResetCurrentRun(
    stat->bestsolnode = 0;
    stat->rootlowerbound = SCIP_REAL_MIN;
 
-   /* a restart discards the published bound; the time up to now is integrated with it, the time after without it */
-   if( !SCIPsetIsInfinity(set, -stat->publishedlowerbound) )
-   {
-      stat->publishedlowerbound = -SCIPsetInfinity(set);
-      if( transprob != NULL && origprob != NULL && set->misc_calcintegral )
-         SCIPstatUpdatePrimalDualIntegrals(stat, set, transprob, origprob, SCIPsetInfinity(set), -SCIPsetInfinity(set));
-   }
+   /* a restart discards the published bound, whatever its value; the time up to now is integrated with it, the time
+    * after without it
+    */
+   published = stat->haspublishedbound;
+   stat->haspublishedbound = FALSE;
+   stat->publishedlowerbound = -SCIPsetInfinity(set);
+   if( published && transprob != NULL && origprob != NULL && set->misc_calcintegral )
+      SCIPstatUpdatePrimalDualIntegrals(stat, set, transprob, origprob, SCIPsetInfinity(set), -SCIPsetInfinity(set));
    stat->lastbranchvalue = SCIP_UNKNOWN;
    stat->rootlpbestestimate = SCIP_INVALID;
    stat->boundingerrorbs = 0;

@@ -154,7 +154,7 @@ struct SCIP_Stat
    SCIP_Real             lastdualbound;      /**< last (non-infinite) dual bound (in transformed space) for integral evaluation */
    SCIP_Real             lastlowerbound;     /**< last lower bound (in transformed space) for integral evaluation */
    SCIP_Real             publishedlowerbound; /**< lower bound published outside the tree in this run (transformed space),
-                                               *   see SCIPpublishLowerbound(), or -infinity */
+                                               *   see SCIPpublishLowerbound(); valid only if haspublishedbound is TRUE */
    SCIP_RATIONAL*        lastlowerboundexact;/**< last lower bound (in transformed space) for integral evaluation */
    SCIP_Real             lastupperbound;     /**< last upper bound (in transformed space) for integral evaluation */
    SCIP_Real             rootlpbestestimate; /**< best-estimate for final root LP solution that changes with every pseudo-cost update */
@@ -316,6 +316,7 @@ struct SCIP_Stat
    SCIP_Bool             userinterrupt;      /**< has the user asked to interrupt the solving process? */
    SCIP_Bool             userrestart;        /**< has the user asked to restart the solving process? */
    SCIP_Bool             inrestart;          /**< are we currently restarting the system? */
+   SCIP_Bool             haspublishedbound;  /**< has a lower bound been published outside the tree in this run? */
    SCIP_Bool             collectvarhistory;  /**< should variable history statistics be collected */
    SCIP_Bool             performpresol;      /**< indicates whether presolving is enabled */
    SCIP_Bool             branchedunbdvar;    /**< indicates whether branching on an unbounded variable has been performed */
