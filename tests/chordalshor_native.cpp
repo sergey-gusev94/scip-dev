@@ -96,10 +96,13 @@ static void row(SCIP *scip, const char *name, const char *text, double lhs,
   ok(SCIPreleaseCons(scip, &cons));
   ok(SCIPreleaseExpr(scip, &expr));
 }
-static SCIP *network(double gap, bool epigraph = false, double normscale = 1.) {
-  SCIP *scip = nullptr;
-  ok(SCIPcreate(&scip));
-  ok(SCIPincludeDefaultPlugins(scip));
+// Builds the network in a new SCIP instance, or in scip if given.
+static SCIP *network(double gap, bool epigraph = false, double normscale = 1.,
+                     SCIP *scip = nullptr) {
+  if (scip == nullptr) {
+    ok(SCIPcreate(&scip));
+    ok(SCIPincludeDefaultPlugins(scip));
+  }
   ok(SCIPcreateProbBasic(scip, "native-phasor-contract"));
   const char *names[] = {"e", "f", "g", "h", "y", "t"};
   for (int i = 0; i < (epigraph ? 6 : 5); ++i) {
@@ -649,6 +652,27 @@ static SCIP_DECL_HEUREXEC(probeOrder) {
   *result = SCIP_DIDNOTRUN;
   return SCIP_OKAY;
 }
+// Asks for a restart in the first presolving round of the first run, so the
+// solve restarts before the root node.
+static SCIP_DECL_PRESOLEXEC(askRestart) {
+  (void)presol, (void)nrounds, (void)presoltiming, (void)nnewfixedvars,
+      (void)nnewaggrvars, (void)nnewchgvartypes, (void)nnewchgbds,
+      (void)nnewholes, (void)nnewdelconss, (void)nnewaddconss,
+      (void)nnewupgdconss, (void)nnewchgcoefs, (void)nnewchgsides,
+      (void)nfixedvars, (void)naggrvars, (void)nchgvartypes, (void)nchgbds,
+      (void)naddholes, (void)ndelconss, (void)naddconss, (void)nupgdconss,
+      (void)nchgcoefs, (void)nchgsides;
+  *result = SCIP_DIDNOTFIND;
+  if (SCIPgetNRuns(scip) == 1)
+    SCIP_CALL(SCIPrestartSolve(scip));
+  return SCIP_OKAY;
+}
+static int markers(const std::string &log, const char *text) {
+  int count = 0;
+  for (auto at = log.find(text); at != std::string::npos; at = log.find(text, at + 1))
+    ++count;
+  return count;
+}
 // The attempt runs in the first root separation round, after the heuristics
 // that follow the first root LP.
 static void deferralTests() {
@@ -717,6 +741,59 @@ static void deferralTests() {
   ok(SCIPsolve(scip));
   must(plugin(scip)->acted && SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE &&
        SCIPgetNNodes(scip) == 1, "relaxator route");
+  ok(SCIPfree(&scip));
+  // A relaxator frequency of -1 turns the feature off: the separator makes no
+  // attempt either.
+  scip = network(.05);
+  collectOutput(scip);
+  setup(scip, 1);
+  ok(SCIPsetIntParam(scip, "relaxing/chordalshor/freq", -1));
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  must(!plugin(scip)->attempted && fixedNlpCalls == 0 &&
+       SCIPgetStatus(scip) != SCIP_STATUS_INFEASIBLE, "frequency -1");
+  ok(SCIPfreeTransform(scip));
+  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos &&
+       markers(infoLog, "[feature] name=chordalshor applicable=1 acted=0 ") == 1,
+       "frequency -1 marker");
+  ok(SCIPfree(&scip));
+  // A certificate does not carry over to the next problem in the same
+  // instance, even when that problem is transformed with the switch off and
+  // the switch is turned on before it is solved.
+  scip = network(.05);
+  setup(scip, 1);
+  ok(SCIPsolve(scip));
+  must(plugin(scip)->acted && SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE,
+       "first problem");
+  ok(SCIPfreeProb(scip));
+  network(0, false, 1., scip);
+  setup(scip, 1);
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", FALSE));
+  ok(SCIPtransformProb(scip));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsolve(scip));
+  must(!plugin(scip)->acted && SCIPgetStatus(scip) != SCIP_STATUS_INFEASIBLE,
+       "no stale certificate");
+  ok(SCIPfree(&scip));
+  // A restart before the root node: the attempt runs in the second run and
+  // the single marker reports the certificate.
+  scip = network(.05);
+  SCIP_PRESOL *presol = nullptr;
+  ok(SCIPincludePresolBasic(scip, &presol, "restart-test", "asks for a restart",
+                            0, -1, SCIP_PRESOLTIMING_FAST, askRestart, nullptr));
+  collectOutput(scip);
+  setup(scip, 1);
+  ok(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+  ok(SCIPsetIntParam(scip, "presolving/maxrestarts", -1)); // off sets 0
+  ok(SCIPsetIntParam(scip, "presolving/restart-test/maxrounds", -1));
+  ok(SCIPsolve(scip));
+  must(SCIPgetNRuns(scip) == 2 && plugin(scip)->acted &&
+       SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE, "restart certificate");
+  ok(SCIPfreeTransform(scip));
+  must(markers(infoLog, "[feature] name=chordalshor ") == 1 &&
+       markers(infoLog, "[feature] name=chordalshor applicable=1 acted=1 ") == 1,
+       "restart marker");
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
