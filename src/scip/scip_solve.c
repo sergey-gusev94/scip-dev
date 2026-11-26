@@ -2217,13 +2217,13 @@ SCIP_RETCODE displayRelevantStats(
       }
       if( scip->set->stage >= SCIP_STAGE_SOLVING && scip->set->stage <= SCIP_STAGE_SOLVED )
       {
-         SCIPmessagePrintInfo(scip->messagehdlr, "Dual Bound         : %+.14e\n", SCIPgetDualbound(scip));
+         SCIPmessagePrintInfo(scip->messagehdlr, "Dual Bound         : %+.14e\n", SCIPgetReportedDualbound(scip));
 
          SCIPmessagePrintInfo(scip->messagehdlr, "Gap                : ");
-         if( SCIPsetIsInfinity(scip->set, SCIPgetGap(scip)) )
+         if( SCIPsetIsInfinity(scip->set, SCIPgetReportedGap(scip)) )
             SCIPmessagePrintInfo(scip->messagehdlr, "infinite\n");
          else
-            SCIPmessagePrintInfo(scip->messagehdlr, "%.2f %%\n", 100.0*SCIPgetGap(scip));
+            SCIPmessagePrintInfo(scip->messagehdlr, "%.2f %%\n", 100.0*SCIPgetReportedGap(scip));
       }
       if( scip->set->exact_enable && scip->primal->nsolsfound > 0 )
       {

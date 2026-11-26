@@ -153,6 +153,8 @@ struct SCIP_Stat
    SCIP_Real             lastprimalbound;    /**< last (non-infinite) primal bound (in transformed space) for integral evaluation */
    SCIP_Real             lastdualbound;      /**< last (non-infinite) dual bound (in transformed space) for integral evaluation */
    SCIP_Real             lastlowerbound;     /**< last lower bound (in transformed space) for integral evaluation */
+   SCIP_Real             publishedlowerbound; /**< lower bound published outside the tree in this run (transformed space),
+                                               *   see SCIPpublishLowerbound(), or -infinity */
    SCIP_RATIONAL*        lastlowerboundexact;/**< last lower bound (in transformed space) for integral evaluation */
    SCIP_Real             lastupperbound;     /**< last upper bound (in transformed space) for integral evaluation */
    SCIP_Real             rootlpbestestimate; /**< best-estimate for final root LP solution that changes with every pseudo-cost update */

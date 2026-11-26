@@ -35,6 +35,8 @@
 
 /*---+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8----+----9----+----0----+----1----+----2*/
 
+#include <float.h>
+
 #include "scip/clock.h"
 #include "scip/history.h"
 #include "scip/mem.h"
@@ -44,6 +46,7 @@
 #include "scip/pub_var.h"
 #include "scip/set.h"
 #include "scip/stat.h"
+#include "scip/struct_prob.h"
 #include "scip/struct_set.h"
 #include "scip/struct_stat.h"
 #include "scip/var.h"
@@ -124,6 +127,7 @@ SCIP_RETCODE SCIPstatCreate(
    (*stat)->exprlastvisitedtag = 0;
    (*stat)->exprlastsoltag = 0;
    (*stat)->exprlastdifftag = 0;
+   (*stat)->publishedlowerbound = -SCIPsetInfinity(set);
 
    SCIPstatReset(*stat, set, transprob, origprob);
 
@@ -524,6 +528,8 @@ void SCIPstatUpdatePrimalDualIntegrals(
 {
    SCIP_Real currentgap;
    SCIP_Real currentdualrefgap;
+   SCIP_Real gaplowerbound;
+   SCIP_Real gapdualbound;
    SCIP_Real currentprimalrefgap;
    SCIP_Real solvingtime;
    SCIP_Real primalbound;
@@ -568,11 +574,23 @@ void SCIPstatUpdatePrimalDualIntegrals(
       assert(SCIPsetIsZero(set, dualbound) == (dualbound == 0.0)); /*lint !e777*/
    }
 
+   /* a lower bound published outside the tree counts for the gaps, while the stored last lower bound stays the tree's */
+   gaplowerbound = lowerbound;
+   gapdualbound = dualbound;
+   if( stat->publishedlowerbound > lowerbound )
+   {
+      gaplowerbound = stat->publishedlowerbound;
+      gapdualbound = SCIPstatGetPublishedDualbound(stat, set, transprob, origprob);
+
+      if( SCIPsetIsZero(set, gapdualbound) )
+         gapdualbound = 0.0;
+   }
+
    /* calculate primal-dual and dual reference gap */
-   currentgap = getGap(set, primalbound, dualbound, upperbound, lowerbound);
+   currentgap = getGap(set, primalbound, gapdualbound, upperbound, gaplowerbound);
 
    /* if primal and dual bound have opposite signs, the gap always evaluates to 100.0% */
-   assert(currentgap == 0.0 || currentgap == 100.0 || SCIPsetIsGE(set, primalbound * dualbound, 0.0));
+   assert(currentgap == 0.0 || currentgap == 100.0 || SCIPsetIsGE(set, primalbound * gapdualbound, 0.0));
 
    /* update the integral based on previous information */
    deltatime = solvingtime - stat->previntegralevaltime;
@@ -582,8 +600,8 @@ void SCIPstatUpdatePrimalDualIntegrals(
 
    if( !SCIPsetIsInfinity(set, REALABS(set->misc_referencevalue)) )
    {
-      currentdualrefgap = getGap(set, set->misc_referencevalue, dualbound, upperbound, lowerbound);
-      assert(currentdualrefgap == 0.0 || currentdualrefgap == 100.0 || SCIPsetIsGE(set, set->misc_referencevalue * dualbound, 0.0));
+      currentdualrefgap = getGap(set, set->misc_referencevalue, gapdualbound, upperbound, gaplowerbound);
+      assert(currentdualrefgap == 0.0 || currentdualrefgap == 100.0 || SCIPsetIsGE(set, set->misc_referencevalue * gapdualbound, 0.0));
 
       currentprimalrefgap = getGap(set, primalbound, set->misc_referencevalue, upperbound, lowerbound);
       assert(currentprimalrefgap == 0.0 || currentprimalrefgap == 100.0 || SCIPsetIsGE(set, primalbound * set->misc_referencevalue, 0.0));
@@ -668,6 +686,32 @@ SCIP_Real SCIPstatGetPrimalDualIntegral(
    return stat->primaldualintegral;
 }
 
+/** returns the lower bound published outside the tree (see SCIPpublishLowerbound()) in the original objective space,
+ *  rounded outward by a bound on the binary64 error of the conversion; the bound must be finite
+ */
+SCIP_Real SCIPstatGetPublishedDualbound(
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_PROB*            transprob,          /**< transformed problem */
+   SCIP_PROB*            origprob            /**< original problem */
+   )
+{
+   SCIP_Real bound;
+   SCIP_Real margin;
+
+   assert(stat != NULL);
+   assert(transprob != NULL);
+   assert(origprob != NULL);
+
+   bound = stat->publishedlowerbound;
+   assert(!SCIPsetIsInfinity(set, REALABS(bound)));
+
+   /* each of the three operations of SCIPprobExternObjval() errs by at most half an ulp of its result */
+   margin = 4.0 * DBL_EPSILON * (REALABS(origprob->objoffset) + transprob->objscale * (REALABS(transprob->objoffset) + REALABS(bound)));
+
+   return SCIPprobExternObjval(transprob, origprob, set, bound) - (SCIP_Real)transprob->objsense * margin;
+}
+
 /** reset current branch and bound run specific statistics */
 void SCIPstatResetCurrentRun(
    SCIP_STAT*            stat,               /**< problem statistics data */
@@ -693,6 +737,14 @@ void SCIPstatResetCurrentRun(
    stat->lastconflictnode = 0;
    stat->bestsolnode = 0;
    stat->rootlowerbound = SCIP_REAL_MIN;
+
+   /* a restart discards the published bound; the time up to now is integrated with it, the time after without it */
+   if( !SCIPsetIsInfinity(set, -stat->publishedlowerbound) )
+   {
+      stat->publishedlowerbound = -SCIPsetInfinity(set);
+      if( transprob != NULL && origprob != NULL && set->misc_calcintegral )
+         SCIPstatUpdatePrimalDualIntegrals(stat, set, transprob, origprob, SCIPsetInfinity(set), -SCIPsetInfinity(set));
+   }
    stat->lastbranchvalue = SCIP_UNKNOWN;
    stat->rootlpbestestimate = SCIP_INVALID;
    stat->boundingerrorbs = 0;

@@ -149,6 +149,16 @@ SCIP_Real SCIPstatGetPrimalDualIntegral(
    SCIP_Bool             update              /**< should the value be updated first? */
    );
 
+/** returns the lower bound published outside the tree (see SCIPpublishLowerbound()) in the original objective space,
+ *  rounded outward by a bound on the binary64 error of the conversion; the bound must be finite
+ */
+SCIP_Real SCIPstatGetPublishedDualbound(
+   SCIP_STAT*            stat,               /**< problem statistics data */
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_PROB*            transprob,          /**< transformed problem */
+   SCIP_PROB*            origprob            /**< original problem */
+   );
+
 /** reset current branch and bound run specific statistics */
 void SCIPstatResetCurrentRun(
    SCIP_STAT*            stat,               /**< problem statistics data */
