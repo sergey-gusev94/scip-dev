@@ -11,6 +11,7 @@
 #include "scip/expr_log.h"
 #include "scip/expr_sum.h"
 #include "scip/event_dualgap.h"
+#include "scip/event_allocationexact.h"
 #include <criterion/criterion.h>
 #include <stdio.h>
 #include <string.h>
@@ -306,6 +307,30 @@ Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
    free_model(&scip);
 }
 
+/* The allocation search registers an event handler that catches no event.
+ * Its presence once refused every reflection source, with its switch on or
+ * off. Its capture refuses this single-row source, whatever the switch. */
+Test(reflectionrescue, allocation_handler_is_admitted)
+{
+   int enabled;
+   for( enabled = 0; enabled <= 1; ++enabled )
+   {
+      SCIP* scip = NULL;
+      create_model(&scip);
+      cr_assert(SCIPallocationExactIsBuiltin(SCIPfindEventhdlr(scip, "allocationexact")));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/allocationexact/enabled", enabled));
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      cr_assert_not(SCIPallocationExactCaptures(scip), "enabled=%d", enabled);
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "enabled=%d", enabled);
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL, "enabled=%d", enabled);
+      cr_assert_eq(SCIPgetNNodes(scip), 0, "enabled=%d", enabled);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+      cr_assert_float_eq(SCIPgetDualbound(scip), -25, 1e-9);
+      free_model(&scip);
+   }
+}
+
 Test(reflectionrescue, initialization_only_handler_is_admitted)
 {
    SCIP* scip = NULL;
@@ -547,13 +572,16 @@ Test(reflectionrescue, custom_semantics_and_unchecked_original_rows_decline)
    }
 }
 
-/* An application may include its own event handler named dualgap, here in a
- * SCIP without the built-in one. Only the built-in handler can be inert, so
- * this one still refuses the proof. The same plugins without it admit it. */
+/* An application may include its own event handler named dualgap or
+ * allocationexact, here in a SCIP without the built-in ones. Only a built-in
+ * handler can be inert, so this one still refuses the proof. The same plugins
+ * without it admit it. */
 Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
 {
+   const char* names[] = {"dualgap", "allocationexact"};
    int custom;
-   for( custom = 0; custom <= 1; ++custom )
+   int k;
+   for( k = 0; k < 2; ++k ) for( custom = 0; custom <= 1; ++custom )
    {
       SCIP* scip = NULL;
       minimal = 1;
@@ -561,15 +589,17 @@ Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
       if( custom )
       {
          SCIP_EVENTHDLR* handler = NULL;
-         SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, "dualgap", "custom event", customEvent, NULL));
+         SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, names[k], "custom event", customEvent, NULL));
          cr_assert_not(SCIPdualGapIsBuiltin(handler));
          cr_assert_not(SCIPdualGapActive(scip));
+         cr_assert_not(SCIPallocationExactIsBuiltin(handler));
+         cr_assert_not(SCIPallocationExactCaptures(scip));
       }
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", TRUE));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
       capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n", NULL);
       SCIP_CALL_ABORT(SCIPpresolve(scip));
-      cr_assert_eq(seen[0], custom);
+      cr_assert_eq(seen[0], custom, "%s", names[k]);
       if( custom )
       {
          cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
