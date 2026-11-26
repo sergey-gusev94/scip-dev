@@ -900,6 +900,7 @@ SCIPPLUGINLIBCPPOBJ =	scip/presol_onoffhull.o \
 			scip/presol_trimlosscells.o \
 			scip/presol_partitionpatterns.o \
 			scip/event_dualgap.o \
+			scip/event_allocationexact.o \
 			scip/event_packingfloors.o \
 			scip/presol_nuclear.o \
 			scip/presol_binaryaliases.o \
