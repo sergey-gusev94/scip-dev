@@ -3,7 +3,7 @@
 /**@file   event_allocationexact.h
  * @brief  exact optimum of private quadratic allocation models by a search over the openings
  *
- * With constraints/allocationexact/enabled (default FALSE), the node solve calls
+ * With constraints/allocationexact/enabled (default TRUE), the node solve calls
  * SCIPexecuteAllocationExactRoot() at the start of the root node, before the root LP and heuristics. It recognizes
  * an original model whose flows each lie in one demand balance and one on/off link and carry a positive square
  * cost in a single cost epigraph, proves the optimum m by an exact search over the openings

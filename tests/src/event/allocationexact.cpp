@@ -600,6 +600,17 @@ static void checkOutside(const Outcome& outcome, const char* reason, const char*
    check(contains(outcome.output, (std::string("reason=") + reason + "\n").c_str()), (name + ": reason").c_str());
 }
 
+/** The switch is on by default. */
+static void defaultOn()
+{
+   SCIP* scip = nullptr;
+   check(SCIPcreate(&scip) == SCIP_OKAY && SCIPincludeDefaultPlugins(scip) == SCIP_OKAY, "create SCIP");
+   SCIP_Bool enabled = FALSE;
+   check(SCIPgetBoolParam(scip, "constraints/allocationexact/enabled", &enabled) == SCIP_OKAY, "read the switch");
+   check(enabled == TRUE, "switch off by default");
+   check(SCIPfree(&scip) == SCIP_OKAY, "free SCIP");
+}
+
 static void nativeSolves()
 {
    const Q optimum = smallOptimum();
@@ -685,6 +696,7 @@ int main()
       searchMatchesEnumeration();
       budgetsRefuse();
       cancellingOffsets();
+      defaultOn();
       nativeSolves();
    }
    catch( const std::exception& error )

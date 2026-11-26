@@ -72,7 +72,7 @@ constexpr double TIME_SHARE = 0.5;
 
 struct State
 {
-   SCIP_Bool enabled = FALSE;
+   SCIP_Bool enabled = TRUE;
    bool attempted = false;
 };
 
@@ -713,6 +713,6 @@ extern "C" SCIP_RETCODE SCIPincludeEventhdlrAllocationexact(SCIP* scip)
    SCIP_CALL(SCIPsetEventhdlrExit(scip, handler, exitAllocationexact));
    SCIP_CALL(SCIPaddBoolParam(scip, "constraints/allocationexact/enabled",
       "prove and publish the exact optimum of private quadratic allocation models at the root",
-      &state->enabled, FALSE, FALSE, nullptr, nullptr));
+      &state->enabled, FALSE, TRUE, nullptr, nullptr));
    return SCIP_OKAY;
 }
