@@ -2086,6 +2086,27 @@ SCIP_RETCODE SCIPupdateNodeLowerbound(
    SCIP_Real             newbound            /**< new lower bound for the node (if it's larger than the old one) */
    );
 
+/** publishes a proved lower bound on the transformed objective without changing any node of the tree
+ *
+ *  The search sees nothing of the bound: node bounds, SCIPgetLowerbound() and SCIPgetDualbound() keep their values.
+ *  SCIP reports the larger of the tree's bound and the published bound as its final dual bound and gap
+ *  (SCIPgetReportedDualbound(), SCIPgetReportedGap()), integrates the primal-dual gap with it, and uses it for the
+ *  gap limits. Once the cutoff bound reaches the published bound, every node is cut off, as it would be with that
+ *  bound on each node. The bound holds for the current run; a restart discards it. In exact solving mode nothing is
+ *  published.
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre this method can be called in one of the following stages of the SCIP solving process:
+ *       - \ref SCIP_STAGE_SOLVING
+ */
+SCIP_EXPORT
+SCIP_RETCODE SCIPpublishLowerbound(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             newbound            /**< proved lower bound in the transformed problem */
+   );
+
 /** change the node selection priority of the given child
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref

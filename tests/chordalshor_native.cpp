@@ -96,10 +96,13 @@ static void row(SCIP *scip, const char *name, const char *text, double lhs,
   ok(SCIPreleaseCons(scip, &cons));
   ok(SCIPreleaseExpr(scip, &expr));
 }
-static SCIP *network(double gap, bool epigraph = false, double normscale = 1.) {
-  SCIP *scip = nullptr;
-  ok(SCIPcreate(&scip));
-  ok(SCIPincludeDefaultPlugins(scip));
+// Builds the network in a new SCIP instance, or in scip if given.
+static SCIP *network(double gap, bool epigraph = false, double normscale = 1.,
+                     SCIP *scip = nullptr) {
+  if (scip == nullptr) {
+    ok(SCIPcreate(&scip));
+    ok(SCIPincludeDefaultPlugins(scip));
+  }
   ok(SCIPcreateProbBasic(scip, "native-phasor-contract"));
   const char *names[] = {"e", "f", "g", "h", "y", "t"};
   for (int i = 0; i < (epigraph ? 6 : 5); ++i) {
@@ -190,6 +193,7 @@ static void infeasibilityTests() {
     }
     if (mode == 5) ok(SCIPsetObjlimit(scip, 1e9));
     ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
     ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
     ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
     ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -216,6 +220,7 @@ static void infeasibilityTests() {
       "known original-model feasible point", 1000, 0, insertWitness, nullptr));
   fixedNlpCalls = 0;
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -454,6 +459,7 @@ static void moreNative() {
                            "stronger native bound", 1000, 0, testNativeBound,
                            nullptr));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
@@ -469,6 +475,7 @@ static void moreNative() {
   scip = network(.05);
   ok(SCIPsetObjlimit(scip, 1e9));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", FALSE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
@@ -601,10 +608,16 @@ static void dualBarrierTests() {
   must(infoLog.find("[chordalshor] dual barrier steps=0 margin=-inf: dual barrier size\n") !=
        std::string::npos);
   ok(SCIPfree(&scip));
-  // The stage switch alone does nothing: the feature stays off.
+  // Both switches are on by default.
   scip = network(.05);
+  SCIP_Bool enabled = FALSE, barrier = FALSE;
+  ok(SCIPgetBoolParam(scip, "relaxing/chordalshor/enabled", &enabled));
+  ok(SCIPgetBoolParam(scip, "relaxing/chordalshor/dualbarrier", &barrier));
+  must(enabled && barrier);
+  // The stage switch alone does nothing: the feature stays off.
   collectOutput(scip);
   fixedNlpCalls = 0;
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", FALSE));
   ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
   ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
   ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
@@ -618,6 +631,179 @@ static void dualBarrierTests() {
   // Other default plugins print their own marker lines; only this feature's count.
   must(infoLog.find("[chordalshor]") == std::string::npos &&
        infoLog.find("[feature] name=chordalshor ") == std::string::npos);
+  ok(SCIPfree(&scip));
+  fixedProposal = false;
+}
+// A heuristic that stores the known feasible point of network(0).
+static SCIP_DECL_HEUREXEC(storeWitness) {
+  (void)heur, (void)heurtiming, (void)nodeinfeasible;
+  *result = SCIP_DIDNOTRUN;
+  if (SCIPgetBestSol(scip)) return SCIP_OKAY;
+  SCIP_SOL *sol = nullptr;
+  SCIP_Bool stored = FALSE;
+  SCIP_CALL(SCIPcreateOrigSol(scip, &sol, nullptr));
+  for (int i = 0; i < SCIPgetNOrigVars(scip); ++i) {
+    auto var = SCIPgetOrigVars(scip)[i];
+    std::string name = SCIPvarGetName(var);
+    SCIP_CALL(SCIPsetSolVal(scip, sol, var,
+        name == "e" || name == "g" || name == "y" ? 1. : 0.));
+  }
+  SCIP_CALL(SCIPtrySolFree(scip, &sol, FALSE, FALSE, TRUE, TRUE, TRUE, &stored));
+  *result = stored ? SCIP_FOUNDSOL : SCIP_DIDNOTFIND;
+  return SCIP_OKAY;
+}
+// Records whether the attempt had run when the heuristics after the first root
+// LP ran.
+static bool attemptedAtHeuristics = true;
+static SCIP_DECL_HEUREXEC(probeOrder) {
+  (void)heur, (void)heurtiming, (void)nodeinfeasible;
+  attemptedAtHeuristics = reinterpret_cast<Plugin *>(
+      SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")))->attempted;
+  *result = SCIP_DIDNOTRUN;
+  return SCIP_OKAY;
+}
+// Asks for a restart in the first presolving round of the first run, so the
+// solve restarts before the root node.
+static SCIP_DECL_PRESOLEXEC(askRestart) {
+  (void)presol, (void)nrounds, (void)presoltiming, (void)nnewfixedvars,
+      (void)nnewaggrvars, (void)nnewchgvartypes, (void)nnewchgbds,
+      (void)nnewholes, (void)nnewdelconss, (void)nnewaddconss,
+      (void)nnewupgdconss, (void)nnewchgcoefs, (void)nnewchgsides,
+      (void)nfixedvars, (void)naggrvars, (void)nchgvartypes, (void)nchgbds,
+      (void)naddholes, (void)ndelconss, (void)naddconss, (void)nupgdconss,
+      (void)nchgcoefs, (void)nchgsides;
+  *result = SCIP_DIDNOTFIND;
+  if (SCIPgetNRuns(scip) == 1)
+    SCIP_CALL(SCIPrestartSolve(scip));
+  return SCIP_OKAY;
+}
+static int markers(const std::string &log, const char *text) {
+  int count = 0;
+  for (auto at = log.find(text); at != std::string::npos; at = log.find(text, at + 1))
+    ++count;
+  return count;
+}
+// The attempt runs in the first root separation round, after the heuristics
+// that follow the first root LP.
+static void deferralTests() {
+  auto must = [](bool v, const char *what) {
+    if (!v) throw std::runtime_error(std::string("deferred attempt: ") + what);
+  };
+  auto setup = [](SCIP *scip, long long nodes) {
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+    ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/dualbarrier", TRUE));
+    ok(SCIPsetIntParam(scip, "presolving/maxrounds", 0));
+    ok(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
+    ok(SCIPsetLongintParam(scip, "limits/nodes", nodes));
+    ok(SCIPsetRealParam(scip, "limits/time", 60));
+  };
+  auto plugin = [](SCIP *scip) {
+    return reinterpret_cast<Plugin *>(
+        SCIPrelaxGetData(SCIPfindRelax(scip, "chordalshor")));
+  };
+  fixedProposal = true;
+  // Infeasible: the attempt follows those heuristics and cuts off the root.
+  SCIP *scip = network(.05);
+  SCIP_HEUR *heur = nullptr;
+  ok(SCIPincludeHeurBasic(scip, &heur, "order-probe", "root heuristic order",
+      'p', 0, 0, 0, 0, SCIP_HEURTIMING_DURINGLPLOOP, FALSE, probeOrder, nullptr));
+  setup(scip, 1);
+  fixedNlpCalls = 0;
+  attemptedAtHeuristics = true;
+  ok(SCIPsolve(scip));
+  must(!attemptedAtHeuristics, "order");
+  must(plugin(scip)->attempted && plugin(scip)->acted && fixedNlpCalls == 0,
+       "root certificate");
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) == 1,
+       "root status");
+  ok(SCIPfree(&scip));
+  // Feasible: a heuristic stores a point after the first root LP, so neither
+  // the barrier nor the NLP proposal runs. Maximizing y keeps the root gap open.
+  scip = network(0);
+  ok(SCIPchgVarObj(scip, SCIPfindVar(scip, "y"), -1.));
+  ok(SCIPincludeHeurBasic(scip, &heur, "witness-heuristic-test",
+      "known original-model feasible point", 'w', 0, 0, 0, 0,
+      SCIP_HEURTIMING_DURINGLPLOOP, FALSE, storeWitness, nullptr));
+  collectOutput(scip);
+  setup(scip, 1);
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  must(plugin(scip)->attempted && !plugin(scip)->acted && fixedNlpCalls == 0, "skip");
+  must(plugin(scip)->refusal == "existing feasible witness", "skip reason");
+  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos, "no barrier");
+  ok(SCIPfree(&scip));
+  // Without root separation the attempt falls to the first node after the
+  // root, and the certificate cuts off every later node.
+  scip = network(.05);
+  setup(scip, 100);
+  ok(SCIPsetIntParam(scip, "separating/maxroundsroot", 0));
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  must(plugin(scip)->attempted && plugin(scip)->acted && fixedNlpCalls == 0,
+       "node certificate");
+  must(SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE && SCIPgetNNodes(scip) > 1,
+       "node status");
+  ok(SCIPfree(&scip));
+  // With the separator disabled the relaxator makes the attempt at the root.
+  scip = network(.05);
+  setup(scip, 1);
+  ok(SCIPsetIntParam(scip, "separating/chordalshor-root/freq", -1));
+  ok(SCIPsolve(scip));
+  must(plugin(scip)->acted && SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE &&
+       SCIPgetNNodes(scip) == 1, "relaxator route");
+  ok(SCIPfree(&scip));
+  // A relaxator frequency of -1 turns the feature off: the separator makes no
+  // attempt either.
+  scip = network(.05);
+  collectOutput(scip);
+  setup(scip, 1);
+  ok(SCIPsetIntParam(scip, "relaxing/chordalshor/freq", -1));
+  fixedNlpCalls = 0;
+  ok(SCIPsolve(scip));
+  must(!plugin(scip)->attempted && fixedNlpCalls == 0 &&
+       SCIPgetStatus(scip) != SCIP_STATUS_INFEASIBLE, "frequency -1");
+  ok(SCIPfreeTransform(scip));
+  must(infoLog.find("[chordalshor] dual barrier") == std::string::npos &&
+       markers(infoLog, "[feature] name=chordalshor applicable=1 acted=0 ") == 1,
+       "frequency -1 marker");
+  ok(SCIPfree(&scip));
+  // A certificate does not carry over to the next problem in the same
+  // instance, even when that problem is transformed with the switch off and
+  // the switch is turned on before it is solved.
+  scip = network(.05);
+  setup(scip, 1);
+  ok(SCIPsolve(scip));
+  must(plugin(scip)->acted && SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE,
+       "first problem");
+  ok(SCIPfreeProb(scip));
+  network(0, false, 1., scip);
+  setup(scip, 1);
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", FALSE));
+  ok(SCIPtransformProb(scip));
+  ok(SCIPsetBoolParam(scip, "relaxing/chordalshor/enabled", TRUE));
+  ok(SCIPsolve(scip));
+  must(!plugin(scip)->acted && SCIPgetStatus(scip) != SCIP_STATUS_INFEASIBLE,
+       "no stale certificate");
+  ok(SCIPfree(&scip));
+  // A restart before the root node: the attempt runs in the second run and
+  // the single marker reports the certificate.
+  scip = network(.05);
+  SCIP_PRESOL *presol = nullptr;
+  ok(SCIPincludePresolBasic(scip, &presol, "restart-test", "asks for a restart",
+                            0, -1, SCIP_PRESOLTIMING_FAST, askRestart, nullptr));
+  collectOutput(scip);
+  setup(scip, 1);
+  ok(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+  ok(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+  ok(SCIPsetIntParam(scip, "presolving/maxrestarts", -1)); // off sets 0
+  ok(SCIPsetIntParam(scip, "presolving/restart-test/maxrounds", -1));
+  ok(SCIPsolve(scip));
+  must(SCIPgetNRuns(scip) == 2 && plugin(scip)->acted &&
+       SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE, "restart certificate");
+  ok(SCIPfreeTransform(scip));
+  must(markers(infoLog, "[feature] name=chordalshor ") == 1 &&
+       markers(infoLog, "[feature] name=chordalshor applicable=1 acted=1 ") == 1,
+       "restart marker");
   ok(SCIPfree(&scip));
   fixedProposal = false;
 }
@@ -695,8 +881,9 @@ int main() {
     moreNative();
     infeasibilityTests();
     dualBarrierTests();
+    deferralTests();
     std::cout << "native original rows, accepted boundary, witness veto, "
-                 "epigraph projection, scaled norms and dual barrier passed\n";
+                 "epigraph projection, scaled norms, dual barrier and deferral passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 10;

@@ -77,5 +77,34 @@ int main()
       refused = true;
    }
    assert(refused);
+   // Static admission of sporttournament44/46/48 (2-byte entries, flip), with the widths
+   // and trace counts the level route computes for them. The large cap admits 46 and
+   // only 46; a cap of 2e9 bytes would still refuse it on work.
+   auto admits = [](unsigned width, uint64_t l1, uint64_t l2, uint64_t bytes)
+   {
+      Limits limits;
+      limits.bytes = bytes;
+      try
+      {
+         admit(2, width, true, l1, l2, limits);
+         return true;
+      }
+      catch (const Refusal &)
+      {
+         return false;
+      }
+   };
+   assert(largeLevelBytes == 2097152000ULL && Limits{}.bytes == 1073741824ULL);
+   assert(admits(23, 3705667581ULL, 3705667581ULL, defaultLevelBytes));
+   assert(admits(23, 3705667581ULL, 3705667581ULL, largeLevelBytes));
+   assert(!admits(24, 7793008621ULL, 7792885501ULL, defaultLevelBytes));
+   assert(admits(24, 7793008621ULL, 7792885501ULL, largeLevelBytes));
+   assert(!admits(24, 7793008621ULL, 7792885501ULL, 2000000000ULL));
+   {
+      Limits large;
+      large.bytes = largeLevelBytes;
+      assert(admit(2, 24, true, 7793008621ULL, 7792885501ULL, large) == 1074789376ULL);
+   }
+   assert(!admits(25, 17775460349ULL, 17775460349ULL, largeLevelBytes));
    std::cout << "330 exhaustive full/flip certificates and refusal boundaries passed\n";
 }

@@ -1921,6 +1921,68 @@ SCIP_Real SCIPgetGap(
    return SCIPcomputeGap(SCIPsetEpsilon(scip->set), SCIPsetInfinity(scip->set), SCIPgetPrimalbound(scip), SCIPgetDualbound(scip));
 }
 
+/** gets the dual bound SCIP reports: the global dual bound, or a better bound published outside the tree with
+ *  SCIPpublishLowerbound(), rounded outward by the error of its conversion to the original space and at most the
+ *  primal bound
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ */
+SCIP_Real SCIPgetReportedDualbound(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_Real dualbound;
+   SCIP_Real published;
+   SCIP_Real primalbound;
+
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetReportedDualbound", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+
+   dualbound = SCIPgetDualbound(scip);
+   if( scip->set->stage < SCIP_STAGE_SOLVING || SCIPsetIsInfinity(scip->set, -scip->stat->publishedlowerbound) )
+      return dualbound;
+
+   /* the better of the two bounds, the published one rounded outward and capped at the primal bound */
+   published = SCIPstatGetPublishedDualbound(scip->stat, scip->set, scip->transprob, scip->origprob);
+   primalbound = SCIPgetPrimalbound(scip);
+   if( scip->transprob->objsense == SCIP_OBJSENSE_MINIMIZE )
+      return MAX(dualbound, MIN(published, primalbound));
+   else
+      return MIN(dualbound, MAX(published, primalbound));
+}
+
+/** gets the gap SCIP reports: SCIPgetGap() with the dual bound of SCIPgetReportedDualbound()
+ *
+ *  @pre This method can be called if SCIP is in one of the following stages:
+ *       - \ref SCIP_STAGE_PRESOLVING
+ *       - \ref SCIP_STAGE_EXITPRESOLVE
+ *       - \ref SCIP_STAGE_PRESOLVED
+ *       - \ref SCIP_STAGE_INITSOLVE
+ *       - \ref SCIP_STAGE_SOLVING
+ *       - \ref SCIP_STAGE_SOLVED
+ */
+SCIP_Real SCIPgetReportedGap(
+   SCIP*                 scip                /**< SCIP data structure */
+   )
+{
+   SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPgetReportedGap", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE) );
+
+   if( SCIPgetStatus(scip) == SCIP_STATUS_INFORUNBD )
+      return SCIPsetInfinity(scip->set);
+   else if( SCIPgetStatus(scip) == SCIP_STATUS_INFEASIBLE || SCIPgetStatus(scip) == SCIP_STATUS_UNBOUNDED )
+      return 0.0;
+
+   if( SCIPsetIsInfinity(scip->set, SCIPgetLowerbound(scip)) )
+      return 0.0;
+
+   return SCIPcomputeGap(SCIPsetEpsilon(scip->set), SCIPsetInfinity(scip->set), SCIPgetPrimalbound(scip), SCIPgetReportedDualbound(scip));
+}
+
 /** gets current gap |(upperbound - lowerbound)/min(|upperbound|,|lowerbound|)| in transformed problem if both bounds
  *  have same sign, or infinity, if they have opposite sign
  *
@@ -4859,8 +4921,8 @@ void SCIPprintSolutionStatistics(
    SCIP_CALL_ABORT( SCIPcheckStage(scip, "SCIPprintSolutionStatistics", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, FALSE) );
 
    primalbound = SCIPgetPrimalbound(scip);
-   dualbound = SCIPgetDualbound(scip);
-   gap = SCIPgetGap(scip);
+   dualbound = SCIPgetReportedDualbound(scip);
+   gap = SCIPgetReportedGap(scip);
 
    /* We output that the objective limit has been reached if the problem has been solved, no solution respecting the
     * objective limit has been found (nlimsolsfound == 0) and the primal bound is finite. Note that it still might be

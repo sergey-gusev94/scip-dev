@@ -274,6 +274,9 @@ static void reflectionPresolve( bool enabled, const char *filename = nullptr, do
    CHECK( SCIPfindPresol( s, "reflectionrescue" ) != nullptr );
    call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/enabled", enabled ) );
    call( SCIPsetIntParam( s, "presolving/maxrestarts", 7 ) );
+   // Dual-gap completion, on by default, closes this model before
+   // reflection-rescue's presolve proof, which this check needs to run.
+   call( SCIPsetBoolParam( s, "constraints/dualgap/enabled", FALSE ) );
    call( SCIPsetRealParam( s, "limits/time", 10 ) );
    call( SCIPsetRealParam( s, "limits/memory", 4096 ) );
    call( SCIPsetIntParam( s, "parallel/maxnthreads", 1 ) );
@@ -393,7 +396,10 @@ int main( int argc, char **argv )
       event.eventtype = SCIP_EVENTTYPE_BESTSOLFOUND;
       event.data.sol = sol;
       SCIPsetMessagehdlrQuiet( s, TRUE );
+      // Published in this run, as publish() records it; the default
+      // outside-tree mode audits only the run that published.
       data->audited = true;
+      data->lastrun = SCIPgetNRuns( s );
       data->installed = SCIPgetSolTransObj( s, sol );
       CHECK( rootexit( s, handler, &event, nullptr ) == SCIP_OKAY && data->audited );
       data->installed += 1;
@@ -543,15 +549,29 @@ int main( int argc, char **argv )
       }
       call( SCIPfree( &s ) );
    }
-   for( int scenario : { 0, 1, 2 } )
+   {
+      // Both the feature and its outside-tree publication are on by default.
+      s = model();
+      if( !SCIPfindSepa( s, "neighborhoodtours" ) )
+         call( SCIPincludeSepaNeighborhoodtours( s ) );
+      SCIP_Bool enabled = FALSE;
+      SCIP_Bool outside = FALSE;
+      call( SCIPgetBoolParam( s, "presolving/neighborhoodtours/enabled", &enabled ) );
+      call( SCIPgetBoolParam( s, "presolving/neighborhoodtours/outsidetree", &outside ) );
+      CHECK( enabled && outside );
+      call( SCIPfree( &s ) );
+   }
+   for( int scenario : { 0, 1, 2, 3 } )
    {
       bool parallel = scenario == 1;
       bool primalcheck = scenario != 2;
+      bool outsidetree = scenario == 3;
       s = parallel ? model( 0, 1 ) : model();
       call( SCIPsetBoolParam( s, "lp/checkprimfeas", primalcheck ) );
       if( !SCIPfindSepa( s, "neighborhoodtours" ) )
          call( SCIPincludeSepaNeighborhoodtours( s ) );
       call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/enabled", TRUE ) );
+      call( SCIPsetBoolParam( s, "presolving/neighborhoodtours/outsidetree", outsidetree ) );
       call( SCIPsetIntParam( s, "presolving/maxrounds", 0 ) );
       call( SCIPsetIntParam( s, "separating/maxroundsroot", 1 ) );
       call( SCIPsetHeuristics( s, SCIP_PARAMSETTING_OFF, TRUE ) );
@@ -573,18 +593,25 @@ int main( int argc, char **argv )
       CHECK( !observation.premature );
       CHECK( observation.branchcalls == 1 );
       CHECK( observation.actedatbranch == acts );
-      if( data->acted )
+      if( data->acted && !outsidetree )
       {
          CHECK( data->publicationlpiterations > 0 );
          CHECK( SCIPgetDualbound( s ) > 55.9 );
          CHECK( observation.children > 0 );
          CHECK( observation.childbounds );
       }
+      if( outsidetree )
+      {
+         // Published outside the tree: reported, but no node bound and no restart guard.
+         CHECK( data->acted && !data->restartguard );
+         CHECK( SCIPgetReportedDualbound( s ) > 55.9 );
+         CHECK( SCIPgetDualbound( s ) < SCIPgetReportedDualbound( s ) );
+      }
       SCIP_RESULT result = SCIP_DIDNOTFIND;
       call( execute( s, SCIPfindSepa( s, "neighborhoodtours" ), &result, FALSE, 0 ) );
       CHECK( result == SCIP_DIDNOTRUN );
       int restarts = -1;
-      if( parallel )
+      if( parallel || outsidetree )
       {
          call( SCIPgetIntParam( s, "presolving/maxrestarts", &restarts ) );
          CHECK( restarts == 4 );

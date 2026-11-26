@@ -170,6 +170,9 @@ static void syntheticChecks()
       bool gateRefuses = variant == "incomplete" || variant == "nonunit" || variant == "infinite row side" ||
                          variant == "max objective" || variant == "scaled objective";
       assert(blocks.empty() == gateRefuses);
+      // Reflection rescue's guard reads the capture made in EVENTINIT.
+      assert(SCIPtransformProb(scip) == SCIP_OKAY);
+      assert(SCIPpackingfloorsCaptured(scip) == !gateRefuses);
       if(!gateRefuses)
       {
          assert(blocks.size() == 1 && blocks[0].x.size() == 4); // retain fixed coordinates
@@ -203,6 +206,12 @@ static void syntheticChecks()
    auto* data = reinterpret_cast<Data*>(SCIPeventhdlrGetData(SCIPfindEventhdlr(scip, "packingfloors")));
    assert(data->blocks.size() == 2 && data->done);
    assert(data->numericremaining == 0 && data->numericblocks == 1); // exhaustion stops before block two
+   assert(SCIPpackingfloorsIsBuiltin(SCIPfindEventhdlr(scip, "packingfloors")) && SCIPpackingfloorsCaptured(scip));
+   // The switch can be turned back on during the solve, so only freeing the transformed problem ends the capture.
+   SCIPsetBoolParam(scip, "constraints/packingfloors/enabled", FALSE);
+   assert(SCIPpackingfloorsCaptured(scip));
+   assert(SCIPfreeTransform(scip) == SCIP_OKAY);
+   assert(!SCIPpackingfloorsCaptured(scip));
    SCIPfree(&scip);
    std::cout << "synthetic gates, finite and signed domains, fixed variables and shared multiple-block budget passed\n";
 }

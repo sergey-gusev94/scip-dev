@@ -4379,6 +4379,48 @@ SCIP_RETCODE SCIPupdateNodeLowerbound(
    return SCIP_OKAY;
 }
 
+/** publishes a proved lower bound on the transformed objective without changing any node of the tree
+ *
+ *  The search sees nothing of the bound: node bounds, SCIPgetLowerbound() and SCIPgetDualbound() keep their values.
+ *  SCIP reports the larger of the tree's bound and the published bound as its final dual bound and gap
+ *  (SCIPgetReportedDualbound(), SCIPgetReportedGap()), integrates the primal-dual gap with it, and uses it for the
+ *  gap limits. Once the cutoff bound reaches the published bound, every node is cut off, as it would be with that
+ *  bound on each node. The bound holds for the current run; a restart discards it. In exact solving mode nothing is
+ *  published.
+ *
+ *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref
+ *          SCIP_Retcode "SCIP_RETCODE" for a complete list of error codes.
+ *
+ *  @pre this method can be called in one of the following stages of the SCIP solving process:
+ *       - \ref SCIP_STAGE_SOLVING
+ */
+SCIP_RETCODE SCIPpublishLowerbound(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_Real             newbound            /**< proved lower bound in the transformed problem */
+   )
+{
+   SCIP_CALL( SCIPcheckStage(scip, "SCIPpublishLowerbound", FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE) );
+
+   if( SCIPsetIsInfinity(scip->set, REALABS(newbound)) )
+      return SCIP_INVALIDDATA;
+
+   if( scip->set->exact_enable || !(newbound > scip->stat->publishedlowerbound) )
+      return SCIP_OKAY;
+
+   /* integrate the gap up to now with the previous bound, then evaluate it with the new one */
+   if( scip->set->misc_calcintegral )
+      SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPsetInfinity(scip->set), -SCIPsetInfinity(scip->set));
+   scip->stat->publishedlowerbound = newbound;
+   if( scip->set->misc_calcintegral )
+      SCIPstatUpdatePrimalDualIntegrals(scip->stat, scip->set, scip->transprob, scip->origprob, SCIPsetInfinity(scip->set), -SCIPsetInfinity(scip->set));
+
+   /* A bound that reaches the cutoff bound closes the search before the next node is selected (SCIPsolveCIP()), or
+    * when a new incumbent lowers the cutoff bound (SCIPtreeCutoff()). It is not closed here, because this function
+    * may be called while an event is processed, and cutting off nodes frees them and issues events.
+    */
+   return SCIP_OKAY;
+}
+
 /** change the node selection priority of the given child
  *
  *  @return \ref SCIP_OKAY is returned if everything worked. Otherwise a suitable error code is passed. See \ref

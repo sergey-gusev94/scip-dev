@@ -4,6 +4,8 @@
 #include "scip/cons_linear.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_var.h"
+#include "scip/event_packingfloors.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/expr_var.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_log.h"
@@ -24,6 +26,8 @@ static int guardcalls;
 static int quartic;
 /* Build without the default plugins and their built-in dual-gap handler. */
 static int minimal;
+/* Close the cycle with a positive product, so that it is frustrated. */
+static int frustrated;
 /* Output lines the test waits for, and whether each was printed. */
 static const char* wanted[2];
 static int seen[2];
@@ -76,6 +80,10 @@ static void create_model(SCIP** scip)
    if( minimal ) include_minimal_plugins(*scip);
    else SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(*scip));
    SCIP_CALL_ABORT(SCIPsetIntParam(*scip, "display/verblevel", 0));
+   /* Dual gap, on by default, captures the quadratic source and then refuses
+    * the proof. It refuses the quartic source, as on autocorr. Tests that need
+    * it on the quadratic source switch it on. */
+   if( !minimal && !quartic ) SCIP_CALL_ABORT(SCIPsetBoolParam(*scip, "constraints/dualgap/enabled", FALSE));
    SCIP_CALL_ABORT(SCIPcreateProbBasic(*scip, "wide-reflection-cycle"));
    for( i = 0; i < 26; ++i )
    {
@@ -91,7 +99,8 @@ static void create_model(SCIP** scip)
    for( i = 0; i < 24; ++i )
       position += snprintf(expression + position, sizeof(expression) - position,
          "%s(2*<x%d>-1)*(2*<x%d>-1)", i ? "+" : "", i, i + 1);
-   snprintf(expression + position, sizeof(expression) - position, "-(2*<x24>-1)*(2*<x0>-1)-<z>");
+   snprintf(expression + position, sizeof(expression) - position, "%s(2*<x24>-1)*(2*<x0>-1)-<z>",
+      frustrated ? "+" : "-");
    SCIP_CALL_ABORT(SCIPparseExpr(*scip, &expr, expression, NULL, NULL, NULL));
    SCIP_CALL_ABORT(SCIPcreateConsBasicNonlinear(*scip, &sourcerow, "objective", expr, -SCIPinfinity(*scip), 0));
    SCIP_CALL_ABORT(SCIPaddCons(*scip, sourcerow));
@@ -221,35 +230,47 @@ Test(reflectionrescue, disabled_and_exact_native_activation)
 Test(reflectionrescue, default_plugins_activate_on_autocorr)
 {
    SCIP* scip = NULL;
+   quartic = 1;
    create_model(&scip);
    SCIP_CALL_ABORT(SCIPpresolve(scip));
    cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
-   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -24, 1e-9);
    cr_assert_not_null(SCIPgetBestSol(scip));
    free_model(&scip);
 }
 
+/* Dual gap captures the quadratic source and frustrated cycles its frustrated
+ * variant, so their hooks are in force. Packing floors needs several distance
+ * rows in every mode and never captures a one-row reflection source;
+ * tests/packingfloors/check.cpp checks its predicate on models it captures. */
 Test(reflectionrescue, active_domain_event_handlers_are_refused)
 {
-   const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
-      "separating/frustratedcycles/enabled"};
+   const char* parameters[] = {"constraints/dualgap/enabled", "separating/frustratedcycles/enabled"};
    int i;
-   for( i = 0; i < 3; ++i )
+   for( i = 0; i < 2; ++i )
    {
       SCIP* scip = NULL;
       SCIP_PRESOL* presol;
+      frustrated = i;
       create_model(&scip);
       SCIP_CALL_ABORT(SCIPsetBoolParam(scip, parameters[i], TRUE));
       SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
       SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
+      capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n", NULL);
       SCIP_CALL_ABORT(SCIPpresolve(scip));
-      /* Dual-gap captures this quadratic source, so its hooks are in force. */
-      if( i == 1 )
+      cr_assert(seen[0], "%s", parameters[i]);
+      if( i == 0 )
       {
          cr_assert(SCIPdualGapIsBuiltin(SCIPfindEventhdlr(scip, "dualgap")));
          cr_assert(SCIPdualGapActive(scip));
+      }
+      else
+      {
+         cr_assert(SCIPfrustratedcyclesIsBuiltin(SCIPfindEventhdlr(scip, "frustratedcycles")));
+         cr_assert(SCIPfrustratedcyclesCaptured(scip));
       }
       presol = SCIPfindPresol(scip, "reflectionrescue");
       cr_assert_gt(SCIPpresolGetNCalls(presol), 0, "%s", parameters[i]);
@@ -372,6 +393,97 @@ Test(reflectionrescue, disabled_after_initialization_is_admitted)
       cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
       free_model(&scip);
    }
+}
+
+/* Set a switch that only some builds have, such as a feature's outside-tree
+ * mode. */
+static void set_if_present(SCIP* scip, const char* name)
+{
+   if( SCIPgetParam(scip, name) ) SCIP_CALL_ABORT(SCIPsetBoolParam(scip, name, TRUE));
+}
+
+/* Packing floors and frustrated cycles capture their class in INIT, before
+ * presolve, and install their hooks only on success. On this quartic source,
+ * as on autocorr, both captures refuse: packing floors needs several distance
+ * rows, frustrated cycles a quadratic row. With their switches on, the
+ * built-in handlers are then inert and the reflection proof closes the model.
+ * Their switches alone once refused every reflection source. */
+Test(reflectionrescue, refused_feature_captures_are_admitted)
+{
+   int k;
+   quartic = 1;
+   for( k = 0; k < 2; ++k )
+   {
+      SCIP* scip = NULL;
+      create_model(&scip);
+      if( k == 0 )
+      {
+         cr_assert(SCIPpackingfloorsIsBuiltin(SCIPfindEventhdlr(scip, "packingfloors")));
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/packingfloors/enabled", TRUE));
+         set_if_present(scip, "constraints/packingfloors/outsidetree");
+      }
+      else
+      {
+         cr_assert(SCIPfrustratedcyclesIsBuiltin(SCIPfindEventhdlr(scip, "frustratedcycles")));
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/enabled", TRUE));
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/bounds", TRUE));
+         SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/cuts", FALSE));
+         set_if_present(scip, "separating/frustratedcycles/outsidetree");
+      }
+      SCIP_CALL_ABORT(SCIPtransformProb(scip));
+      cr_assert_not(SCIPpackingfloorsCaptured(scip), "k=%d", k);
+      cr_assert_not(SCIPfrustratedcyclesCaptured(scip), "k=%d", k);
+      SCIP_CALL_ABORT(SCIPsolve(scip));
+      cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "k=%d", k);
+      cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL, "k=%d", k);
+      cr_assert_eq(SCIPgetNNodes(scip), 0, "k=%d", k);
+      cr_assert_float_eq(SCIPgetPrimalbound(scip), -24, 1e-9);
+      cr_assert_float_eq(SCIPgetDualbound(scip), -24, 1e-9);
+      free_model(&scip);
+   }
+}
+
+/* A capture made at transformation stays in force while the switch is off,
+ * since the switch can be turned back on before the solve. Frustrated cycles
+ * captures the frustrated source with its switch on, is switched off for
+ * presolve and on again for the solve. The proof must refuse. Frustrated
+ * cycles then runs on its retained capture, and the solve proves the optimum
+ * -23 of the frustrated cycle. */
+Test(reflectionrescue, capture_retained_while_switched_off_is_refused)
+{
+   SCIP* scip = NULL;
+   SCIP_PRESOL* presol;
+   frustrated = 1;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
+   capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n",
+      "[feature] name=frustrated-cycles applicable=1 ");
+   SCIP_CALL_ABORT(SCIPtransformProb(scip));
+   cr_assert(SCIPfrustratedcyclesCaptured(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/enabled", FALSE));
+   cr_assert(SCIPfrustratedcyclesCaptured(scip));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   cr_assert(seen[0]);
+   presol = SCIPfindPresol(scip, "reflectionrescue");
+   cr_assert_gt(SCIPpresolGetNCalls(presol), 0);
+   cr_assert_eq(SCIPpresolGetNChgBds(presol), 0);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "separating/frustratedcycles/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   cr_assert_eq(SCIPpresolGetNChgBds(presol), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -23, 1e-9);
+   cr_assert_float_eq(SCIPgetDualbound(scip), -23, 1e-9);
+   /* Frustrated cycles prints its marker in EXIT, when the transform is freed;
+    * applicable=1 shows it still held the capture. */
+   SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+   cr_assert(seen[1]);
+   cr_assert_not(SCIPfrustratedcyclesCaptured(scip));
+   free_model(&scip);
 }
 
 Test(reflectionrescue, current_authority_and_hidden_native_stores)
@@ -498,6 +610,37 @@ Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
          cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
          cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
       }
+      free_model(&scip);
+   }
+}
+
+/* Custom handlers named packingfloors or frustratedcycles, in a SCIP without
+ * the built-in ones, still refuse the proof, even beside a FALSE parameter
+ * under the built-in switch's name. Only a built-in handler can be inert. */
+Test(reflectionrescue, custom_feature_handlers_are_refused)
+{
+   const char* names[] = {"packingfloors", "frustratedcycles"};
+   const char* parameters[] = {"constraints/packingfloors/enabled", "separating/frustratedcycles/enabled"};
+   int k;
+   minimal = 1;
+   for( k = 0; k < 2; ++k )
+   {
+      SCIP* scip = NULL;
+      SCIP_EVENTHDLR* handler = NULL;
+      create_model(&scip);
+      SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, names[k], "custom event", customEvent, NULL));
+      SCIP_CALL_ABORT(SCIPaddBoolParam(scip, parameters[k], "custom switch", NULL, FALSE, FALSE, NULL, NULL));
+      cr_assert_not(SCIPpackingfloorsIsBuiltin(handler));
+      cr_assert_not(SCIPfrustratedcyclesIsBuiltin(handler));
+      cr_assert_not(SCIPpackingfloorsCaptured(scip));
+      cr_assert_not(SCIPfrustratedcyclesCaptured(scip));
+      SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "presolving/reflectionrescue/enabled", TRUE));
+      SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
+      capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n", NULL);
+      SCIP_CALL_ABORT(SCIPpresolve(scip));
+      cr_assert(seen[0], "%s", names[k]);
+      cr_assert_eq(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0, "%s", names[k]);
+      cr_assert_null(SCIPgetBestSol(scip), "%s", names[k]);
       free_model(&scip);
    }
 }

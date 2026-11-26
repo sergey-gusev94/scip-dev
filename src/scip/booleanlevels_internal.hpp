@@ -28,9 +28,14 @@ struct Problem
    std::vector<int64_t> fields;
    std::vector<Edge> edges;
 };
+/* Storage caps of the level search. The default is 1 GiB. The optional large cap
+ * is 2000 MiB, one eighth of a 16000 MB memory limit without rounding to a power of
+ * two. The metadata reserve stays 64 MiB under both caps. */
+constexpr uint64_t defaultLevelBytes = uint64_t(1) << 30;
+constexpr uint64_t largeLevelBytes = uint64_t(2000) << 20;
 struct Limits
 {
-   uint64_t bytes = uint64_t(1) << 30;
+   uint64_t bytes = defaultLevelBytes;
    uint64_t metadata = uint64_t(1) << 26;
    uint64_t detection = 2000000;
    double seconds = 300;
@@ -450,6 +455,18 @@ pass(const Problem &p, const Graph &g, const std::vector<int> &order, bool flip,
       }
    return {int64_t(old[0]), std::move(point)};
 }
+/* Static admission: the storage of a search with table entries of `entry` bytes,
+ * or a refusal when storage or work (l1 + l2 trace visits) exceeds the cap. */
+inline uint64_t admit(unsigned entry, unsigned width, bool flip, uint64_t l1, uint64_t l2,
+                      const Limits &limits)
+{
+   uint64_t memory =
+       2 * entry * power(width - unsigned(flip)) + (l1 + 63) / 64 * 8 + limits.metadata;
+   if (limits.metadata >= limits.bytes || memory > limits.bytes ||
+       l1 + l2 > 8 * (limits.bytes - limits.metadata))
+      throw Refusal("memory or work budget");
+   return memory;
+}
 inline Result minimize(const Problem &p, const std::function<bool()> &stop,
                        const Limits &limits = Limits(), bool *admitted = nullptr)
 {
@@ -504,11 +521,7 @@ inline Result minimize(const Problem &p, const std::function<bool()> &stop,
    uint64_t l1 = flip ? (first.trace - 1) / 2 : first.trace,
             l2 = flip ? (second.trace - 1) / 2 : second.trace;
    unsigned bytes = 3 * range <= INT16_MAX ? 2 : 4;
-   uint64_t memory =
-       2 * bytes * power(width - unsigned(flip)) + (l1 + 63) / 64 * 8 + limits.metadata;
-   if (limits.metadata >= limits.bytes || memory > limits.bytes ||
-       l1 + l2 > 8 * (limits.bytes - limits.metadata))
-      throw Refusal("memory or work budget");
+   uint64_t memory = admit(bytes, width, flip, l1, l2, limits);
    if (admitted)
       *admitted = true;
    if (stopped())
