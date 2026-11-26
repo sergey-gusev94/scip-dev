@@ -38,7 +38,7 @@ END
 '''
 
 
-def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False):
+def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, epsilon=1e-9, text=None, existing_exact=False, warm_text=None, repeat=False, workbudget=None):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/'model.cip'
         source.write_text(model(opening, conditional, mixed) if text is None else text)
@@ -55,6 +55,8 @@ def run(opening=1, *, near=False, conditional=False, mixed=False, gate=False, ep
                          'set separating sharedservice conditionalonly TRUE']
         else:
             commands += ['set presolving sharedservicemodels enabled TRUE']
+        if workbudget is not None:
+            commands += [f"set presolving sharedservicemodels workbudget {'TRUE' if workbudget else 'FALSE'}"]
         commands += ['optimize']
         if repeat:
             second=Path(tmp)/'second.cip'
@@ -112,6 +114,17 @@ class Publication(unittest.TestCase):
         output = run()
         self.assertIn('name=shared-service-models applicable=1 acted=1', output)
         self.assertIn('optimal solution found', output)
+
+    def test_deadline_mode_keeps_closure_and_guards(self):
+        # The other tests run with the default work budget; this one switches it off.
+        output = run(workbudget=False)
+        self.assertIn('name=shared-service-models applicable=1 acted=1', output)
+        self.assertIn('optimal solution found', output)
+        output = run(1, near=True, workbudget=False)
+        self.assertIn('refusal=incumbent-guard', output)
+        self.assertIn('name=shared-service-models applicable=1 acted=0', output)
+        output = run(2**30, epsilon=1e-6, workbudget=False)
+        self.assertIn('refusal=precision', output)
 
     def test_coarse_transport_leaves_no_unpaid_bound(self):
         output = run(2**30, epsilon=1e-6)

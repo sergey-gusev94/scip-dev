@@ -132,5 +132,82 @@ int main() {
       refused = true;
    }
    check(refused);
+   // Work budget. Retained patterns count by their own storage: 9000 patterns of
+   // 20 items exceed the fixed 4 KiB-per-copy envelope but not their real size.
+   bool envelope = false;
+   try { retention(9000, 20); } catch (const Refuse &) { envelope = true; }
+   check(envelope);
+   auto sized = budget();
+   sized.sized = true;
+   Pattern twenty{0, 0, std::vector<int>(20), Q(1) / 3};
+   for (size_t k = 1; k <= 9000; ++k)
+      retain(sized, k, 20, twenty);
+   bool counted = false;
+   try { retain(sized, 100001, 20, twenty); } catch (const Refuse &) { counted = true; }
+   check(counted);
+   // A multi-node charge checks the clock when it crosses a 128-node boundary.
+   auto late = budget();
+   late.end = std::chrono::steady_clock::now();
+   late.tick(127);
+   bool crossed = false;
+   try { late.tick(2); } catch (const Refuse &) { crossed = true; }
+   check(crossed && late.nodes == 129);
+   // The sized proof agrees with exhaustive enumeration on the two-mode model,
+   // and an expired time limit still refuses it.
+   auto budgeted = budget();
+   budgeted.sized = true;
+   auto sizedcertificate = solve(
+       model, [](const std::vector<Pattern> &) { return std::vector<double>{4, 5, 6}; }, budgeted);
+   check(sizedcertificate.optimum == expected);
+   auto expiredsized = budget();
+   expiredsized.sized = true;
+   expiredsized.end = std::chrono::steady_clock::now();
+   bool sizedrefused = false;
+   try {
+      solve(model, [](const std::vector<Pattern> &) { return std::vector<double>{4, 5, 6}; },
+            expiredsized);
+   } catch (const Refuse &) {
+      sizedrefused = true;
+   }
+   check(sizedrefused);
+   // Given every feasible pattern, the pool start finds the enumerated optimum
+   // from a worse start at any item prices, with the exact cost of its choice.
+   std::set<Pattern> every;
+   for (int j = 0; j < 2; ++j)
+      for (int k = -1; k < (int)model.stations[j].modes.size(); ++k)
+         for (int bits = 0; bits < 8; ++bits) {
+            std::vector<int> items;
+            for (int i = 0; i < 3; ++i)
+               if (bits & (1 << i))
+                  items.push_back(i);
+            Q c;
+            if (value(model.stations[j], k, items, c))
+               every.insert(pattern(model, j, k, items));
+         }
+   for (auto prices : {std::vector<Q>{0, 0, 0}, std::vector<Q>{4, 5, 6}, std::vector<Q>{-3, Q(7) / 2, 1}}) {
+      auto pooled = budget();
+      pooled.sized = true;
+      std::vector<Pattern> start{pattern(model, 0, 0, {0, 1, 2}), pattern(model, 1, -1, {})};
+      Q upper = start[0].cost + start[1].cost;
+      check(upper > expected);
+      poolCover(model, every, prices, upper, start, pooled);
+      Q total = 0;
+      for (auto &p : start)
+         total += p.cost;
+      check(upper == expected && total == expected);
+   }
+   // A cover node that scans a long list and then meets an item without a
+   // candidate pays for its scan under the work budget, and only there.
+   for (bool charged : {false, true}) {
+      auto deadend = budget();
+      deadend.sized = charged;
+      std::vector<Pattern> repeated(640, Pattern{0, 0, {0}, Q(1)});
+      std::vector<Q> zero(repeated.size(), Q(0));
+      Q upper = 1000;
+      std::vector<Pattern> kept;
+      bestCover(model, repeated, zero, Q(0), upper, kept, deadend,
+                std::numeric_limits<long long>::max());
+      check(deadend.nodes == (charged ? 1 + 640 / 64 : 1) && upper == 1000 && kept.empty());
+   }
    std::cout << "exact oracle, cover, precision and resource regressions passed\n";
 }
