@@ -2,11 +2,11 @@
 #include "scip/event_packingfloors.h"
 #define SCIPincludeEventhdlrPackingfloors testIncludeEventhdlrPackingfloors
 #define SCIPpackingfloorsIsBuiltin testPackingfloorsIsBuiltin
-#define SCIPpackingfloorsActive testPackingfloorsActive
+#define SCIPpackingfloorsCaptured testPackingfloorsCaptured
 #include "scip/event_packingfloors.cpp"
 #undef SCIPincludeEventhdlrPackingfloors
 #undef SCIPpackingfloorsIsBuiltin
-#undef SCIPpackingfloorsActive
+#undef SCIPpackingfloorsCaptured
 #include "synthetic.hpp"
 #include <iostream>
 

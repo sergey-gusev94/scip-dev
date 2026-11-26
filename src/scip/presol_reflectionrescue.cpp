@@ -212,11 +212,14 @@ void plugins(SCIP* scip)
       "onehotfloorcheck", nullptr};
    /* Both features capture their class from the original model in INIT,
     * before this presolve, and install their hooks only on success. The
-    * built-in handler is inert when its switch is off now or its capture
-    * refused this model. Another handler under its name is custom. */
+    * built-in handler is inert only when it holds no capture: its switch was
+    * off at transformation or its capture refused this model. A retained
+    * capture refuses even with the switch off now, since the switch can be
+    * turned back on during the solve. Another handler under its name is
+    * custom. */
    const struct { SCIP_Bool (*builtin)(SCIP_EVENTHDLR*); SCIP_Bool (*active)(SCIP*); } domain_events[] = {
-      {SCIPpackingfloorsIsBuiltin, SCIPpackingfloorsActive},
-      {SCIPfrustratedcyclesIsBuiltin, SCIPfrustratedcyclesActive}};
+      {SCIPpackingfloorsIsBuiltin, SCIPpackingfloorsCaptured},
+      {SCIPfrustratedcyclesIsBuiltin, SCIPfrustratedcyclesCaptured}};
    for( int i = 0; i < SCIPgetNConshdlrs(scip); ++i )
    {
       SCIP_CONSHDLR* handler = SCIPgetConshdlrs(scip)[i];

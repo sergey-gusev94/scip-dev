@@ -305,10 +305,10 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
 {
    return eventhdlr->eventexec == focus;
 }
-extern "C" SCIP_Bool SCIPfrustratedcyclesActive(SCIP* scip)
+extern "C" SCIP_Bool SCIPfrustratedcyclesCaptured(SCIP* scip)
 {
    State* s=state(scip);
-   return s && s->enabled && s->model;
+   return s && s->model;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {
