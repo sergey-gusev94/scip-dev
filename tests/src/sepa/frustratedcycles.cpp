@@ -287,11 +287,17 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 
 // Outside the tree, under a finite time limit, the long packing waits until half of it has passed: on a small
 // model it never runs, unless the root waits past that point, when a root separation round runs it late.
-static int latePackings=0;
+// With a cancelling objective offset large enough that publish() refuses every floor, the packing is skipped
+// outside the tree without cuts; with cuts the packing runs and publish() refuses, so the skip drops no floor.
+static int latePackings=0,skippedPackings=0,publications=0,conversionRefusals=0;
 static SCIP_DECL_MESSAGEINFO(countLatePackings)
 {
    (void)messagehdlr,(void)file;
-   if(msg && std::strstr(msg,"frustratedcycles long packing:")) ++latePackings;
+   if(!msg) return;
+   if(std::strstr(msg,"frustratedcycles long packing:")) ++latePackings;
+   if(std::strstr(msg,"frustratedcycles packing skipped:")) ++skippedPackings;
+   if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
+   if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
 static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
 {
@@ -300,21 +306,21 @@ static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(catchRootLP){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static int latePackingTest(double timelimit,bool wait)
+static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=false)
 {
- latePackings=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
  call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
  call(SCIPcreateProbBasic(s,"late long packing"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
- call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",FALSE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",TRUE));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",cuts));call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",TRUE));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
- SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-10,10,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));
+ SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-offset-10,-offset+10,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
  SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
- call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,0,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  if(wait){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"waitroot","waits after the root LP",waitAfterRootLP,nullptr));call(SCIPsetEventhdlrInit(s,h,catchRootLP));}
  call(SCIPsolve(s));
  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
@@ -360,7 +366,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); check(latePackingTest(1e20,false)==0 && latePackingTest(30,false)==0 && latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); check(latePackingTest(1e20,false)==0 && latePackingTest(30,false)==0 && latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

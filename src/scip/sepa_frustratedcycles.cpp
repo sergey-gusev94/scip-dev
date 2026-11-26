@@ -89,6 +89,16 @@ SCIP_DECL_SEPAFREE(destroy)
    SCIPsepaSetData(sepa,nullptr);
    return SCIP_OKAY;
 }
+// A floor is published only when it lies above this threshold, which the captured model fixes.
+double publicationThreshold(const Model& model)
+{
+   return (Interval(model.half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(model.half.hi())))).hi();
+}
+// The cutoff epsilon in the transformed objective's units, which bounds the conversion's rounding allowance.
+double cutoffEpsilon(SCIP* scip)
+{
+   return (Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
+}
 SCIP_RETCODE publish(SCIP* scip,State& s)
 {
    if(!s.packed || !s.bounds) return SCIP_OKAY;
@@ -102,7 +112,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
          Interval internal=(Interval(endpoint)-Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)))/Interval(SCIPgetTransObjscale(scip))-Interval(SCIPgetTransObjoffset(scip));
          Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::abs(endpoint))+Interval(internal.magnitude())*Interval(SCIPgetTransObjscale(scip));
          double reserve=(Interval(gammaBound(16))*magnitude).hi();
-         double cutoffepsilon=(Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
+         double cutoffepsilon=cutoffEpsilon(scip);
          if( reserve>cutoffepsilon ) throw Refusal("objective conversion excursion exceeds cutoff epsilon");
          if( s.published>-SCIP_INVALID && endpoint<s.published-cutoffepsilon )
          {
@@ -115,7 +125,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
             return SCIP_OKAY;
          }
          if( s.published>-SCIP_INVALID ) s.publishedrun=SCIPgetNRuns(scip);
-         if( endpoint>=(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi() )
+         if( endpoint>=publicationThreshold(*s.model) )
          {
             double effective=internal.lo();
             if(SCIPisObjIntegral(scip))
@@ -126,7 +136,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
                effective=static_cast<double>(integer);
             }
             Interval mapped=Interval(SCIPgetTransObjscale(scip))*(Interval(effective)+Interval(SCIPgetTransObjoffset(scip)))+Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip));
-            if(mapped.lo()<(Interval(s.model->half.hi())+Interval(.005)*Interval(std::max(1.0,std::abs(s.model->half.hi())))).hi()) return SCIP_OKAY;
+            if(mapped.lo()<publicationThreshold(*s.model)) return SCIP_OKAY;
             if(s.outsidetree) { SCIP_CALL( SCIPpublishLowerbound(scip,effective) ); }
             else { SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) ); }
             s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
@@ -139,6 +149,17 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
          if( s.published>-SCIP_INVALID && s.publishedrun!=SCIPgetNRuns(scip) ) return SCIP_INVALIDDATA;
       }
    return SCIP_OKAY;
+}
+// publish() refuses every floor whose conversion allowance, 16 ulps of the magnitudes, exceeds the cutoff epsilon,
+// and publishes none below the threshold. The magnitudes of a floor at or above the threshold are at least the
+// offsets' plus the threshold's, so when these alone exceed the epsilon no floor of this run can be published.
+// Decided from the presolved objective before any packing; outside the tree without cuts, the packing serves only
+// the floor and can then be skipped.
+bool refusalCertain(SCIP* scip,const State& s,double& least)
+{
+   Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::max(0.0,publicationThreshold(*s.model)));
+   least=(Interval(gammaBound(16))*magnitude).lo();
+   return least>cutoffEpsilon(scip);
 }
 // The long packing only improves the independent floor. Outside the tree it waits until half of a finite time
 // limit has passed, so that solves which finish early do not pay for it.
@@ -176,7 +197,12 @@ SCIP_DECL_EVENTEXEC(focus)
    if( !s.enabled || (!s.bounds && !s.cuts) || !s.model ) return SCIP_OKAY;
    if( SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
    auto started=Clock::now();
-   if( !s.packed )
+   double least=0.0;
+   if( !s.packed && s.outsidetree && s.bounds && !s.cuts && refusalCertain(scip,s,least) )
+   {
+      SCIPinfoMessage(scip,nullptr,"frustratedcycles packing skipped: least_allowance=%.17g cutoff_epsilon=%.17g threshold=%.17g\n",least,cutoffEpsilon(scip),publicationThreshold(*s.model));
+   }
+   else if( !s.packed )
    {
       try
       {
