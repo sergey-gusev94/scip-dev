@@ -1,9 +1,11 @@
 /* Copyright (c) 2026 Zuse Institute Berlin (ZIB). Apache-2.0. */
 
-/* Tests of the allocation exact search: the header-only search against exact enumeration, and the SCIP plugin on
- * small models built like the .nl reader builds squfl (a cost epigraph with carrier nlobjvar): it closes at the
- * enumerated optimum with the switch on, refuses when a stored solution lies below the optimum or the model leaves
- * the class, and does nothing with the switch off. */
+/* Tests of the allocation exact search: the header-only search against exact enumeration and its limits, and the
+ * SCIP plugin on small models built like the .nl reader builds squfl (a cost epigraph with carrier nlobjvar): it
+ * closes at the enumerated optimum with the switch on, also with an objective offset, a fixed priced variable, a
+ * reversed link and an opening-only row; it refuses when a stored solution lies below the optimum, when the model
+ * leaves the class (also through an unchecked or modifiable row or an implied integral opening), and when the
+ * installed bound would lie more than 1e-9 from the witness; it does nothing with the switch off. */
 
 #include "scip/allocation_exact.hpp"
 #include "scip/cons_linear.h"
@@ -133,6 +135,38 @@ static void budgetsRefuse()
       refused = true;
    }
    check(refused, "data range not refused");
+
+   std::string reason;
+   try
+   {
+      Master wide;
+      wide.w = {std::vector<Q>(MAX_OPENINGS + 1, Q(1))};
+      wide.demand2 = {Q(1)};
+      wide.fees.assign(MAX_OPENINGS + 1, Q(1));
+      Instance bad(wide);
+   }
+   catch( const Refuse& refusal )
+   {
+      reason = refusal.what();
+   }
+   check(reason == "opening count", "opening count not refused");
+
+   // Zero fees: the greedy start closes nothing and the search visits fewer than 64 nodes, so only the poll
+   // inside the greedy trials sees the deadline that expires after the first poll.
+   reason.clear();
+   try
+   {
+      Master free = master;
+      free.fees = {Q(0), Q(0), Q(0)};
+      Instance greedy(free);
+      int calls = 0;
+      greedy.search([&calls]() { return ++calls > 1; });
+   }
+   catch( const Refuse& refusal )
+   {
+      reason = refusal.what();
+   }
+   check(reason == "search budget", "deadline in the greedy start not refused");
 }
 
 /* ---------------------------------------------------------------------------------------------------------- */
@@ -174,17 +208,31 @@ static Q smallOptimum()
    return best;
 }
 
-/** Builds the small model as the .nl reader would; extra adds a row that takes it out of the class. */
-static SCIP_RETCODE buildSmall(SCIP* scip, bool extra, std::vector<SCIP_VAR*>& x, std::vector<SCIP_VAR*>& y,
-   SCIP_VAR*& t)
+/** Changes to the small model. */
+struct Variant
+{
+   bool extra = false;                      /**< a row with two flows: outside the class */
+   bool offset = false;                     /**< objective offset 0.75 and an unused variable fixed at 2, price 1.5 */
+   bool reversed = false;                   /**< one link stored as 2 y - 2 x >= 0, and the row y0 + y1 + y2 >= 1 */
+   bool modifiable = false;                 /**< one link row modifiable */
+   bool implied = false;                    /**< opening y0 continuous and implied integral */
+};
+
+/** Builds the small model as the .nl reader would, with the changes of a variant. */
+static SCIP_RETCODE buildSmall(SCIP* scip, const Variant& variant, std::vector<SCIP_VAR*>& x,
+   std::vector<SCIP_VAR*>& y, SCIP_VAR*& t)
 {
    SCIP_CALL(SCIPcreateProbBasic(scip, "small-allocation"));
    y.assign(3, nullptr);
    x.assign(12, nullptr);
    for( int i = 0; i < 3; ++i )
    {
-      SCIP_CALL(SCIPcreateVarBasic(scip, &y[i], ("y" + std::to_string(i)).c_str(), 0.0, 1.0, FEES[i],
-         SCIP_VARTYPE_BINARY));
+      const std::string name = "y" + std::to_string(i);
+      if( variant.implied && i == 0 )
+         SCIP_CALL(SCIPcreateVarImpl(scip, &y[i], name.c_str(), 0.0, 1.0, FEES[i], SCIP_VARTYPE_CONTINUOUS,
+            SCIP_IMPLINTTYPE_WEAK, TRUE, FALSE, nullptr, nullptr, nullptr, nullptr, nullptr));
+      else
+         SCIP_CALL(SCIPcreateVarBasic(scip, &y[i], name.c_str(), 0.0, 1.0, FEES[i], SCIP_VARTYPE_BINARY));
       SCIP_CALL(SCIPaddVar(scip, y[i]));
       for( int j = 0; j < 4; ++j )
       {
@@ -211,9 +259,19 @@ static SCIP_RETCODE buildSmall(SCIP* scip, bool extra, std::vector<SCIP_VAR*>& x
       for( int j = 0; j < 4; ++j )
       {
          SCIP_VAR* vars[2] = {x[i * 4 + j], y[i]};
-         double vals[2] = {1.0, -1.0};
          SCIP_CONS* row;
-         SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "link", 2, vars, vals, -SCIPinfinity(scip), 0.0));
+         if( variant.reversed && i == 1 && j == 2 )
+         {
+            double vals[2] = {-2.0, 2.0};
+            SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "link", 2, vars, vals, 0.0, SCIPinfinity(scip)));
+         }
+         else
+         {
+            double vals[2] = {1.0, -1.0};
+            SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "link", 2, vars, vals, -SCIPinfinity(scip), 0.0));
+         }
+         if( variant.modifiable && i == 0 && j == 0 )
+            SCIP_CALL(SCIPsetConsModifiable(scip, row, TRUE));
          SCIP_CALL(SCIPaddCons(scip, row));
          SCIP_CALL(SCIPreleaseCons(scip, &row));
       }
@@ -226,7 +284,23 @@ static SCIP_RETCODE buildSmall(SCIP* scip, bool extra, std::vector<SCIP_VAR*>& x
       x.data(), coefs.data(), -SCIPinfinity(scip), 0.0));
    SCIP_CALL(SCIPaddCons(scip, epigraph));
    SCIP_CALL(SCIPreleaseCons(scip, &epigraph));
-   if( extra )
+   if( variant.reversed )
+   {
+      double ones[3] = {1.0, 1.0, 1.0};
+      SCIP_CONS* row;
+      SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "some-open", 3, y.data(), ones, 1.0, SCIPinfinity(scip)));
+      SCIP_CALL(SCIPaddCons(scip, row));
+      SCIP_CALL(SCIPreleaseCons(scip, &row));
+   }
+   if( variant.offset )
+   {
+      SCIP_VAR* z;
+      SCIP_CALL(SCIPcreateVarBasic(scip, &z, "fixed", 2.0, 2.0, 1.5, SCIP_VARTYPE_CONTINUOUS));
+      SCIP_CALL(SCIPaddVar(scip, z));
+      SCIP_CALL(SCIPreleaseVar(scip, &z));
+      SCIP_CALL(SCIPaddOrigObjoffset(scip, 0.75));
+   }
+   if( variant.extra )
    {
       // A second use of two flows: outside the class.
       SCIP_VAR* vars[3] = {x[0], x[5], y[0]};
@@ -249,21 +323,36 @@ struct Outcome
 
 /** Solves the small model. below adds, before the solve, a solution SCIP accepts within its tolerances whose
  *  objective lies below the optimum. */
-static SCIP_RETCODE solveSmall(bool enabled, bool extra, bool below, Outcome& outcome)
+/** Creates SCIP with default plugins, quiet, recording its messages in an outcome. */
+static SCIP_RETCODE createScip(SCIP** scip, bool enabled, Outcome& outcome)
 {
-   SCIP* scip = nullptr;
-   SCIP_CALL(SCIPcreate(&scip));
+   SCIP_CALL(SCIPcreate(scip));
    SCIP_MESSAGEHDLR* handler = nullptr;
    SCIP_CALL(SCIPmessagehdlrCreate(&handler, FALSE, nullptr, FALSE, nullptr, nullptr, recordInfo, nullptr,
       reinterpret_cast<SCIP_MESSAGEHDLRDATA*>(&outcome.output)));
-   SCIP_CALL(SCIPsetMessagehdlr(scip, handler));
+   SCIP_CALL(SCIPsetMessagehdlr(*scip, handler));
    SCIP_CALL(SCIPmessagehdlrRelease(&handler));
-   SCIP_CALL(SCIPincludeDefaultPlugins(scip));
-   SCIP_CALL(SCIPsetIntParam(scip, "display/verblevel", 0));
-   SCIP_CALL(SCIPsetBoolParam(scip, "constraints/allocationexact/enabled", enabled ? TRUE : FALSE));
+   SCIP_CALL(SCIPincludeDefaultPlugins(*scip));
+   SCIP_CALL(SCIPsetIntParam(*scip, "display/verblevel", 0));
+   SCIP_CALL(SCIPsetBoolParam(*scip, "constraints/allocationexact/enabled", enabled ? TRUE : FALSE));
+   return SCIP_OKAY;
+}
+
+static void record(SCIP* scip, Outcome& outcome)
+{
+   outcome.status = SCIPgetStatus(scip);
+   outcome.primal = SCIPgetPrimalbound(scip);
+   outcome.dual = SCIPgetDualbound(scip);
+   outcome.nodes = SCIPgetNTotalNodes(scip);
+}
+
+static SCIP_RETCODE solveSmall(bool enabled, const Variant& variant, bool below, Outcome& outcome)
+{
+   SCIP* scip = nullptr;
+   SCIP_CALL(createScip(&scip, enabled, outcome));
    std::vector<SCIP_VAR*> x, y;
    SCIP_VAR* t = nullptr;
-   SCIP_CALL(buildSmall(scip, extra, x, y, t));
+   SCIP_CALL(buildSmall(scip, variant, x, y, t));
    if( below )
    {
       // The optimal openings with flows scaled down by 1 - 1e-7: every demand row is short by 1e-7, within the
@@ -295,10 +384,7 @@ static SCIP_RETCODE solveSmall(bool enabled, bool extra, bool below, Outcome& ou
       check(stored, "below-optimum solution not stored");
    }
    SCIP_CALL(SCIPsolve(scip));
-   outcome.status = SCIPgetStatus(scip);
-   outcome.primal = SCIPgetPrimalbound(scip);
-   outcome.dual = SCIPgetDualbound(scip);
-   outcome.nodes = SCIPgetNTotalNodes(scip);
+   record(scip, outcome);
    for( SCIP_VAR*& v : x )
       SCIP_CALL(SCIPreleaseVar(scip, &v));
    for( SCIP_VAR*& v : y )
@@ -308,36 +394,133 @@ static SCIP_RETCODE solveSmall(bool enabled, bool extra, bool below, Outcome& ou
    return SCIP_OKAY;
 }
 
+/** One opening, one customer: minimize t subject to t >= q x^2, x - y <= 0 and x = 1, y binary, with presolving
+ *  and heuristics off. unchecked gives the row x = 1 every flag off, as an LP-format user cut has: SCIP's check
+ *  of a solution then skips it, and the point x = y = t = 0 is feasible. */
+static SCIP_RETCODE solveTiny(bool enabled, double q, bool unchecked, double epsilon, Outcome& outcome)
+{
+   SCIP* scip = nullptr;
+   SCIP_CALL(createScip(&scip, enabled, outcome));
+   SCIP_CALL(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL(SCIPsetRealParam(scip, "numerics/epsilon", epsilon));
+   SCIP_CALL(SCIPcreateProbBasic(scip, "tiny-allocation"));
+   SCIP_VAR *x, *y, *t;
+   SCIP_CALL(SCIPcreateVarBasic(scip, &x, "x", 0.0, SCIPinfinity(scip), 0.0, SCIP_VARTYPE_CONTINUOUS));
+   SCIP_CALL(SCIPcreateVarBasic(scip, &y, "y", 0.0, 1.0, 0.0, SCIP_VARTYPE_BINARY));
+   SCIP_CALL(SCIPcreateVarBasic(scip, &t, "nlobjvar", -SCIPinfinity(scip), SCIPinfinity(scip), 1.0,
+      SCIP_VARTYPE_CONTINUOUS));
+   for( SCIP_VAR* v : {x, y, t} )
+      SCIP_CALL(SCIPaddVar(scip, v));
+   SCIP_CONS* row;
+   double one = 1.0, lin = -1.0;
+   SCIP_CALL(SCIPcreateConsLinear(scip, &row, "demand", 1, &x, &one, 1.0, 1.0, !unchecked, !unchecked, !unchecked,
+      !unchecked, !unchecked, FALSE, FALSE, FALSE, FALSE, FALSE));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   SCIP_VAR* link[2] = {x, y};
+   double vals[2] = {1.0, -1.0};
+   SCIP_CALL(SCIPcreateConsBasicLinear(scip, &row, "link", 2, link, vals, -SCIPinfinity(scip), 0.0));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   SCIP_CALL(SCIPcreateConsBasicQuadraticNonlinear(scip, &row, "objcons", 1, &t, &lin, 1, &x, &x, &q,
+      -SCIPinfinity(scip), 0.0));
+   SCIP_CALL(SCIPaddCons(scip, row));
+   SCIP_CALL(SCIPreleaseCons(scip, &row));
+   for( SCIP_VAR* v : {x, y, t} )
+      SCIP_CALL(SCIPreleaseVar(scip, &v));
+   SCIP_CALL(SCIPsolve(scip));
+   record(scip, outcome);
+   SCIP_CALL(SCIPfree(&scip));
+   return SCIP_OKAY;
+}
+
 static bool contains(const std::string& text, const char* part)
 {
    return text.find(part) != std::string::npos;
 }
 
+/** The solve closes after the root at the optimum. */
+static void checkClosed(const Outcome& outcome, const Q& optimum, const char* what)
+{
+   const Q epsilon(1e-9);
+   const std::string name(what);
+   check(contains(outcome.output, "[feature] name=allocationexact applicable=1 acted=1"), (name + ": marker").c_str());
+   check(contains(outcome.output, "closed=1 reason=none"), (name + ": not closed").c_str());
+   check(outcome.status == SCIP_STATUS_OPTIMAL, (name + ": status").c_str());
+   check(outcome.nodes == 1, (name + ": closed after the root").c_str());
+   check(Q(outcome.primal) - optimum <= epsilon && optimum - Q(outcome.primal) <= epsilon,
+      (name + ": objective").c_str());
+   check(Q(outcome.dual) <= optimum && optimum - Q(outcome.dual) <= epsilon, (name + ": bound").c_str());
+}
+
+/** The model is outside the class for the given reason. */
+static void checkOutside(const Outcome& outcome, const char* reason, const char* what)
+{
+   const std::string name(what);
+   check(contains(outcome.output, "[feature] name=allocationexact applicable=0 acted=0"), (name + ": marker").c_str());
+   check(contains(outcome.output, (std::string("reason=") + reason + "\n").c_str()), (name + ": reason").c_str());
+}
+
 static void nativeSolves()
 {
    const Q optimum = smallOptimum();
-   const double epsilon = 1e-9;
 
    Outcome on;
-   check(solveSmall(true, false, false, on) == SCIP_OKAY, "solve with the switch on");
-   check(contains(on.output, "[feature] name=allocationexact applicable=1 acted=1"), "switch on: marker");
-   check(contains(on.output, "closed=1 reason=none"), "switch on: not closed");
-   check(on.status == SCIP_STATUS_OPTIMAL, "switch on: status");
-   check(on.nodes == 1, "switch on: closed after the root");
-   check(Q(on.primal) - optimum <= Q(epsilon) && optimum - Q(on.primal) <= Q(epsilon), "switch on: objective");
-   check(Q(on.dual) <= optimum && optimum - Q(on.dual) <= Q(epsilon), "switch on: bound");
+   check(solveSmall(true, Variant(), false, on) == SCIP_OKAY, "solve with the switch on");
+   checkClosed(on, optimum, "switch on");
 
    Outcome off;
-   check(solveSmall(false, false, false, off) == SCIP_OKAY, "solve with the switch off");
+   check(solveSmall(false, Variant(), false, off) == SCIP_OKAY, "solve with the switch off");
    check(!contains(off.output, "allocationexact"), "switch off: output");
 
+   Variant variant;
+   variant.offset = true;
+   Outcome offset;
+   check(solveSmall(true, variant, false, offset) == SCIP_OKAY, "solve with an offset");
+   checkClosed(offset, optimum + Q(1.5) * 2 + Q(0.75), "offset");
+
+   variant = Variant();
+   variant.reversed = true;
+   Outcome reversed;
+   check(solveSmall(true, variant, false, reversed) == SCIP_OKAY, "solve with a reversed link");
+   checkClosed(reversed, optimum, "reversed link");
+
+   variant = Variant();
+   variant.extra = true;
    Outcome extra;
-   check(solveSmall(true, true, false, extra) == SCIP_OKAY, "solve outside the class");
-   check(contains(extra.output, "[feature] name=allocationexact applicable=0 acted=0"), "outside: marker");
-   check(contains(extra.output, "reason=flow row"), "outside: reason");
+   check(solveSmall(true, variant, false, extra) == SCIP_OKAY, "solve outside the class");
+   checkOutside(extra, "flow row", "outside");
+
+   variant = Variant();
+   variant.modifiable = true;
+   Outcome modifiable;
+   check(solveSmall(true, variant, false, modifiable) == SCIP_OKAY, "solve with a modifiable row");
+   checkOutside(modifiable, "modifiable row", "modifiable row");
+
+   variant = Variant();
+   variant.implied = true;
+   Outcome implied;
+   check(solveSmall(true, variant, false, implied) == SCIP_OKAY, "solve with an implied integral opening");
+   checkOutside(implied, "opening type", "implied integral opening");
+
+   // SCIP's check skips the unchecked row and accepts x = y = t = 0; the certificate must not assume the row.
+   Outcome uncheckedOn, uncheckedOff;
+   check(solveTiny(true, 1.0, true, 1e-9, uncheckedOn) == SCIP_OKAY, "solve with an unchecked row");
+   check(solveTiny(false, 1.0, true, 1e-9, uncheckedOff) == SCIP_OKAY, "solve with an unchecked row, switch off");
+   checkOutside(uncheckedOn, "unchecked row", "unchecked row");
+   check(uncheckedOn.status == uncheckedOff.status && uncheckedOn.primal == uncheckedOff.primal
+      && uncheckedOn.dual == uncheckedOff.dual, "unchecked row: result differs from the switch off");
+
+   // q = 3 * 2^25: one ulp of the optimum is 2^-26, above 1e-9. With epsilon 1e-7 SCIP would close on a bound one
+   // ulp below the witness.
+   Outcome scaled;
+   check(solveTiny(true, 100663296.0, false, 1e-7, scaled) == SCIP_OKAY, "solve with a scaled cost");
+   check(contains(scaled.output, "closed=0 reason=published bound precision"), "scaled cost: not refused");
+   check(scaled.status == SCIP_STATUS_OPTIMAL, "scaled cost: status");
 
    Outcome below;
-   check(solveSmall(true, false, true, below) == SCIP_OKAY, "solve with a stored point below the optimum");
+   check(solveSmall(true, Variant(), true, below) == SCIP_OKAY, "solve with a stored point below the optimum");
    check(contains(below.output, "[feature] name=allocationexact applicable=1 acted=0"), "below: marker");
    check(contains(below.output, "reason=stored solution below the optimum"), "below: reason");
 }

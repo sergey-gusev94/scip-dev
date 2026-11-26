@@ -76,6 +76,8 @@ inline double up(const Q& q)
 
 /** Search work: nodes visited. */
 constexpr long long NODE_CAP = 2000000;
+/** Openings: at most this many. The greedy start costs F^2 J operations, and the search stack holds F^2 bytes. */
+constexpr int MAX_OPENINGS = 1024;
 /** Dense opening-by-customer data: at most this many entries. */
 constexpr long long MAX_ENTRIES = 1LL << 20;
 /** Bits of the fixed-point sums below the leading bit of the smallest weight, and bits of a priced value. */
@@ -113,6 +115,7 @@ public:
    explicit Instance(const Master& master) : F(int(master.fees.size())), J(int(master.demand2.size())), data(master)
    {
       need(F > 0 && J > 0 && int(master.w.size()) == J, "empty master");
+      need(F <= MAX_OPENINGS, "opening count");
       need((long long)F * J <= MAX_ENTRIES, "dense data size");
       Q smallest = 0;
       std::vector<double> values;
@@ -244,7 +247,7 @@ public:
       return 8.0 * N * unit * magnitude;
    }
 
-   /** Run the search. stopped() is polled every 64 nodes and during the greedy start. */
+   /** Run the search. stopped() is polled every 64 nodes and before each trial of the greedy start. */
    Result search(const std::function<bool()>& stopped, long long nodecap = NODE_CAP) const
    {
       need(scip_fp::binary64Environment(), "arithmetic mode");
@@ -285,6 +288,7 @@ public:
          {
             if( !mask[i] )
                continue;
+            need(!stopped(), "search budget");
             mask[i] = 0;
             const double trial = floatPrice(mask);
             mask[i] = 1;

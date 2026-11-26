@@ -15,6 +15,7 @@
  *   alpha_e x_e - beta_e y_i <= 0 (alpha_e, beta_e > 0) with a binary opening y_i, and in no other row;
  * - every other row contains openings only (it is checked at the witness, not used in the bound);
  * - every other variable is fixed and occurs nowhere (an objective constant);
+ * - every row is checked and not modifiable, and every opening is an explicit integer variable;
  * - every arc can carry its whole demand: a_e u_e >= d_j with u_e = min(beta_e / alpha_e, own upper bound).
  *
  * At an exactly feasible point with openings b the closed arcs carry no flow, t >= (sum_e q_e x_e^2 + c - r) / k,
@@ -63,6 +64,8 @@ using Poly = std::map<Key, Q>;
 /** Expression nodes visited while parsing, per original variable: the .nl reader writes four nodes per square
  *  ((c x) x). The cap keeps the gate linear in the model size. */
 constexpr long long VISITS_PER_VAR = 8;
+/** Deepest expression nesting parsed; the .nl reader writes squfl's epigraph four levels deep. */
+constexpr int MAX_DEPTH = 64;
 /** Share of the remaining time limit the search may use. */
 constexpr double TIME_SHARE = 0.5;
 
@@ -124,9 +127,11 @@ Poly multiply(const Poly& left, const Poly& right)
    return result;
 }
 
-Poly parse(SCIP* scip, SCIP_EXPR* expr, const std::unordered_map<SCIP_VAR*, int>& index, long long& visits)
+Poly parse(SCIP* scip, SCIP_EXPR* expr, const std::unordered_map<SCIP_VAR*, int>& index, long long& visits,
+   int depth = 0)
 {
    need(--visits >= 0, "expression size");
+   need(depth <= MAX_DEPTH, "expression depth");
    Poly poly;
    if( SCIPisExprVar(scip, expr) )
    {
@@ -143,7 +148,7 @@ Poly parse(SCIP* scip, SCIP_EXPR* expr, const std::unordered_map<SCIP_VAR*, int>
       for( int c = 0; c < SCIPexprGetNChildren(expr); ++c )
       {
          const Q coef = number(coefs[c]);
-         for( const auto& term : parse(scip, SCIPexprGetChildren(expr)[c], index, visits) )
+         for( const auto& term : parse(scip, SCIPexprGetChildren(expr)[c], index, visits, depth + 1) )
             poly[term.first] += coef * term.second;
       }
    }
@@ -151,11 +156,11 @@ Poly parse(SCIP* scip, SCIP_EXPR* expr, const std::unordered_map<SCIP_VAR*, int>
    {
       poly[Key(-1, -1)] = number(SCIPgetCoefExprProduct(expr));
       for( int c = 0; c < SCIPexprGetNChildren(expr); ++c )
-         poly = multiply(poly, parse(scip, SCIPexprGetChildren(expr)[c], index, visits));
+         poly = multiply(poly, parse(scip, SCIPexprGetChildren(expr)[c], index, visits, depth + 1));
    }
    else if( SCIPisExprPower(scip, expr) && SCIPgetExponentExprPow(expr) == 2.0 )
    {
-      Poly base = parse(scip, SCIPexprGetChildren(expr)[0], index, visits);
+      Poly base = parse(scip, SCIPexprGetChildren(expr)[0], index, visits, depth + 1);
       poly = multiply(base, base);
    }
    else
@@ -180,9 +185,12 @@ Q evaluate(const Poly& poly, const std::vector<Q>& point)
    return total;
 }
 
+/** An opening: an explicit integer variable in [0, 1]. SCIP need not enforce the integrality of an implied integral
+ *  variable, so the proof's binary split would not cover all of its feasible points. */
 bool binaryVar(SCIP_VAR* var)
 {
-   return SCIPvarIsIntegral(var) && SCIPvarGetLbOriginal(var) >= 0.0 && SCIPvarGetUbOriginal(var) <= 1.0;
+   return (SCIPvarGetType(var) == SCIP_VARTYPE_BINARY || SCIPvarGetType(var) == SCIP_VARTYPE_INTEGER)
+      && !SCIPvarIsImpliedIntegral(var) && SCIPvarGetLbOriginal(var) >= 0.0 && SCIPvarGetUbOriginal(var) <= 1.0;
 }
 
 bool continuousVar(SCIP_VAR* var)
@@ -204,6 +212,10 @@ Plan capture(SCIP* scip)
    {
       SCIP_CONSHDLR* handler = SCIPconsGetHdlr(conss[c]);
       need(handler == linear || handler == nonlinear, "constraint type");
+      // Every row is a premise of the certificate; SCIP's check of a solution skips unchecked rows, and a
+      // modifiable row may change.
+      need(SCIPconsIsChecked(conss[c]), "unchecked row");
+      need(!SCIPconsIsModifiable(conss[c]), "modifiable row");
       if( handler == nonlinear )
       {
          need(epigraph == nullptr, "several nonlinear constraints");
@@ -581,7 +593,15 @@ SCIP_RETCODE attempt(SCIP* scip, Attempt& record)
       SCIP_SOL* best = scip_optimum::bestWithValues(scip, guard.sol);
       need(!SCIPisStopped(scip), "solve stopped");
       need(scip_optimum::publicationAllowed(scip, internal, best, best != nullptr), "optimum guard");
-      SCIP_CALL(SCIPupdateLocalLowerbound(scip, lowerDouble(internal)));
+      // The installed bound L and the upper bound U are binary64 numbers. Once the root is cut off, SCIP reports
+      // both as its retransform of U, and closes on L by its own epsilon. Both must lie within epsilon of the
+      // witness and of m, in transformed units and as SCIP reports them in original units.
+      const double lower = lowerDouble(internal), upper = SCIPgetUpperbound(scip);
+      const double lowerOrig = SCIPretransformObj(scip, lower), upperOrig = SCIPretransformObj(scip, upper);
+      need(std::isfinite(lower) && std::isfinite(upper) && std::isfinite(lowerOrig) && std::isfinite(upperOrig)
+         && Q(upper) - Q(lower) <= epsilon && Q(scale) * (Q(upper) - Q(lower)) <= epsilon
+         && abs(Q(upperOrig) - m) <= epsilon && abs(Q(lowerOrig) - m) <= epsilon, "published bound precision");
+      SCIP_CALL(SCIPupdateLocalLowerbound(scip, lower));
       record.closed = true;
    }
    catch( const Refuse& refusal )
