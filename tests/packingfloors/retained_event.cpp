@@ -1,8 +1,12 @@
 // Exercise the registered production callback, not the included private copy.
 #include "scip/event_packingfloors.h"
 #define SCIPincludeEventhdlrPackingfloors testIncludeEventhdlrPackingfloors
+#define SCIPpackingfloorsIsBuiltin testPackingfloorsIsBuiltin
+#define SCIPpackingfloorsActive testPackingfloorsActive
 #include "scip/event_packingfloors.cpp"
 #undef SCIPincludeEventhdlrPackingfloors
+#undef SCIPpackingfloorsIsBuiltin
+#undef SCIPpackingfloorsActive
 #include "synthetic.hpp"
 #include <iostream>
 
