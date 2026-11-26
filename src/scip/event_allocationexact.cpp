@@ -45,6 +45,7 @@
 #include "scip/pub_event.h"
 #include "scip/pub_expr.h"
 #include "scip/pub_var.h"
+#include "scip/struct_event.h"
 #include <chrono>
 #include <map>
 #include <string>
@@ -621,15 +622,17 @@ SCIP_RETCODE attempt(SCIP* scip, Attempt& record)
    return SCIP_OKAY;
 }
 
-State* stateOf(SCIP* scip)
-{
-   SCIP_EVENTHDLR* handler = SCIPfindEventhdlr(scip, "allocationexact");
-   return handler == nullptr ? nullptr : reinterpret_cast<State*>(SCIPeventhdlrGetData(handler));
-}
-
 SCIP_DECL_EVENTEXEC(execAllocationexact)
 {
    return SCIP_OKAY;
+}
+
+/** The state of the built-in handler; nullptr without it, also if another handler holds its name. */
+State* stateOf(SCIP* scip)
+{
+   SCIP_EVENTHDLR* handler = SCIPfindEventhdlr(scip, "allocationexact");
+   return handler == nullptr || handler->eventexec != execAllocationexact ? nullptr
+      : reinterpret_cast<State*>(SCIPeventhdlrGetData(handler));
 }
 
 SCIP_DECL_EVENTFREE(freeAllocationexact)
@@ -654,6 +657,31 @@ SCIP_DECL_EVENTEXIT(exitAllocationexact)
    state->attempted = false;
    return SCIP_OKAY;
 }
+}
+
+extern "C" SCIP_Bool SCIPallocationExactIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
+{
+   return eventhdlr != nullptr && eventhdlr->eventexec == execAllocationexact;
+}
+
+extern "C" SCIP_Bool SCIPallocationExactActive(SCIP* scip)
+{
+   State* state = stateOf(scip);
+   if( state == nullptr || !state->enabled )
+      return FALSE;
+   try
+   {
+      (void)capture(scip);
+   }
+   catch( const Refuse& )
+   {
+      return FALSE;
+   }
+   catch( ... )
+   {
+      // Not a refusal of the model (for example memory): the root attempt may still capture it.
+   }
+   return TRUE;
 }
 
 extern "C" SCIP_RETCODE SCIPexecuteAllocationExactRoot(SCIP* scip)

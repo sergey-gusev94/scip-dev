@@ -6,11 +6,13 @@
  * reversed link and an opening-only row; it refuses when a stored solution lies below the optimum, when the model
  * leaves the class (also through an unchecked or modifiable row, an implied integral opening or too many openings),
  * and when the installed bound or its retransform, also through cancelling offsets, would lie more than 1e-9 from
- * the witness; it does nothing with the switch off. */
+ * the witness; it does nothing with the switch off. SCIPallocationExactActive() is true exactly when the switch is on
+ * and the model is in the class. */
 
 #include "scip/allocation_exact.hpp"
 #include "scip/cons_linear.h"
 #include "scip/cons_nonlinear.h"
+#include "scip/event_allocationexact.h"
 #include "scip/scip.h"
 #include "scip/scipdefplugins.h"
 #include <cmath>
@@ -338,6 +340,7 @@ struct Outcome
    SCIP_STATUS status = SCIP_STATUS_UNKNOWN;
    double primal = 0, dual = 0;
    SCIP_Longint nodes = 0;
+   bool active = false;                     /**< SCIPallocationExactActive() before the solve */
 };
 
 /** Solves the small model. below adds, before the solve, a solution SCIP accepts within its tolerances whose
@@ -402,6 +405,9 @@ static SCIP_RETCODE solveSmall(bool enabled, const Variant& variant, bool below,
       SCIP_CALL(SCIPaddSolFree(scip, &sol, &stored));
       check(stored, "below-optimum solution not stored");
    }
+   SCIP_CALL(SCIPtransformProb(scip));
+   check(SCIPallocationExactIsBuiltin(SCIPfindEventhdlr(scip, "allocationexact")), "built-in handler");
+   outcome.active = SCIPallocationExactActive(scip);
    SCIP_CALL(SCIPsolve(scip));
    record(scip, outcome);
    for( SCIP_VAR*& v : x )
@@ -543,10 +549,12 @@ static void nativeSolves()
    Outcome on;
    check(solveSmall(true, Variant(), false, on) == SCIP_OKAY, "solve with the switch on");
    checkClosed(on, optimum, "switch on");
+   check(on.active, "switch on: not active");
 
    Outcome off;
    check(solveSmall(false, Variant(), false, off) == SCIP_OKAY, "solve with the switch off");
    check(!contains(off.output, "allocationexact"), "switch off: output");
+   check(!off.active, "switch off: active");
 
    Variant variant;
    variant.offset = true;
@@ -565,12 +573,14 @@ static void nativeSolves()
    Outcome extra;
    check(solveSmall(true, variant, false, extra) == SCIP_OKAY, "solve outside the class");
    checkOutside(extra, "flow row", "outside");
+   check(!extra.active, "outside: active");
 
    variant = Variant();
    variant.modifiable = true;
    Outcome modifiable;
    check(solveSmall(true, variant, false, modifiable) == SCIP_OKAY, "solve with a modifiable row");
    checkOutside(modifiable, "modifiable row", "modifiable row");
+   check(!modifiable.active, "modifiable row: active");
 
    variant = Variant();
    variant.implied = true;
