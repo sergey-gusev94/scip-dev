@@ -6,8 +6,8 @@
  * A feature that proves the optimum m may publish it (a bound at m, or fixings that close on m)
  * only under the exact-optimum exception: its witness is stored and is SCIP's best solution, the
  * witness objective is within min(epsilon, 1e-9) of m in transformed and original units, and so is the primal
- * bound SCIP reports, SCIP's cutoff test passes at m also within min(epsilon, 1e-9), and no stored solution lies
- * below m minus that epsilon. Objectives are compared both as SCIP reports them and exactly from the stored values.
+ * bound SCIP reports, which is also within that epsilon of the witness's original objective, SCIP's cutoff test
+ * passes at m also within min(epsilon, 1e-9), and no stored solution lies below m minus that epsilon. Objectives are compared both as SCIP reports them and exactly from the stored values.
  * All comparisons are exact.
  *
  * @p minimum is m in transformed minimization units without the transformed objective offset,
@@ -37,7 +37,7 @@ SCIP_Bool SCIPoptimumIncumbentsCompatible(
  *  that the witness objective and SCIP's own retransform of the binary64 minimum lie within
  *  min(epsilon, 1e-9) of the exact optimum in both units, that SCIP's upper bound is the witness objective
  *  (no stricter objective limit) and its retransform, which SCIP reports, lies within min(epsilon, 1e-9) of the
- *  optimum, and that the outward binary64 image of the minimum passes SCIP's cutoff test, also within
+ *  optimum and of the witness's original objective, as reported and exactly, and that the outward binary64 image of the minimum passes SCIP's cutoff test, also within
  *  min(epsilon, 1e-9), so that SCIP closes on it. The witness pointer is read only if stored.
  */
 SCIP_EXPORT
@@ -180,13 +180,21 @@ inline bool closesAt(SCIP* scip, const Rational& minimum)
 }
 
 /** Once SCIP closes, it reports both bounds as its retransform of the upper bound; that number must lie within
- *  min(epsilon, 1e-9) of the optimum in original units. A witness stored in original space has its own original
- *  objective, which the round trip through the transformed space need not reproduce. */
-inline bool reportedWithin(SCIP* scip, const Rational& minimum)
+ *  min(epsilon, 1e-9) of the optimum in original units, and of the witness's original objective both as SCIP reports
+ *  it and exactly from its stored values. Each of them may lie within the epsilon of the optimum but on opposite sides.
+ *  A witness stored in original space has its own original objective, which the round trip through the transformed
+ *  space need not reproduce; a transformed witness's original objective is that round trip, which need not match the
+ *  exact objective of its values. */
+inline bool reportedWithin(SCIP* scip, const Rational& minimum, SCIP_SOL* witness)
 {
    const SCIP_Real reported = int(SCIPgetObjsense(scip)) * SCIPretransformObj(scip, SCIPgetUpperbound(scip));
-   return std::isfinite(reported)
-      && abs(Rational(reported) - originalMinimum(scip, minimum)) <= publicationEpsilon(scip);
+   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
+   Rational transexact, origexact;
+   if( !std::isfinite(reported) || !std::isfinite(origvalue) || !exactObjectives(scip, witness, transexact, origexact) )
+      return false;
+   const Rational epsilon = publicationEpsilon(scip);
+   return abs(Rational(reported) - originalMinimum(scip, minimum)) <= epsilon
+      && abs(Rational(reported) - Rational(origvalue)) <= epsilon && abs(Rational(reported) - origexact) <= epsilon;
 }
 
 inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* witness, SCIP_Bool stored)
@@ -198,7 +206,7 @@ inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* wi
    return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
       && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false)
       && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closesAt(scip, minimum)
-      && reportedWithin(scip, minimum);
+      && reportedWithin(scip, minimum, witness);
 }
 
 /** see SCIPoptimumIncumbentsCompatible() */

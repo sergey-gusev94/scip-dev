@@ -12,6 +12,12 @@
  *   the witness's own objectives match it in both units. This needs a best solution kept in original space, here
  *   with misc/transorigsols off; by default SCIP copies the witness into the transformed space, where its original
  *   objective is that retransform. The guard must refuse; without offsets it accepts.
+ * - Opposite sides: the reported value and the stored witness's exact original objective each lie within 1e-9 of
+ *   the optimum, but on opposite sides, and more than 1e-9 apart. SCIP would report a value more than 1e-9 from the
+ *   point it stores. With the transfer off, the round trip of the witness's original objective through the
+ *   transformed space moves the reported value; with the transfer on, the best solution is SCIP's transformed copy of
+ *   the witness, whose original objective is the retransform, which misses the exact objective of its values. The
+ *   guard must refuse in both cases.
  */
 
 #include "scip/optimum_publication.h"
@@ -49,7 +55,7 @@ struct Case
    bool transfer = true;   // misc/transorigsols: SCIP copies a stored original solution into the transformed space
    Rational minimum;       // the optimum offered to the guard, transformed units without offset
    // readings at the root
-   bool ran = false, stored = false, allowed = false;
+   bool ran = false, stored = false, allowed = false, bestoriginal = false;
    double witnessorig = 0, upper = 0, reported = 0;
 };
 
@@ -69,6 +75,7 @@ static SCIP_DECL_EVENTEXEC(atRoot)
        * offset. */
       SCIP_CALL(SCIPgetTransformedVar(scip, moved, &trans));
       trans->obj = 0.0;
+      trans->unchangedobj = 0.0;
       scip->transprob->objoffset = c.transoffset;
    }
    SCIP_SOL* sol = nullptr;
@@ -85,6 +92,7 @@ static SCIP_DECL_EVENTEXEC(atRoot)
    {
       c.allowed = scip_optimum::publicationAllowed(scip, c.minimum, best, TRUE);
       c.witnessorig = SCIPgetSolOrigObj(scip, best);
+      c.bestoriginal = SCIPsolIsOriginal(best);
       c.upper = SCIPgetUpperbound(scip);
       c.reported = SCIPretransformObj(scip, c.upper);
    }
@@ -167,6 +175,46 @@ int main()
       check(abs(Rational(drift.witnessorig) - original) <= epsilon, "drift: witness original objective");
       check(abs(Rational(drift.reported) - original) > epsilon, "drift: retransform within 1e-9 (no drift to test)");
       check(!drift.allowed, "drift: accepted although SCIP reports a value more than 1e-9 from the optimum");
+
+      // Opposite sides, transfer off: the reported value is 0.963e-9 below the optimum and the witness 0.900e-9 above.
+      {
+         Case off;
+         off.transfer = false;
+         off.lower = 0x1p+23 + 0x1p-29;
+         off.origoffset = -0x1p+21 - 6 * 0x1p-31;
+         off.transoffset = 0x1p+22 - 5 * 0x1p-30;
+         off.minimum = Rational(off.lower) - Rational(9, 10000000000LL);
+         run(off);
+         const Rational optimum = off.minimum + Rational(off.transoffset) + Rational(off.origoffset);
+         const Rational exact = Rational(off.lower) + Rational(off.transoffset) + Rational(off.origoffset);
+         check(abs(Rational(off.reported) - optimum) <= epsilon && abs(exact - optimum) <= epsilon
+               && abs(Rational(off.witnessorig) - optimum) <= epsilon, "opposite, transfer off: a leg beyond 1e-9");
+         check(abs(Rational(off.reported) - exact) > epsilon, "opposite, transfer off: reported value near the witness");
+         check(!off.allowed, "opposite, transfer off: accepted although SCIP reports a value more than 1e-9 from its "
+            "stored point");
+      }
+      // Opposite sides, transfer on: SCIP also stores a transformed copy of the witness. Its objective t is below the
+      // original solution's transformed objective, so the copy is the best solution, and its original objective is
+      // SCIP's retransform (t + b) + a, 1.397e-9 above the exact objective of its values. The optimum lies halfway.
+      {
+         Case on;
+         on.lower = 0x1.d622567196942p+22;
+         on.transoffset = 0x1.79f248acb5539p+22;
+         on.origoffset = 0x1.1ccfc1dc6bf1cp+19;
+         const double retransform = (on.lower + on.transoffset) + on.origoffset;
+         const Rational offsets = Rational(on.transoffset) + Rational(on.origoffset);
+         const Rational exact = Rational(on.lower) + offsets;
+         on.minimum = (Rational(retransform) + exact) / 2 - offsets;
+         run(on);
+         const Rational optimum = on.minimum + offsets;
+         check(!on.bestoriginal && on.upper == on.lower && on.reported == retransform && on.witnessorig == retransform,
+            "opposite, transfer on: the transformed copy is not the best solution");
+         check(abs(Rational(on.reported) - optimum) <= epsilon && abs(exact - optimum) <= epsilon,
+            "opposite, transfer on: a leg beyond 1e-9");
+         check(abs(Rational(on.reported) - exact) > epsilon, "opposite, transfer on: reported value near the witness");
+         check(!on.allowed, "opposite, transfer on: accepted although SCIP reports a value more than 1e-9 from its "
+            "stored point");
+      }
 
       Case plain;
       plain.lower = drift.lower;
