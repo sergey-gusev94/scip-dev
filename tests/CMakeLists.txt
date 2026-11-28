@@ -37,7 +37,11 @@ set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhu
 
 
 # The feature's C++ interval and native acceptance checks need no Criterion.
-add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+# frustratedcycles_model.hpp calls SCIPinterrupted(), which interrupt.h declares but the shared libscip does not
+# export (hidden visibility). The test compiles its own copy of interrupt.c instead of widening the library's
+# interface; its copy never sees a CTRL-C, which these tests do not send.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp
+    ${PROJECT_SOURCE_DIR}/src/scip/interrupt.c)
 target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
 target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
