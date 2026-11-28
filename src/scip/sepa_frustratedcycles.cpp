@@ -25,13 +25,17 @@ using namespace frustratedcycles;
 namespace
 {
 using Clock = std::chrono::steady_clock;
-// The feature's switches. The parameters write params; INIT copies them into mode, which every callback reads until
-// EXIT, so a change during a solve takes effect at the next solve.
+// The feature's switches. The parameters write params; INIT copies them into mode, which every callback reads. The
+// INITSOL of each new solve on the transformed problem, not of a restart within one, switches the feature off for
+// the rest of the transformed problem's life if params then differ from mode: the model and the presolve's factors
+// were captured under mode, so disabling takes effect at the next solve, while enabling or another change needs a
+// fresh transform. A change during a solve, its restarts included, takes effect at the next solve.
 struct Mode
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
+   bool operator==(const Mode& o) const { return enabled==o.enabled && bounds==o.bounds && cuts==o.cuts && outsidetree==o.outsidetree; }
 };
 struct State
 {
@@ -39,6 +43,7 @@ struct State
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
    bool offerpending = false; // an offer to publish() waited while the objective could be temporary or, in the tree, during event processing
    int publishedrun=0;
+   int restartrun=0; // the run that a restart's EXITSOL leads to, whose INITSOL continues the same solve
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
    Packing supports,shortsupports;
@@ -98,7 +103,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode();
+   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode(); s.restartrun=0;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -344,6 +349,12 @@ SCIP_DECL_EVENTEXEC(focus)
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
+   if( SCIPgetNRuns(scip)!=s.restartrun && !(s.params==s.mode) )
+   {
+      if( s.mode.enabled || s.params.enabled )
+         SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles switches changed after transformation: off until the problem is transformed again\n");
+      s.mode=Mode();
+   }
    if( s.mode.enabled && s.model )
    {
       // Outside the tree a long packing can wait for the final reserve; the root decides from the live time limit.
@@ -362,6 +373,7 @@ SCIP_DECL_SEPAINITSOL(startsolving)
 SCIP_DECL_SEPAEXITSOL(stopsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
+   s.restartrun=SCIPisInRestart(scip) ? SCIPgetNRuns(scip)+1 : 0;
    if( s.longpending )
       SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing pending at exit: run=%d solving_time=%.3f depth=%d\n",SCIPgetNRuns(scip),SCIPclockGetTime(scip->stat->solvingtime),SCIPgetDepth(scip));
    if( s.caught!=SCIP_EVENTTYPE_DISABLED )

@@ -8,6 +8,7 @@
 #include "scip/frustratedcycles_lattice.hpp"
 #include <boost/multiprecision/cpp_int.hpp>
 #include "scip/scipdefplugins.h"
+#include "scip/sepa_frustratedcycles.h"
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
 #include "scip/pub_message.h"
@@ -293,12 +294,13 @@ static void pricingTest()
    call(SCIPfree(&scip));
 }
 
-static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;static bool outsidemode=false;
+static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;static bool outsidemode=false;static bool disableBeforeRestart=false,restartActive=false;
 static SCIP_DECL_EVENTEXEC(restartRecordRoot)
 {
  if(SCIPgetDepth(scip)!=0) return SCIP_OKAY;
  ++observed;
  if(SCIPgetNRuns(scip)>1 && !changedpresolve) SCIP_CALL(SCIPchgVarLbGlobal(scip,x[0],1));
+ if(SCIPgetNRuns(scip)>1) restartActive=SCIPfrustratedcyclesBasicPowers(scip);
  double endpoint=-SCIPinfinity(scip);bool supported=true;
  try {endpoint=Native(scip,*original,{}).endpoint(mathematical);}catch(const Refusal& e){supported=false;std::printf("adapter_refusal=%s\n",e.what());}
  if(changedpresolve && SCIPgetNRuns(scip)>1) endpoint=Native(scip,*original,{},true).endpoint(mathematical,true);
@@ -307,14 +309,14 @@ static SCIP_DECL_EVENTEXEC(restartRecordRoot)
  if(!outsidemode && SCIPgetOrigObjoffset(scip)==0 && supported) check(internal<=endpoint+SCIPepsilon(scip),"restart floor exceeded its new witness beyond cutoff epsilon");
  if(!outsidemode && SCIPgetNRuns(scip)==1 && SCIPgetOrigObjoffset(scip)>=1048576) check(SCIPisInfinity(scip,-internal),"large cancelling offsets did not refuse first publication");
  std::printf("root run=%d endpoint_supported=%d endpoint=%.17g internal=%.17g original=%.17g epsilon=%.17g\n",SCIPgetNRuns(scip),supported,endpoint,internal,ext,SCIPepsilon(scip));
- if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));SCIP_CALL(SCIPrestartSolve(scip));}
+ if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));if(disableBeforeRestart) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",FALSE));SCIP_CALL(SCIPrestartSolve(scip));}
  return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(restartStart){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
 static SCIP_DECL_EVENTEXITSOL(restartStop){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,-1));return SCIP_OKAY;}
 static void restartTest(double offset,bool change=false,bool outside=false)
 {
- requested=false;observed=0;changedpresolve=change;outsidemode=outside;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
+ requested=false;observed=0;restartActive=false;changedpresolve=change;outsidemode=outside;SCIP*s=nullptr;SCIP_CALL_ABORT(SCIPcreate(&s));SCIP_CALL_ABORT(SCIPincludeDefaultPlugins(s));SCIP_CALL_ABORT(SCIPcreateProbBasic(s,"native restart"));
  SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));SCIP_CALL_ABORT(SCIPsetIntParam(s,"display/verblevel",0));SCIP_CALL_ABORT(SCIPsetIntParam(s,"presolving/maxrounds",0));SCIP_CALL_ABORT(SCIPsetRealParam(s,"limits/time",30));
  if(outside){SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",TRUE));SCIP_CALL_ABORT(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",FALSE));}
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);SCIP_CALL_ABORT(SCIPcreateVarBasic(s,&x[i],name,0,1,0,SCIP_VARTYPE_BINARY));SCIP_CALL_ABORT(SCIPaddVar(s,x[i]));}
@@ -517,6 +519,15 @@ static SCIP_DECL_EVENTINITSOL(startTiming)
    initsolEntries=caughtEntries(scip,initsolMask);
    return SCIP_OKAY;
 }
+// The odd unit triangle min z s.t. z >= sum of scale*y_i*y_j - scale*y_i - offset over its edges, with objective offset
+// offset; its floor is -scale.
+static void carrierModel(SCIP* s,SCIP_VAR* y[3],SCIP_VAR*& z,double offset,double scale)
+{
+ for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
+ call(SCIPcreateVarBasic(s,&z,"z",-offset-10*scale,-offset+10*scale,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
+ SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
+ call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+}
 static int latePackingTest(double timelimit,double rootclock,double offset=0,bool cuts=false,double scale=1,bool outside=true)
 {
  rootClock=rootclock;rootSeparated=false;probeCalls=0;firstLpRows=0;initsolEntries=-1;rootEntries=-1;
@@ -528,11 +539,7 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",cuts));call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
- SCIP_VAR* y[3];
- for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
- SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-offset-10*scale,-offset+10*scale,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
- SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
- call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,offset,scale);
  probeVars[0]=z;probeVars[1]=y[0];
  bool rootplugin=rootclock>=0 || disableAtRoot || probeInReserve;
  if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
@@ -646,6 +653,46 @@ static void latePackingTests()
  latePackingTest(30,-1,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()");
  latePackingTest(30,-1,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing");
  latePackingTest(30,-1,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor");
+}
+
+// A solve on a transformed problem that an earlier solve or SCIPpresolve() already used: with the switches unchanged
+// the feature runs, with the feature disabled or a switch changed since the transform it subscribes to no event and
+// publishes nothing. With presolved, SCIPpresolve() precedes the change; otherwise a solve under a zero node limit,
+// freed with the transform kept, does.
+static void staleSnapshotTest(bool outside,bool presolved,const char* change,SCIP_Bool value)
+{
+ publications=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ SCIP_MESSAGEHDLR* messages=nullptr;
+ call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
+ call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+ call(SCIPcreateProbBasic(s,"stale snapshot"));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",!outside));
+ call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+ SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,0,1);
+ if(presolved) call(SCIPpresolve(s));
+ else
+ {
+  call(SCIPsetLongintParam(s,"limits/nodes",0));call(SCIPsolve(s));
+  check(SCIPgetStatus(s)==SCIP_STATUS_NODELIMIT && publications==0,"the zero node limit solve processed the root");
+  call(SCIPfreeSolve(s,FALSE));call(SCIPsetLongintParam(s,"limits/nodes",-1));
+ }
+ if(change) call(SCIPsetBoolParam(s,change,value));
+ call(SCIPsolve(s));
+ check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve on the kept transform failed");
+ SCIP_EVENTTYPE mask;int entries=caughtEntries(s,mask);
+ if(change) check(entries==0 && publications==0,"a solve after its switches changed subscribed or published");
+ else check(entries>=1 && publications>=1,"a solve with unchanged switches did not run the feature");
+ for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
+}
+static void staleSnapshotTests()
+{
+ for(bool presolved : {false,true}) for(bool outside : {false,true})
+ {
+  staleSnapshotTest(outside,presolved,nullptr,FALSE);
+  staleSnapshotTest(outside,presolved,"separating/frustratedcycles/enabled",FALSE);
+  staleSnapshotTest(outside,presolved,"separating/frustratedcycles/outsidetree",!outside);
+ }
 }
 
 // A native substitution must hold globally. At a node below the root, an AND w = x*y added for the focused subtree
@@ -815,7 +862,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); latePackingTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); disableBeforeRestart=true; restartTest(0,false,true); disableBeforeRestart=false; check(restartActive,"a restart refreshed the switches mid-solve"); screenTests(); latePackingTests(); staleSnapshotTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
