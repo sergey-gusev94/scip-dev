@@ -74,7 +74,8 @@ const char* const missing[] =
 };
 const int nmissing = sizeof(missing) / sizeof(missing[0]);
 
-/** whether a parameter belongs to a plugin that is not copied */
+/** whether a parameter belongs to a plugin that is not copied: its name is a listed path or lies below one, so that
+ *  a listed plugin does not also exempt another whose name starts with it */
 static
 SCIP_Bool isMissing(
    const char*           name                /**< parameter name */
@@ -84,7 +85,9 @@ SCIP_Bool isMissing(
 
    for( l = 0; l < nmissing; ++l )
    {
-      if( !strncmp(name, missing[l], strlen(missing[l])) )
+      size_t length = strlen(missing[l]);
+
+      if( !strncmp(name, missing[l], length) && (name[length] == '\0' || name[length] == '/') )
          return TRUE;
    }
 
