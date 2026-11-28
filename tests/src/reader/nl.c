@@ -95,6 +95,9 @@ void compareNlToCip(
    /* check that problem is as expected */
    cr_assert_stdout_eq(reffile, "Problem from reading %s.nl not as expected (%s.cip)", filename, filename);
    fclose(reffile);
+
+   /* the comparison consumed the redirected stdout; plugins that report when SCIP is freed must not write to it */
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
 }
 
 /* the following two tests need to be two separate tests, because the redirect_stdout in compareNlToCip()
