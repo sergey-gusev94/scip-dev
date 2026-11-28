@@ -159,13 +159,14 @@ struct Setup
    bool presolve = false;
    bool heuristics = false;
    double absgap = 0; // limits/absgap
+   double gap = 0; // limits/gap
 };
 
 struct Result
 {
    SCIP_STATUS status;
    double primal, dual, reported, gap, reportedgap;
-   double upper; // SCIPgetUpperbound(), transformed
+   double upper, lower; // SCIPgetUpperbound() and SCIPgetLowerbound(), transformed
    long long nodes, lpiterations;
    double objscale, transoffset, origoffset;
    int nruns;
@@ -199,6 +200,7 @@ static Result solve( Publication *publication, const Setup &setup = Setup() )
       call( SCIPsetHeuristics( scip, SCIP_PARAMSETTING_OFF, TRUE ) );
    call( SCIPsetLongintParam( scip, "limits/nodes", setup.nodelimit ) );
    call( SCIPsetRealParam( scip, "limits/absgap", setup.absgap ) );
+   call( SCIPsetRealParam( scip, "limits/gap", setup.gap ) );
    call( SCIPcreateProbBasic( scip, "multiknapsack" ) );
    if( setup.maximize )
       call( SCIPsetObjsense( scip, SCIP_OBJSENSE_MAXIMIZE ) );
@@ -248,6 +250,7 @@ static Result solve( Publication *publication, const Setup &setup = Setup() )
              SCIPgetGap( scip ),
              SCIPgetReportedGap( scip ),
              SCIPgetUpperbound( scip ),
+             SCIPgetLowerbound( scip ),
              SCIPgetNTotalNodes( scip ),
              SCIPgetNLPIterations( scip ),
              SCIPgetTransObjscale( scip ),
@@ -441,8 +444,8 @@ int main()
       CHECK( r.status == SCIP_STATUS_OPTIMAL && r.primal == optimum && r.nruns > large.run );
       CHECK( large.cleared2 && large.reported2 == large.dual2 );
 
-      // The absolute gap limit with large offsets, in both senses: none; an original offset of 2^65 alone; and an
-      // original offset and the objective of a variable fixed to 1 (moved into the transformed offset by presolve) of 2^65 and
+      // Gap limits with large offsets, in both senses: none; an original offset of 2^65 alone; and an original
+      // offset and the objective of a variable fixed to 1 (moved into the transformed offset by presolve) of 2^65 and
       // -2^65, or -2^65 and 2^65, which cancel. An ulp of the original values is then 8192, so distinct incumbents
       // can have equal original values; results are compared on the transformed upper bound.
       const double big = std::ldexp( 1.0, 65 );
@@ -476,6 +479,42 @@ int main()
             CHECK( rhit.upper == transoptimum );
             CHECK( rrefused.status == controlbelow.status && rrefused.nodes == controlbelow.nodes );
             CHECK( rrefused.lpiterations == controlbelow.lpiterations && rrefused.upper == controlbelow.upper );
+
+            // The relative gap limit, without and with a bound published 23.5 below the optimum, a relative gap of
+            // over 1%. With cancelling offsets, both original bounds rounded to zero and the search stopped at the
+            // root with a reported gap of zero. A stop by the gap limit must hold the limit in exact arithmetic: the
+            // offsets cancel exactly, so the original value of a transformed value x is +-x. With the offset 2^65
+            // alone, the relative gap is below 1e-15 at once, and the search stops at the root.
+            const double net = ( sense ? -1.0 : 1.0 ) * controlabove.transoffset + controlabove.origoffset;
+            for( bool publish : { false, true } )
+            {
+               Setup relative = setup;
+               relative.gap = 1e-3;
+               Publication floor{ transoptimum - 23.5 };
+               floor.transformed = true;
+               Result r = solve( publish ? &floor : nullptr, relative );
+               double lower = publish ? std::max( r.lower, std::min( floor.internal, r.upper ) ) : r.lower;
+               CHECK( !publish || ( floor.published && floor.retcode == SCIP_OKAY ) );
+               if( offset[0] != 0 && offset[1] == 0 )
+               {
+                  CHECK( r.status == SCIP_STATUS_GAPLIMIT && r.nodes == 1 );
+                  continue;
+               }
+               CHECK( net == 0 );
+               CHECK( r.status == SCIP_STATUS_OPTIMAL || r.status == SCIP_STATUS_GAPLIMIT );
+               CHECK( r.status == SCIP_STATUS_OPTIMAL
+                      || r.upper - lower < 1e-3 * std::min( std::abs( r.upper ), std::abs( lower ) ) );
+            }
+
+            // The relative gap limit still stops the search where the exact gap is below it.
+            if( offset[0] == 0 || offset[1] != 0 )
+            {
+               Setup wide = setup;
+               wide.gap = 0.05;
+               Result r = solve( nullptr, wide );
+               CHECK( r.status == SCIP_STATUS_GAPLIMIT && r.nodes < controlabove.nodes );
+               CHECK( r.upper - r.lower < 0.05 * std::min( std::abs( r.upper ), std::abs( r.lower ) ) );
+            }
          }
 
       // Outward per operation, also where the conversion underflows.
