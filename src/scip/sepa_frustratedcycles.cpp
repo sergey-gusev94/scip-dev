@@ -25,13 +25,19 @@ using namespace frustratedcycles;
 namespace
 {
 using Clock = std::chrono::steady_clock;
-struct State
+// The feature's switches. The parameters write params; INIT copies them into mode, which every callback reads until
+// EXIT, so a change during a solve takes effect at the next solve.
+struct Mode
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
+};
+struct State
+{
+   Mode params, mode;
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
-   bool offerpending = false; // an offer to publish() waited while the objective could be temporary
+   bool offerpending = false; // an offer to publish() waited while the objective could be temporary or, in the tree, during event processing
    int publishedrun=0;
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
@@ -60,11 +66,12 @@ State* state(SCIP* scip)
 SCIP_DECL_SEPAINIT(initialize)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( !s.enabled ) return SCIP_OKAY;
+   s.mode=s.params;
+   if( !s.mode.enabled ) return SCIP_OKAY;
    auto started=Clock::now();
    // The half-point screen can refuse a model that the predictor accepts. It runs only in the configuration whose
    // cost it removes, the floor outside the tree without cuts; the cycle-row mode keeps its eligibility.
-   bool screened=s.outsidetree && s.bounds && !s.cuts;
+   bool screened=s.mode.outsidetree && s.mode.bounds && !s.mode.cuts;
    try { checkPlatform(); s.model.reset(new Model(Reader(scip).capture(screened))); }
    catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles refusal: %s\n",refusal.what()); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
@@ -73,12 +80,12 @@ SCIP_DECL_SEPAINIT(initialize)
 SCIP_DECL_SEPAEXIT(deinitialize)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( s.enabled && s.model )
+   if( s.mode.enabled && s.model )
       {
          SCIPinfoMessage(scip,nullptr,"[feature] name=frustrated-cycles applicable=1 acted=%d seconds=%.9f\n",s.acted?1:0,s.seconds);
          SCIPinfoMessage(scip,nullptr,"frustratedcycles counters: atoms=%zu bound=%.17g arcs=%llu wedges=%llu short_scans=%llu short_rows=%d long_rows=%d opportunities=%d root_rounds=%d\n",s.model->atoms.size(),s.bound,static_cast<unsigned long long>(s.arcs),static_cast<unsigned long long>(s.wedges),static_cast<unsigned long long>(s.shortscans),s.shortrows,s.longrows,s.opportunities,s.rootrounds);
       }
-   else if( s.enabled )
+   else if( s.mode.enabled )
       SCIPinfoMessage(scip,nullptr,"[feature] name=frustrated-cycles applicable=0 acted=0 seconds=%.9f\n",s.seconds);
    for( Factor& f : s.factors )
    {
@@ -91,7 +98,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID;
+   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode();
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -117,16 +124,25 @@ bool objectiveTemporary(SCIP* scip)
 {
    return SCIPinProbing(scip) || SCIPinDive(scip);
 }
+// Whether SCIP is processing an event: its global event filter delays updates while it calls the handlers.
+// SCIPupdateLocalLowerbound() can process a dual bound event, which SCIP must not process inside another one, so in
+// the tree an offer made then waits for a later checkpoint. This holds for an event callback and for any call reached
+// from one, such as this separator called by SCIPseparateSol() from an LP event handler. SCIPpublishLowerbound()
+// processes no event.
+bool processingEvent(SCIP* scip)
+{
+   return scip->eventfilter && scip->eventfilter->delayupdates;
+}
 SCIP_RETCODE publish(SCIP* scip,State& s)
 {
-   if(!s.packed || !s.bounds) return SCIP_OKAY;
+   if(!s.packed || !s.mode.bounds) return SCIP_OKAY;
    // The floor bounds the objective over the current columns only; an active pricer can add more.
    if(SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
-   // The offer waits for the next checkpoint with the objective restored.
-   if(objectiveTemporary(scip)) { s.offerpending=true; return SCIP_OKAY; }
+   // The offer waits for the next checkpoint with the objective restored, or, in the tree, outside event processing.
+   if(objectiveTemporary(scip) || (!s.mode.outsidetree && processingEvent(scip))) { s.offerpending=true; return SCIP_OKAY; }
    s.offerpending=false;
    // A restart discards a floor published outside the tree; nothing is retained.
-   if(s.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
+   if(s.mode.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
       try
       {
          // Every endpoint lies at or below the packing bound, so with no floor retained a bound below the
@@ -162,7 +178,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
             }
             Interval mapped=Interval(SCIPgetTransObjscale(scip))*(Interval(effective)+Interval(SCIPgetTransObjoffset(scip)))+Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip));
             if(mapped.lo()<publicationThreshold(*s.model)) return SCIP_OKAY;
-            if(s.outsidetree) { SCIP_CALL( SCIPpublishLowerbound(scip,effective) ); }
+            if(s.mode.outsidetree) { SCIP_CALL( SCIPpublishLowerbound(scip,effective) ); }
             else { SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) ); }
             s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
             SCIPinfoMessage(scip,nullptr,"frustratedcycles publication: safe_endpoint=%.17g published_original=%.17g internal=%.17g obj_integral=%d conversion_allowance=%.17g cutoff_epsilon=%.17g\n",endpoint,s.published,effective,SCIPisObjIntegral(scip),reserve,cutoffepsilon);
@@ -248,15 +264,14 @@ bool lateLongPacking(SCIP* scip,State& s)
 }
 // A checkpoint: node focus or an LP solve, both events; the start of each separation round
 // (SCIPfrustratedcyclesSeparationRound()); or a call of this delayed separator, which root separation makes in a round
-// that finds no other cuts and in its last round, and which a plugin can make in probing. None acts while the
-// objective can be temporary, or after an interruption. A checkpoint retries an offer that waited for that, and runs
-// a waiting long packing once it is due. In an event only the outside-tree floor is published, with
-// SCIPpublishLowerbound(): SCIPupdateLocalLowerbound() can process a dual bound event inside the one being processed,
-// so in the tree an event leaves its offer to a later separation checkpoint. offered is the bound this callback has
-// already offered to publish(), if any; an unchanged bound is not offered again.
-SCIP_RETCODE checkpoint(SCIP* scip,State& s,bool inevent,const double* offered=nullptr)
+// that finds no other cuts and in its last round, and which a plugin can make in probing or from an event handler.
+// None acts while the objective can be temporary, or after an interruption. A checkpoint retries an offer that waited
+// for that, or, in the tree, for a checkpoint outside event processing, and runs a waiting long packing, which only
+// outside-tree runs have, once it is due. offered is the bound this callback has already offered to publish(), if
+// any; an unchanged bound is not offered again.
+SCIP_RETCODE checkpoint(SCIP* scip,State& s,const double* offered=nullptr)
 {
-   bool publishable=s.offerpending && (!inevent || s.outsidetree);
+   bool publishable=s.offerpending && (s.mode.outsidetree || !processingEvent(scip));
    if( !publishable && !s.longpending ) return SCIP_OKAY;
    if( objectiveTemporary(scip) ) return SCIP_OKAY;
    bool due=s.longpending && longPackingDue(scip);
@@ -265,25 +280,21 @@ SCIP_RETCODE checkpoint(SCIP* scip,State& s,bool inevent,const double* offered=n
    auto started=Clock::now();
    if( due && lateLongPacking(scip,s) )
       offer=offer || !offered || s.bound!=*offered;
-   if( offer && !interrupted(scip) )
-   {
-      if( !inevent || s.outsidetree ) { SCIP_CALL( publish(scip,s) ); }
-      else s.offerpending=true;
-   }
+   if( offer && !interrupted(scip) ) { SCIP_CALL( publish(scip,s) ); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
 }
 SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
-   if( !s.enabled || (!s.bounds && !s.cuts) || !s.model ) return SCIP_OKAY;
+   if( !s.mode.enabled || (!s.mode.bounds && !s.mode.cuts) || !s.model ) return SCIP_OKAY;
    // Other events, and focus below the root, are only checkpoints.
-   if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s,true);
+   if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s);
    // A handler earlier in the same dispatch can have asked the solve to stop.
    if( interrupted(scip) ) return SCIP_OKAY;
    auto started=Clock::now();
    bool skip=false;
-   if( !s.packed && s.outsidetree && s.bounds && !s.cuts )
+   if( !s.packed && s.mode.outsidetree && s.mode.bounds && !s.mode.cuts )
    {
       try
       {
@@ -314,9 +325,9 @@ SCIP_DECL_EVENTEXEC(focus)
          // Outside the tree under a finite time limit, read now, the long packing waits, so that solves which
          // finish early do not pay for it. Node focus and this separator's calls are checkpoints in every mode.
          // Otherwise it runs now, unless the solve was asked to stop, and stops at such a request.
-         if(s.bounds)
+         if(s.mode.bounds)
          {
-            if(s.outsidetree && finiteTimeLimit(scip)) s.longpending=true;
+            if(s.mode.outsidetree && finiteTimeLimit(scip)) s.longpending=true;
             else if(!interrupted(scip)) longPack(s,graph,[scip]() { return interrupted(scip); });
          }
          s.packed=true;
@@ -324,15 +335,16 @@ SCIP_DECL_EVENTEXEC(focus)
       catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
       SCIP_CALL( SCIPfrustratedcyclesInventory(scip) );
    }
-   // Offer the floor once per callback: again only if a long packing raised the bound after the first offer.
+   // Offer the floor once per callback: again only if a long packing raised the bound after the first offer. In the
+   // tree the offer waits for the root's first separation round, outside this event.
    if( (!offered || s.bound!=offeredbound) && !interrupted(scip) ) { SCIP_CALL( publish(scip,s) ); offered=true; offeredbound=s.bound; }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
-   return checkpoint(scip,s,true,&offeredbound);
+   return checkpoint(scip,s,&offeredbound);
 }
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( s.enabled && s.model )
+   if( s.mode.enabled && s.model )
    {
       // Outside the tree a long packing can wait for the final reserve; the root decides from the live time limit.
       // Node LP solves are then further checkpoints: SCIP reports the first LP solve once and each node's LP after
@@ -341,7 +353,7 @@ SCIP_DECL_SEPAINITSOL(startsolving)
       // SCIP is iterating over. Rows added to the separation storage are not caught: a plugin can add one while SCIP
       // processes a global event, and processing the row's event inside that one fails.
       SCIP_EVENTTYPE mask=SCIP_EVENTTYPE_NODEFOCUSED;
-      if( s.outsidetree && s.bounds ) mask|=SCIP_EVENTTYPE_LPEVENT;
+      if( s.mode.outsidetree && s.mode.bounds ) mask|=SCIP_EVENTTYPE_LPEVENT;
       SCIP_CALL( SCIPcatchEvent(scip,mask,s.events,nullptr,nullptr) );
       s.caught=mask;
    }
@@ -350,9 +362,8 @@ SCIP_DECL_SEPAINITSOL(startsolving)
 SCIP_DECL_SEPAEXITSOL(stopsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( s.enabled && s.longpending )
+   if( s.longpending )
       SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing pending at exit: run=%d solving_time=%.3f depth=%d\n",SCIPgetNRuns(scip),SCIPclockGetTime(scip->stat->solvingtime),SCIPgetDepth(scip));
-   // Dropped whatever the parameters say now: they can change during the solve.
    if( s.caught!=SCIP_EVENTTYPE_DISABLED )
    {
       SCIP_CALL( SCIPdropEvent(scip,s.caught,s.events,nullptr,-1) );
@@ -396,8 +407,8 @@ SCIP_DECL_SEPAEXECLP(separate)
 {
    State& s=*reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    *result=SCIP_DIDNOTRUN;
-   if(s.enabled && s.model) { SCIP_CALL( checkpoint(scip,s,false) ); }
-   if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
+   if(s.mode.enabled && s.model) { SCIP_CALL( checkpoint(scip,s) ); }
+   if(!s.mode.enabled || !s.mode.cuts || !s.model || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    ++s.opportunities;
    if(s.rootrounds>=100 || s.shortrows+s.longrows>=2000) return SCIP_OKAY;
    auto started=Clock::now();
@@ -488,8 +499,8 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesIsBuiltin(SCIP_EVENTHDLR* eventhdlr)
 extern "C" SCIP_RETCODE SCIPfrustratedcyclesSeparationRound(SCIP* scip)
 {
    State* s=state(scip);
-   if( !s || !s->enabled || !s->model ) return SCIP_OKAY;
-   return checkpoint(scip,*s,false);
+   if( !s || !s->mode.enabled || !s->model ) return SCIP_OKAY;
+   return checkpoint(scip,*s);
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesCaptured(SCIP* scip)
 {
@@ -500,7 +511,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   return s && s->enabled && s->bounds && s->model;
+   return s && s->mode.enabled && s->mode.bounds && s->model;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
 {
@@ -508,7 +519,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    // Incremental caches can retain an error from arbitrary trial values.
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   if( !s || !s->enabled || !s->bounds || !s->model || SCIPsolIsExact(sol) ) return TRUE;
+   if( !s || !s->mode.enabled || !s->mode.bounds || !s->model || SCIPsolIsExact(sol) ) return TRUE;
    if(s->runtimefailed) return FALSE;
    try {checkPlatform();}
    catch(const Refusal& reason)
@@ -539,7 +550,7 @@ extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* a
    SCIP_Real lower, SCIP_Real upper, SCIP_CONS** rows)
 {
    State* s=state(scip);
-   if( !s || !s->enabled || !s->model ) return SCIP_OKAY;
+   if( !s || !s->mode.enabled || !s->model ) return SCIP_OKAY;
    Factor f; f.auxiliary=auxiliary; f.factor=factor; f.lower=lower; f.upper=upper;
    f.partners.assign(partners,partners+n); f.coefficients.assign(coefficients,coefficients+n);
    SCIP_CALL( SCIPcaptureVar(scip,auxiliary) ); SCIP_CALL( SCIPcaptureVar(scip,factor) );
@@ -551,7 +562,7 @@ extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* a
 extern "C" SCIP_RETCODE SCIPfrustratedcyclesInventory(SCIP* scip)
 {
    State* s=state(scip);
-   if( !s || !s->enabled || !s->model ) return SCIP_OKAY;
+   if( !s || !s->mode.enabled || !s->model ) return SCIP_OKAY;
    int blocks=0, rows=0;
    for( const Factor& f : s->factors ) if( SCIPvarIsActive(f.auxiliary) )
    {
@@ -576,9 +587,9 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs)",&s->bounds,TRUE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only",&s->outsidetree,FALSE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows",&s->cuts,TRUE,TRUE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows",&s->enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs)",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }

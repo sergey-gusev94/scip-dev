@@ -347,18 +347,23 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 // does both.
 // A checkpoint after the time limit, after Ctrl-C, or after a termination request skips the long packing and offers
 // nothing. A termination request raised at root focus, before frustratedcycles handles it, stops the root packing
-// and its offer. Without a deferral, a termination request raised by the root's own publication stops the long
-// packing the root would then run.
+// and its offer. Outside the tree without a finite limit, a termination request raised by the root's own publication
+// stops the long packing the root would then run. (In the tree the root publishes only after its long packing.)
 // Every separation round starts with a checkpoint, also when other separators' cuts mean SCIP does not call the
 // delayed frustratedcycles separator: root rounds that all find cuts, with the clock moved into the reserve and then
 // past the limit, run the long packing in the reserve. SCIP reports the root LP only after its last round.
-// Outside-tree bounds switched off while the long packing waits: the LP-solve checkpoint that runs it, inside SCIP's
-// processing of that event, does not publish into the tree, which would process a dual bound event inside it. With
-// separation off, the root LP stays below the floor, so such a publication would raise the dual bound.
+// In the tree no floor is published while SCIP processes an event: SCIPupdateLocalLowerbound() would process a dual
+// bound event inside it. The root's floor waits for its first separation round, also when an LP event handler calls
+// SCIPseparateSol(), which calls the frustratedcycles separator inside that event. A handler caught first counts the
+// dual bound events processed inside node focus and LP events; with separation off, the root LP stays below the
+// floor, so a publication raises the dual bound.
 // Outside the tree node focus and LP solves are caught at INITSOL, never while SCIP processes an event, and rows
 // added to the separation storage are not caught: a handler of the first LP solve that adds a row does not make SCIP
-// process the row's event inside that one. Disabling the feature during the solve leaves no event caught, and the
-// next solve runs. Outside-tree bounds switched on after INITSOL defer the long packing too, without LP checkpoints.
+// process the row's event inside that one.
+// The switches are read once, at INIT: changing one during the solve takes effect at the next solve. Outside-tree
+// bounds switched off at the root LP solve still publish outside the tree; bounds switched off, or outside-tree
+// bounds switched on, after INITSOL leave that solve as it was and change the next; disabling the feature during the
+// solve leaves no event caught, and the next solve runs.
 static int latePackings=0,skippedPackings=0,skippedLate=0,publications=0,conversionRefusals=0;
 static unsigned long long packingArcs=0;
 static bool terminateAtPublication=false;
@@ -374,10 +379,13 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
    if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
    if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
-// startLimit, startClock and startOutside, when not negative or false, are set after the separators' INITSOL and
-// before the root is focused; rootClock is set by a separator that runs just before frustratedcycles in the first
-// root round.
-static double startLimit=-1,startClock=-1,rootClock=-1;static bool startOutside=false,disableAtRoot=false,rootSeparated=false;
+// startLimit, startClock and the parameter startSwitch, when not negative or null, are set after the separators'
+// INITSOL and before the root is focused, startSwitch to startValue; rootClock is set by a separator that runs just
+// before frustratedcycles in the first root round. With startSwitch the model is then solved again, and first*
+// record the first solve.
+static double startLimit=-1,startClock=-1,rootClock=-1;static bool disableAtRoot=false,rootSeparated=false;
+static const char* startSwitch=nullptr;static SCIP_Bool startValue=FALSE;
+static int firstLate=-1,firstPublications=-1;static unsigned long long firstArcs=0;
 // The events the frustratedcycles handler has caught in the global event filter, as a mask, and how many entries.
 static int caughtEntries(SCIP* scip,SCIP_EVENTTYPE& mask)
 {
@@ -427,14 +435,29 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
 // also moves the clock into the reserve, which makes that LP solve a due checkpoint.
 enum class Trigger { terminate, ctrlC, expire, intoTree };
 static SCIP_EVENTTYPE triggerAt=SCIP_EVENTTYPE_DISABLED;static Trigger triggerAction=Trigger::terminate;static bool triggered=false;
-// With intoTree, inLpEvent marks SCIP's processing of an LP event, from the trigger, first in the filter, to the
-// handler caught at INITSOL, after frustratedcycles; a dual bound event processed in between is nested in it.
-static bool inLpEvent=false;static int nestedBoundEvents=0;
+// With watchNesting, inEvent marks SCIP's processing of a node focus or LP event, from this handler, first in the
+// filter, to the handler caught at INITSOL, after frustratedcycles; a dual bound event processed in between is nested
+// in it. With separateAtFirstLp, this handler also separates the first root LP, which calls the frustratedcycles
+// separator inside the event; separatedInEvent counts those calls.
+static bool watchNesting=false,separateAtFirstLp=false,inEvent=false;static int nestedBoundEvents=0,separatedInEvent=0;
+static SCIP_DECL_SEPAEXECLP(countEventCalls)
+{
+   if(inEvent) ++separatedInEvent;
+   return frustratedExecLp(scip,sepa,result,allowlocal,depth);
+}
 static SCIP_DECL_EVENTEXEC(triggerStop)
 {
    (void)eventhdlr,(void)eventdata;
-   if(SCIPeventGetType(event)==SCIP_EVENTTYPE_DUALBOUNDIMPROVED) { if(inLpEvent) ++nestedBoundEvents; return SCIP_OKAY; }
-   if(triggerAction==Trigger::intoTree) inLpEvent=true;
+   if(SCIPeventGetType(event)==SCIP_EVENTTYPE_DUALBOUNDIMPROVED) { if(inEvent) ++nestedBoundEvents; return SCIP_OKAY; }
+   if(watchNesting) inEvent=true;
+   if(separateAtFirstLp && SCIPeventGetType(event)==SCIP_EVENTTYPE_FIRSTLPSOLVED && SCIPgetDepth(scip)==0)
+   {
+      SCIP_SEPA* fc=SCIPfindSepa(scip,"frustratedcycles"); frustratedExecLp=fc->sepaexeclp; fc->sepaexeclp=countEventCalls;
+      SCIP_Bool delayed=FALSE,cutoff=FALSE;
+      SCIP_CALL(SCIPseparateSol(scip,nullptr,TRUE,FALSE,FALSE,&delayed,&cutoff));
+      if(delayed && !cutoff) SCIP_CALL(SCIPseparateSol(scip,nullptr,TRUE,FALSE,TRUE,&delayed,&cutoff));
+      fc->sepaexeclp=frustratedExecLp; SCIP_CALL(SCIPclearCuts(scip));
+   }
    if(triggered || SCIPgetDepth(scip)!=0 || SCIPeventGetType(event)!=triggerAt) return SCIP_OKAY;
    triggered=true;
    if(triggerAt==SCIP_EVENTTYPE_LPSOLVED) SCIPclockSetTime(scip->stat->solvingtime,triggerAction==Trigger::expire ? 31 : 28);
@@ -446,12 +469,12 @@ static SCIP_DECL_EVENTEXEC(triggerStop)
 static SCIP_DECL_EVENTINIT(catchTrigger)
 {
    SCIP_EVENTTYPE mask=triggerAt;
-   if(triggerAction==Trigger::intoTree) mask|=SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_DUALBOUNDIMPROVED;
+   if(watchNesting) mask|=SCIP_EVENTTYPE_NODEFOCUSED|SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_DUALBOUNDIMPROVED;
    SCIP_CALL(SCIPcatchEvent(scip,mask,eventhdlr,nullptr,nullptr));return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTEXEC(leaveLpEvent){(void)scip,(void)eventhdlr,(void)event,(void)eventdata;inLpEvent=false;return SCIP_OKAY;}
-static SCIP_DECL_EVENTINITSOL(catchLpEventLast){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_LPEVENT,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static SCIP_DECL_EVENTEXITSOL(dropLpEventLast){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_LPEVENT,eventhdlr,nullptr,-1));return SCIP_OKAY;}
+static SCIP_DECL_EVENTEXEC(leaveEvent){(void)scip,(void)eventhdlr,(void)event,(void)eventdata;inEvent=false;return SCIP_OKAY;}
+static SCIP_DECL_EVENTINITSOL(catchEventLast){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED|SCIP_EVENTTYPE_LPEVENT,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
+static SCIP_DECL_EVENTEXITSOL(dropEventLast){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED|SCIP_EVENTTYPE_LPEVENT,eventhdlr,nullptr,-1));return SCIP_OKAY;}
 // In each root round of the first run, while roundClocks lasts, this separator sets the solving clock to the round's
 // value and forces a valid row into the LP, so that every round finds a cut. roundPackings records the long packings
 // that had run when each round started.
@@ -490,7 +513,7 @@ static SCIP_DECL_EVENTINITSOL(startTiming)
    (void)eventhdlr;
    if(startLimit>=0) SCIP_CALL(SCIPsetRealParam(scip,"limits/time",startLimit));
    if(startClock>=0) SCIPclockSetTime(scip->stat->solvingtime,startClock);
-   if(startOutside) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/outsidetree",TRUE));
+   if(startSwitch) SCIP_CALL(SCIPsetBoolParam(scip,startSwitch,startValue));
    initsolEntries=caughtEntries(scip,initsolMask);
    return SCIP_OKAY;
 }
@@ -513,11 +536,11 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  probeVars[0]=z;probeVars[1]=y[0];
  bool rootplugin=rootclock>=0 || disableAtRoot || probeInReserve;
  if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
- if(startLimit>=0 || startClock>=0 || startOutside || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
+ if(startLimit>=0 || startClock>=0 || startSwitch || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
  bool trigger=triggerAt!=SCIP_EVENTTYPE_DISABLED;
- if(trigger){triggered=false;inLpEvent=false;nestedBoundEvents=0;SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"triggerstop","stops the solve at a root event",triggerStop,nullptr));call(SCIPsetEventhdlrInit(s,h,catchTrigger));}
- // Without separation the root LP stays below the floor, which a publication into the tree then raises.
- if(trigger && triggerAction==Trigger::intoTree){call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"lpeventlast","marks the end of an LP event",leaveLpEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,catchLpEventLast));call(SCIPsetEventhdlrExitsol(s,h,dropLpEventLast));}
+ triggered=false;inEvent=false;nestedBoundEvents=0;separatedInEvent=0;
+ if(trigger || watchNesting){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"triggerstop","stops the solve at a root event",triggerStop,nullptr));call(SCIPsetEventhdlrInit(s,h,catchTrigger));}
+ if(watchNesting){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"eventlast","marks the end of an event",leaveEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,catchEventLast));call(SCIPsetEventhdlrExitsol(s,h,dropEventLast));}
  roundPackings.clear();
  if(!roundClocks.empty()){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"productive","finds a cut in each root round",100000,0,1.0,FALSE,FALSE,productiveRound,nullptr,nullptr));}
  if(rowAtFirstLp){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"firstlprow","adds a row at the first LP solve",addRowAtFirstLp,nullptr));call(SCIPsetEventhdlrInit(s,h,catchFirstLp));}
@@ -530,10 +553,17 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  else if(trigger && triggerAction==Trigger::ctrlC) check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"Ctrl-C did not interrupt the solve");
  else if((trigger && triggerAction!=Trigger::intoTree) || terminateAtPublication) { SCIPresetInterrupted(); check(SCIPgetStatus(s)==SCIP_STATUS_TERMINATE,"the termination request did not stop the solve"); }
  else check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
+ if(startSwitch)
+ {
+  // The switch takes effect at the next solve. Freeing the transformed problem reports the first solve's counters.
+  call(SCIPfreeTransform(s)); firstLate=latePackings; firstPublications=publications; firstArcs=packingArcs;
+  latePackings=0; skippedLate=0; publications=0; packingArcs=0; rootSeparated=false;
+  call(SCIPsolve(s)); check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve after the switch failed");
+ }
  if(disableAtRoot)
  {
-  // The feature was disabled during the solve: once the solve is freed, no event stays caught, and enabled again it
-  // solves the model afresh.
+  // The feature was disabled during the solve, which it finished as it started: once the solve is freed, no event
+  // stays caught, and enabled again it solves the model afresh.
   SCIP_EVENTTYPE mask; call(SCIPfreeSolve(s,FALSE)); check(caughtEntries(s,mask)==0,"an event stayed caught after the solve");
   call(SCIPfreeTransform(s)); call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
   disableAtRoot=false; rootSeparated=false; call(SCIPsolve(s)); disableAtRoot=true;
@@ -571,20 +601,27 @@ static void latePackingTests()
  triggerAt=SCIP_EVENTTYPE_NODEFOCUSED; startClock=28; latePackingTest(30,-1); startClock=-1; triggerAt=SCIP_EVENTTYPE_DISABLED;
  check(publications==0 && latePackings==0 && skippedLate==0,"root packed or published after a termination request at its focus");
  // The root's publication raises a termination request: the long packing that runs at once, without a finite limit
- // outside the tree or in the tree, does not start.
+ // outside the tree, does not start.
  terminateAtPublication=true;
  latePackingTest(1e20,-1); check(publications==1 && packingArcs==0,"long packing ran after a termination request outside the tree");
- latePackingTest(30,-1,0,false,1,false); check(publications==1 && packingArcs==0,"long packing ran after a termination request in the tree");
  terminateAtPublication=false;
  // Root rounds that all find cuts: the clock reaches the reserve in the first and passes the limit in the third.
  roundClocks={28,29,31};
  check(latePackingTest(30,-1)==1 && roundPackings==std::vector<int>({0,1,1}),"productive root rounds did not run the long packing in the reserve");
  roundClocks.clear();
+ // In the tree root focus defers its offer, which would raise the dual bound from minus infinity; the root's
+ // separation rounds publish it.
+ watchNesting=true;
+ latePackingTest(30,-1,0,false,1,false); check(nestedBoundEvents==0 && publications==1,"root focus published into the tree inside its event");
+ // A handler of the first root LP calls the separator inside that event, which keeps the root's offer waiting.
+ separateAtFirstLp=true;
+ latePackingTest(30,-1,0,false,1,false); check(separatedInEvent>=1 && nestedBoundEvents==0 && publications==1,"the separator published into the tree inside an LP event");
+ separateAtFirstLp=false;
  // Outside-tree bounds switched off at the root LP solve, which moves the clock into the reserve: the long packing
- // runs there, but its floor is not published inside the LP event.
+ // runs there, and the solve keeps publishing outside the tree, also the long packing's floor in that event.
  triggerAt=SCIP_EVENTTYPE_LPSOLVED; triggerAction=Trigger::intoTree;
- check(latePackingTest(30,-1)==1 && nestedBoundEvents==0,"an LP event published into the tree");
- triggerAt=SCIP_EVENTTYPE_DISABLED; triggerAction=Trigger::terminate;
+ check(latePackingTest(30,-1)==1 && nestedBoundEvents==0 && publications==2,"switching outside-tree bounds off changed the running solve");
+ triggerAt=SCIP_EVENTTYPE_DISABLED; triggerAction=Trigger::terminate; watchNesting=false;
  // Node focus and LP solves are caught at INITSOL, rows added to the separation storage are not, and the root
  // packing, which defers the long packing, catches nothing.
  latePackingTest(30,20);
@@ -593,12 +630,16 @@ static void latePackingTests()
  // A row added at the first LP solve, with and without a time limit; assertions in SCIP's event filter check that
  // its event is not processed inside the LP event.
  rowAtFirstLp=true; latePackingTest(1e20,-1); latePackingTest(30,-1); rowAtFirstLp=false;
- // Outside-tree bounds switched on after INITSOL catch no LP solves, yet the root defers the long packing under a
- // finite limit; root separation runs it in the reserve.
- startOutside=true;
- check(latePackingTest(30,-1,0,false,1,false)==0 && packingArcs==0,"long packing ran at the root after outside-tree bounds were switched on");
- check(latePackingTest(30,28,0,false,1,false)==1,"root separation did not run the deferred long packing");
- startOutside=false;
+ // Outside-tree bounds switched on after INITSOL: that solve runs its long packing at the root, in the tree; the next
+ // defers it. Bounds switched off after INITSOL: that solve runs the deferred long packing in the reserve and
+ // publishes; the next does neither.
+ startSwitch="separating/frustratedcycles/outsidetree"; startValue=TRUE;
+ check(latePackingTest(30,-1,0,false,1,false)==0 && firstLate==0 && firstArcs>0 && firstPublications==1,"outside-tree bounds switched on changed the running solve");
+ check(packingArcs==0 && publications==1,"outside-tree bounds switched on did not take effect at the next solve");
+ startSwitch="separating/frustratedcycles/bounds"; startValue=FALSE;
+ check(latePackingTest(30,28)==0 && firstLate==1 && firstPublications>=1,"bounds switched off changed the running solve");
+ check(publications==0 && skippedLate==0,"bounds switched off did not take effect at the next solve");
+ startSwitch=nullptr;
  disableAtRoot=true; latePackingTest(30,-1); disableAtRoot=false;
  latePackingTest(30,-1,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor");
  latePackingTest(30,-1,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept");
