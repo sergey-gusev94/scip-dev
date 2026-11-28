@@ -10,8 +10,8 @@
  * - Reported value: SCIP reports its retransform of the upper bound. With two offsets and an objective near 2^25, the
  *   round trip through the transformed space can move that number more than 1e-9 away from the optimum, although
  *   the witness's own objectives match it in both units. This needs a best solution kept in original space, here
- *   with misc/transorigsols off; by default SCIP copies the witness into the transformed space, where its original
- *   objective is that retransform. The guard must refuse; without offsets it accepts.
+ *   with misc/transorigsols off; with it on, SCIP also stores a transformed copy of a witness found while solving,
+ *   which can become the best solution. The guard must refuse; without offsets it accepts.
  * - Opposite sides: the reported value and the stored witness's exact original objective each lie within 1e-9 of
  *   the optimum, but on opposite sides, and more than 1e-9 apart. SCIP would report a value more than 1e-9 from the
  *   point it stores. With the transfer off, the round trip of the witness's original objective through the

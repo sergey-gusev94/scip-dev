@@ -150,7 +150,10 @@ SCIP_Real originalBound(
  *  numerator is the transformed difference times the scale, rounded up, so no offset enters it. The signs and the
  *  denominator come from originalBound() and must hold for every value within its error bound. SCIP's conventions are
  *  kept: bounds equal within epsilon give gap zero; a bound within epsilon of zero or bounds of opposite signs give an
- *  infinite gap. Used only to confirm a stop that SCIP's own test allows, so it can only continue a search.
+ *  infinite gap. Used only to confirm a stop that SCIP's own test allows, so it can only continue a search. It runs
+ *  whenever a relative gap limit is set: with the default limits/gap = 0 not in the main solve, but in the sub-SCIPs
+ *  to which default heuristics (GINS, PADM, DKS) and the components constraint handler give one. The stop of a
+ *  concurrent solve (SCIPsyncstoreFinishSync()) has its own gap test, which this does not cover.
  */
 static
 SCIP_Bool relativeGapConfirmed(
