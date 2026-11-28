@@ -18,6 +18,7 @@
 #include "scip/interrupt.h"
 #include "scip/struct_event.h"
 #include "scip/struct_sepa.h"
+#include <algorithm>
 #include <chrono>
 #if defined(__SSE2__)
 #include <xmmintrin.h>
@@ -394,20 +395,16 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
 }
 // startLimit and startClock, when not negative, are set after the separators' INITSOL and before the root is
 // focused; rootClock is set by a separator that runs just before frustratedcycles in the first root round. With
-// trySwitches, both also try to flip each of the four switches, and refusedSwitches counts SCIP's refusals.
-static double startLimit=-1,startClock=-1,rootClock=-1;static bool trySwitches=false,rootSeparated=false;static int refusedSwitches=0;
+// flipAtStart, each of the four switches is also flipped after INITSOL.
+static double startLimit=-1,startClock=-1,rootClock=-1;static bool flipAtStart=false,rootSeparated=false;
 static const char* const switchNames[]={"separating/frustratedcycles/enabled","separating/frustratedcycles/bounds","separating/frustratedcycles/cuts","separating/frustratedcycles/outsidetree"};
-// Tries to flip each switch; returns how many SCIP refused as fixed. A flip that succeeds is undone.
-static int refuseSwitches(SCIP* scip)
+static SCIP_RETCODE flipSwitches(SCIP* scip)
 {
- int refused=0;
  for(const char* name : switchNames)
  {
-  SCIP_Bool value=FALSE; call(SCIPgetBoolParam(scip,name,&value));
-  SCIP_RETCODE r=SCIPsetBoolParam(scip,name,!value);
-  if(r==SCIP_PARAMETERWRONGVAL) ++refused; else { call(r); call(SCIPsetBoolParam(scip,name,value)); }
+  SCIP_Bool value=FALSE; SCIP_CALL(SCIPgetBoolParam(scip,name,&value)); SCIP_CALL(SCIPsetBoolParam(scip,name,!value));
  }
- return refused;
+ return SCIP_OKAY;
 }
 static SCIP_EVENTTYPE initsolMask,rootMask;static int initsolEntries=-1,rootEntries=-1;
 static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1,probeCalls=0;
@@ -426,7 +423,6 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
    rootSeparated=true;
    if(rootClock>=0) SCIPclockSetTime(scip->stat->solvingtime,rootClock);
    rootEntries=caughtEntries(scip,rootMask);
-   if(trySwitches) refusedSwitches+=refuseSwitches(scip);
    probeBefore=publications;
    if(probeInReserve)
    {
@@ -527,7 +523,7 @@ static SCIP_DECL_EVENTINITSOL(startTiming)
    (void)eventhdlr;
    if(startLimit>=0) SCIP_CALL(SCIPsetRealParam(scip,"limits/time",startLimit));
    if(startClock>=0) SCIPclockSetTime(scip->stat->solvingtime,startClock);
-   if(trySwitches) refusedSwitches+=refuseSwitches(scip);
+   if(flipAtStart) SCIP_CALL(flipSwitches(scip));
    initsolEntries=caughtEntries(scip,initsolMask);
    return SCIP_OKAY;
 }
@@ -553,9 +549,9 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,offset,scale);
  probeVars[0]=z;probeVars[1]=y[0];
- bool rootplugin=rootclock>=0 || trySwitches || probeInReserve;
+ bool rootplugin=rootclock>=0 || probeInReserve;
  if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
- if(startLimit>=0 || startClock>=0 || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
+ if(startLimit>=0 || startClock>=0 || flipAtStart || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
  bool trigger=triggerAt!=SCIP_EVENTTYPE_DISABLED;
  triggered=false;inEvent=false;nestedBoundEvents=0;separatedInEvent=0;
  if(trigger || watchNesting){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"triggerstop","stops the solve at a root event",triggerStop,nullptr));call(SCIPsetEventhdlrInit(s,h,catchTrigger));}
@@ -628,11 +624,11 @@ static void latePackingTests()
  // A row added at the first LP solve, with and without a time limit; assertions in SCIP's event filter check that
  // its event is not processed inside the LP event.
  rowAtFirstLp=true; latePackingTest(1e20,-1); latePackingTest(30,-1); rowAtFirstLp=false;
- // The switches are fixed while the problem is transformed: after INITSOL and at the root, SCIP refuses to change
- // each of them, and the solve runs as configured, publishing its floor once.
- trySwitches=true; refusedSwitches=0;
- check(latePackingTest(30,-1)==0 && refusedSwitches==8 && publications==1,"a switch changed while the problem was transformed");
- trySwitches=false;
+ // The switches are read when the problem is transformed: all four flipped after INITSOL leave the solve as
+ // configured, publishing its floor once.
+ flipAtStart=true;
+ check(latePackingTest(30,-1)==0 && publications==1,"a switch changed during the solve took effect");
+ flipAtStart=false;
  latePackingTest(30,-1,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor");
  latePackingTest(30,-1,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept");
  latePackingTest(30,-1,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()");
@@ -642,9 +638,9 @@ static void latePackingTests()
 
 // A solve on a transformed problem that SCIPpresolve(), and possibly a solve under a zero node limit that stops in
 // SCIP_STAGE_SOLVING, already used. That solve is freed with the transform kept (freed), or as SCIP's newstart does,
-// which marks a restart (newstart). While the problem is transformed SCIP refuses to change any switch; the next solve
-// runs the feature as configured and publishes as often as a solve right after SCIPpresolve(). After
-// SCIPfreeTransform() the switches can change again.
+// which marks a restart (newstart). All four switches are then flipped, which disables the feature: the next solve
+// still runs it as configured at the transform and publishes as often as a solve right after SCIPpresolve(). After
+// SCIPfreeTransform() the flip takes effect: the solve catches no event and publishes nothing.
 enum class Kept { presolved, freed, newstart };
 static int staleSnapshotTest(bool outside,Kept kept)
 {
@@ -666,13 +662,14 @@ static int staleSnapshotTest(bool outside,Kept kept)
   call(SCIPfreeSolve(s,kept==Kept::newstart));call(SCIPsetLongintParam(s,"limits/nodes",-1));
   check(caughtEntries(s,mask)==0,"an event stayed caught after the zero node limit solve");
  }
- check(refuseSwitches(s)==4,"a switch changed while the problem was transformed");
+ call(flipSwitches(s));
  call(SCIPsolve(s));
  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve on the kept transform failed");
  SCIP_EVENTTYPE mask;
  check(caughtEntries(s,mask)>=1 && publications>=1,"the solve on the kept transform did not run the feature");
  int published=publications;
- call(SCIPfreeTransform(s)); check(refuseSwitches(s)==0,"a switch stayed fixed after the transform was freed");
+ call(SCIPfreeTransform(s)); publications=0; call(SCIPsolve(s));
+ check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && caughtEntries(s,mask)==0 && publications==0,"the switches did not take effect at the next transform");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
  return published;
 }
@@ -686,12 +683,12 @@ static void staleSnapshotTests()
 }
 
 #if defined(__SSE2__)
-// SCIPpresolve() and SCIPfreeSolve(FALSE), then in the next presolve's INITPRE a probe reads the basic-powers hook and
-// submits the optimal point y = (1,0,0), z = -1 with flush-to-zero and denormals-are-zero set; the arithmetic
-// environment is restored at once. The feature's admission check refuses the point and interrupts the solve. With
-// resume, SCIPsolve() is called again on the same transform: it stops again instead of rejecting later candidates and
-// reporting the problem infeasible.
-static bool admissionArmed=false,admissionPowers=false,admissionStored=false;static SCIP_VAR* admissionVars[4];
+// In the first presolve's INITPRE a probe reads the basic-powers hook and submits a feasible point with flush-to-zero
+// and denormals-are-zero set; the arithmetic environment is restored at once. The feature's admission check stops
+// the solve. Solved again in the restored environment, the problem is solved to optimality, not reported infeasible.
+// The model is the triangle, with presolving off (point y = (1,0,0), z = -1, optimum -1), or with x0 = x1 = x2 and
+// SCIP's default presolving (point y = 0, z = 0, optimum 0).
+static bool admissionArmed=false,admissionPowers=false;static SCIP_VAR* admissionVars[4];static double admissionPoint[4];
 static SCIP_DECL_PRESOLINITPRE(probeAdmission)
 {
  (void)presol;
@@ -699,31 +696,34 @@ static SCIP_DECL_PRESOLINITPRE(probeAdmission)
  admissionArmed=false;
  admissionPowers=SCIPfrustratedcyclesBasicPowers(scip);
  SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateSol(scip,&sol,nullptr));
- double values[4]={-1,1,0,0};
- for(int i=0;i<4;++i){SCIP_VAR* tv=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,admissionVars[i],&tv));SCIP_CALL(SCIPsetSolVal(scip,sol,tv,values[i]));}
+ for(int i=0;i<4;++i){SCIP_VAR* tv=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,admissionVars[i],&tv));SCIP_CALL(SCIPsetSolVal(scip,sol,tv,admissionPoint[i]));}
  unsigned int csr=_mm_getcsr(); _mm_setcsr(csr|0x8040u);
  SCIP_Bool stored=FALSE; SCIP_RETCODE result=SCIPtrySolFree(scip,&sol,FALSE,FALSE,TRUE,TRUE,TRUE,&stored);
- _mm_setcsr(csr); SCIP_CALL(result); admissionStored=stored;
+ _mm_setcsr(csr); SCIP_CALL(result);
  return SCIP_OKAY;
 }
-static void admissionTest(bool resume)
+static SCIP_DECL_PRESOLEXEC(presolveNothing){(void)scip,(void)presol,(void)nrounds,(void)presoltiming,(void)nnewfixedvars,(void)nnewaggrvars,(void)nnewchgvartypes,(void)nnewchgbds,(void)nnewholes,(void)nnewdelconss,(void)nnewaddconss,(void)nnewupgdconss,(void)nnewchgcoefs,(void)nnewchgsides,(void)nfixedvars,(void)naggrvars,(void)nchgvartypes,(void)nchgbds,(void)naddholes,(void)ndelconss,(void)naddconss,(void)nupgdconss,(void)nchgcoefs,(void)nchgsides;*result=SCIP_DIDNOTRUN;return SCIP_OKAY;}
+static void admissionTest(bool equal)
 {
  SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPsetIntParam(s,"display/verblevel",0));
  call(SCIPcreateProbBasic(s,"admission refusal"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
- call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
+ if(!equal) call(SCIPsetIntParam(s,"presolving/maxrounds",0));
+ call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,0,1);admissionVars[0]=z;for(int i=0;i<3;++i)admissionVars[i+1]=y[i];
- SCIP_PRESOL* presol=nullptr;call(SCIPincludePresolBasic(s,&presol,"admissionprobe","submits a candidate at INITPRE",0,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
- call(SCIPsetPresolInitpre(s,presol,probeAdmission));
- admissionPowers=false;admissionStored=false;
- call(SCIPpresolve(s));call(SCIPfreeSolve(s,FALSE));
- admissionArmed=true;call(SCIPsolve(s));admissionArmed=false;
- check(admissionPowers && !admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not refuse the candidate");
- if(resume)
+ if(equal) for(int i=0;i<2;++i)
  {
-  call(SCIPsolve(s));
-  check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT && SCIPgetStatus(s)!=SCIP_STATUS_INFEASIBLE,"a resumed solve after an arithmetic refusal did not stop again");
+  SCIP_VAR* pair[2]={y[i],y[i+1]};double coefficients[2]={1,-1};SCIP_CONS*c=nullptr;
+  call(SCIPcreateConsBasicLinear(s,&c,"equal",2,pair,coefficients,0,0));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  }
+ double point[4]={equal ? 0.0 : -1.0,equal ? 0.0 : 1.0,0,0}; std::copy(point,point+4,admissionPoint);
+ SCIP_PRESOL* presol=nullptr;call(SCIPincludePresolBasic(s,&presol,"admissionprobe","submits a candidate at INITPRE",0,0,SCIP_PRESOLTIMING_FAST,presolveNothing,nullptr));
+ call(SCIPsetPresolInitpre(s,presol,probeAdmission));
+ admissionPowers=false;
+ admissionArmed=true;call(SCIPsolve(s));admissionArmed=false;
+ check(admissionPowers && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not stop the solve");
+ call(SCIPsolve(s));
+ check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetNSols(s)>=1 && SCIPgetPrimalbound(s)==point[0],"the solve after an arithmetic refusal did not find the optimum");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
 }
 static void admissionTests() { admissionTest(false); admissionTest(true); }

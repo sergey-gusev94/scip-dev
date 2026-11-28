@@ -25,25 +25,23 @@ using namespace frustratedcycles;
 namespace
 {
 using Clock = std::chrono::steady_clock;
-// The feature's switches. The parameters write params; INIT, which captures the model, copies them into mode and fixes
-// the four parameters until EXIT, so they cannot change while the problem is transformed: SCIPsetBoolParam() then
-// fails with SCIP's fixed-parameter error. Changing numerics tolerances such as numerics/feastol on a retained
-// transform after a floor was published is unsupported: the floor's certificate assumed the old tolerances.
+// The feature's switches. The parameters write params; INIT, which captures the model, copies them into mode, which
+// every callback reads until EXIT: the switches are read when the problem is transformed, and changing them
+// afterwards takes effect at the next transform (SCIPfreeTransform()). Changing numerics tolerances such as
+// numerics/feastol on a retained transform after a floor was published is unsupported: the floor's certificate
+// assumed the old tolerances.
 struct Mode
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
 };
-const char* const switches[] = {"separating/frustratedcycles/enabled","separating/frustratedcycles/bounds",
-   "separating/frustratedcycles/cuts","separating/frustratedcycles/outsidetree"};
 struct State
 {
    Mode params, mode;
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
    bool offerpending = false; // an offer to publish() waited while the objective could be temporary or, in the tree, during event processing
    int publishedrun=0;
-   unsigned fixedswitches = 0; // the switches INIT fixed, one bit each in the order of switches[]; EXIT unfixes them
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
    Packing supports,shortsupports;
@@ -56,7 +54,6 @@ struct State
    bool supported=false;
    std::vector<double> previousroot;
 
-   bool runtimefailed = false;
    bool packed = false;
    bool acted = false;
    double published = -SCIP_INVALID;
@@ -77,12 +74,6 @@ SCIP_DECL_SEPAINIT(initialize)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    s.mode=s.params;
-   // A switch the user fixed stays fixed at EXIT.
-   for( unsigned i=0; i<4; ++i ) if( !SCIPisParamFixed(scip,switches[i]) )
-   {
-      SCIP_CALL( SCIPfixParam(scip,switches[i]) );
-      s.fixedswitches|=1u<<i;
-   }
    if( !s.mode.enabled ) return SCIP_OKAY;
    auto started=Clock::now();
    // The half-point screen can refuse a model that the predictor accepts. It runs only in the configuration whose
@@ -111,12 +102,9 @@ SCIP_DECL_SEPAEXIT(deinitialize)
       SCIP_CALL( SCIPreleaseVar(scip,&f.auxiliary) );
    }
    s.factors.clear(); s.model.reset(); s.supports.clear();s.shortsupports.clear(); s.packed=false;
-   s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
    s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode();
-   for( unsigned i=0; i<4; ++i ) if( s.fixedswitches & (1u<<i) ) { SCIP_CALL( SCIPunfixParam(scip,switches[i]) ); }
-   s.fixedswitches=0;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -307,8 +295,6 @@ SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
    if( !active(s) || (!s.mode.bounds && !s.mode.cuts) ) return SCIP_OKAY;
-   // After an arithmetic refusal at admission, which rejected a candidate, a resumed solve stops at its first node.
-   if( s.runtimefailed ) { SCIP_CALL( SCIPinterruptSolve(scip) ); return SCIP_OKAY; }
    // Other events, and focus below the root, are only checkpoints.
    if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s);
    // A handler earlier in the same dispatch can have asked the solve to stop.
@@ -541,15 +527,15 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
    if( !s || !active(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
-   // After an arithmetic refusal every later admission, also in a resumed solve, stops the solve again.
-   if(s->runtimefailed) { SCIP_CALL_ABORT(SCIPinterruptSolve(scip)); return FALSE; }
+   // The floating-point environment is checked at every admission. An unsafe one stops the solve, since the
+   // certificate's arithmetic no longer holds, but leaves the candidate to SCIP's own checks: rejecting it here could
+   // make a resumed solve, or one that ends before the stop, wrongly report the problem infeasible.
    try {checkPlatform();}
    catch(const Refusal& reason)
    {
-      s->runtimefailed=true;
       SCIPinfoMessage(scip,nullptr,"frustratedcycles arithmetic refusal at admission: %s\n",reason.what());
       SCIP_CALL_ABORT(SCIPinterruptSolve(scip));
-      return FALSE;
+      return TRUE;
    }
    auto started=Clock::now();
    if( SCIPsolIsOriginal(sol) ) SCIPsolRecomputeObj(sol,scip->set,scip->stat,scip->origprob);
@@ -609,9 +595,9 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs); fixed while the problem is transformed",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only; fixed while the problem is transformed",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows; fixed while the problem is transformed",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows; fixed while the problem is transformed, whose tolerances must not change after a floor is published",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs); read when the problem is transformed",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only; read when the problem is transformed",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows; read when the problem is transformed",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows; read when the problem is transformed, and changing it afterwards takes effect at the next transform",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }

@@ -6,14 +6,15 @@
 extern "C" {
 #endif
 /** Includes the frustrated-cycles separator. Its switches separating/frustratedcycles/{enabled,bounds,cuts,outsidetree}
- *  are fixed while the problem is transformed; changing numerics tolerances on a retained transform after a floor was
- *  published is unsupported, since the floor's certificate assumed the old tolerances. */
+ *  are read when the problem is transformed; changing them afterwards takes effect at the next transform
+ *  (SCIPfreeTransform()). Changing numerics tolerances on a retained transform after a floor was published is
+ *  unsupported, since the floor's certificate assumed the old tolerances. */
 SCIP_EXPORT SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip);
 /** Whether this handler is the built-in frustrated-cycles event handler, identified by its event callback. */
 SCIP_EXPORT SCIP_Bool SCIPfrustratedcyclesIsBuiltin(SCIP_EVENTHDLR* eventhdlr);
 /** Whether the capture at transformation accepted the original model. Without an accepted model the
  *  separator, its node-focus event and its expression hook do nothing. The answer ignores the switch, which is
- *  fixed while the problem is transformed. Capture runs once, in SEPAINIT, before presolve, so FALSE
+ *  read at transformation. Capture runs once, in SEPAINIT, before presolve, so FALSE
  *  holds until the transformed problem is freed. */
 SCIP_EXPORT SCIP_Bool SCIPfrustratedcyclesCaptured(SCIP* scip);
 /* Private provenance hook: never identifies a model by its name or degree. */
