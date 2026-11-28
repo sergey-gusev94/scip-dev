@@ -53,14 +53,21 @@ static void graphTests()
    for( int i=0; i<6; ++i ) huge.atoms.push_back({i,i+1,std::numeric_limits<double>::max(),true});
    check(packingCap(huge)==std::numeric_limits<double>::infinity(),"overflowing cap was not unbounded");
    for( const Packing* p : {&shortpack,&overloaded,&longpack} ) check(graph.certify(Interval(-1.5),*p,prefix).lo()<=packingCap(triangle),"packing above the cap");
-   // A search ended by its stop test leaves a proposal the checker accepts.
+   // A search ended by its stop test after it found a support keeps the supports found so far: their certified
+   // prefix is nonempty and raises the bound. The stop is allowed one more poll each time until a support is found.
    std::vector<Atom> complete;
    for( int u=0; u<6; ++u ) for( int v=u+1; v<6; ++v ) complete.push_back({u,v,1.0,true});
-   Graph k6(complete); int polls=0; scans=0;
-   Packing stopped = k6.longPacking(scans,100000000,[&polls]() { return ++polls>3; });
-   std::uint64_t fullscans=0; Packing full = k6.longPacking(fullscans);
-   check(polls>3 && stopped.size()<full.size(),"stop test did not end the long search");
-   check(k6.certify(Interval(-15.0),stopped,prefix).lo()>=-15.0,"stopped long packing was not certified");
+   Graph k6(complete); int fullpolls=0; std::uint64_t fullscans=0;
+   Packing full = k6.longPacking(fullscans,100000000,[&fullpolls]() { ++fullpolls; return false; });
+   Packing stopped;
+   for( int allowed=1; allowed<=fullpolls && stopped.empty(); ++allowed )
+   {
+      int polls=0; scans=0;
+      stopped = k6.longPacking(scans,100000000,[&polls,allowed]() { return ++polls>allowed; });
+   }
+   check(!stopped.empty() && stopped.size()<full.size(),"stop test did not end the long search after a support");
+   double stoppedbound=k6.certify(Interval(-15.0),stopped,prefix).lo();
+   check(prefix>0 && stoppedbound>-15.0,"stopped long packing lost its certified supports");
    for( int pattern=0; pattern<8; ++pattern )
    {
       double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
@@ -309,40 +316,59 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 // Scaling the objective instead, with no offset, makes the floor itself large: the cap -scale then decides. At
 // scale 2^20 it skips; at 2^18 its least allowance stays below the cutoff epsilon, the packing runs, and publish()
 // refuses the floor, whose own magnitudes are larger.
+// Without a finite limit outside the tree, and in the tree under one, the long packing runs at the root at once;
+// with cuts off, the counters' arcs count only its work.
+// In the reserve, a plugin probing with a changed objective coefficient adds a row: that checkpoint neither runs the
+// long packing nor publishes, and the next one after probing does both.
 static int latePackings=0,skippedPackings=0,publications=0,conversionRefusals=0;
+static unsigned long long packingArcs=0;
 static SCIP_DECL_MESSAGEINFO(countLatePackings)
 {
    (void)messagehdlr,(void)file;
    if(!msg) return;
+   if(std::strstr(msg,"frustratedcycles counters:")) std::sscanf(std::strstr(msg,"arcs="),"arcs=%llu",&packingArcs);
    if(std::strstr(msg,"frustratedcycles long packing:")) ++latePackings;
    if(std::strstr(msg,"frustratedcycles packing skipped:")) ++skippedPackings;
    if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
    if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
 static int rootwait=0;
+static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1;
 static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
 {
    (void)eventhdlr,(void)event,(void)eventdata;
-   if(SCIPgetDepth(scip)==0 && SCIPgetNRuns(scip)==1) std::this_thread::sleep_for(std::chrono::milliseconds(rootwait));
+   if(SCIPgetDepth(scip)!=0 || SCIPgetNRuns(scip)!=1) return SCIP_OKAY;
+   std::this_thread::sleep_for(std::chrono::milliseconds(rootwait));
+   if(!probeInReserve) return SCIP_OKAY;
+   SCIP_VAR* t[2]; for(int i=0;i<2;++i) SCIP_CALL(SCIPgetTransformedVar(scip,probeVars[i],&t[i]));
+   probeBefore=publications;
+   SCIP_CALL(SCIPstartProbing(scip)); SCIP_CALL(SCIPnewProbingNode(scip));
+   SCIP_CALL(SCIPchgVarObjProbing(scip,t[0],2*SCIPvarGetObj(t[0])));
+   SCIP_ROW* row=nullptr; SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"probing_row",-100,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+   SCIP_CALL(SCIPaddVarToRow(scip,row,t[0],1)); SCIP_CALL(SCIPaddVarToRow(scip,row,t[1],1));
+   SCIP_Bool infeasible=FALSE; SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible)); SCIP_CALL(SCIPreleaseRow(scip,&row));
+   probeLate=latePackings; probePublications=publications;
+   SCIP_CALL(SCIPclearCuts(scip)); SCIP_CALL(SCIPendProbing(scip));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(catchRootLP){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static int latePackingTest(double timelimit,int wait,double offset=0,bool cuts=false,double scale=1)
+static int latePackingTest(double timelimit,int wait,double offset=0,bool cuts=false,double scale=1,bool outside=true)
 {
  rootwait=wait;
- latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;packingArcs=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
  call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
  call(SCIPcreateProbBasic(s,"late long packing"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
- call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",cuts));call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",TRUE));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",cuts));call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
  SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-offset-10*scale,-offset+10*scale,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
  SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
  call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ probeVars[0]=z;probeVars[1]=y[0];
  if(wait){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"waitroot","waits after the root LP",waitAfterRootLP,nullptr));call(SCIPsetEventhdlrInit(s,h,catchRootLP));}
  call(SCIPsolve(s));
  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
@@ -517,7 +543,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,0)==0,"long packing waited without a time limit"); check(latePackingTest(30,0)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,1100)==0,"long packing ran after half of the time limit"); check(latePackingTest(3,2800)==1,"long packing did not run in the final reserve"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,0,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,0,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,0,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,0,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,0,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,0)==0 && packingArcs>0,"long packing waited without a time limit"); check(latePackingTest(30,0,0,false,1,false)==0 && packingArcs>0,"long packing waited in the tree"); check(latePackingTest(30,0)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,1100)==0,"long packing ran after half of the time limit"); check(latePackingTest(3,2800)==1,"long packing did not run in the final reserve"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); probeInReserve=true; latePackingTest(3,2800); probeInReserve=false; check(probeBefore>=1 && probeLate==0 && probePublications==probeBefore,"checkpoint acted while probing changed the objective"); check(latePackings==1 && publications>probePublications,"long packing did not run after probing"); latePackingTest(30,0,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,0,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,0,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,0,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,0,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

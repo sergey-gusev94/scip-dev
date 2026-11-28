@@ -132,8 +132,9 @@ public:
    }
    int nvertices() const { return static_cast<int>(adjacency.size()); }
 
+   /** stop() is polled every 4096 arc scans; when it returns true, the search returns no cycle. */
    Cycle shortest(int root, const std::vector<double>& length, bool separation, double threshold,
-      std::uint64_t& scans, std::uint64_t limit) const
+      std::uint64_t& scans, std::uint64_t limit, const std::function<bool()>& stop = nullptr) const
    {
       int start = 2*root, target = start+1;
       std::vector<double> distance(2*adjacency.size(), INFINITY);
@@ -163,6 +164,7 @@ public:
             {
                if( scans >= limit ) return Cycle();
                ++scans;
+               if( stop && scans%4096 == 0 && stop() ) return Cycle();
                int edge = neighbour.second;
                bool odd = separation ? choice != 0 : atoms[edge].odd;
                double cost = separation && odd ? 1.0-length[edge] : length[edge];
@@ -321,7 +323,7 @@ public:
             for( ;; )
             {
                if( stop && stop() ) break;
-               Cycle cycle = shortest(root,length,false,std::min(1.0,1.2*phase),scans,limit);
+               Cycle cycle = shortest(root,length,false,std::min(1.0,1.2*phase),scans,limit,stop);
                if( cycle.empty() ) break;
                if( incidence+cycle.size() > 1000000 ) return support;
                double gamma = INFINITY;

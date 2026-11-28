@@ -27,7 +27,9 @@ struct State
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
+   bool deferlong = false; // outside the tree under a finite time limit, the long packing waits; set per run
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
+   bool offerpending = false; // an offer to publish() waited while the objective could be temporary
    int publishedrun=0;
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
@@ -87,7 +89,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false; s.cap=SCIP_INVALID;
+   s.deferlong=false; s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -107,11 +109,20 @@ double cutoffEpsilon(SCIP* scip)
 {
    return (Interval(SCIPepsilon(scip))*Interval(SCIPgetTransObjscale(scip))).lo();
 }
+// In probing and diving a plugin can change objective coefficients temporarily, and the native witness prices the
+// coefficients it reads.
+bool objectiveTemporary(SCIP* scip)
+{
+   return SCIPinProbing(scip) || SCIPinDive(scip);
+}
 SCIP_RETCODE publish(SCIP* scip,State& s)
 {
    if(!s.packed || !s.bounds) return SCIP_OKAY;
    // The floor bounds the objective over the current columns only; an active pricer can add more.
    if(SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
+   // The offer waits for the next checkpoint with the objective restored.
+   if(objectiveTemporary(scip)) { s.offerpending=true; return SCIP_OKAY; }
+   s.offerpending=false;
    // A restart discards a floor published outside the tree; nothing is retained.
    if(s.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
       try
@@ -175,24 +186,23 @@ bool refusalCertain(SCIP* scip,State& s,double& least)
    least=(Interval(gammaBound(16))*magnitude).lo();
    return least>cutoffEpsilon(scip);
 }
-bool finiteTimeLimit(SCIP* scip,double& limit)
+// SCIP's own record of whether the time limit is finite, which it updates whenever a limit changes.
+bool finiteTimeLimit(SCIP* scip)
 {
-   limit=SCIPinfinity(scip);
-   return SCIPgetRealParam(scip,"limits/time",&limit)==SCIP_OKAY && !SCIPisInfinity(scip,limit);
+   return scip->set->istimelimitfinite;
 }
-// The long packing only improves the independent floor. Outside the tree under a finite time limit it waits, so
-// that solves which finish early do not pay for it.
-bool deferLongPacking(SCIP* scip,const State& s)
+double timeLimit(SCIP* scip)
 {
-   double limit;
-   return s.outsidetree && finiteTimeLimit(scip,limit);
+   double limit=SCIPinfinity(scip);
+   SCIP_CALL_ABORT( SCIPgetRealParam(scip,"limits/time",&limit) );
+   return limit;
 }
 // A waiting long packing is due in the final reserve of the time limit T, from T - min(5 s, T/12) on: the reserve
 // Discopt keeps for its exit stage, where it runs its long packing.
 bool longPackingDue(SCIP* scip)
 {
-   double limit;
-   if(!finiteTimeLimit(scip,limit)) return true;
+   if(!finiteTimeLimit(scip)) return true;
+   double limit=timeLimit(scip);
    return SCIPgetSolvingTime(scip)>=limit-std::min(5.0,limit/12);
 }
 void longPack(State& s,const Graph& graph,const std::function<bool()>& stop=nullptr)
@@ -203,27 +213,47 @@ void longPack(State& s,const Graph& graph,const std::function<bool()>& stop=null
    assert(longbound<=packingCap(*s.model));
    if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
 }
-// Runs a waiting long packing once it is due, at any node, and publishes its floor. The packing reads only the
+// Runs a waiting long packing once it is due, at any node, and offers its floor. The packing reads only the
 // captured model, and the floor's conversion only global bounds and global constraints, so the floor is global.
-SCIP_RETCODE lateLongPacking(SCIP* scip,State& s)
+// The search stops at nine tenths of the time left, like Discopt's exit stage; certification and publication run
+// after that deadline. An expired or interrupted solve skips the packing.
+void lateLongPacking(SCIP* scip,State& s)
 {
-   if(!s.longpending || !longPackingDue(scip)) return SCIP_OKAY;
    s.longpending=false;
-   auto started=Clock::now();
-   // Like Discopt's exit stage, the search stops at nine tenths of the time left; the cycles found by then are
-   // certified as usual.
+   bool finite=finiteTimeLimit(scip);
+   double left=finite ? timeLimit(scip)-SCIPgetSolvingTime(scip) : SCIPinfinity(scip);
+   // SCIPisStopped() would change the solve's status and clock bookkeeping, so only the interruption flag is read.
+   if( left<=0.0 || SCIPisSolveInterrupted(scip) )
+   {
+      SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing skipped: solving_time=%.3f time_left=%.3f\n",SCIPgetSolvingTime(scip),left);
+      return;
+   }
    bool stopped=false;
    std::function<bool()> stop;
-   double limit;
-   if(finiteTimeLimit(scip,limit))
+   if( finite )
    {
-      auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.9*std::max(0.0,limit-SCIPgetSolvingTime(scip))));
-      stop=[&stopped,deadline]() { return stopped=stopped || Clock::now()>=deadline; };
+      auto started=Clock::now(); double budget=0.9*left;
+      stop=[&stopped,started,budget]() { return stopped=stopped || std::chrono::duration<double>(Clock::now()-started).count()>=budget; };
    }
    try { longPack(s,Graph(s.model->atoms),stop); }
    catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
    SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing: solving_time=%.3f depth=%d bound=%.17g stopped=%d\n",SCIPgetSolvingTime(scip),SCIPgetDepth(scip),s.bound,stopped?1:0);
-   SCIP_CALL( publish(scip,s) );
+}
+// A checkpoint: node focus, an LP solve, a row added to the separation storage, or root separation. None acts
+// while the objective can be temporary. A checkpoint retries an offer that waited for that, and runs a waiting long
+// packing once it is due. offered is the bound this callback has already offered to publish(), if any; an
+// unchanged bound is not offered again.
+SCIP_RETCODE checkpoint(SCIP* scip,State& s,const double* offered=nullptr)
+{
+   if( objectiveTemporary(scip) ) return SCIP_OKAY;
+   bool offer=s.offerpending;
+   auto started=Clock::now();
+   if( s.longpending && longPackingDue(scip) )
+   {
+      lateLongPacking(scip,s);
+      offer=offer || !offered || s.bound!=*offered;
+   }
+   if( offer ) { SCIP_CALL( publish(scip,s) ); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
 }
@@ -231,10 +261,9 @@ SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
    if( !s.enabled || (!s.bounds && !s.cuts) || !s.model ) return SCIP_OKAY;
-   // Other events, and focus below the root, only check a waiting long packing.
-   if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
+   // Other events, and focus below the root, are only checkpoints.
+   if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s);
    auto started=Clock::now();
-   bool fresh=false; double offered=-SCIP_INVALID; // the short packing's floor, if offered to publish() in this callback
    bool skip=false;
    if( !s.packed && s.outsidetree && s.bounds && !s.cuts )
    {
@@ -249,6 +278,7 @@ SCIP_DECL_EVENTEXEC(focus)
       }
       catch( const Refusal& ) {}
    }
+   bool offered=false; double offeredbound=0.0; // the bound offered to publish() in this callback, if any
    if( !skip && !s.packed )
    {
       try
@@ -260,12 +290,12 @@ SCIP_DECL_EVENTEXEC(focus)
          s.supports.resize(prefix); s.shortsupports=s.supports;
          s.packed=true;
          SCIP_CALL( publish(scip,s) );
-         fresh=true; offered=s.bound;
+         offered=true; offeredbound=s.bound;
          // Long packing only prices the optional independent floor. Root
          // separation uses the short supports and its own LP-dependent oracle.
          if(s.bounds)
          {
-            if(deferLongPacking(scip,s)) s.longpending=true;
+            if(s.deferlong) s.longpending=true;
             else longPack(s,graph);
          }
          s.packed=true;
@@ -274,19 +304,21 @@ SCIP_DECL_EVENTEXEC(focus)
       SCIP_CALL( SCIPfrustratedcyclesInventory(scip) );
    }
    // Offer the floor once per callback: again only if a long packing raised the bound after the first offer.
-   if( !fresh || s.bound!=offered ) { SCIP_CALL( publish(scip,s) ); }
+   if( !offered || s.bound!=offeredbound ) { SCIP_CALL( publish(scip,s) ); offered=true; offeredbound=s.bound; }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
-   return lateLongPacking(scip,s);
+   return checkpoint(scip,s,&offeredbound);
 }
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    if( s.enabled && s.model )
    {
-      // Outside the tree, LP solves and rows added to the separation storage are further checkpoints for a
-      // waiting long packing, since few nodes may be focused in the final reserve.
+      // Outside the tree under a finite time limit the long packing waits, so that solves which finish early do
+      // not pay for it. LP solves and rows added to the separation storage are then further checkpoints, since
+      // few nodes may be focused in the final reserve.
+      s.deferlong=s.outsidetree && s.bounds && finiteTimeLimit(scip);
       s.caught=SCIP_EVENTTYPE_NODEFOCUSED;
-      if( s.outsidetree && s.bounds ) s.caught|=SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_ROWADDEDSEPA;
+      if( s.deferlong ) s.caught|=SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_ROWADDEDSEPA;
       SCIP_CALL( SCIPcatchEvent(scip,s.caught,s.events,nullptr,nullptr) );
    }
    return SCIP_OKAY;
@@ -337,7 +369,7 @@ SCIP_DECL_SEPAEXECLP(separate)
 {
    State& s=*reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    *result=SCIP_DIDNOTRUN;
-   if(s.enabled && s.model) { SCIP_CALL( lateLongPacking(scip,s) ); }
+   if(s.enabled && s.model) { SCIP_CALL( checkpoint(scip,s) ); }
    if(!s.enabled || !s.cuts || !s.model || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
    ++s.opportunities;
    if(s.rootrounds>=100 || s.shortrows+s.longrows>=2000) return SCIP_OKAY;
