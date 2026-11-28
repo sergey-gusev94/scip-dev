@@ -305,7 +305,7 @@ static int caughtEntries(SCIP* scip,SCIP_EVENTTYPE& mask)
       if(scip->eventfilter->eventhdlrs[i]==h && scip->eventfilter->eventtypes[i]!=SCIP_EVENTTYPE_DISABLED) { mask|=scip->eventfilter->eventtypes[i]; ++n; }
    return n;
 }
-static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;static bool outsidemode=false;static bool switchBeforeRestart=false,restartActive=false;
+static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;static bool outsidemode=false;static bool restartActive=false;
 static SCIP_DECL_EVENTEXEC(restartRecordRoot)
 {
  if(SCIPgetDepth(scip)!=0) return SCIP_OKAY;
@@ -320,7 +320,7 @@ static SCIP_DECL_EVENTEXEC(restartRecordRoot)
  if(!outsidemode && SCIPgetOrigObjoffset(scip)==0 && supported) check(internal<=endpoint+SCIPepsilon(scip),"restart floor exceeded its new witness beyond cutoff epsilon");
  if(!outsidemode && SCIPgetNRuns(scip)==1 && SCIPgetOrigObjoffset(scip)>=1048576) check(SCIPisInfinity(scip,-internal),"large cancelling offsets did not refuse first publication");
  std::printf("root run=%d endpoint_supported=%d endpoint=%.17g internal=%.17g original=%.17g epsilon=%.17g\n",SCIPgetNRuns(scip),supported,endpoint,internal,ext,SCIPepsilon(scip));
- if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));if(switchBeforeRestart) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/bounds",FALSE));SCIP_CALL(SCIPrestartSolve(scip));}
+ if(!requested){requested=true;if(changedpresolve) SCIP_CALL(SCIPsetIntParam(scip,"presolving/maxrounds",-1));SCIP_CALL(SCIPrestartSolve(scip));}
  return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINITSOL(restartStart){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
@@ -392,13 +392,23 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
    if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
    if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
-// startLimit, startClock and the parameter startSwitch, when not negative or null, are set after the separators'
-// INITSOL and before the root is focused, startSwitch to startValue; rootClock is set by a separator that runs just
-// before frustratedcycles in the first root round. With startSwitch the model is then solved again, and first*
-// record the first solve.
-static double startLimit=-1,startClock=-1,rootClock=-1;static bool disableAtRoot=false,rootSeparated=false;
-static const char* startSwitch=nullptr;static SCIP_Bool startValue=FALSE;
-static int firstLate=-1,firstPublications=-1;static unsigned long long firstArcs=0;
+// startLimit and startClock, when not negative, are set after the separators' INITSOL and before the root is
+// focused; rootClock is set by a separator that runs just before frustratedcycles in the first root round. With
+// trySwitches, both also try to flip each of the four switches, and refusedSwitches counts SCIP's refusals.
+static double startLimit=-1,startClock=-1,rootClock=-1;static bool trySwitches=false,rootSeparated=false;static int refusedSwitches=0;
+static const char* const switchNames[]={"separating/frustratedcycles/enabled","separating/frustratedcycles/bounds","separating/frustratedcycles/cuts","separating/frustratedcycles/outsidetree"};
+// Tries to flip each switch; returns how many SCIP refused as fixed. A flip that succeeds is undone.
+static int refuseSwitches(SCIP* scip)
+{
+ int refused=0;
+ for(const char* name : switchNames)
+ {
+  SCIP_Bool value=FALSE; call(SCIPgetBoolParam(scip,name,&value));
+  SCIP_RETCODE r=SCIPsetBoolParam(scip,name,!value);
+  if(r==SCIP_PARAMETERWRONGVAL) ++refused; else { call(r); call(SCIPsetBoolParam(scip,name,value)); }
+ }
+ return refused;
+}
 static SCIP_EVENTTYPE initsolMask,rootMask;static int initsolEntries=-1,rootEntries=-1;
 static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1,probeCalls=0;
 // Counts the calls of the frustratedcycles separator in probing, which returns DIDNOTRUN without cuts.
@@ -416,7 +426,7 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
    rootSeparated=true;
    if(rootClock>=0) SCIPclockSetTime(scip->stat->solvingtime,rootClock);
    rootEntries=caughtEntries(scip,rootMask);
-   if(disableAtRoot) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",FALSE));
+   if(trySwitches) refusedSwitches+=refuseSwitches(scip);
    probeBefore=publications;
    if(probeInReserve)
    {
@@ -435,10 +445,10 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
    return SCIP_OKAY;
 }
 // At the first root event of type triggerAt, this handler raises a termination request or Ctrl-C, expires the time
-// limit, or switches outside-tree bounds off. Caught at INIT, it precedes frustratedcycles in the global event filter,
+// limit. Caught at INIT, it precedes frustratedcycles in the global event filter,
 // so frustratedcycles then handles the same event before SCIP's next limit check records the stop. At an LP solve it
 // also moves the clock into the reserve, which makes that LP solve a due checkpoint.
-enum class Trigger { terminate, ctrlC, expire, intoTree };
+enum class Trigger { terminate, ctrlC, expire };
 static SCIP_EVENTTYPE triggerAt=SCIP_EVENTTYPE_DISABLED;static Trigger triggerAction=Trigger::terminate;static bool triggered=false;
 // With watchNesting, inEvent marks SCIP's processing of a node focus or LP event, from this handler, first in the
 // filter, to the handler caught at INITSOL, after frustratedcycles; a dual bound event processed in between is nested
@@ -468,7 +478,6 @@ static SCIP_DECL_EVENTEXEC(triggerStop)
    if(triggerAt==SCIP_EVENTTYPE_LPSOLVED) SCIPclockSetTime(scip->stat->solvingtime,triggerAction==Trigger::expire ? 31 : 28);
    if(triggerAction==Trigger::terminate) SCIPtryTerminate();
    else if(triggerAction==Trigger::ctrlC) std::raise(SIGINT);
-   else if(triggerAction==Trigger::intoTree) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/outsidetree",FALSE));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(catchTrigger)
@@ -518,7 +527,7 @@ static SCIP_DECL_EVENTINITSOL(startTiming)
    (void)eventhdlr;
    if(startLimit>=0) SCIP_CALL(SCIPsetRealParam(scip,"limits/time",startLimit));
    if(startClock>=0) SCIPclockSetTime(scip->stat->solvingtime,startClock);
-   if(startSwitch) SCIP_CALL(SCIPsetBoolParam(scip,startSwitch,startValue));
+   if(trySwitches) refusedSwitches+=refuseSwitches(scip);
    initsolEntries=caughtEntries(scip,initsolMask);
    return SCIP_OKAY;
 }
@@ -544,9 +553,9 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,offset,scale);
  probeVars[0]=z;probeVars[1]=y[0];
- bool rootplugin=rootclock>=0 || disableAtRoot || probeInReserve;
+ bool rootplugin=rootclock>=0 || trySwitches || probeInReserve;
  if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
- if(startLimit>=0 || startClock>=0 || startSwitch || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
+ if(startLimit>=0 || startClock>=0 || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit, clock and mode after INITSOL",ignoreEvent,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));}
  bool trigger=triggerAt!=SCIP_EVENTTYPE_DISABLED;
  triggered=false;inEvent=false;nestedBoundEvents=0;separatedInEvent=0;
  if(trigger || watchNesting){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"triggerstop","stops the solve at a root event",triggerStop,nullptr));call(SCIPsetEventhdlrInit(s,h,catchTrigger));}
@@ -561,25 +570,8 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  if(!roundClocks.empty()) check(roundPackings.size()==roundClocks.size() && SCIPgetStatus(s)==SCIP_STATUS_TIMELIMIT,"root rounds did not all find a cut before the time limit");
  else if(trigger && triggerAction==Trigger::expire) check(SCIPgetStatus(s)==SCIP_STATUS_TIMELIMIT,"moved clock did not reach the time limit");
  else if(trigger && triggerAction==Trigger::ctrlC) check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"Ctrl-C did not interrupt the solve");
- else if((trigger && triggerAction!=Trigger::intoTree) || terminateAtPublication) { SCIPresetInterrupted(); check(SCIPgetStatus(s)==SCIP_STATUS_TERMINATE,"the termination request did not stop the solve"); }
+ else if(trigger || terminateAtPublication) { SCIPresetInterrupted(); check(SCIPgetStatus(s)==SCIP_STATUS_TERMINATE,"the termination request did not stop the solve"); }
  else check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
- if(startSwitch)
- {
-  // The switch takes effect at the next solve. Freeing the transformed problem reports the first solve's counters.
-  call(SCIPfreeTransform(s)); firstLate=latePackings; firstPublications=publications; firstArcs=packingArcs;
-  latePackings=0; skippedLate=0; publications=0; packingArcs=0; rootSeparated=false;
-  call(SCIPsolve(s)); check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve after the switch failed");
- }
- if(disableAtRoot)
- {
-  // The feature was disabled during the solve: once the solve is freed, no event stays caught, and enabled again it
-  // solves the model afresh.
-  SCIP_EVENTTYPE mask; call(SCIPfreeSolve(s,FALSE)); check(caughtEntries(s,mask)==0,"an event stayed caught after the solve");
-  call(SCIPfreeTransform(s)); call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
-  disableAtRoot=false; rootSeparated=false; call(SCIPsolve(s)); disableAtRoot=true;
-  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve after re-enabling failed");
-  call(SCIPfreeSolve(s,FALSE)); check(caughtEntries(s,mask)==0,"an event stayed caught after the second solve");
- }
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
  return latePackings;
 }
@@ -627,11 +619,7 @@ static void latePackingTests()
  separateAtFirstLp=true;
  latePackingTest(30,-1,0,false,1,false); check(separatedInEvent>=1 && nestedBoundEvents==0 && publications==1,"the separator published into the tree inside an LP event");
  separateAtFirstLp=false;
- // Outside-tree bounds switched off at the root LP solve, which moves the clock into the reserve: the feature is off
- // at once, so the long packing due there does not run and only the root's floor is published.
- triggerAt=SCIP_EVENTTYPE_LPSOLVED; triggerAction=Trigger::intoTree;
- check(latePackingTest(30,-1)==0 && nestedBoundEvents==0 && publications==1,"switching outside-tree bounds off did not turn the feature off");
- triggerAt=SCIP_EVENTTYPE_DISABLED; triggerAction=Trigger::terminate; watchNesting=false;
+ watchNesting=false;
  // Node focus and LP solves are caught at INITSOL, rows added to the separation storage are not, and the root
  // packing, which defers the long packing, catches nothing.
  latePackingTest(30,20);
@@ -640,20 +628,11 @@ static void latePackingTests()
  // A row added at the first LP solve, with and without a time limit; assertions in SCIP's event filter check that
  // its event is not processed inside the LP event.
  rowAtFirstLp=true; latePackingTest(1e20,-1); latePackingTest(30,-1); rowAtFirstLp=false;
- // Outside-tree bounds switched on after INITSOL: that solve neither packs nor publishes; the next, outside the tree,
- // defers its long packing. Bounds switched off after INITSOL: that solve neither packs nor publishes, nor does the
- // next.
- startSwitch="separating/frustratedcycles/outsidetree"; startValue=TRUE;
- check(latePackingTest(30,-1,0,false,1,false)==0 && firstLate==0 && firstArcs==0 && firstPublications==0,"outside-tree bounds switched on after INITSOL did not turn the feature off");
- check(packingArcs==0 && publications==1,"outside-tree bounds switched on did not take effect at the next transform");
- startSwitch="separating/frustratedcycles/bounds"; startValue=FALSE;
- check(latePackingTest(30,28)==0 && firstLate==0 && firstPublications==0,"bounds switched off after INITSOL did not turn the feature off");
- check(publications==0 && skippedLate==0,"bounds switched off did not take effect at the next transform");
- // The feature disabled after INITSOL, with its events caught: that solve packs and publishes nothing.
- startSwitch="separating/frustratedcycles/enabled"; startValue=FALSE;
- latePackingTest(30,-1); check(firstPublications==0 && firstArcs==0 && firstLate==0,"the feature disabled after INITSOL packed or published");
- startSwitch=nullptr;
- disableAtRoot=true; latePackingTest(30,-1); disableAtRoot=false;
+ // The switches are fixed while the problem is transformed: after INITSOL and at the root, SCIP refuses to change
+ // each of them, and the solve runs as configured, publishing its floor once.
+ trySwitches=true; refusedSwitches=0;
+ check(latePackingTest(30,-1)==0 && refusedSwitches==8 && publications==1,"a switch changed while the problem was transformed");
+ trySwitches=false;
  latePackingTest(30,-1,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor");
  latePackingTest(30,-1,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept");
  latePackingTest(30,-1,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()");
@@ -663,16 +642,17 @@ static void latePackingTests()
 
 // A solve on a transformed problem that SCIPpresolve(), and possibly a solve under a zero node limit that stops in
 // SCIP_STAGE_SOLVING, already used. That solve is freed with the transform kept (freed), or as SCIP's newstart does,
-// which marks a restart (newstart). With the switches unchanged the feature runs; with any switch changed it
-// subscribes to no event and publishes nothing.
+// which marks a restart (newstart). While the problem is transformed SCIP refuses to change any switch; the next solve
+// runs the feature as configured and publishes as often as a solve right after SCIPpresolve(). After
+// SCIPfreeTransform() the switches can change again.
 enum class Kept { presolved, freed, newstart };
-static void staleSnapshotTest(bool outside,Kept kept,const char* change,SCIP_Bool value)
+static int staleSnapshotTest(bool outside,Kept kept)
 {
  publications=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
  call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
- call(SCIPcreateProbBasic(s,"stale snapshot"));
+ call(SCIPcreateProbBasic(s,"kept transform"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",!outside));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
@@ -686,78 +666,67 @@ static void staleSnapshotTest(bool outside,Kept kept,const char* change,SCIP_Boo
   call(SCIPfreeSolve(s,kept==Kept::newstart));call(SCIPsetLongintParam(s,"limits/nodes",-1));
   check(caughtEntries(s,mask)==0,"an event stayed caught after the zero node limit solve");
  }
- if(change) call(SCIPsetBoolParam(s,change,value));
+ check(refuseSwitches(s)==4,"a switch changed while the problem was transformed");
  call(SCIPsolve(s));
  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve on the kept transform failed");
- SCIP_EVENTTYPE mask;int entries=caughtEntries(s,mask);
- if(change) check(entries==0 && publications==0,"a solve after its switches changed subscribed or published");
- else check(entries>=1 && publications>=1,"a solve with unchanged switches did not run the feature");
+ SCIP_EVENTTYPE mask;
+ check(caughtEntries(s,mask)>=1 && publications>=1,"the solve on the kept transform did not run the feature");
+ int published=publications;
+ call(SCIPfreeTransform(s)); check(refuseSwitches(s)==0,"a switch stayed fixed after the transform was freed");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
+ return published;
 }
 static void staleSnapshotTests()
 {
- for(Kept kept : {Kept::presolved,Kept::freed,Kept::newstart}) for(bool outside : {false,true})
+ for(bool outside : {false,true})
  {
-  staleSnapshotTest(outside,kept,nullptr,FALSE);
-  staleSnapshotTest(outside,kept,"separating/frustratedcycles/enabled",FALSE);
-  staleSnapshotTest(outside,kept,"separating/frustratedcycles/outsidetree",!outside);
-  staleSnapshotTest(outside,kept,"separating/frustratedcycles/bounds",FALSE);
+  int reference=staleSnapshotTest(outside,Kept::presolved);
+  check(staleSnapshotTest(outside,Kept::freed)==reference && staleSnapshotTest(outside,Kept::newstart)==reference,"a kept transform changed the feature's publications");
  }
 }
 
 #if defined(__SSE2__)
-// A kept transform, then a switch changed (or none): in the next presolve's INITPRE a probe reads the basic-powers
-// hook and submits the feasible point y = 0, z = 0 with flush-to-zero and denormals-are-zero set, which the feature's
-// admission check refuses. The transform is kept by SCIPpresolve() and SCIPfreeSolve(FALSE), or, with published, by a
-// tree solve stopped at its floor's publication and freed by SCIPfreeSolve(TRUE), which keeps the floor. A changed
-// switch makes the hooks behave as if the feature were absent: the point is stored and the solve finishes. After a
-// publication the hooks stay on: the point is refused and the solve interrupted.
+// SCIPpresolve() and SCIPfreeSolve(FALSE), then in the next presolve's INITPRE a probe reads the basic-powers hook and
+// submits the optimal point y = (1,0,0), z = -1 with flush-to-zero and denormals-are-zero set; the arithmetic
+// environment is restored at once. The feature's admission check refuses the point and interrupts the solve. With
+// resume, SCIPsolve() is called again on the same transform: it stops again instead of rejecting later candidates and
+// reporting the problem infeasible.
 static bool admissionArmed=false,admissionPowers=false,admissionStored=false;static SCIP_VAR* admissionVars[4];
 static SCIP_DECL_PRESOLINITPRE(probeAdmission)
 {
  (void)presol;
  if(!admissionArmed) return SCIP_OKAY;
+ admissionArmed=false;
  admissionPowers=SCIPfrustratedcyclesBasicPowers(scip);
  SCIP_SOL* sol=nullptr; SCIP_CALL(SCIPcreateSol(scip,&sol,nullptr));
- for(SCIP_VAR* v : admissionVars){SCIP_VAR* tv=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,v,&tv));SCIP_CALL(SCIPsetSolVal(scip,sol,tv,0.0));}
+ double values[4]={-1,1,0,0};
+ for(int i=0;i<4;++i){SCIP_VAR* tv=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,admissionVars[i],&tv));SCIP_CALL(SCIPsetSolVal(scip,sol,tv,values[i]));}
  unsigned int csr=_mm_getcsr(); _mm_setcsr(csr|0x8040u);
  SCIP_Bool stored=FALSE; SCIP_RETCODE result=SCIPtrySolFree(scip,&sol,FALSE,FALSE,TRUE,TRUE,TRUE,&stored);
  _mm_setcsr(csr); SCIP_CALL(result); admissionStored=stored;
  return SCIP_OKAY;
 }
-static void admissionTest(bool published,const char* change,SCIP_Bool value)
+static void admissionTest(bool resume)
 {
- publications=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
- SCIP_MESSAGEHDLR* messages=nullptr;
- call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
- call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
- call(SCIPcreateProbBasic(s,"admission after a switch change"));
+ SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPsetIntParam(s,"display/verblevel",0));
+ call(SCIPcreateProbBasic(s,"admission refusal"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,0,1);admissionVars[0]=z;for(int i=0;i<3;++i)admissionVars[i+1]=y[i];
  SCIP_PRESOL* presol=nullptr;call(SCIPincludePresolBasic(s,&presol,"admissionprobe","submits a candidate at INITPRE",0,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
  call(SCIPsetPresolInitpre(s,presol,probeAdmission));
- admissionArmed=false;admissionPowers=false;admissionStored=false;
- if(published)
- {
-  terminateAtPublication=true; call(SCIPsolve(s)); terminateAtPublication=false; SCIPresetInterrupted();
-  check(SCIPgetStage(s)==SCIP_STAGE_SOLVING && publications==1 && SCIPgetDualbound(s)>-1.00002,"the tree solve did not stop at its floor's publication");
-  call(SCIPfreeSolve(s,TRUE));
- }
- else { call(SCIPpresolve(s)); call(SCIPfreeSolve(s,FALSE)); }
- if(change) call(SCIPsetBoolParam(s,change,value));
+ admissionPowers=false;admissionStored=false;
+ call(SCIPpresolve(s));call(SCIPfreeSolve(s,FALSE));
  admissionArmed=true;call(SCIPsolve(s));admissionArmed=false;
- if(change && !published) check(!admissionPowers && admissionStored && SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the hooks acted before INITSOL after a switch changed");
- else check(admissionPowers && !admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not refuse the candidate");
+ check(admissionPowers && !admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not refuse the candidate");
+ if(resume)
+ {
+  call(SCIPsolve(s));
+  check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT && SCIPgetStatus(s)!=SCIP_STATUS_INFEASIBLE,"a resumed solve after an arithmetic refusal did not stop again");
+ }
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
 }
-static void admissionTests()
-{
- admissionTest(false,nullptr,FALSE);
- admissionTest(false,"separating/frustratedcycles/enabled",FALSE);
- admissionTest(false,"separating/frustratedcycles/bounds",FALSE);
- admissionTest(true,"separating/frustratedcycles/enabled",FALSE);
-}
+static void admissionTests() { admissionTest(false); admissionTest(true); }
 #else
 static void admissionTests() {}
 #endif
@@ -929,7 +898,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); restartTest(0,false,true); check(restartActive,"a restart turned the unchanged feature off"); switchBeforeRestart=true; restartTest(0,false,true); switchBeforeRestart=false; check(!restartActive,"a restart kept the feature after a switch changed"); screenTests(); latePackingTests(); staleSnapshotTests(); admissionTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); restartTest(0,false,true); check(restartActive,"a restart turned the feature off"); screenTests(); latePackingTests(); staleSnapshotTests(); admissionTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

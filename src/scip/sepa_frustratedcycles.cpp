@@ -25,26 +25,25 @@ using namespace frustratedcycles;
 namespace
 {
 using Clock = std::chrono::steady_clock;
-// The feature's switches. The parameters write params; INIT, which captures the model, copies them into mode. Every
-// point that subscribes, packs or publishes, and every exported hook, checks params against mode live (active()): any
-// change after INIT turns the feature off at once, on every path, restarts included, and a change takes effect only
-// at the next transform. Once this transform has published a floor, the hooks its certificate relies on, basic
-// powers and the admission check, stay on until EXIT (safeguards()), since SCIP can keep the floor across solves.
+// The feature's switches. The parameters write params; INIT, which captures the model, copies them into mode and fixes
+// the four parameters until EXIT, so they cannot change while the problem is transformed: SCIPsetBoolParam() then
+// fails with SCIP's fixed-parameter error. Changing numerics tolerances such as numerics/feastol on a retained
+// transform after a floor was published is unsupported: the floor's certificate assumed the old tolerances.
 struct Mode
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
-   bool operator==(const Mode& o) const { return enabled==o.enabled && bounds==o.bounds && cuts==o.cuts && outsidetree==o.outsidetree; }
 };
+const char* const switches[] = {"separating/frustratedcycles/enabled","separating/frustratedcycles/bounds",
+   "separating/frustratedcycles/cuts","separating/frustratedcycles/outsidetree"};
 struct State
 {
    Mode params, mode;
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
    bool offerpending = false; // an offer to publish() waited while the objective could be temporary or, in the tree, during event processing
    int publishedrun=0;
-   bool missedfactor = false; // a factor arrived while the feature was off, so its record is incomplete
-   bool floorpublished = false; // this transform has published a floor
+   unsigned fixedswitches = 0; // the switches INIT fixed, one bit each in the order of switches[]; EXIT unfixes them
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
    Packing supports,shortsupports;
@@ -64,15 +63,10 @@ struct State
    SCIP_EVENTHDLR* events = nullptr;
    SCIP_EVENTTYPE caught = SCIP_EVENTTYPE_DISABLED; // the events caught for this solve, dropped at its end
 };
-// Whether the feature may subscribe, pack, publish or change SCIP's behaviour now.
+// Whether the feature acts in this transform.
 bool active(const State& s)
 {
-   return s.mode.enabled && s.params==s.mode && s.model && !s.missedfactor;
-}
-// Whether the hooks a published floor's certificate relies on must act.
-bool safeguards(const State& s)
-{
-   return active(s) || s.floorpublished;
+   return s.mode.enabled && s.model;
 }
 State* state(SCIP* scip)
 {
@@ -83,6 +77,12 @@ SCIP_DECL_SEPAINIT(initialize)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    s.mode=s.params;
+   // A switch the user fixed stays fixed at EXIT.
+   for( unsigned i=0; i<4; ++i ) if( !SCIPisParamFixed(scip,switches[i]) )
+   {
+      SCIP_CALL( SCIPfixParam(scip,switches[i]) );
+      s.fixedswitches|=1u<<i;
+   }
    if( !s.mode.enabled ) return SCIP_OKAY;
    auto started=Clock::now();
    // The half-point screen can refuse a model that the predictor accepts. It runs only in the configuration whose
@@ -114,7 +114,9 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode(); s.missedfactor=false; s.floorpublished=false;
+   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode();
+   for( unsigned i=0; i<4; ++i ) if( s.fixedswitches & (1u<<i) ) { SCIP_CALL( SCIPunfixParam(scip,switches[i]) ); }
+   s.fixedswitches=0;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -196,7 +198,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
             if(mapped.lo()<publicationThreshold(*s.model)) return SCIP_OKAY;
             if(s.mode.outsidetree) { SCIP_CALL( SCIPpublishLowerbound(scip,effective) ); }
             else { SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) ); }
-            s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true; s.floorpublished=true;
+            s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
             SCIPinfoMessage(scip,nullptr,"frustratedcycles publication: safe_endpoint=%.17g published_original=%.17g internal=%.17g obj_integral=%d conversion_allowance=%.17g cutoff_epsilon=%.17g\n",endpoint,s.published,effective,SCIPisObjIntegral(scip),reserve,cutoffepsilon);
          }
       }
@@ -305,6 +307,8 @@ SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
    if( !active(s) || (!s.mode.bounds && !s.mode.cuts) ) return SCIP_OKAY;
+   // After an arithmetic refusal at admission, which rejected a candidate, a resumed solve stops at its first node.
+   if( s.runtimefailed ) { SCIP_CALL( SCIPinterruptSolve(scip) ); return SCIP_OKAY; }
    // Other events, and focus below the root, are only checkpoints.
    if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s);
    // A handler earlier in the same dispatch can have asked the solve to stop.
@@ -361,8 +365,6 @@ SCIP_DECL_EVENTEXEC(focus)
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( s.params.enabled && !(s.params==s.mode) )
-      SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles switches changed after transformation: off until the problem is transformed again\n");
    if( active(s) )
    {
       // Outside the tree a long packing can wait for the final reserve; the root decides from the live time limit.
@@ -530,7 +532,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   return s && safeguards(*s) && s->mode.bounds;
+   return s && active(*s) && s->mode.bounds;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
 {
@@ -538,8 +540,9 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    // Incremental caches can retain an error from arbitrary trial values.
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   if( !s || !safeguards(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
-   if(s->runtimefailed) return FALSE;
+   if( !s || !active(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
+   // After an arithmetic refusal every later admission, also in a resumed solve, stops the solve again.
+   if(s->runtimefailed) { SCIP_CALL_ABORT(SCIPinterruptSolve(scip)); return FALSE; }
    try {checkPlatform();}
    catch(const Refusal& reason)
    {
@@ -570,8 +573,6 @@ extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* a
 {
    State* s=state(scip);
    if( !s || !s->mode.enabled || !s->model ) return SCIP_OKAY;
-   // A factor missed while the feature is off leaves its record incomplete: off until the next transform.
-   if( !active(*s) ) { s->missedfactor=true; return SCIP_OKAY; }
    Factor f; f.auxiliary=auxiliary; f.factor=factor; f.lower=lower; f.upper=upper;
    f.partners.assign(partners,partners+n); f.coefficients.assign(coefficients,coefficients+n);
    SCIP_CALL( SCIPcaptureVar(scip,auxiliary) ); SCIP_CALL( SCIPcaptureVar(scip,factor) );
@@ -608,9 +609,9 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs)",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs); fixed while the problem is transformed",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only; fixed while the problem is transformed",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows; fixed while the problem is transformed",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows; fixed while the problem is transformed, whose tolerances must not change after a floor is published",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
