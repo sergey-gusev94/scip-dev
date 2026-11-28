@@ -45,6 +45,10 @@ static void graphTests()
    scans = 0; Packing longpack = graph.longPacking(scans,10000);
    check(scans <= 10000,"long arc budget");
    check(graph.certify(Interval(-1.5),longpack,prefix).lo()<=-1.0,"inward long certificate");
+   // The odd unit triangle attains the cap: its packing is worth exactly W/3, and no packing is worth more.
+   Model triangle; triangle.atoms=atoms; triangle.constant=Interval(-1.5);
+   check(packingCap(triangle)==-1.0,"triangle cap is not constant plus W/3");
+   for( const Packing* p : {&shortpack,&overloaded,&longpack} ) check(graph.certify(Interval(-1.5),*p,prefix).lo()<=packingCap(triangle),"packing above the cap");
    for( int pattern=0; pattern<8; ++pattern )
    {
       double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
@@ -289,6 +293,9 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 // model it never runs, unless the root waits past that point, when a root separation round runs it late.
 // With a cancelling objective offset large enough that publish() refuses every floor, the packing is skipped
 // outside the tree without cuts; with cuts the packing runs and publish() refuses, so the skip drops no floor.
+// Scaling the objective instead, with no offset, makes the floor itself large: the cap -scale then decides. At
+// scale 2^20 it skips; at 2^18 its least allowance stays below the cutoff epsilon, the packing runs, and publish()
+// refuses the floor, whose own magnitudes are larger.
 static int latePackings=0,skippedPackings=0,publications=0,conversionRefusals=0;
 static SCIP_DECL_MESSAGEINFO(countLatePackings)
 {
@@ -306,7 +313,7 @@ static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(catchRootLP){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=false)
+static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=false,double scale=1)
 {
  latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
@@ -318,8 +325,8 @@ static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetRealParam(s,"limits/time",timelimit));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];
  for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);call(SCIPcreateVarBasic(s,&y[i],name,0,1,0,SCIP_VARTYPE_BINARY));call(SCIPaddVar(s,y[i]));}
- SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-offset-10,-offset+10,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
- SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
+ SCIP_VAR*z=nullptr;call(SCIPcreateVarBasic(s,&z,"z",-offset-10*scale,-offset+10*scale,1,SCIP_VARTYPE_CONTINUOUS));call(SCIPaddVar(s,z));call(SCIPaddOrigObjoffset(s,offset));
+ SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
  call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  if(wait){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"waitroot","waits after the root LP",waitAfterRootLP,nullptr));call(SCIPsetEventhdlrInit(s,h,catchRootLP));}
  call(SCIPsolve(s));
@@ -396,6 +403,32 @@ static int pricerTest(bool pricer,bool outside)
  return publications;
 }
 
+// The refusal-only screen refuses a linear row on unit and fixed variables that fails at 1/2, accepts a model whose
+// rows hold there, and leaves a row with a variable of another box to the half-point predictor.
+static std::string screenTest(double lhs,double rhs,bool wide)
+{
+ SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"screen"));
+ SCIP_VAR* y[3];
+ for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);y[i]=variable(s,name,0,1,SCIP_VARTYPE_BINARY);}
+ SCIP_VAR* z=variable(s,"z",-10,10,SCIP_VARTYPE_CONTINUOUS);call(SCIPchgVarObj(s,z,1));
+ SCIP_VAR* f=variable(s,"f",1,1,SCIP_VARTYPE_CONTINUOUS);
+ SCIP_VAR* w=variable(s,"w",0,2,SCIP_VARTYPE_CONTINUOUS);
+ SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
+ call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,0,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ SCIP_VAR* side[4]={y[0],y[1],f,wide ? w : y[2]};double ones[4]={1,1,1,1};
+ call(SCIPcreateConsBasicLinear(s,&c,"side",4,side,ones,lhs,rhs));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ std::string reason;
+ try { Reader(s).capture(); } catch(const Refusal& r) { reason=r.what(); }
+ for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPreleaseVar(s,&f));call(SCIPreleaseVar(s,&w));call(SCIPfree(&s));
+ return reason;
+}
+static void screenTests()
+{
+ check(screenTest(2.6,1e20,false)=="half-point affine screen","screen kept a row failing at 1/2");
+ check(screenTest(-1e20,2.5,false).empty(),"screen or predictor refused a row holding at 1/2");
+ check(screenTest(2.6,1e20,true)=="half-point side-row predictor","screen read a row with a non-unit variable");
+}
+
 static bool refusalMarkerSeen=false;
 static SCIP_DECL_MESSAGEINFO(checkRefusalMarker)
 {
@@ -434,7 +467,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); check(latePackingTest(1e20,false)==0 && latePackingTest(30,false)==0 && latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,false)==0,"long packing waited without a time limit"); check(latePackingTest(30,false)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,false,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,false,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

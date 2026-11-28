@@ -13,6 +13,7 @@
 #include "scip/sol.h"
 #include "scip/struct_set.h"
 #include "scip/struct_event.h"
+#include <cassert>
 #include <chrono>
 #include <memory>
 
@@ -31,6 +32,7 @@ struct State
    std::vector<Factor> factors;
    Packing supports,shortsupports;
    double bound = -SCIP_INVALID;
+   double cap = SCIP_INVALID; // packingCap() of the captured model, computed at its first use
    double seconds = 0.0;
    std::uint64_t arcs = 0, wedges = 0;
    std::uint64_t rootarcs=0,shortscans=0;
@@ -80,7 +82,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false;
+   s.longpending=false; s.cap=SCIP_INVALID;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -107,9 +109,13 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
    if(SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
    // A restart discards a floor published outside the tree; nothing is retained.
    if(s.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
+   // Every endpoint lies at or below the packing bound, so with no floor retained a bound below the threshold
+   // publishes nothing.
+   if(s.published==-SCIP_INVALID && s.bound<publicationThreshold(*s.model)) return SCIP_OKAY;
       try
       {
          double endpoint=Native(scip,*s.model,s.factors).endpoint(s.bound);
+         assert(endpoint<=s.bound);
          Interval internal=(Interval(endpoint)-Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)))/Interval(SCIPgetTransObjscale(scip))-Interval(SCIPgetTransObjoffset(scip));
          Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::abs(endpoint))+Interval(internal.magnitude())*Interval(SCIPgetTransObjscale(scip));
          double reserve=(Interval(gammaBound(16))*magnitude).hi();
@@ -152,13 +158,15 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
    return SCIP_OKAY;
 }
 // publish() refuses every floor whose conversion allowance, 16 ulps of the magnitudes, exceeds the cutoff epsilon,
-// and publishes none below the threshold. The magnitudes of a floor at or above the threshold are at least the
-// offsets' plus the threshold's, so when these alone exceed the epsilon no floor of this run can be published.
-// Decided from the presolved objective before any packing; outside the tree without cuts, the packing serves only
-// the floor and can then be skipped.
-bool refusalCertain(SCIP* scip,const State& s,double& least)
+// and publishes none below the threshold. A floor is at most its packing bound, which is at most packingCap(), so a
+// floor that could be published lies between the threshold and the cap, and its magnitude is at least the largest
+// of 0, the threshold and minus the cap. When the offsets' magnitudes plus that one alone exceed the epsilon, no
+// floor of this run can be published. Decided from the presolved objective before any packing; outside the tree
+// without cuts, the packing serves only the floor and can then be skipped.
+bool refusalCertain(SCIP* scip,State& s,double& least)
 {
-   Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::max(0.0,publicationThreshold(*s.model)));
+   if(s.cap==SCIP_INVALID) s.cap=packingCap(*s.model);
+   Interval magnitude=Interval(std::abs(SCIPgetOrigObjoffset(scip)))+Interval(std::abs(SCIPgetTransObjoffset(scip)))*Interval(SCIPgetTransObjscale(scip))+Interval(std::max({0.0,publicationThreshold(*s.model),-s.cap}));
    least=(Interval(gammaBound(16))*magnitude).lo();
    return least>cutoffEpsilon(scip);
 }
@@ -176,6 +184,7 @@ void longPack(State& s,const Graph& graph)
    std::size_t prefix=0;
    Packing longpacking=graph.longPacking(s.arcs);
    double longbound=latticeBound(*s.model,graph.certify(s.model->constant,longpacking,prefix).lo());
+   assert(longbound<=packingCap(*s.model));
    if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
 }
 // Runs a waiting long packing once it is due, at any node, and publishes its floor. The packing reads only the
@@ -199,9 +208,10 @@ SCIP_DECL_EVENTEXEC(focus)
    if( SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
    auto started=Clock::now();
    double least=0.0;
+   bool fresh=false; double offered=-SCIP_INVALID; // the short packing's floor, if offered to publish() in this callback
    if( !s.packed && s.outsidetree && s.bounds && !s.cuts && refusalCertain(scip,s,least) )
    {
-      SCIPinfoMessage(scip,nullptr,"frustratedcycles packing skipped: least_allowance=%.17g cutoff_epsilon=%.17g threshold=%.17g\n",least,cutoffEpsilon(scip),publicationThreshold(*s.model));
+      SCIPinfoMessage(scip,nullptr,"frustratedcycles packing skipped: least_allowance=%.17g cutoff_epsilon=%.17g threshold=%.17g cap=%.17g\n",least,cutoffEpsilon(scip),publicationThreshold(*s.model),s.cap);
    }
    else if( !s.packed )
    {
@@ -210,9 +220,11 @@ SCIP_DECL_EVENTEXEC(focus)
          Graph graph(s.model->atoms); std::size_t prefix=0;
          s.supports=graph.shortPacking(s.wedges);
          s.bound=latticeBound(*s.model,graph.certify(s.model->constant,s.supports,prefix).lo());
+         assert(s.bound<=packingCap(*s.model));
          s.supports.resize(prefix); s.shortsupports=s.supports;
          s.packed=true;
          SCIP_CALL( publish(scip,s) );
+         fresh=true; offered=s.bound;
          // Long packing only prices the optional independent floor. Root
          // separation uses the short supports and its own LP-dependent oracle.
          if(s.bounds)
@@ -225,7 +237,8 @@ SCIP_DECL_EVENTEXEC(focus)
       catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
       SCIP_CALL( SCIPfrustratedcyclesInventory(scip) );
    }
-   SCIP_CALL( publish(scip,s) );
+   // Offer the floor once per callback: again only if a long packing raised the bound after the first offer.
+   if( !fresh || s.bound!=offered ) { SCIP_CALL( publish(scip,s) ); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return lateLongPacking(scip,s);
 }
