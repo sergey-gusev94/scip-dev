@@ -15733,8 +15733,13 @@ SCIP_RETCODE SCIPlpGetDualfarkas(
          assert(farkascoefs != NULL);
          assert(SCIPcolGetLPPos(lpicols[c]) == c);
 
-         /* A small coefficient can still contribute substantially when multiplied by a large bound. */
-         if( farkascoefs[c] == 0.0 ) /*lint !e777*/
+         /* A small coefficient can still contribute substantially when multiplied by a large finite bound. Against an
+          * infinite bound, a coefficient that is zero within the dual feasibility tolerance counts as zero: summing the
+          * rows leaves rounding residues of this size on unbounded columns.
+          */
+         if( farkascoefs[c] == 0.0 /*lint !e777*/
+            || (SCIPsetIsDualfeasZero(set, farkascoefs[c])
+               && SCIPsetIsInfinity(set, farkascoefs[c] > 0.0 ? lpicols[c]->ub : -lpicols[c]->lb)) )
             continue;
 
          /* calculate the maximal activity */
