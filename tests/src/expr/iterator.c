@@ -655,6 +655,9 @@ Test(iterator, print)
 
    cr_assert_stdout_eq_str(sol);
 
+   /* the comparison consumed the redirected stdout; plugins that report when SCIP is freed must not write to it */
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+
    SCIP_CALL( SCIPreleaseExpr(scip, &expr_x) );
    SCIP_CALL( SCIPreleaseExpr(scip, &expr_y) );
    SCIP_CALL( SCIPreleaseExpr(scip, &expr_5) );
