@@ -191,7 +191,8 @@ if( CRITERION_FOUND )
         #
         # Included native owners need private SCIP symbols and an allocator in the
         # executable. A shared libscip hides those symbols and bypasses --wrap.
-        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|misc-pluginorder)$")
+        # Tests that include a SCIP source whose callees libscip does not export link the same way.
+        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation|farkas|objlimit)|memory-(reallocation|callercapacity)|misc-pluginorder|cons-nonlinear-(nlhdlr_convex|nlhdlr_perspective|nlhdlr_quotient|presolve|propagate|zero_domains)|sepa-flower_domain_zero)$")
             if(SHARED AND NOT TARGET scip_allocation_test_core)
                 get_target_property(allocation_sources libscip SOURCES)
                 get_target_property(allocation_source_dir libscip SOURCE_DIR)
@@ -199,6 +200,17 @@ if( CRITERION_FOUND )
                 foreach(allocation_source IN LISTS allocation_sources)
                     get_filename_component(allocation_source "${allocation_source}" ABSOLUTE BASE_DIR "${allocation_source_dir}")
                     list(APPEND allocation_absolute_sources "${allocation_source}")
+                    # Source properties are scoped to the directory that sets them; give this
+                    # copy the per-source flags of src/, such as a source's C++ standard.
+                    if(NOT CMAKE_VERSION VERSION_LESS 3.18)
+                        foreach(allocation_property COMPILE_OPTIONS COMPILE_FLAGS COMPILE_DEFINITIONS LANGUAGE)
+                            get_source_file_property(allocation_value "${allocation_source}"
+                                DIRECTORY "${allocation_source_dir}" ${allocation_property})
+                            if(allocation_value)
+                                set_property(SOURCE "${allocation_source}" PROPERTY ${allocation_property} "${allocation_value}")
+                            endif()
+                        endforeach()
+                    endif()
                 endforeach()
                 add_library(scip_allocation_test_core STATIC EXCLUDE_FROM_ALL ${allocation_absolute_sources})
                 foreach(allocation_property INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)
