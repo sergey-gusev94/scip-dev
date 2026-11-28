@@ -244,10 +244,11 @@ bool lateLongPacking(SCIP* scip,State& s)
    SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing: solving_time=%.3f depth=%d bound=%.17g stopped=%d\n",SCIPgetSolvingTime(scip),SCIPgetDepth(scip),s.bound,stopped?1:0);
    return true;
 }
-// A checkpoint: node focus, an LP solve, a row added to the separation storage, or root separation. None acts
-// while the objective can be temporary, or after an interruption. A checkpoint retries an offer that waited for
-// that, and runs a waiting long packing once it is due. offered is the bound this callback has already offered to
-// publish(), if any; an unchanged bound is not offered again.
+// A checkpoint: node focus, an LP solve, or a call of this delayed separator, which root separation makes in a round
+// that finds no other cuts and in its last round, and which a plugin can make in probing. None acts while the
+// objective can be temporary, or after an interruption. A checkpoint retries an offer that waited for that, and runs
+// a waiting long packing once it is due. offered is the bound this callback has already offered to publish(), if
+// any; an unchanged bound is not offered again.
 SCIP_RETCODE checkpoint(SCIP* scip,State& s,const double* offered=nullptr)
 {
    if( !s.offerpending && !s.longpending ) return SCIP_OKAY;
@@ -268,6 +269,8 @@ SCIP_DECL_EVENTEXEC(focus)
    if( !s.enabled || (!s.bounds && !s.cuts) || !s.model ) return SCIP_OKAY;
    // Other events, and focus below the root, are only checkpoints.
    if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return checkpoint(scip,s);
+   // A handler earlier in the same dispatch can have asked the solve to stop.
+   if( interrupted(scip) ) return SCIP_OKAY;
    auto started=Clock::now();
    bool skip=false;
    if( !s.packed && s.outsidetree && s.bounds && !s.cuts )
@@ -294,15 +297,15 @@ SCIP_DECL_EVENTEXEC(focus)
          assert(s.bound<=packingCap(*s.model));
          s.supports.resize(prefix); s.shortsupports=s.supports;
          s.packed=true;
-         SCIP_CALL( publish(scip,s) );
+         if( !interrupted(scip) ) { SCIP_CALL( publish(scip,s) ); }
          offered=true; offeredbound=s.bound;
          // Long packing only prices the optional independent floor. Root
          // separation uses the short supports and its own LP-dependent oracle.
          // Outside the tree under a finite time limit, read now, the long packing waits, so that solves which
-         // finish early do not pay for it; it waits only with the checkpoints caught at INITSOL.
+         // finish early do not pay for it. Node focus and this separator's calls are checkpoints in every mode.
          if(s.bounds)
          {
-            if(s.outsidetree && finiteTimeLimit(scip) && (s.caught&SCIP_EVENTTYPE_ROWADDEDSEPA)) s.longpending=true;
+            if(s.outsidetree && finiteTimeLimit(scip)) s.longpending=true;
             else longPack(s,graph);
          }
          s.packed=true;
@@ -311,7 +314,7 @@ SCIP_DECL_EVENTEXEC(focus)
       SCIP_CALL( SCIPfrustratedcyclesInventory(scip) );
    }
    // Offer the floor once per callback: again only if a long packing raised the bound after the first offer.
-   if( !offered || s.bound!=offeredbound ) { SCIP_CALL( publish(scip,s) ); offered=true; offeredbound=s.bound; }
+   if( (!offered || s.bound!=offeredbound) && !interrupted(scip) ) { SCIP_CALL( publish(scip,s) ); offered=true; offeredbound=s.bound; }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return checkpoint(scip,s,&offeredbound);
 }
@@ -321,11 +324,12 @@ SCIP_DECL_SEPAINITSOL(startsolving)
    if( s.enabled && s.model )
    {
       // Outside the tree a long packing can wait for the final reserve; the root decides from the live time limit.
-      // LP solves and rows added to the separation storage are then further checkpoints, since few nodes may be
-      // focused in the final reserve. All events are caught here, never during event processing: adding to the
-      // event filter then can move the arrays SCIP is iterating over.
+      // LP solves are then further checkpoints, since few nodes may be focused in the final reserve. All events are
+      // caught here, never during event processing: adding to the event filter then can move the arrays SCIP is
+      // iterating over. Rows added to the separation storage are not caught: a plugin can add one while SCIP
+      // processes a global event, and processing the row's event inside that one fails.
       SCIP_EVENTTYPE mask=SCIP_EVENTTYPE_NODEFOCUSED;
-      if( s.outsidetree && s.bounds ) mask|=SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_ROWADDEDSEPA;
+      if( s.outsidetree && s.bounds ) mask|=SCIP_EVENTTYPE_LPEVENT;
       SCIP_CALL( SCIPcatchEvent(scip,mask,s.events,nullptr,nullptr) );
       s.caught=mask;
    }
