@@ -18,6 +18,10 @@ SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* auxiliary,
    SCIP_VAR* factor, SCIP_VAR** partners, SCIP_Real* coefficients, int n,
    SCIP_Real lower, SCIP_Real upper, SCIP_CONS** rows);
 SCIP_RETCODE SCIPfrustratedcyclesInventory(SCIP* scip);
+/* Checkpoint of a waiting long packing at the start of each separation round, which SCIP calls outside event
+ * processing whether or not this separator runs in the round. It returns nothing SCIP's separation uses: only a
+ * published floor and the packing's time can affect the solve. */
+SCIP_RETCODE SCIPfrustratedcyclesSeparationRound(SCIP* scip);
 /* Private accepted-point pricing boundary for this certificate. */
 SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol);
 SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip);
