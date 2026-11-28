@@ -185,7 +185,9 @@ Test(nlhdlrconvex, detect, .init = setup, .fini = teardown)
    detect("exp(<x1>)*<x1>", SCIP_EXPRCURV_CONVEX, FALSE);
    detect("exp(<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, FALSE);
    detect("exp(2*<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, TRUE);
-   detect("log(4-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);   /* similar to arki0017 */
+   /* similar to arki0017; upstream tests log(4-<x1>)*<x1>, but log reports no monotonicity when its argument can
+    * reach zero (it would otherwise omit a down-lock), so the rule needs an argument that stays positive */
+   detect("log(5-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);
 
    /* quadratic */
    detect("exp(<x1>^2+<x2>^2)", SCIP_EXPRCURV_CONVEX, FALSE);
