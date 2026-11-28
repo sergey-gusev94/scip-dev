@@ -468,3 +468,11 @@ target_include_directories(allocationexact_test PRIVATE ${PROJECT_SOURCE_DIR}/sr
 target_link_libraries(allocationexact_test PRIVATE libscip)
 add_dependencies(unittests allocationexact_test)
 add_test(NAME allocationexact COMMAND allocationexact_test)
+
+# The exact overload of the shared optimum guard; does not require Criterion.
+add_executable(unittest-optimum-publication-guard EXCLUDE_FROM_ALL src/presol/optimum_publication_guard.cpp)
+target_include_directories(unittest-optimum-publication-guard PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}
+    ${Boost_INCLUDE_DIRS})
+target_link_libraries(unittest-optimum-publication-guard PRIVATE libscip)
+add_dependencies(unittests unittest-optimum-publication-guard)
+add_test(NAME optimum-publication-guard COMMAND unittest-optimum-publication-guard)
