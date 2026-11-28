@@ -5,9 +5,10 @@
  *
  * A feature that proves the optimum m may publish it (a bound at m, or fixings that close on m)
  * only under the exact-optimum exception: its witness is stored and is SCIP's best solution, the
- * witness objective is within min(epsilon, 1e-9) of m in transformed and original units, SCIP's cutoff
- * test passes at m, and no stored solution lies below m minus that epsilon. Objectives are compared both as
- * SCIP reports them and exactly from the stored values. All comparisons are exact.
+ * witness objective is within min(epsilon, 1e-9) of m in transformed and original units, and so is the primal
+ * bound SCIP reports, which is also within that epsilon of the witness's original objective, SCIP's cutoff test
+ * passes at m also within min(epsilon, 1e-9), and no stored solution lies below m minus that epsilon. Objectives are compared both as SCIP reports them and exactly from the stored values.
+ * All comparisons are exact.
  *
  * @p minimum is m in transformed minimization units without the transformed objective offset,
  * the units of SCIPgetSolTransObj(). It is transported to original units exactly, through the
@@ -35,8 +36,9 @@ SCIP_Bool SCIPoptimumIncumbentsCompatible(
  *  Requires that the witness was stored and is SCIP's best solution, that all incumbents are compatible,
  *  that the witness objective and SCIP's own retransform of the binary64 minimum lie within
  *  min(epsilon, 1e-9) of the exact optimum in both units, that SCIP's upper bound is the witness objective
- *  (no stricter objective limit), and that the outward binary64 image of the minimum passes SCIP's cutoff
- *  test, so that SCIP closes on it. The witness pointer is read only if stored.
+ *  (no stricter objective limit) and its retransform, which SCIP reports, lies within min(epsilon, 1e-9) of the
+ *  optimum and of the witness's original objective, as reported and exactly, and that the outward binary64 image of the minimum passes SCIP's cutoff test, also within
+ *  min(epsilon, 1e-9), so that SCIP closes on it. The witness pointer is read only if stored.
  */
 SCIP_EXPORT
 SCIP_Bool SCIPoptimumPublicationAllowed(
@@ -67,8 +69,8 @@ SCIP_SOL* SCIPoptimumBestWithValues(
 #include <algorithm>
 #include <cmath>
 
-/* Exact versions for an optimum that need not be a binary64 number. They omit the retransform check of
- * SCIPoptimumPublicationAllowed(), which concerns a published binary64 bound. */
+/* Exact versions for an optimum that need not be a binary64 number. They omit the retransform check of the binary64
+ * minimum in SCIPoptimumPublicationAllowed(), which concerns a published binary64 bound. */
 namespace scip_optimum
 {
 using Rational = boost::multiprecision::cpp_rational;
@@ -164,15 +166,35 @@ inline SCIP_SOL* bestWithValues(SCIP* scip, SCIP_SOL* witness)
    return best;
 }
 
-/** SCIP closes on the optimum only if the largest binary64 number at or below it passes SCIP's cutoff test. */
+/** SCIP closes on the optimum only if the largest binary64 number at or below it passes SCIP's cutoff test. That
+ *  test allows SCIP's epsilon, which may exceed 1e-9; the closure must also hold within min(epsilon, 1e-9), exactly. */
 inline bool closesAt(SCIP* scip, const Rational& minimum)
 {
    double lower = minimum.convert_to<double>();
-   if( !std::isfinite(lower) )
+   const SCIP_Real cutoffbound = SCIPgetCutoffbound(scip);
+   if( !std::isfinite(lower) || !std::isfinite(cutoffbound) )
       return false;
    if( Rational(lower) > minimum )
       lower = std::nextafter(lower, -HUGE_VAL);
-   return SCIPisGE(scip, lower, SCIPgetCutoffbound(scip));
+   return SCIPisGE(scip, lower, cutoffbound) && Rational(lower) >= Rational(cutoffbound) - publicationEpsilon(scip);
+}
+
+/** Once SCIP closes, it reports both bounds as its retransform of the upper bound; that number must lie within
+ *  min(epsilon, 1e-9) of the optimum in original units, and of the witness's original objective both as SCIP reports
+ *  it and exactly from its stored values. Each of them may lie within the epsilon of the optimum but on opposite sides.
+ *  A witness stored in original space has its own original objective, which the round trip through the transformed
+ *  space need not reproduce; a transformed witness's original objective is that round trip, which need not match the
+ *  exact objective of its values. */
+inline bool reportedWithin(SCIP* scip, const Rational& minimum, SCIP_SOL* witness)
+{
+   const SCIP_Real reported = int(SCIPgetObjsense(scip)) * SCIPretransformObj(scip, SCIPgetUpperbound(scip));
+   const SCIP_Real origvalue = int(SCIPgetObjsense(scip)) * SCIPgetSolOrigObj(scip, witness);
+   Rational transexact, origexact;
+   if( !std::isfinite(reported) || !std::isfinite(origvalue) || !exactObjectives(scip, witness, transexact, origexact) )
+      return false;
+   const Rational epsilon = publicationEpsilon(scip);
+   return abs(Rational(reported) - originalMinimum(scip, minimum)) <= epsilon
+      && abs(Rational(reported) - Rational(origvalue)) <= epsilon && abs(Rational(reported) - origexact) <= epsilon;
 }
 
 inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* witness, SCIP_Bool stored)
@@ -183,7 +205,8 @@ inline bool publicationAllowed(SCIP* scip, const Rational& minimum, SCIP_SOL* wi
     * and SCIP would then report a value no stored point attains. */
    return stored && SCIPgetBestSol(scip) == witness && incumbentsCompatible(scip, minimum)
       && objectivesWithin(scip, witness, minimum, publicationEpsilon(scip), false)
-      && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closesAt(scip, minimum);
+      && SCIPgetUpperbound(scip) == SCIPgetSolTransObj(scip, witness) && closesAt(scip, minimum)
+      && reportedWithin(scip, minimum, witness);
 }
 
 /** see SCIPoptimumIncumbentsCompatible() */

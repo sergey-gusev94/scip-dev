@@ -28,6 +28,45 @@
 
 include(CTest)
 
+# A shared libscip exports only the public interface. A test that compiles a private SCIP source, or needs SCIP
+# internals, links in shared builds against this static copy of libscip's sources instead.
+function(scip_static_test_core)
+    if(NOT SHARED OR TARGET scip_allocation_test_core)
+        return()
+    endif()
+    # Source properties are scoped to the directory that sets them, and only CMake 3.18 can read those of src/,
+    # such as a source's C++ standard. An older CMake would build this copy with wrong flags.
+    if(CMAKE_VERSION VERSION_LESS 3.18)
+        message(FATAL_ERROR "The static test copy of libscip in a shared build needs CMake 3.18 or later")
+    endif()
+    get_target_property(allocation_sources libscip SOURCES)
+    get_target_property(allocation_source_dir libscip SOURCE_DIR)
+    set(allocation_absolute_sources)
+    foreach(allocation_source IN LISTS allocation_sources)
+        get_filename_component(allocation_source "${allocation_source}" ABSOLUTE BASE_DIR "${allocation_source_dir}")
+        list(APPEND allocation_absolute_sources "${allocation_source}")
+        foreach(allocation_property COMPILE_OPTIONS COMPILE_FLAGS COMPILE_DEFINITIONS LANGUAGE)
+            get_source_file_property(allocation_value "${allocation_source}"
+                DIRECTORY "${allocation_source_dir}" ${allocation_property})
+            if(allocation_value)
+                set_property(SOURCE "${allocation_source}" PROPERTY ${allocation_property} "${allocation_value}")
+            endif()
+        endforeach()
+    endforeach()
+    add_library(scip_allocation_test_core STATIC EXCLUDE_FROM_ALL ${allocation_absolute_sources})
+    foreach(allocation_property INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)
+        get_target_property(allocation_values libscip ${allocation_property})
+        if(allocation_values)
+            set_property(TARGET scip_allocation_test_core PROPERTY ${allocation_property} "${allocation_values}")
+        endif()
+    endforeach()
+    get_target_property(allocation_links libscip LINK_LIBRARIES)
+    target_link_libraries(scip_allocation_test_core PUBLIC ${allocation_links})
+    target_include_directories(scip_allocation_test_core PUBLIC ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    target_compile_definitions(scip_allocation_test_core PUBLIC SCIP_STATIC_DEFINE)
+    add_dependencies(scip_allocation_test_core scip_update_githash)
+endfunction()
+
 add_executable(unittest-onoffhull-math EXCLUDE_FROM_ALL src/presol/onoffhull_math.cpp)
 target_include_directories(unittest-onoffhull-math PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 add_test(NAME unittest-onoffhull-math-build
@@ -37,11 +76,13 @@ set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhu
 
 
 # The feature's C++ interval and native acceptance checks need no Criterion.
-add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+# frustratedcycles_model.hpp calls SCIPinterrupted(), which interrupt.h declares but the shared libscip does not
+# export (hidden visibility). The test compiles its own copy of interrupt.c instead of widening the library's
+# interface; its copy never sees a CTRL-C, which these tests do not send.
+add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp
+    ${PROJECT_SOURCE_DIR}/src/scip/interrupt.c)
 target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
 target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
-target_link_libraries(unittest-frustratedcycles-order PRIVATE libscip)
 add_dependencies(unittests unittest-frustratedcycles)
 add_test(NAME frustratedcycles-build
     COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
@@ -49,22 +90,16 @@ add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
 set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
 set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
 
-# The frozen baseline is external to this checkout. Opt in with its public-API
-# probe, built from the same frustratedcycles_order.cpp source.
-set(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE "" CACHE FILEPATH "Frozen-baseline separator-order probe")
-if(FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE)
-    if(NOT EXISTS "${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE}")
-        message(FATAL_ERROR "FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE does not exist")
-    endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_test(NAME frustratedcycles-order-build
-        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles-order --parallel 4)
-    add_test(NAME frustratedcycles-order
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/sepa/frustratedcycles_order.py
-        ${FRUSTRATEDCYCLES_BASELINE_ORDER_PROBE} $<TARGET_FILE:unittest-frustratedcycles-order>)
-    set_tests_properties(frustratedcycles-order-build PROPERTIES RESOURCE_LOCK libscip)
-    set_tests_properties(frustratedcycles-order PROPERTIES DEPENDS frustratedcycles-order-build RESOURCE_LOCK libscip)
-endif()
+# Registration and order of the separators: the current default plugins with and without this separator's include.
+add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
+target_include_directories(unittest-frustratedcycles-order PRIVATE ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(unittest-frustratedcycles-order PRIVATE libscip)
+add_dependencies(unittests unittest-frustratedcycles-order)
+add_test(NAME frustratedcycles-order-build
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles-order --parallel 4)
+add_test(NAME frustratedcycles-order COMMAND unittest-frustratedcycles-order)
+set_tests_properties(frustratedcycles-order-build PROPERTIES RESOURCE_LOCK libscip)
+set_tests_properties(frustratedcycles-order PROPERTIES DEPENDS frustratedcycles-order-build RESOURCE_LOCK libscip)
 add_executable(unittest-relax-facilitylagrangian EXCLUDE_FROM_ALL
     src/relax/facilitylagrangian.cpp)
 target_include_directories(unittest-relax-facilitylagrangian PRIVATE
@@ -97,11 +132,25 @@ target_include_directories(unittest-booleanlowreach-publication PRIVATE
     ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src ${Boost_INCLUDE_DIRS})
 add_test(NAME booleanlowreach-publication COMMAND unittest-booleanlowreach-publication)
 # This exact/native certificate test does not require Criterion.
-if(BUILD_TESTING AND NOT SHARED)
-    add_executable(unittest-optionzonotopes optionzonotopes.cpp)
+# It compiles the separator's source, which calls SCIP functions a shared libscip does not export.
+# Ordinary shared builds still configure with an older CMake; they only lack this test, and say so.
+if(SHARED AND CMAKE_VERSION VERSION_LESS 3.18)
+    message(WARNING "unittest-optionzonotopes is not available: a shared build needs CMake 3.18 or later for it")
+else()
+    add_executable(unittest-optionzonotopes EXCLUDE_FROM_ALL optionzonotopes.cpp)
     target_include_directories(unittest-optionzonotopes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-    target_link_libraries(unittest-optionzonotopes libscip)
+    if(SHARED)
+        scip_static_test_core()
+        target_link_libraries(unittest-optionzonotopes scip_allocation_test_core)
+    else()
+        target_link_libraries(unittest-optionzonotopes libscip)
+    endif()
+    add_dependencies(unittests unittest-optionzonotopes)
+    add_test(NAME optionzonotopes-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-optionzonotopes --parallel 4)
     add_test(NAME optionzonotopes COMMAND unittest-optionzonotopes)
+    set_tests_properties(optionzonotopes-build PROPERTIES RESOURCE_LOCK libscip)
+    set_tests_properties(optionzonotopes PROPERTIES DEPENDS optionzonotopes-build RESOURCE_LOCK libscip)
 endif()
 
 #
@@ -187,28 +236,17 @@ if( CRITERION_FOUND )
         #
         # Included native owners need private SCIP symbols and an allocator in the
         # executable. A shared libscip hides those symbols and bypasses --wrap.
-        if(testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|misc-pluginorder)$")
-            if(SHARED AND NOT TARGET scip_allocation_test_core)
-                get_target_property(allocation_sources libscip SOURCES)
-                get_target_property(allocation_source_dir libscip SOURCE_DIR)
-                set(allocation_absolute_sources)
-                foreach(allocation_source IN LISTS allocation_sources)
-                    get_filename_component(allocation_source "${allocation_source}" ABSOLUTE BASE_DIR "${allocation_source_dir}")
-                    list(APPEND allocation_absolute_sources "${allocation_source}")
-                endforeach()
-                add_library(scip_allocation_test_core STATIC EXCLUDE_FROM_ALL ${allocation_absolute_sources})
-                foreach(allocation_property INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)
-                    get_target_property(allocation_values libscip ${allocation_property})
-                    if(allocation_values)
-                        set_property(TARGET scip_allocation_test_core PROPERTY ${allocation_property} "${allocation_values}")
-                    endif()
-                endforeach()
-                get_target_property(allocation_links libscip LINK_LIBRARIES)
-                target_link_libraries(scip_allocation_test_core PUBLIC ${allocation_links})
-                target_include_directories(scip_allocation_test_core PUBLIC ${PROJECT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-                target_compile_definitions(scip_allocation_test_core PUBLIC SCIP_STATIC_DEFINE)
-                add_dependencies(scip_allocation_test_core scip_update_githash)
-            endif()
+        # Every test that compiles a private SCIP source links the same way: such a source may
+        # call any SCIP function, and the shared libscip exports only the public interface.
+        # potts_registration renames library functions in its included sources; a static copy
+        # would define them a second time.
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/src/${testSrc} private_source_includes
+            REGEX "^#include \"(scip|lpi|blockmemshell|symmetry|tclique|dijkstra)/[A-Za-z0-9_]+\\.c\"")
+        if(testName STREQUAL "unittest-presol-potts_registration")
+            set(private_source_includes)
+        endif()
+        if(private_source_includes OR testName MATCHES "^unittest-(lp-(rowallocation|lpallocation)|memory-(reallocation|callercapacity)|misc-pluginorder)$")
+            scip_static_test_core()
             if(SHARED)
                 target_link_libraries(${testName} ${CRITERION_LIBRARIES} scip_allocation_test_core m)
             else()
@@ -468,3 +506,11 @@ target_include_directories(allocationexact_test PRIVATE ${PROJECT_SOURCE_DIR}/sr
 target_link_libraries(allocationexact_test PRIVATE libscip)
 add_dependencies(unittests allocationexact_test)
 add_test(NAME allocationexact COMMAND allocationexact_test)
+
+# The exact overload of the shared optimum guard; does not require Criterion.
+add_executable(unittest-optimum-publication-guard EXCLUDE_FROM_ALL src/presol/optimum_publication_guard.cpp)
+target_include_directories(unittest-optimum-publication-guard PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_BINARY_DIR}
+    ${Boost_INCLUDE_DIRS})
+target_link_libraries(unittest-optimum-publication-guard PRIVATE libscip)
+add_dependencies(unittests unittest-optimum-publication-guard)
+add_test(NAME optimum-publication-guard COMMAND unittest-optimum-publication-guard)

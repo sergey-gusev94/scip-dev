@@ -2,13 +2,30 @@
  * Compile this translation unit with SCIP's ordinary library dependencies.
  */
 #include "scip/relax_facilitylagrangian.cpp"
+/* Not every plugin header declares C linkage itself. */
+extern "C" {
 #include "scip/scipdefplugins.h"
+}
 #include "scip/pub_heur.h"
 #include "scip/pub_message.h"
 #include "scip/pub_presol.h"
 #include "scip/pub_relax.h"
 #include <iostream>
 #include <random>
+
+/* The default plugins without this relaxator, for the registration check. */
+#define SCIPincludeDefaultPlugins facilityBaselinePlugins
+#define SCIPincludeRelaxFacilitylagrangian(scip) SCIP_OKAY
+/* The benchmark has CONOPT off; its unexported include routine is a no-op. */
+#ifndef SCIP_WITH_CONOPT
+#define SCIPincludeNlpSolverConopt(scip) SCIP_OKAY
+#endif
+#include "scip/scipdefplugins.c"
+#undef SCIPincludeDefaultPlugins
+#undef SCIPincludeRelaxFacilitylagrangian
+#ifndef SCIP_WITH_CONOPT
+#undef SCIPincludeNlpSolverConopt
+#endif
 
 static void checkImpl(bool value,int line) { if(!value) throw std::runtime_error("facility regression failed at line "+std::to_string(line)); }
 #define check(value) checkImpl((value),__LINE__)
@@ -902,12 +919,19 @@ int main()
       check(w.upper-m.lower<Q(1)/1000000000);
    }
    SCIP* scip=nullptr; check(SCIPcreate(&scip)==SCIP_OKAY); check(SCIPincludeDefaultPlugins(scip)==SCIP_OKAY);
-   // Registration preserves the original relaxator order after removing ours.
-   std::vector<std::string> old;
-   auto relaxs=SCIPgetRelaxs(scip);
-   for(int i=0;i<SCIPgetNRelaxs(scip);++i)
-      if(std::string(SCIPrelaxGetName(relaxs[i]))!="facilitylagrangian") old.push_back(SCIPrelaxGetName(relaxs[i]));
-   check((old==std::vector<std::string>{"sharedservicemodels","benders"}));
+   // Registration adds only this relaxator and keeps the order of the others.
+   {
+      SCIP* baseline=nullptr;
+      check(SCIPcreate(&baseline)==SCIP_OKAY); check(facilityBaselinePlugins(baseline)==SCIP_OKAY);
+      check(SCIPfindRelax(baseline,"facilitylagrangian")==nullptr && SCIPfindRelax(scip,"facilitylagrangian")!=nullptr);
+      std::vector<std::string> expected, others;
+      for(int i=0;i<SCIPgetNRelaxs(baseline);++i) expected.push_back(SCIPrelaxGetName(SCIPgetRelaxs(baseline)[i]));
+      auto relaxs=SCIPgetRelaxs(scip);
+      for(int i=0;i<SCIPgetNRelaxs(scip);++i)
+         if(std::string(SCIPrelaxGetName(relaxs[i]))!="facilitylagrangian") others.push_back(SCIPrelaxGetName(relaxs[i]));
+      check(SCIPgetNRelaxs(scip)==SCIPgetNRelaxs(baseline)+1 && others==expected);
+      check(SCIPfree(&baseline)==SCIP_OKAY);
+   }
    check(SCIPcreateProbBasic(scip,"offset-scale")==SCIP_OKAY);
    SCIP_VAR* x=nullptr;
    check(SCIPcreateVarBasic(scip,&x,"x",2,3,6,SCIP_VARTYPE_INTEGER)==SCIP_OKAY);

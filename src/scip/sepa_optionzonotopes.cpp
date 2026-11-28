@@ -1050,6 +1050,13 @@ SCIP_DECL_CONSENFOPS (captureEnfops)
    *result = SCIP_FEASIBLE;
    return SCIP_OKAY;
 }
+// SCIP calls none of the enforcement callbacks, since the handler needs constraints and never has any;
+// the relaxation callback only keeps relaxation solutions enforceable by the remaining handlers.
+SCIP_DECL_CONSENFORELAX (captureEnforelax)
+{
+   *result = SCIP_FEASIBLE;
+   return SCIP_OKAY;
+}
 SCIP_DECL_CONSCHECK (captureCheck)
 {
    *result = SCIP_FEASIBLE;
@@ -1160,6 +1167,7 @@ SCIPincludeSepaOptionzonotopes (SCIP *scip)
                                         "native affine option hull capture", -100000001, -100000001, -1,
                                         TRUE, captureEnfolp, captureEnfops, captureCheck, captureLock,
                                         reinterpret_cast<SCIP_CONSHDLRDATA *> (d)));
+   SCIP_CALL (SCIPsetConshdlrEnforelax (scip, handler, captureEnforelax));
    SCIP_CALL (SCIPsetConshdlrInit (scip, handler, captureInit));
    SCIP_CALL (SCIPsetConshdlrInitpre (scip, handler, captureInitpre));
    SCIP_CALL (SCIPsetConshdlrExit (scip, handler, captureExit));

@@ -232,11 +232,12 @@ void plugins(SCIP* scip)
       SCIP_EVENTHDLR* eventhdlr = SCIPgetEventhdlrs(scip)[i];
       const char* name = SCIPeventhdlrGetName(eventhdlr);
       if( known(name, events) ) continue;
-      /* SCIPdualGapActive reports whether the switch is on now and the
-       * capture, run in EVENTINIT before this presolve, registered its hooks.
-       * It cannot rule out a later change if the switch is turned back on
-       * during the solve. Another handler under the name dualgap is custom. */
-      bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapActive(scip);
+      /* SCIPdualGapCaptured reports whether the capture, run in EVENTINIT
+       * before this presolve, registered its hooks. A retained capture
+       * refuses even with the switch off now, since the switch can be turned
+       * back on during the solve. Another handler under the name dualgap is
+       * custom. */
+      bool inactive = SCIPdualGapIsBuiltin(eventhdlr) && !SCIPdualGapCaptured(scip);
       /* The allocation search catches no event and acts only at the root.
        * SCIPallocationExactCaptures is false when its capture refuses this
        * original model, whatever the switch says, as it refuses every

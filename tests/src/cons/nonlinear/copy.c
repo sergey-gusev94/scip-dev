@@ -105,6 +105,10 @@ Test(copy, copy, .init = setup, .fini = teardown)
 
    cr_assert_stdout_eq_str("  [nonlinear] <test>: 1.1*<t_x>*<t_y>*(<t_z>)^(-1)+3.2*(<t_x>)^2*(<t_y>)^(-5)*<t_z>+0.5*(<t_z>)^3 == 2\n");
 
+   /* the comparison consumed the redirected stdout; plugins that report when SCIP is freed must not write to it */
+   SCIPsetMessagehdlrQuiet(subscip, TRUE);
+   SCIPsetMessagehdlrQuiet(scip, TRUE);
+
    /* release the copy of SCIP */
    SCIP_CALL( SCIPfree(&subscip) );
 }
