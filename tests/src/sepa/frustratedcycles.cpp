@@ -11,9 +11,12 @@
 #include "scip/cons_and.h"
 #include "scip/cons_varbound.h"
 #include "scip/pub_message.h"
+#include "scip/struct_scip.h"
+#include "scip/struct_stat.h"
+#include "scip/clock.h"
 #include <chrono>
+#include <csignal>
 #include <cstring>
-#include <thread>
 #include <iostream>
 #include <iomanip>
 
@@ -68,6 +71,13 @@ static void graphTests()
    check(!stopped.empty() && stopped.size()<full.size(),"stop test did not end the long search after a support");
    double stoppedbound=k6.certify(Interval(-15.0),stopped,prefix).lo();
    check(prefix>0 && stoppedbound>-15.0,"stopped long packing lost its certified supports");
+   // One search that scans more than 4096 arcs polls its stop test inside the search. On an even complete graph
+   // the odd target is unreachable, so without that poll the search scans all 70*69 arcs.
+   std::vector<Atom> even;
+   for( int u=0; u<70; ++u ) for( int v=u+1; v<70; ++v ) even.push_back({u,v,1.0,false});
+   Graph k70(even); int innerpolls=0; scans=0;
+   Cycle none=k70.shortest(0,std::vector<double>(even.size(),.001),false,1.0,scans,100000000,[&innerpolls]() { ++innerpolls; return true; });
+   check(none.empty() && scans==4096 && innerpolls==1,"search did not poll its stop test within one call");
    for( int pattern=0; pattern<8; ++pattern )
    {
       double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
@@ -106,6 +116,16 @@ static void arithmeticTests()
          atvertex+=exact;perturbed+=nearby;
       }
       check(abs(perturbed-atvertex)<=cpp_rational(movement),"expanded-corner movement escaped the gradient enclosure");
+   }
+   // The inversion divides by 1 + beta, or by 1 - beta for a negative endpoint; that divisor must be an enclosure.
+   // With these errors, a divisor rounded to nearest gives a quotient above the exact one.
+   for( double bound : {1.0,-1.0} )
+   {
+      Interval residualrelative(32.25*std::ldexp(1.,-52)), objectiverelative(gammaBound(24));
+      double beta=((residualrelative+objectiverelative)/(Interval(1)-objectiverelative)).hi();
+      double inverted=invertPrice(bound,Interval(),Interval(),residualrelative,Interval(),objectiverelative,Interval());
+      cpp_rational exactinversion=cpp_rational(bound)/(bound>=0 ? 1+cpp_rational(beta) : 1-cpp_rational(beta));
+      check(cpp_rational(inverted)<=exactinversion,"price inversion rounded its divisor inward");
    }
    lattice.boxes[0]={0,2};
    check(latticeBound(lattice,-1.4)==-1.4,"nonunit product lattice was accepted");
@@ -309,18 +329,20 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 }
 
 // Outside the tree, under a finite time limit T, the long packing waits for the final reserve, from
-// T - min(5 s, T/12) on: on a small model it never runs, unless the root waits into the reserve, when a later
-// checkpoint runs it. Waiting past half of the limit, the old trigger, no longer runs it.
+// T - min(5 s, T/12) on: on a small model it never runs, unless the solve reaches the reserve, when a later
+// checkpoint runs it. Reaching only past half of the limit, the old trigger, no longer runs it. The tests move SCIP's
+// solving clock instead of waiting: with T = 30 s the reserve starts at 27.5 s.
 // With a cancelling objective offset large enough that publish() refuses every floor, the packing is skipped
 // outside the tree without cuts; with cuts the packing runs and publish() refuses, so the skip drops no floor.
 // Scaling the objective instead, with no offset, makes the floor itself large: the cap -scale then decides. At
 // scale 2^20 it skips; at 2^18 its least allowance stays below the cutoff epsilon, the packing runs, and publish()
 // refuses the floor, whose own magnitudes are larger.
 // Without a finite limit outside the tree, and in the tree under one, the long packing runs at the root at once;
-// with cuts off, the counters' arcs count only its work.
-// In the reserve, a plugin probing with a changed objective coefficient adds a row: that checkpoint neither runs the
-// long packing nor publishes, and the next one after probing does both.
-static int latePackings=0,skippedPackings=0,publications=0,conversionRefusals=0;
+// with cuts off, the counters' arcs count only its work. A finite limit set after the solve started counts.
+// In the reserve, a separator probing with a changed objective coefficient adds a row: that checkpoint neither runs
+// the long packing nor publishes, and the next one after probing does both.
+// A checkpoint after the time limit, or after Ctrl-C, skips the long packing and offers nothing.
+static int latePackings=0,skippedPackings=0,skippedLate=0,publications=0,conversionRefusals=0;
 static unsigned long long packingArcs=0;
 static SCIP_DECL_MESSAGEINFO(countLatePackings)
 {
@@ -328,34 +350,48 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
    if(!msg) return;
    if(std::strstr(msg,"frustratedcycles counters:")) std::sscanf(std::strstr(msg,"arcs="),"arcs=%llu",&packingArcs);
    if(std::strstr(msg,"frustratedcycles long packing:")) ++latePackings;
+   if(std::strstr(msg,"frustratedcycles long packing skipped:")) ++skippedLate;
    if(std::strstr(msg,"frustratedcycles packing skipped:")) ++skippedPackings;
    if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
    if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
-static int rootwait=0;
-static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1;
-static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
+// startLimit and startClock, when not negative, are set after the separators' INITSOL and before the root is
+// focused; rootClock is set by a separator that runs just before frustratedcycles in the first root round.
+static double startLimit=-1,startClock=-1,rootClock=-1;static bool ctrlC=false,rootSeparated=false;
+static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1,probeRowEvents=0;
+static SCIP_DECL_SEPAEXECLP(moveRootClock)
 {
-   (void)eventhdlr,(void)event,(void)eventdata;
-   if(SCIPgetDepth(scip)!=0 || SCIPgetNRuns(scip)!=1) return SCIP_OKAY;
-   std::this_thread::sleep_for(std::chrono::milliseconds(rootwait));
-   if(!probeInReserve) return SCIP_OKAY;
+   (void)sepa,(void)allowlocal,(void)depth;
+   *result=SCIP_DIDNOTRUN;
+   if(rootSeparated || SCIPgetDepth(scip)!=0 || SCIPgetNRuns(scip)!=1) return SCIP_OKAY;
+   rootSeparated=true;
+   if(rootClock>=0) SCIPclockSetTime(scip->stat->solvingtime,rootClock);
+   if(ctrlC) std::raise(SIGINT);
    SCIP_VAR* t[2]; for(int i=0;i<2;++i) SCIP_CALL(SCIPgetTransformedVar(scip,probeVars[i],&t[i]));
    probeBefore=publications;
-   SCIP_CALL(SCIPstartProbing(scip)); SCIP_CALL(SCIPnewProbingNode(scip));
-   SCIP_CALL(SCIPchgVarObjProbing(scip,t[0],2*SCIPvarGetObj(t[0])));
-   SCIP_ROW* row=nullptr; SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"probing_row",-100,SCIPinfinity(scip),FALSE,FALSE,TRUE));
+   if(probeInReserve) { SCIP_CALL(SCIPstartProbing(scip)); SCIP_CALL(SCIPnewProbingNode(scip)); SCIP_CALL(SCIPchgVarObjProbing(scip,t[0],2*SCIPvarGetObj(t[0]))); }
+   // The row is a checkpoint at once, before SCIP itself notices an expired limit or Ctrl-C; it is then discarded.
+   SCIP_ROW* row=nullptr; SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"checkpoint_row",-100,SCIPinfinity(scip),FALSE,FALSE,TRUE));
    SCIP_CALL(SCIPaddVarToRow(scip,row,t[0],1)); SCIP_CALL(SCIPaddVarToRow(scip,row,t[1],1));
    SCIP_Bool infeasible=FALSE; SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible)); SCIP_CALL(SCIPreleaseRow(scip,&row));
    probeLate=latePackings; probePublications=publications;
-   SCIP_CALL(SCIPclearCuts(scip)); SCIP_CALL(SCIPendProbing(scip));
+   SCIP_CALL(SCIPclearCuts(scip));
+   if(probeInReserve) { SCIP_CALL(SCIPendProbing(scip)); }
    return SCIP_OKAY;
 }
-static SCIP_DECL_EVENTINIT(catchRootLP){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static int latePackingTest(double timelimit,int wait,double offset=0,bool cuts=false,double scale=1,bool outside=true)
+static SCIP_DECL_EVENTEXEC(countProbingRows){(void)eventhdlr,(void)event,(void)eventdata;if(SCIPinProbing(scip)) ++probeRowEvents;return SCIP_OKAY;}
+static SCIP_DECL_EVENTINITSOL(startTiming)
 {
- rootwait=wait;
- latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;packingArcs=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+   if(startLimit>=0) SCIP_CALL(SCIPsetRealParam(scip,"limits/time",startLimit));
+   if(startClock>=0) SCIPclockSetTime(scip->stat->solvingtime,startClock);
+   SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA,eventhdlr,nullptr,nullptr));
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTEXITSOL(stopTiming){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA,eventhdlr,nullptr,-1));return SCIP_OKAY;}
+static int latePackingTest(double timelimit,double rootclock,double offset=0,bool cuts=false,double scale=1,bool outside=true)
+{
+ rootClock=rootclock;rootSeparated=false;probeRowEvents=0;
+ latePackings=0;skippedPackings=0;skippedLate=0;publications=0;conversionRefusals=0;packingArcs=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
  call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
@@ -369,11 +405,42 @@ static int latePackingTest(double timelimit,int wait,double offset=0,bool cuts=f
  SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
  call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  probeVars[0]=z;probeVars[1]=y[0];
- if(wait){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"waitroot","waits after the root LP",waitAfterRootLP,nullptr));call(SCIPsetEventhdlrInit(s,h,catchRootLP));}
+ bool rootplugin=rootclock>=0 || ctrlC || probeInReserve;
+ if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
+ if(startLimit>=0 || startClock>=0 || probeInReserve){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit and clock after INITSOL",countProbingRows,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));call(SCIPsetEventhdlrExitsol(s,h,stopTiming));}
  call(SCIPsolve(s));
- check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
+ if(rootplugin) check(rootSeparated,"the root clock separator did not run");
+ if(rootclock>=timelimit) check(SCIPgetStatus(s)==SCIP_STATUS_TIMELIMIT,"moved clock did not reach the time limit");
+ else if(ctrlC) check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"Ctrl-C did not interrupt the solve");
+ else check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
  return latePackings;
+}
+static void latePackingTests()
+{
+ check(latePackingTest(1e20,-1)==0 && packingArcs>0,"long packing waited without a time limit");
+ check(latePackingTest(30,-1,0,false,1,false)==0 && packingArcs>0,"long packing waited in the tree");
+ check(latePackingTest(30,-1)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once");
+ check(latePackingTest(30,20)==0,"long packing ran after half of the time limit");
+ check(latePackingTest(30,28)==1,"long packing did not run in the final reserve");
+ check(skippedPackings==0 && publications>=1,"small objective skipped its packing");
+ // The root itself in the reserve offers its floor once: the long packing it runs cannot raise the bound of the odd
+ // unit triangle, which already attains the cap.
+ startClock=28; check(latePackingTest(30,-1)==1 && publications==1,"root in the reserve offered an unchanged floor twice"); startClock=-1;
+ // A finite limit set after INITSOL, before the root packs, defers the long packing.
+ startLimit=30; check(latePackingTest(1e20,28)==1,"long packing ignored a time limit set after INITSOL"); startLimit=-1;
+ probeInReserve=true; latePackingTest(30,28); probeInReserve=false;
+ check(probeRowEvents>=1,"no row reached the separation storage while probing");
+ check(probeBefore>=1 && probeLate==0 && probePublications==probeBefore,"checkpoint acted while probing changed the objective");
+ check(latePackings==1 && publications>probePublications,"long packing did not run after probing");
+ check(latePackingTest(30,31)==0 && skippedLate==1 && publications==1,"expired checkpoint offered the floor again");
+ ctrlC=true; int afterctrlc=latePackingTest(30,28); ctrlC=false;
+ check(afterctrlc==0 && skippedLate==1 && publications==1,"long packing ran after Ctrl-C");
+ latePackingTest(30,-1,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor");
+ latePackingTest(30,-1,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept");
+ latePackingTest(30,-1,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()");
+ latePackingTest(30,-1,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing");
+ latePackingTest(30,-1,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor");
 }
 
 // A native substitution must hold globally. At a node below the root, an AND w = x*y added for the focused subtree
@@ -543,7 +610,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,0)==0 && packingArcs>0,"long packing waited without a time limit"); check(latePackingTest(30,0,0,false,1,false)==0 && packingArcs>0,"long packing waited in the tree"); check(latePackingTest(30,0)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,1100)==0,"long packing ran after half of the time limit"); check(latePackingTest(3,2800)==1,"long packing did not run in the final reserve"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); probeInReserve=true; latePackingTest(3,2800); probeInReserve=false; check(probeBefore>=1 && probeLate==0 && probePublications==probeBefore,"checkpoint acted while probing changed the objective"); check(latePackings==1 && publications>probePublications,"long packing did not run after probing"); latePackingTest(30,0,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,0,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,0,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,0,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,0,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); latePackingTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
