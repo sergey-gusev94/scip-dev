@@ -311,8 +311,8 @@ public:
     *  box [0,1] is evaluated with each unfixed variable at 1/2, the value the half-point predictor gives every
     *  product variable, and the model is refused if the row fails. Rows with other variables are left to the
     *  predictor. It can refuse a model that the predictor accepts, when a linear-only variable of a failing row
-    *  sits at a box end there. It reads at most one million coefficients and is not charged to the normalization
-    *  budget. */
+    *  sits at a box end there, so it runs only where the caller asks for it. It reads at most one million
+    *  coefficients and is not charged to the normalization budget. */
    void screen()
    {
       std::uint64_t read = 0;
@@ -341,10 +341,11 @@ public:
       }
    }
 
-   Model capture()
+   /** With screened, the half-point screen runs first; see screen(). */
+   Model capture(bool screened = false)
    {
       if( native ) throw Refusal("original capture requested from native coordinates");
-      screen();
+      if( screened ) screen();
       SCIP_CONS** conss = SCIPgetOrigConss(scip);
       std::vector<int> nonlinear;
       for( int i = 0; i < SCIPgetNOrigConss(scip); ++i )

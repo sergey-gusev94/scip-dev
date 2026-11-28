@@ -62,7 +62,8 @@ inline double latticeBound(const Model& model,double bound)
  *  incidences. A packing scaled to the capacities therefore has value at most W/3, where W is the sum of the atom
  *  capacities, and every certified bound is a double at most K + W/3, with K the upper end of the constant. That
  *  sum is taken exactly and rounded down, since outward rounding past a lattice point would cost a full lattice
- *  step, and latticeBound() is monotone in its argument. Returns infinity, no limit, for invalid capacities. */
+ *  step, and latticeBound() is monotone in its argument. Returns infinity, no limit, for invalid capacities and
+ *  when K + W/3 exceeds the binary64 range. */
 inline double packingCap(const Model& model)
 {
    using boost::multiprecision::cpp_int;
@@ -79,6 +80,8 @@ inline double packingCap(const Model& model)
    if(!std::isfinite(model.constant.hi())) return std::numeric_limits<double>::infinity();
    cpp_rational exact=cpp_rational(model.constant.hi())+cpp_rational(capacity,cpp_int(3)<<1126);
    double limit=exact.convert_to<double>();
+   // Finite capacities can still sum past the binary64 range; a rational cannot hold the infinity that results.
+   if(!std::isfinite(limit)) return std::numeric_limits<double>::infinity();
    if(cpp_rational(limit)>exact) limit=std::nextafter(limit,-std::numeric_limits<double>::infinity());
    return latticeBound(model,limit);
 }

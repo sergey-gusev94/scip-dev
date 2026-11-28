@@ -58,7 +58,10 @@ SCIP_DECL_SEPAINIT(initialize)
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    if( !s.enabled ) return SCIP_OKAY;
    auto started=Clock::now();
-   try { checkPlatform(); s.model.reset(new Model(Reader(scip).capture())); }
+   // The half-point screen can refuse a model that the predictor accepts. It runs only in the configuration whose
+   // cost it removes, the floor outside the tree without cuts; the cycle-row mode keeps its eligibility.
+   bool screened=s.outsidetree && s.bounds && !s.cuts;
+   try { checkPlatform(); s.model.reset(new Model(Reader(scip).capture(screened))); }
    catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles refusal: %s\n",refusal.what()); }
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
@@ -111,11 +114,11 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
    if(SCIPgetNActivePricers(scip)>0) return SCIP_OKAY;
    // A restart discards a floor published outside the tree; nothing is retained.
    if(s.outsidetree && s.publishedrun!=SCIPgetNRuns(scip)) s.published=-SCIP_INVALID;
-   // Every endpoint lies at or below the packing bound, so with no floor retained a bound below the threshold
-   // publishes nothing.
-   if(s.published==-SCIP_INVALID && s.bound<publicationThreshold(*s.model)) return SCIP_OKAY;
       try
       {
+         // Every endpoint lies at or below the packing bound, so with no floor retained a bound below the
+         // threshold publishes nothing.
+         if(s.published==-SCIP_INVALID && s.bound<publicationThreshold(*s.model)) return SCIP_OKAY;
          double endpoint=Native(scip,*s.model,s.factors).endpoint(s.bound);
          assert(endpoint<=s.bound);
          Interval internal=(Interval(endpoint)-Interval(static_cast<int>(SCIPgetObjsense(scip)))*Interval(SCIPgetOrigObjoffset(scip)))/Interval(SCIPgetTransObjscale(scip))-Interval(SCIPgetTransObjoffset(scip));
@@ -231,13 +234,22 @@ SCIP_DECL_EVENTEXEC(focus)
    // Other events, and focus below the root, only check a waiting long packing.
    if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
    auto started=Clock::now();
-   double least=0.0;
    bool fresh=false; double offered=-SCIP_INVALID; // the short packing's floor, if offered to publish() in this callback
-   if( !s.packed && s.outsidetree && s.bounds && !s.cuts && refusalCertain(scip,s,least) )
+   bool skip=false;
+   if( !s.packed && s.outsidetree && s.bounds && !s.cuts )
    {
-      SCIPinfoMessage(scip,nullptr,"frustratedcycles packing skipped: least_allowance=%.17g cutoff_epsilon=%.17g threshold=%.17g cap=%.17g\n",least,cutoffEpsilon(scip),publicationThreshold(*s.model),s.cap);
+      try
+      {
+         double least=0.0;
+         if( refusalCertain(scip,s,least) )
+         {
+            SCIPinfoMessage(scip,nullptr,"frustratedcycles packing skipped: least_allowance=%.17g cutoff_epsilon=%.17g threshold=%.17g cap=%.17g\n",least,cutoffEpsilon(scip),publicationThreshold(*s.model),s.cap);
+            skip=true;
+         }
+      }
+      catch( const Refusal& ) {}
    }
-   else if( !s.packed )
+   if( !skip && !s.packed )
    {
       try
       {

@@ -48,6 +48,10 @@ static void graphTests()
    // The odd unit triangle attains the cap: its packing is worth exactly W/3, and no packing is worth more.
    Model triangle; triangle.atoms=atoms; triangle.constant=Interval(-1.5);
    check(packingCap(triangle)==-1.0,"triangle cap is not constant plus W/3");
+   // Finite capacities whose sum exceeds the binary64 range give no cap, rather than an exception.
+   Model huge; huge.constant=Interval(0.0);
+   for( int i=0; i<6; ++i ) huge.atoms.push_back({i,i+1,std::numeric_limits<double>::max(),true});
+   check(packingCap(huge)==std::numeric_limits<double>::infinity(),"overflowing cap was not unbounded");
    for( const Packing* p : {&shortpack,&overloaded,&longpack} ) check(graph.certify(Interval(-1.5),*p,prefix).lo()<=packingCap(triangle),"packing above the cap");
    // A search ended by its stop test leaves a proposal the checker accepts.
    std::vector<Atom> complete;
@@ -429,15 +433,50 @@ static std::string screenTest(double lhs,double rhs,bool wide)
  SCIP_VAR* side[4]={y[0],y[1],f,wide ? w : y[2]};double ones[4]={1,1,1,1};
  call(SCIPcreateConsBasicLinear(s,&c,"side",4,side,ones,lhs,rhs));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  std::string reason;
- try { Reader(s).capture(); } catch(const Refusal& r) { reason=r.what(); }
+ try { Reader(s).capture(true); } catch(const Refusal& r) { reason=r.what(); }
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPreleaseVar(s,&f));call(SCIPreleaseVar(s,&w));call(SCIPfree(&s));
  return reason;
+}
+// The screen can refuse a model the predictor accepts: a linear-only unit variable y with a positive objective
+// coefficient sits at 0 in the predictor, where the side row y <= 1/4 holds, but at 1/2 in the screen. The screen
+// runs only outside the tree without cuts, so the cycle-row mode still accepts this model.
+static bool screenApplicable=false;
+static SCIP_DECL_MESSAGEINFO(checkApplicable)
+{
+   (void)messagehdlr,(void)file;
+   if(msg && std::strstr(msg,"[feature] name=frustrated-cycles applicable=1")) screenApplicable=true;
+}
+static bool screenModeTest(bool outside)
+{
+ screenApplicable=false;
+ SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ SCIP_MESSAGEHDLR* messages=nullptr;
+ call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,checkApplicable,nullptr,nullptr));
+ call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+ call(SCIPcreateProbBasic(s,"screen scope"));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
+ call(SCIPsetBoolParam(s,"separating/frustratedcycles/outsidetree",outside));call(SCIPsetBoolParam(s,"separating/frustratedcycles/cuts",!outside));
+ call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetLongintParam(s,"limits/nodes",1));
+ SCIP_VAR* y[3];
+ for(int i=0;i<3;++i){char name[8];std::snprintf(name,8,"x%d",i);y[i]=variable(s,name,0,1,SCIP_VARTYPE_BINARY);}
+ SCIP_VAR* z=variable(s,"z",-10,10,SCIP_VARTYPE_CONTINUOUS);call(SCIPchgVarObj(s,z,1));
+ SCIP_VAR* u=variable(s,"u",0,1,SCIP_VARTYPE_CONTINUOUS);call(SCIPchgVarObj(s,u,1));
+ SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,1,1,1};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-1,-1,-1};SCIP_CONS*c=nullptr;
+ call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,0,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ double one=1;call(SCIPcreateConsBasicLinear(s,&c,"side",1,&u,&one,-SCIPinfinity(s),.25));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
+ bool predicted=true; try { Reader(s).capture(); } catch(const Refusal&) { predicted=false; }
+ check(predicted,"predictor refused the screen's control model");
+ call(SCIPsolve(s));call(SCIPfreeTransform(s));
+ for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPreleaseVar(s,&u));call(SCIPfree(&s));
+ return screenApplicable;
 }
 static void screenTests()
 {
  check(screenTest(2.6,1e20,false)=="half-point affine screen","screen kept a row failing at 1/2");
  check(screenTest(-1e20,2.5,false).empty(),"screen or predictor refused a row holding at 1/2");
  check(screenTest(2.6,1e20,true)=="half-point side-row predictor","screen read a row with a non-unit variable");
+ check(!screenModeTest(true),"screen accepted its control model outside the tree");
+ check(screenModeTest(false),"screen changed the cycle-row mode's eligibility");
 }
 
 static bool refusalMarkerSeen=false;
