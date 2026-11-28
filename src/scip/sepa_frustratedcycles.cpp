@@ -26,17 +26,16 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 // The feature's switches. The parameters write params; INIT, which captures the model, copies them into mode. Every
-// point that subscribes, packs or publishes, and every exported hook that changes SCIP's behaviour, also reads
-// params.enabled live (active()), so disabling the feature takes effect at once, also before INITSOL. The other
-// switches are read from mode. The INITSOL of each new solve on the transformed problem,
-// not of a restart within one, switches the feature off for the rest of the transformed problem's life if cuts,
-// bounds or outsidetree then differ from mode: such a change needs a fresh transform.
+// point that subscribes, packs or publishes, and every exported hook, checks params against mode live (active()): any
+// change after INIT turns the feature off at once, on every path, restarts included, and a change takes effect only
+// at the next transform. Once this transform has published a floor, the hooks its certificate relies on, basic
+// powers and the admission check, stay on until EXIT (safeguards()), since SCIP can keep the floor across solves.
 struct Mode
 {
    SCIP_Bool enabled = FALSE;
    SCIP_Bool bounds = FALSE, cuts = TRUE;
    SCIP_Bool outsidetree = FALSE; // publish the floor with SCIPpublishLowerbound(), which a restart discards
-   bool sameKind(const Mode& o) const { return bounds==o.bounds && cuts==o.cuts && outsidetree==o.outsidetree; }
+   bool operator==(const Mode& o) const { return enabled==o.enabled && bounds==o.bounds && cuts==o.cuts && outsidetree==o.outsidetree; }
 };
 struct State
 {
@@ -44,7 +43,8 @@ struct State
    bool longpending = false; // the long packing waits until it is due (outside the tree only)
    bool offerpending = false; // an offer to publish() waited while the objective could be temporary or, in the tree, during event processing
    int publishedrun=0;
-   int restartrun=0; // the run that a restart's EXITSOL leads to, whose INITSOL keeps mode
+   bool missedfactor = false; // a factor arrived while the feature was off, so its record is incomplete
+   bool floorpublished = false; // this transform has published a floor
    std::unique_ptr<Model> model;
    std::vector<Factor> factors;
    Packing supports,shortsupports;
@@ -64,10 +64,15 @@ struct State
    SCIP_EVENTHDLR* events = nullptr;
    SCIP_EVENTTYPE caught = SCIP_EVENTTYPE_DISABLED; // the events caught for this solve, dropped at its end
 };
-// Whether the feature may subscribe, pack or publish now.
+// Whether the feature may subscribe, pack, publish or change SCIP's behaviour now.
 bool active(const State& s)
 {
-   return s.mode.enabled && s.params.enabled && s.model;
+   return s.mode.enabled && s.params==s.mode && s.model && !s.missedfactor;
+}
+// Whether the hooks a published floor's certificate relies on must act.
+bool safeguards(const State& s)
+{
+   return active(s) || s.floorpublished;
 }
 State* state(SCIP* scip)
 {
@@ -109,7 +114,7 @@ SCIP_DECL_SEPAEXIT(deinitialize)
    s.runtimefailed=false;
    s.rootarcs=0;s.shortscans=0;s.shortrows=0;s.longrows=0;s.opportunities=0;s.rootrounds=0;s.supported=false;s.previousroot.clear();
    s.acted=false; s.publishedrun=0;s.published=-SCIP_INVALID; s.bound=-SCIP_INVALID; s.arcs=0; s.wedges=0; s.seconds=0;
-   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode(); s.restartrun=0;
+   s.longpending=false; s.offerpending=false; s.cap=SCIP_INVALID; s.mode=Mode(); s.missedfactor=false; s.floorpublished=false;
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAFREE(destroy)
@@ -191,7 +196,7 @@ SCIP_RETCODE publish(SCIP* scip,State& s)
             if(mapped.lo()<publicationThreshold(*s.model)) return SCIP_OKAY;
             if(s.mode.outsidetree) { SCIP_CALL( SCIPpublishLowerbound(scip,effective) ); }
             else { SCIP_CALL( SCIPupdateLocalLowerbound(scip,effective) ); }
-            s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true;
+            s.published=mapped.hi(); s.publishedrun=SCIPgetNRuns(scip); s.acted=true; s.floorpublished=true;
             SCIPinfoMessage(scip,nullptr,"frustratedcycles publication: safe_endpoint=%.17g published_original=%.17g internal=%.17g obj_integral=%d conversion_allowance=%.17g cutoff_epsilon=%.17g\n",endpoint,s.published,effective,SCIPisObjIntegral(scip),reserve,cutoffepsilon);
          }
       }
@@ -356,12 +361,8 @@ SCIP_DECL_EVENTEXEC(focus)
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( SCIPgetNRuns(scip)!=s.restartrun && !s.params.sameKind(s.mode) )
-   {
-      if( s.mode.enabled )
-         SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles switches changed after transformation: off until the problem is transformed again\n");
-      s.mode=Mode();
-   }
+   if( s.params.enabled && !(s.params==s.mode) )
+      SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles switches changed after transformation: off until the problem is transformed again\n");
    if( active(s) )
    {
       // Outside the tree a long packing can wait for the final reserve; the root decides from the live time limit.
@@ -380,7 +381,6 @@ SCIP_DECL_SEPAINITSOL(startsolving)
 SCIP_DECL_SEPAEXITSOL(stopsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   s.restartrun=SCIPisInRestart(scip) ? SCIPgetNRuns(scip)+1 : 0;
    if( s.longpending )
       SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing pending at exit: run=%d solving_time=%.3f depth=%d\n",SCIPgetNRuns(scip),SCIPclockGetTime(scip->stat->solvingtime),SCIPgetDepth(scip));
    if( s.caught!=SCIP_EVENTTYPE_DISABLED )
@@ -530,7 +530,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesBasicPowers(SCIP* scip)
 {
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   return s && active(*s) && s->mode.bounds;
+   return s && safeguards(*s) && s->mode.bounds;
 }
 extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
 {
@@ -538,7 +538,7 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    // Incremental caches can retain an error from arbitrary trial values.
    SCIP_SEPA* sepa=scip->set->projectionsepa;
    State* s=sepa ? reinterpret_cast<State*>(SCIPsepaGetData(sepa)) : nullptr;
-   if( !s || !active(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
+   if( !s || !safeguards(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
    if(s->runtimefailed) return FALSE;
    try {checkPlatform();}
    catch(const Refusal& reason)
@@ -570,8 +570,8 @@ extern "C" SCIP_RETCODE SCIPfrustratedcyclesRecordFactor(SCIP* scip, SCIP_VAR* a
 {
    State* s=state(scip);
    if( !s || !s->mode.enabled || !s->model ) return SCIP_OKAY;
-   // A factor missed while the feature is disabled leaves its record incomplete: off until the next transform.
-   if( !s->params.enabled ) { s->mode=Mode(); return SCIP_OKAY; }
+   // A factor missed while the feature is off leaves its record incomplete: off until the next transform.
+   if( !active(*s) ) { s->missedfactor=true; return SCIP_OKAY; }
    Factor f; f.auxiliary=auxiliary; f.factor=factor; f.lower=lower; f.upper=upper;
    f.partners.assign(partners,partners+n); f.coefficients.assign(coefficients,coefficients+n);
    SCIP_CALL( SCIPcaptureVar(scip,auxiliary) ); SCIP_CALL( SCIPcaptureVar(scip,factor) );

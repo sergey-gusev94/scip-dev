@@ -19,7 +19,9 @@
 #include "scip/struct_event.h"
 #include "scip/struct_sepa.h"
 #include <chrono>
+#if defined(__SSE2__)
 #include <xmmintrin.h>
+#endif
 #include <csignal>
 #include <cstring>
 #include <iostream>
@@ -295,13 +297,21 @@ static void pricingTest()
    call(SCIPfree(&scip));
 }
 
+// The events the frustratedcycles handler has caught in the global event filter, as a mask, and how many entries.
+static int caughtEntries(SCIP* scip,SCIP_EVENTTYPE& mask)
+{
+   SCIP_EVENTHDLR* h=SCIPfindEventhdlr(scip,"frustratedcycles"); int n=0; mask=SCIP_EVENTTYPE_DISABLED;
+   for(int i=0;scip->eventfilter && i<scip->eventfilter->len;++i)
+      if(scip->eventfilter->eventhdlrs[i]==h && scip->eventfilter->eventtypes[i]!=SCIP_EVENTTYPE_DISABLED) { mask|=scip->eventfilter->eventtypes[i]; ++n; }
+   return n;
+}
 static SCIP_VAR* x[3];static bool requested=false;static int observed=0;static Model* original=nullptr;static double mathematical=-1;static bool changedpresolve=false;static bool outsidemode=false;static bool switchBeforeRestart=false,restartActive=false;
 static SCIP_DECL_EVENTEXEC(restartRecordRoot)
 {
  if(SCIPgetDepth(scip)!=0) return SCIP_OKAY;
  ++observed;
  if(SCIPgetNRuns(scip)>1 && !changedpresolve) SCIP_CALL(SCIPchgVarLbGlobal(scip,x[0],1));
- if(SCIPgetNRuns(scip)>1) restartActive=SCIPfrustratedcyclesBasicPowers(scip);
+ if(SCIPgetNRuns(scip)>1){SCIP_EVENTTYPE mask;restartActive=caughtEntries(scip,mask)>=1;}
  double endpoint=-SCIPinfinity(scip);bool supported=true;
  try {endpoint=Native(scip,*original,{}).endpoint(mathematical);}catch(const Refusal& e){supported=false;std::printf("adapter_refusal=%s\n",e.what());}
  if(changedpresolve && SCIPgetNRuns(scip)>1) endpoint=Native(scip,*original,{},true).endpoint(mathematical,true);
@@ -363,11 +373,10 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 // Outside the tree node focus and LP solves are caught at INITSOL, never while SCIP processes an event, and rows
 // added to the separation storage are not caught: a handler of the first LP solve that adds a row does not make SCIP
 // process the row's event inside that one.
-// The switches other than enabled are read once, at INIT: changing one during the solve takes effect at the next
-// solve. Outside-tree bounds switched off at the root LP solve still publish outside the tree; bounds switched off, or
-// outside-tree bounds switched on, after INITSOL leave that solve as it was and change the next. The feature disabled
-// after INITSOL packs and publishes nothing; disabled during the solve, it leaves no event caught, and the next solve
-// runs.
+// Any switch changed after INIT turns the feature off at once, and the change takes effect at the next transform:
+// outside-tree bounds switched off at the root LP solve stop the long packing that would run there; bounds switched
+// off, outside-tree bounds switched on, or the feature disabled after INITSOL leave that solve without packing or
+// publication. Disabled during the solve, the feature leaves no event caught, and the next solve runs.
 static int latePackings=0,skippedPackings=0,skippedLate=0,publications=0,conversionRefusals=0;
 static unsigned long long packingArcs=0;
 static bool terminateAtPublication=false;
@@ -390,14 +399,6 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
 static double startLimit=-1,startClock=-1,rootClock=-1;static bool disableAtRoot=false,rootSeparated=false;
 static const char* startSwitch=nullptr;static SCIP_Bool startValue=FALSE;
 static int firstLate=-1,firstPublications=-1;static unsigned long long firstArcs=0;
-// The events the frustratedcycles handler has caught in the global event filter, as a mask, and how many entries.
-static int caughtEntries(SCIP* scip,SCIP_EVENTTYPE& mask)
-{
-   SCIP_EVENTHDLR* h=SCIPfindEventhdlr(scip,"frustratedcycles"); int n=0; mask=SCIP_EVENTTYPE_DISABLED;
-   for(int i=0;scip->eventfilter && i<scip->eventfilter->len;++i)
-      if(scip->eventfilter->eventhdlrs[i]==h && scip->eventfilter->eventtypes[i]!=SCIP_EVENTTYPE_DISABLED) { mask|=scip->eventfilter->eventtypes[i]; ++n; }
-   return n;
-}
 static SCIP_EVENTTYPE initsolMask,rootMask;static int initsolEntries=-1,rootEntries=-1;
 static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1,probeCalls=0;
 // Counts the calls of the frustratedcycles separator in probing, which returns DIDNOTRUN without cuts.
@@ -626,10 +627,10 @@ static void latePackingTests()
  separateAtFirstLp=true;
  latePackingTest(30,-1,0,false,1,false); check(separatedInEvent>=1 && nestedBoundEvents==0 && publications==1,"the separator published into the tree inside an LP event");
  separateAtFirstLp=false;
- // Outside-tree bounds switched off at the root LP solve, which moves the clock into the reserve: the long packing
- // runs there, and the solve keeps publishing outside the tree, also the long packing's floor in that event.
+ // Outside-tree bounds switched off at the root LP solve, which moves the clock into the reserve: the feature is off
+ // at once, so the long packing due there does not run and only the root's floor is published.
  triggerAt=SCIP_EVENTTYPE_LPSOLVED; triggerAction=Trigger::intoTree;
- check(latePackingTest(30,-1)==1 && nestedBoundEvents==0 && publications==2,"switching outside-tree bounds off changed the running solve");
+ check(latePackingTest(30,-1)==0 && nestedBoundEvents==0 && publications==1,"switching outside-tree bounds off did not turn the feature off");
  triggerAt=SCIP_EVENTTYPE_DISABLED; triggerAction=Trigger::terminate; watchNesting=false;
  // Node focus and LP solves are caught at INITSOL, rows added to the separation storage are not, and the root
  // packing, which defers the long packing, catches nothing.
@@ -639,15 +640,15 @@ static void latePackingTests()
  // A row added at the first LP solve, with and without a time limit; assertions in SCIP's event filter check that
  // its event is not processed inside the LP event.
  rowAtFirstLp=true; latePackingTest(1e20,-1); latePackingTest(30,-1); rowAtFirstLp=false;
- // Outside-tree bounds switched on after INITSOL: that solve runs its long packing at the root, in the tree; the next
- // defers it. Bounds switched off after INITSOL: that solve runs the deferred long packing in the reserve and
- // publishes; the next does neither.
+ // Outside-tree bounds switched on after INITSOL: that solve neither packs nor publishes; the next, outside the tree,
+ // defers its long packing. Bounds switched off after INITSOL: that solve neither packs nor publishes, nor does the
+ // next.
  startSwitch="separating/frustratedcycles/outsidetree"; startValue=TRUE;
- check(latePackingTest(30,-1,0,false,1,false)==0 && firstLate==0 && firstArcs>0 && firstPublications==1,"outside-tree bounds switched on changed the running solve");
- check(packingArcs==0 && publications==1,"outside-tree bounds switched on did not take effect at the next solve");
+ check(latePackingTest(30,-1,0,false,1,false)==0 && firstLate==0 && firstArcs==0 && firstPublications==0,"outside-tree bounds switched on after INITSOL did not turn the feature off");
+ check(packingArcs==0 && publications==1,"outside-tree bounds switched on did not take effect at the next transform");
  startSwitch="separating/frustratedcycles/bounds"; startValue=FALSE;
- check(latePackingTest(30,28)==0 && firstLate==1 && firstPublications>=1,"bounds switched off changed the running solve");
- check(publications==0 && skippedLate==0,"bounds switched off did not take effect at the next solve");
+ check(latePackingTest(30,28)==0 && firstLate==0 && firstPublications==0,"bounds switched off after INITSOL did not turn the feature off");
+ check(publications==0 && skippedLate==0,"bounds switched off did not take effect at the next transform");
  // The feature disabled after INITSOL, with its events caught: that solve packs and publishes nothing.
  startSwitch="separating/frustratedcycles/enabled"; startValue=FALSE;
  latePackingTest(30,-1); check(firstPublications==0 && firstArcs==0 && firstLate==0,"the feature disabled after INITSOL packed or published");
@@ -662,8 +663,8 @@ static void latePackingTests()
 
 // A solve on a transformed problem that SCIPpresolve(), and possibly a solve under a zero node limit that stops in
 // SCIP_STAGE_SOLVING, already used. That solve is freed with the transform kept (freed), or as SCIP's newstart does,
-// which marks a restart (newstart). With the switches unchanged the feature runs; with the feature disabled, or
-// outsidetree changed after a free that is no restart, it subscribes to no event and publishes nothing.
+// which marks a restart (newstart). With the switches unchanged the feature runs; with any switch changed it
+// subscribes to no event and publishes nothing.
 enum class Kept { presolved, freed, newstart };
 static void staleSnapshotTest(bool outside,Kept kept,const char* change,SCIP_Bool value)
 {
@@ -699,14 +700,18 @@ static void staleSnapshotTests()
  {
   staleSnapshotTest(outside,kept,nullptr,FALSE);
   staleSnapshotTest(outside,kept,"separating/frustratedcycles/enabled",FALSE);
-  if(kept!=Kept::newstart) staleSnapshotTest(outside,kept,"separating/frustratedcycles/outsidetree",!outside);
+  staleSnapshotTest(outside,kept,"separating/frustratedcycles/outsidetree",!outside);
+  staleSnapshotTest(outside,kept,"separating/frustratedcycles/bounds",FALSE);
  }
 }
 
-// SCIPpresolve() and SCIPfreeSolve(FALSE) with the feature enabled, then the feature disabled (or not): in the next
-// presolve's INITPRE a probe reads the basic-powers hook and submits the feasible point y = 0, z = 0 with
-// flush-to-zero and denormals-are-zero set, which the feature's admission check refuses. Disabled, the hooks behave
-// as if the feature were absent: the point is stored and the solve finishes.
+#if defined(__SSE2__)
+// A kept transform, then a switch changed (or none): in the next presolve's INITPRE a probe reads the basic-powers
+// hook and submits the feasible point y = 0, z = 0 with flush-to-zero and denormals-are-zero set, which the feature's
+// admission check refuses. The transform is kept by SCIPpresolve() and SCIPfreeSolve(FALSE), or, with published, by a
+// tree solve stopped at its floor's publication and freed by SCIPfreeSolve(TRUE), which keeps the floor. A changed
+// switch makes the hooks behave as if the feature were absent: the point is stored and the solve finishes. After a
+// publication the hooks stay on: the point is refused and the solve interrupted.
 static bool admissionArmed=false,admissionPowers=false,admissionStored=false;static SCIP_VAR* admissionVars[4];
 static SCIP_DECL_PRESOLINITPRE(probeAdmission)
 {
@@ -720,23 +725,42 @@ static SCIP_DECL_PRESOLINITPRE(probeAdmission)
  _mm_setcsr(csr); SCIP_CALL(result); admissionStored=stored;
  return SCIP_OKAY;
 }
-static void admissionTest(bool disable)
+static void admissionTest(bool published,const char* change,SCIP_Bool value)
 {
- SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPsetIntParam(s,"display/verblevel",0));
- call(SCIPcreateProbBasic(s,"admission after disabling"));
+ publications=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
+ SCIP_MESSAGEHDLR* messages=nullptr;
+ call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
+ call(SCIPsetMessagehdlr(s,messages));call(SCIPmessagehdlrRelease(&messages));
+ call(SCIPcreateProbBasic(s,"admission after a switch change"));
  call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));call(SCIPsetBoolParam(s,"separating/frustratedcycles/bounds",TRUE));
  call(SCIPsetIntParam(s,"presolving/maxrounds",0));call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
  SCIP_VAR* y[3];SCIP_VAR*z=nullptr;carrierModel(s,y,z,0,1);admissionVars[0]=z;for(int i=0;i<3;++i)admissionVars[i+1]=y[i];
  SCIP_PRESOL* presol=nullptr;call(SCIPincludePresolBasic(s,&presol,"admissionprobe","submits a candidate at INITPRE",0,0,SCIP_PRESOLTIMING_FAST,nullptr,nullptr));
  call(SCIPsetPresolInitpre(s,presol,probeAdmission));
  admissionArmed=false;admissionPowers=false;admissionStored=false;
- call(SCIPpresolve(s));call(SCIPfreeSolve(s,FALSE));
- if(disable) call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",FALSE));
+ if(published)
+ {
+  terminateAtPublication=true; call(SCIPsolve(s)); terminateAtPublication=false; SCIPresetInterrupted();
+  check(SCIPgetStage(s)==SCIP_STAGE_SOLVING && publications==1 && SCIPgetDualbound(s)>-1.00002,"the tree solve did not stop at its floor's publication");
+  call(SCIPfreeSolve(s,TRUE));
+ }
+ else { call(SCIPpresolve(s)); call(SCIPfreeSolve(s,FALSE)); }
+ if(change) call(SCIPsetBoolParam(s,change,value));
  admissionArmed=true;call(SCIPsolve(s));admissionArmed=false;
- if(disable) check(!admissionPowers && admissionStored && SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the disabled feature's hooks acted before INITSOL");
- else check(admissionPowers && !admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission control did not refuse the candidate");
+ if(change && !published) check(!admissionPowers && admissionStored && SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the hooks acted before INITSOL after a switch changed");
+ else check(admissionPowers && !admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not refuse the candidate");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
 }
+static void admissionTests()
+{
+ admissionTest(false,nullptr,FALSE);
+ admissionTest(false,"separating/frustratedcycles/enabled",FALSE);
+ admissionTest(false,"separating/frustratedcycles/bounds",FALSE);
+ admissionTest(true,"separating/frustratedcycles/enabled",FALSE);
+}
+#else
+static void admissionTests() {}
+#endif
 
 // A native substitution must hold globally. At a node below the root, an AND w = x*y added for the focused subtree
 // only gives no priced product for the edge (x,y); the same AND added globally does.
@@ -905,7 +929,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); switchBeforeRestart=true; restartTest(0,false,true); switchBeforeRestart=false; check(restartActive,"a restart refreshed the switches mid-solve"); screenTests(); latePackingTests(); staleSnapshotTests(); admissionTest(false); admissionTest(true); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); restartTest(0,false,true); check(restartActive,"a restart turned the unchanged feature off"); switchBeforeRestart=true; restartTest(0,false,true); switchBeforeRestart=false; check(!restartActive,"a restart kept the feature after a switch changed"); screenTests(); latePackingTests(); staleSnapshotTests(); admissionTests(); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }
