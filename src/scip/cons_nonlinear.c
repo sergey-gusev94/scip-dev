@@ -62,6 +62,7 @@
 #include "scip/expr_value.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_trig.h"
+#include "scip/expr_log.h"
 #include "scip/nlhdlr_convex.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_varbound.h"
@@ -3064,6 +3065,16 @@ SCIP_RETCODE propagateLocks(
                for( i = 0; i < SCIPexprGetNChildren(expr); ++i )
                {
                   SCIP_CALL( SCIPcallExprMonotonicity(scip, expr, i, &ownerdata->monotonicity[i]) );
+               }
+
+               /* log is increasing on its domain, but a downward change of a child that can reach zero may leave the
+                * domain; locks in both directions keep dual fixing from moving the child to a nonpositive value
+                */
+               if( SCIPisExprLog(scip, expr) && ownerdata->monotonicity[0] == SCIP_MONOTONE_INC )
+               {
+                  SCIP_CALL( SCIPevalExprActivity(scip, SCIPexprGetChildren(expr)[0]) );
+                  if( !(SCIPexprGetActivity(SCIPexprGetChildren(expr)[0]).inf > 0.0) )
+                     ownerdata->monotonicity[0] = SCIP_MONOTONE_UNKNOWN;
                }
             }
             break;

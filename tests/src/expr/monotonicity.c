@@ -219,16 +219,11 @@ Test(monotonicity, log)
 {
    SCIP_CALL( createExpr("log(<x>[C])", "log") );
 
+   /* increasing on its domain, whatever the bounds of its argument; locks protect the domain separately */
    SCIP_CALL( chgBounds(x, -SCIPinfinity(scip), SCIPinfinity(scip)) );
-   SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_UNKNOWN) );
+   SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_INC) );
 
    SCIP_CALL( chgBounds(x, 0.0, 2.0) );
-   SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_UNKNOWN) );
-
-   SCIP_CALL( chgBounds(x, -2.0, -1.0) );
-   SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_UNKNOWN) );
-
-   SCIP_CALL( chgBounds(x, 1.0, SCIPinfinity(scip)) );
    SCIP_CALL( testMonotonicity(0, SCIP_MONOTONE_INC) );
 }
 
