@@ -529,12 +529,13 @@ extern "C" SCIP_Bool SCIPfrustratedcyclesRefreshPrice(SCIP* scip, SCIP_SOL* sol)
    if( !s || !active(*s) || !s->mode.bounds || SCIPsolIsExact(sol) ) return TRUE;
    // The floating-point environment is checked at every admission. An unsafe one stops the solve, since the
    // certificate's arithmetic no longer holds, but leaves the candidate to SCIP's own checks: rejecting it here could
-   // make a resumed solve, or one that ends before the stop, wrongly report the problem infeasible.
+   // make a resumed solve, or one that ends before the stop, wrongly report the problem infeasible. SCIP accepts no
+   // interruption during INITSOLVE.
    try {checkPlatform();}
    catch(const Refusal& reason)
    {
       SCIPinfoMessage(scip,nullptr,"frustratedcycles arithmetic refusal at admission: %s\n",reason.what());
-      SCIP_CALL_ABORT(SCIPinterruptSolve(scip));
+      if( SCIPgetStage(scip)!=SCIP_STAGE_INITSOLVE ) { SCIP_CALL_ABORT(SCIPinterruptSolve(scip)); }
       return TRUE;
    }
    auto started=Clock::now();

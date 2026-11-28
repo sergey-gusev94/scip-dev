@@ -685,10 +685,10 @@ static void staleSnapshotTests()
 #if defined(__SSE2__)
 // In the first presolve's INITPRE a probe reads the basic-powers hook and submits a feasible point with flush-to-zero
 // and denormals-are-zero set; the arithmetic environment is restored at once. The feature's admission check stops
-// the solve. Solved again in the restored environment, the problem is solved to optimality, not reported infeasible.
+// the solve and leaves the point to SCIP's own checks, which store it. Solved again in the restored environment, the problem is solved to optimality, not reported infeasible.
 // The model is the triangle, with presolving off (point y = (1,0,0), z = -1, optimum -1), or with x0 = x1 = x2 and
 // SCIP's default presolving (point y = 0, z = 0, optimum 0).
-static bool admissionArmed=false,admissionPowers=false;static SCIP_VAR* admissionVars[4];static double admissionPoint[4];
+static bool admissionArmed=false,admissionPowers=false,admissionStored=false;static SCIP_VAR* admissionVars[4];static double admissionPoint[4];
 static SCIP_DECL_PRESOLINITPRE(probeAdmission)
 {
  (void)presol;
@@ -699,7 +699,7 @@ static SCIP_DECL_PRESOLINITPRE(probeAdmission)
  for(int i=0;i<4;++i){SCIP_VAR* tv=nullptr;SCIP_CALL(SCIPgetTransformedVar(scip,admissionVars[i],&tv));SCIP_CALL(SCIPsetSolVal(scip,sol,tv,admissionPoint[i]));}
  unsigned int csr=_mm_getcsr(); _mm_setcsr(csr|0x8040u);
  SCIP_Bool stored=FALSE; SCIP_RETCODE result=SCIPtrySolFree(scip,&sol,FALSE,FALSE,TRUE,TRUE,TRUE,&stored);
- _mm_setcsr(csr); SCIP_CALL(result);
+ _mm_setcsr(csr); SCIP_CALL(result); admissionStored=stored;
  return SCIP_OKAY;
 }
 static SCIP_DECL_PRESOLEXEC(presolveNothing){(void)scip,(void)presol,(void)nrounds,(void)presoltiming,(void)nnewfixedvars,(void)nnewaggrvars,(void)nnewchgvartypes,(void)nnewchgbds,(void)nnewholes,(void)nnewdelconss,(void)nnewaddconss,(void)nnewupgdconss,(void)nnewchgcoefs,(void)nnewchgsides,(void)nfixedvars,(void)naggrvars,(void)nchgvartypes,(void)nchgbds,(void)naddholes,(void)ndelconss,(void)naddconss,(void)nupgdconss,(void)nchgcoefs,(void)nchgsides;*result=SCIP_DIDNOTRUN;return SCIP_OKAY;}
@@ -719,9 +719,9 @@ static void admissionTest(bool equal)
  double point[4]={equal ? 0.0 : -1.0,equal ? 0.0 : 1.0,0,0}; std::copy(point,point+4,admissionPoint);
  SCIP_PRESOL* presol=nullptr;call(SCIPincludePresolBasic(s,&presol,"admissionprobe","submits a candidate at INITPRE",0,0,SCIP_PRESOLTIMING_FAST,presolveNothing,nullptr));
  call(SCIPsetPresolInitpre(s,presol,probeAdmission));
- admissionPowers=false;
+ admissionPowers=false;admissionStored=false;
  admissionArmed=true;call(SCIPsolve(s));admissionArmed=false;
- check(admissionPowers && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not stop the solve");
+ check(admissionPowers && admissionStored && SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"the admission check did not stop the solve and leave the point to SCIP");
  call(SCIPsolve(s));
  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetNSols(s)>=1 && SCIPgetPrimalbound(s)==point[0],"the solve after an arithmetic refusal did not find the optimum");
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
