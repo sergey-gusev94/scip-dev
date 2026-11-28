@@ -312,6 +312,9 @@ Test(integerquadratic,relaxed_transformed_integrality_declines)
    variable("e",-SCIPinfinity(scip),SCIPinfinity(scip),1,SCIP_VARTYPE_CONTINUOUS);
    row("[nonlinear] <objective>: <x>^2 - 0.8*<x> - <e> <= 0;");
    SCIP_CALL_ABORT( SCIPsetHeuristics(scip,SCIP_PARAMSETTING_OFF,TRUE) );
+   /* Dual gap proves the optimum of the original rows, where x is integral, and would close at 0. The
+    * relaxed transformed problem's value -0.16 shows that this presolver imposed no integrality. */
+   SCIP_CALL_ABORT( SCIPsetBoolParam(scip,"constraints/dualgap/enabled",FALSE) );
    SCIP_CALL_ABORT( SCIPincludePresolBasic(scip,&relaxer,"relaxintegrality","test domain relaxation",20000000,1,
       SCIP_PRESOLTIMING_FAST,relaxIntegrality,NULL) );
    SCIP_CALL_ABORT( SCIPsolve(scip) );

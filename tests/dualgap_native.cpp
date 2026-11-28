@@ -1129,11 +1129,19 @@ int main() {
    ORDER(SCIPgetSepas, SCIPgetNSepas, SCIPsepaGetName);
    ORDER(SCIPgetBranchrules, SCIPgetNBranchrules, SCIPbranchruleGetName);
    ORDER(SCIPgetNodesels, SCIPgetNNodesels, SCIPnodeselGetName);
+   // Dual gap adds exactly its own event handler; every other handler keeps its relative order, wherever
+   // later features register theirs.
    require(SCIPgetNEventhdlrs(b) == SCIPgetNEventhdlrs(a) + 1, "event handler count");
-   for (int j = 0; j < SCIPgetNEventhdlrs(a); ++j)
-      require(!std::strcmp(SCIPeventhdlrGetName(SCIPgetEventhdlrs(a)[j]),
-                           SCIPeventhdlrGetName(SCIPgetEventhdlrs(b)[j])),
-              "event handler prefix changed");
+   for (int i = 0, j = 0; j < SCIPgetNEventhdlrs(b); ++j) {
+      const char *candidate = SCIPeventhdlrGetName(SCIPgetEventhdlrs(b)[j]);
+      if (!std::strcmp(candidate, "dualgap"))
+         continue;
+      require(i < SCIPgetNEventhdlrs(a) && !std::strcmp(SCIPeventhdlrGetName(SCIPgetEventhdlrs(a)[i]), candidate),
+              "event handler order changed");
+      ++i;
+   }
+   require(SCIPfindEventhdlr(a, "dualgap") == nullptr && SCIPfindEventhdlr(b, "dualgap") != nullptr,
+           "dual-gap event handler registration");
    std::cout << "baseline/candidate event handlers " << SCIPgetNEventhdlrs(a) << '/'
              << SCIPgetNEventhdlrs(b) << " presolvers " << SCIPgetNPresols(b) << " propagators "
              << SCIPgetNProps(b) << " heuristics " << SCIPgetNHeurs(b) << " separators " << SCIPgetNSepas(b)

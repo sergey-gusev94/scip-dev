@@ -677,10 +677,10 @@ static void nativeSolves()
       && uncheckedOn.dual == uncheckedOff.dual, "unchecked row: result differs from the switch off");
 
    // q = 3 * 2^25: one ulp of the optimum is 2^-26, above 1e-9. With epsilon 1e-7 SCIP would close on a bound one
-   // ulp below the witness.
+   // ulp below the witness; the shared guard requires the closure within 1e-9 and refuses.
    Outcome scaled;
    check(solveTiny(true, 100663296.0, false, 1e-7, scaled) == SCIP_OKAY, "solve with a scaled cost");
-   check(contains(scaled.output, "closed=0 reason=published bound precision"), "scaled cost: not refused");
+   check(contains(scaled.output, "closed=0 reason=optimum guard"), "scaled cost: not refused by the shared guard");
    check(scaled.status == SCIP_STATUS_OPTIMAL, "scaled cost: status");
 
    Outcome wide;

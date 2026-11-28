@@ -44,9 +44,55 @@ const char* const missing[] =
    "compression",
    "solvingphases",
    "propagating/symmetry",
-   "relaxing/benders"
+   "relaxing/benders",
+   /* fork plugins without copy callbacks: they act in the main solve only */
+   "constraints/allocationexact",
+   "constraints/dualgap",
+   "constraints/optionzonotopes",
+   "constraints/packingfloors",
+   "nlhdlr/sharedscalar",
+   "presolving/finitelog",
+   "presolving/fractional",
+   "presolving/logspace",
+   "presolving/lowdim",
+   "presolving/mixfix",
+   "presolving/neighborhoodtours",
+   "presolving/onehotfloor",
+   "presolving/onoffhull",
+   "presolving/pedigreelift",
+   "presolving/sharedservicemodels",
+   "presolving/trimlosscells",
+   "relaxing/chordalshor",
+   "relaxing/facilitylagrangian",
+   "relaxing/sharedservicemodels",
+   "separating/chordalshor-root",
+   "separating/frustratedcycles",
+   "separating/neighborhoodtours",
+   "separating/onoffhull",
+   "separating/optionzonotopes",
+   "separating/sharedscalar"
 };
 const int nmissing = sizeof(missing) / sizeof(missing[0]);
+
+/** whether a parameter belongs to a plugin that is not copied: its name is a listed path or lies below one, so that
+ *  a listed plugin does not also exempt another whose name starts with it */
+static
+SCIP_Bool isMissing(
+   const char*           name                /**< parameter name */
+   )
+{
+   int l;
+
+   for( l = 0; l < nmissing; ++l )
+   {
+      size_t length = strlen(missing[l]);
+
+      if( !strncmp(name, missing[l], length) && (name[length] == '\0' || name[length] == '/') )
+         return TRUE;
+   }
+
+   return FALSE;
+}
 
 /** GLOBAL VARIABLES **/
 
@@ -86,8 +132,6 @@ Test(copy, MIP, .description="tests MIP copy")
    int nsourceparams;
    int ntargetparams;
    int i;
-   int j;
-   int k;
 
    /* setup source scip */
    SCIP_CALL( SCIPincludeDefaultPlugins(sourcescip) );
@@ -115,70 +159,20 @@ Test(copy, MIP, .description="tests MIP copy")
    cr_expect(SCIPgetNVars(targetscip) == SCIPgetNVars(sourcescip));
    cr_expect(SCIPgetNConss(targetscip) == SCIPgetNConss(sourcescip));
 
-   /* check matching parameters */
-   i = 0;
-   j = 0;
-   k = 0;
-
-   while( i < nsourceparams )
+   /* check matching parameters: every parameter outside the missing plugins exists in both instances; a copy adds
+    * plugins by type, so the order of a plugin included out of its type's block may differ */
+   for( i = 0; i < nsourceparams; ++i )
    {
-      int l;
-
       sourcename = SCIPparamGetName(sourceparams[i]);
-
-      for( l = 0; l < nmissing; ++l )
-      {
-         if( !strncmp(sourcename, missing[k], strlen(missing[k])) )
-            break;
-
-         ++k;
-
-         if( k == nmissing )
-            k = 0;
-      }
-
-      ++i;
-
-      if( l < nmissing )
-         continue;
-
-      valid = FALSE;
-
-      while( j < ntargetparams )
-      {
-         targetname = SCIPparamGetName(targetparams[j]);
-
-         for( l = 0; l < nmissing; ++l )
-         {
-            if( !strncmp(targetname, missing[k], strlen(missing[k])) )
-               break;
-
-            ++k;
-
-            if( k == nmissing )
-               k = 0;
-         }
-
-         ++j;
-
-         if( l < nmissing )
-            continue;
-
-         if( valid || strcmp(targetname, sourcename) )
-         {
-            --j;
-            break;
-         }
-
-         valid = TRUE;
-      }
-
-      /* check target parameters */
-      cr_expect(valid, "Parameter %s not in target.", sourcename);
+      if( !isMissing(sourcename) )
+         cr_expect(SCIPgetParam(targetscip, sourcename) != NULL, "Parameter %s not in target.", sourcename);
    }
-
-   /* check source parameters */
-   cr_expect(j == ntargetparams, "Parameter %s not in source.", targetname);
+   for( i = 0; i < ntargetparams; ++i )
+   {
+      targetname = SCIPparamGetName(targetparams[i]);
+      if( !isMissing(targetname) )
+         cr_expect(SCIPgetParam(sourcescip, targetname) != NULL, "Parameter %s not in source.", targetname);
+   }
 
    /* solve both scips */
    SCIP_CALL( SCIPsolve(sourcescip) );

@@ -111,10 +111,91 @@
 #define NINITCALLS 1000L                /**< minimum number of calls to SCIPsolveIsStopped() prior to dynamic clock skips */
 #define SAFETYFACTOR 1e-2               /**< the probability that SCIP skips the clock call after the time limit has already been reached */
 
+/** returns the original-space value sense * scale * (bound + transoffset) + origoffset of a finite transformed bound,
+ *  and an upper bound on the error of its binary64 evaluation
+ *
+ *  It is evaluated as k * bound + (k * transoffset + origoffset) with k = sense * scale, so that offsets that cancel do
+ *  so before they meet the bound. fma() splits both products exactly, up to underflow. Each of the four additions errs
+ *  by at most half an ulp of its result, so twice DBL_EPSILON times the sum of their magnitudes, plus a few smallest
+ *  normal numbers for underflow, bounds the error.
+ */
+static
+SCIP_Real originalBound(
+   SCIP_Real             k,                  /**< objective sense times objective scale */
+   SCIP_Real             transoffset,        /**< transformed objective offset */
+   SCIP_Real             origoffset,         /**< original objective offset */
+   SCIP_Real             bound,              /**< finite bound in the transformed space */
+   SCIP_Real*            error               /**< pointer to store the error bound */
+   )
+{
+   SCIP_Real product = k * bound;
+   SCIP_Real producterror = fma(k, bound, -product);
+   SCIP_Real offset = k * transoffset;
+   SCIP_Real offseterror = fma(k, transoffset, -offset);
+   SCIP_Real sum1 = offset + origoffset;
+   SCIP_Real sum2 = sum1 + product;
+   SCIP_Real sum3 = producterror + offseterror;
+   SCIP_Real value = sum2 + sum3;
+
+   *error = 2.0 * DBL_EPSILON * (REALABS(sum1) + REALABS(sum2) + REALABS(sum3) + REALABS(value)) + 4.0 * DBL_MIN;
+
+   return value;
+}
+
+/** returns whether the relative gap between the upper bound and a lower bound in the transformed space is below the gap
+ *  limit, computed without cancelling offsets; infinite or crossed bounds leave the decision to SCIP's own test
+ *
+ *  SCIP's relative gap compares original-space bounds, each formed by adding the transformed and then the original
+ *  offset. Two large offsets that cancel round both bounds to the same coarse grid, and the gap can vanish. Here the
+ *  numerator is the transformed difference times the scale, rounded up, so no offset enters it. The signs and the
+ *  denominator come from originalBound() and must hold for every value within its error bound. SCIP's conventions are
+ *  kept: bounds equal within epsilon give gap zero; a bound within epsilon of zero or bounds of opposite signs give an
+ *  infinite gap. Used only to confirm a stop that SCIP's own test allows, so it can only continue a search. It runs
+ *  whenever a relative gap limit is set: with the default limits/gap = 0 not in the main solve, but in the sub-SCIPs
+ *  to which default heuristics (GINS, PADM, DKS) and the components constraint handler give one. The stop of a
+ *  concurrent solve (SCIPsyncstoreFinishSync()) has its own gap test, which this does not cover.
+ */
+static
+SCIP_Bool relativeGapConfirmed(
+   SCIP_SET*             set,                /**< global SCIP settings */
+   SCIP_Real             upperbound,         /**< upper bound in the transformed space */
+   SCIP_Real             lowerbound          /**< lower bound in the transformed space */
+   )
+{
+   SCIP_Real scale;
+   SCIP_Real k;
+   SCIP_Real numerator;
+   SCIP_Real primal;
+   SCIP_Real dual;
+   SCIP_Real primalerror;
+   SCIP_Real dualerror;
+   SCIP_Real primallow;
+   SCIP_Real duallow;
+
+   if( SCIPsetIsInfinity(set, REALABS(upperbound)) || SCIPsetIsInfinity(set, REALABS(lowerbound))
+      || upperbound <= lowerbound )
+      return TRUE;
+
+   scale = SCIPgetTransObjscale(set->scip);
+   numerator = nextafter(scale * nextafter(upperbound - lowerbound, HUGE_VAL), HUGE_VAL);
+   if( numerator <= SCIPsetEpsilon(set) )
+      return TRUE;
+
+   k = (SCIP_Real)SCIPgetObjsense(set->scip) * scale;
+   primal = originalBound(k, SCIPgetTransObjoffset(set->scip), SCIPgetOrigObjoffset(set->scip), upperbound, &primalerror);
+   dual = originalBound(k, SCIPgetTransObjoffset(set->scip), SCIPgetOrigObjoffset(set->scip), lowerbound, &dualerror);
+   primallow = nextafter(REALABS(primal) - primalerror, -HUGE_VAL);
+   duallow = nextafter(REALABS(dual) - dualerror, -HUGE_VAL);
+   if( primallow <= SCIPsetEpsilon(set) || duallow <= SCIPsetEpsilon(set) || (primal < 0.0) != (dual < 0.0) )
+      return FALSE;
+
+   return SCIPsetIsLT(set, nextafter(numerator / MIN(primallow, duallow), HUGE_VAL), set->limit_gap);
+}
+
 /** returns whether the relative or absolute gap limit is reached; a lower bound published outside the tree with
  *  SCIPpublishLowerbound() counts, capped at the upper bound: for the relative gap as SCIP reports it
  *  (SCIPgetReportedGap()), and for the absolute gap computed in the transformed space, where no offset cancels, and
- *  rounded up per operation
+ *  rounded up per operation; a stop by the relative gap must also pass relativeGapConfirmed()
  */
 static
 SCIP_Bool gapLimitReached(
@@ -123,14 +204,17 @@ SCIP_Bool gapLimitReached(
    )
 {
    SCIP_Real upperbound;
+   SCIP_Real lowerbound;
    SCIP_Real absgap;
    SCIP_Real difference;
 
    upperbound = SCIPgetUpperbound(set->scip);
-   absgap = (upperbound - SCIPgetLowerbound(set->scip)) * SCIPgetTransObjscale(set->scip);
+   lowerbound = SCIPgetLowerbound(set->scip);
+   absgap = (upperbound - lowerbound) * SCIPgetTransObjscale(set->scip);
 
    if( !stat->haspublishedbound )
-      return SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
+      return (SCIPsetIsLT(set, SCIPgetGap(set->scip), set->limit_gap) && relativeGapConfirmed(set, upperbound, lowerbound))
+         || SCIPsetIsLT(set, absgap, set->limit_absgap);
 
    /* each rounded-to-nearest operation is within half an ulp of its exact value, so one ulp upward gives a value at
     * least the exact gap between the incumbent and the published bound
@@ -141,7 +225,10 @@ SCIP_Bool gapLimitReached(
       absgap = MIN(absgap, difference <= 0.0 ? 0.0 : nextafter(SCIPgetTransObjscale(set->scip) * difference, HUGE_VAL));
    }
 
-   return SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap) || SCIPsetIsLT(set, absgap, set->limit_absgap);
+   /* the dual bound SCIP reports, in the transformed space: the published bound capped at the upper bound counts */
+   return (SCIPsetIsLT(set, SCIPgetReportedGap(set->scip), set->limit_gap)
+         && relativeGapConfirmed(set, upperbound, MAX(lowerbound, MIN(stat->publishedlowerbound, upperbound))))
+      || SCIPsetIsLT(set, absgap, set->limit_absgap);
 }
 
 /** returns whether the solving process will be / was stopped before proving optimality;

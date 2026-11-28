@@ -1611,9 +1611,9 @@ SCIP_RETCODE SCIPdualGapScan(SCIP *scip, SCIP_Bool *applicable) {
 SCIP_Bool SCIPdualGapIsBuiltin(SCIP_EVENTHDLR *eventhdlr) {
    return eventhdlr->eventexec == execDualgap;
 }
-SCIP_Bool SCIPdualGapActive(SCIP *scip) {
+SCIP_Bool SCIPdualGapCaptured(SCIP *scip) {
    auto *state = data(scip);
-   return scip->set->dualgap_enabled && state != nullptr && state->caught;
+   return state != nullptr && state->caught;
 }
 SCIP_RETCODE SCIPincludeEventhdlrDualgap(SCIP *scip) {
    auto state = new DualGapData;

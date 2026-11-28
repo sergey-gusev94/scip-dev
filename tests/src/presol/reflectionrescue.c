@@ -265,7 +265,7 @@ Test(reflectionrescue, active_domain_event_handlers_are_refused)
       if( i == 0 )
       {
          cr_assert(SCIPdualGapIsBuiltin(SCIPfindEventhdlr(scip, "dualgap")));
-         cr_assert(SCIPdualGapActive(scip));
+         cr_assert(SCIPdualGapCaptured(scip));
       }
       else
       {
@@ -293,7 +293,7 @@ Test(reflectionrescue, refused_dual_gap_capture_is_admitted)
       "[dual-gap-budgets] completed=0 published=0 incumbents=0 fixing_attempts=0 fixings=0 ties=0 ambiguous=0 "
       "values=0 exact=0 floating=0 reason=degree\n");
    SCIP_CALL_ABORT(SCIPtransformProb(scip));
-   cr_assert_not(SCIPdualGapActive(scip));
+   cr_assert_not(SCIPdualGapCaptured(scip));
    SCIP_CALL_ABORT(SCIPsolve(scip));
    cr_assert_gt(SCIPpresolGetNChgBds(SCIPfindPresol(scip, "reflectionrescue")), 0);
    cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
@@ -376,12 +376,15 @@ Test(reflectionrescue, facility_lagrangian_audit_handler_is_admitted)
    }
 }
 
+/* Packing floors and frustrated cycles do not capture this non-frustrated
+ * quadratic source, so turning their switches off after transformation leaves
+ * nothing behind. Dual gap does capture it; that case is
+ * dual_gap_capture_retained_while_switched_off_is_refused. */
 Test(reflectionrescue, disabled_after_initialization_is_admitted)
 {
-   const char* parameters[] = {"constraints/packingfloors/enabled", "constraints/dualgap/enabled",
-      "separating/frustratedcycles/enabled"};
+   const char* parameters[] = {"constraints/packingfloors/enabled", "separating/frustratedcycles/enabled"};
    int i;
-   for( i = 0; i < 3; ++i )
+   for( i = 0; i < 2; ++i )
    {
       SCIP* scip = NULL;
       create_model(&scip);
@@ -483,6 +486,46 @@ Test(reflectionrescue, capture_retained_while_switched_off_is_refused)
    SCIP_CALL_ABORT(SCIPfreeTransform(scip));
    cr_assert(seen[1]);
    cr_assert_not(SCIPfrustratedcyclesCaptured(scip));
+   free_model(&scip);
+}
+
+/* The same for dual gap, which captures this quadratic source at
+ * transformation: switched off for presolve, it still holds its hooks, and
+ * the switch can be turned back on before the solve. The proof must refuse.
+ * The solve then runs with dual gap on again and proves the optimum -25. */
+Test(reflectionrescue, dual_gap_capture_retained_while_switched_off_is_refused)
+{
+   SCIP* scip = NULL;
+   SCIP_PRESOL* presol;
+   create_model(&scip);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsetPresolving(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetHeuristics(scip, SCIP_PARAMSETTING_OFF, TRUE));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/maxrounds", 1));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "presolving/reflectionrescue/maxrounds", 1));
+   SCIP_CALL_ABORT(SCIPsetIntParam(scip, "display/verblevel", SCIP_VERBLEVEL_FULL));
+   capture_messages(scip, "reflectionrescue: refused custom or active domain-changing event handler\n",
+      "[feature] name=dual-gap-budgets applicable=");
+   SCIP_CALL_ABORT(SCIPtransformProb(scip));
+   cr_assert(SCIPdualGapCaptured(scip));
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", FALSE));
+   cr_assert(SCIPdualGapCaptured(scip));
+   SCIP_CALL_ABORT(SCIPpresolve(scip));
+   cr_assert(seen[0]);
+   presol = SCIPfindPresol(scip, "reflectionrescue");
+   cr_assert_gt(SCIPpresolGetNCalls(presol), 0);
+   cr_assert_eq(SCIPpresolGetNChgBds(presol), 0);
+   SCIP_CALL_ABORT(SCIPsetBoolParam(scip, "constraints/dualgap/enabled", TRUE));
+   SCIP_CALL_ABORT(SCIPsolve(scip));
+   cr_assert_eq(SCIPpresolGetNChgBds(presol), 0);
+   cr_assert_eq(SCIPgetStatus(scip), SCIP_STATUS_OPTIMAL);
+   cr_assert_float_eq(SCIPgetPrimalbound(scip), -25, 1e-9);
+   cr_assert_float_eq(SCIPgetDualbound(scip), -25, 1e-9);
+   /* Dual gap prints its marker in EXITSOL only with its switch on. */
+   cr_assert(SCIPdualGapCaptured(scip));
+   SCIP_CALL_ABORT(SCIPfreeTransform(scip));
+   cr_assert(seen[1]);
+   cr_assert_not(SCIPdualGapCaptured(scip));
    free_model(&scip);
 }
 
@@ -591,7 +634,7 @@ Test(reflectionrescue, custom_handler_named_dualgap_is_refused)
          SCIP_EVENTHDLR* handler = NULL;
          SCIP_CALL_ABORT(SCIPincludeEventhdlrBasic(scip, &handler, names[k], "custom event", customEvent, NULL));
          cr_assert_not(SCIPdualGapIsBuiltin(handler));
-         cr_assert_not(SCIPdualGapActive(scip));
+         cr_assert_not(SCIPdualGapCaptured(scip));
          cr_assert_not(SCIPallocationExactIsBuiltin(handler));
          cr_assert_not(SCIPallocationExactCaptures(scip));
       }
