@@ -14,6 +14,8 @@
 #include "scip/struct_scip.h"
 #include "scip/struct_stat.h"
 #include "scip/clock.h"
+#include "scip/interrupt.h"
+#include "scip/struct_event.h"
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -341,7 +343,10 @@ static void restartTest(double offset,bool change=false,bool outside=false)
 // with cuts off, the counters' arcs count only its work. A finite limit set after the solve started counts.
 // In the reserve, a separator probing with a changed objective coefficient adds a row: that checkpoint neither runs
 // the long packing nor publishes, and the next one after probing does both.
-// A checkpoint after the time limit, or after Ctrl-C, skips the long packing and offers nothing.
+// A checkpoint after the time limit, after Ctrl-C, or after a termination request skips the long packing and offers
+// nothing.
+// Outside the tree all events are caught at INITSOL, never while SCIP processes an event. Disabling the feature
+// during the solve leaves no event caught, and the next solve runs.
 static int latePackings=0,skippedPackings=0,skippedLate=0,publications=0,conversionRefusals=0;
 static unsigned long long packingArcs=0;
 static SCIP_DECL_MESSAGEINFO(countLatePackings)
@@ -357,7 +362,16 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
 }
 // startLimit and startClock, when not negative, are set after the separators' INITSOL and before the root is
 // focused; rootClock is set by a separator that runs just before frustratedcycles in the first root round.
-static double startLimit=-1,startClock=-1,rootClock=-1;static bool ctrlC=false,rootSeparated=false;
+static double startLimit=-1,startClock=-1,rootClock=-1;static bool ctrlC=false,terminate=false,disableAtRoot=false,rootSeparated=false;
+// The events the frustratedcycles handler has caught in the global event filter, as a mask, and how many entries.
+static int caughtEntries(SCIP* scip,SCIP_EVENTTYPE& mask)
+{
+   SCIP_EVENTHDLR* h=SCIPfindEventhdlr(scip,"frustratedcycles"); int n=0; mask=SCIP_EVENTTYPE_DISABLED;
+   for(int i=0;scip->eventfilter && i<scip->eventfilter->len;++i)
+      if(scip->eventfilter->eventhdlrs[i]==h && scip->eventfilter->eventtypes[i]!=SCIP_EVENTTYPE_DISABLED) { mask|=scip->eventfilter->eventtypes[i]; ++n; }
+   return n;
+}
+static SCIP_EVENTTYPE initsolMask,rootMask;static int initsolEntries=-1,rootEntries=-1;
 static bool probeInReserve=false;static SCIP_VAR* probeVars[2];static int probeLate=-1,probePublications=-1,probeBefore=-1,probeRowEvents=0;
 static SCIP_DECL_SEPAEXECLP(moveRootClock)
 {
@@ -367,10 +381,13 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
    rootSeparated=true;
    if(rootClock>=0) SCIPclockSetTime(scip->stat->solvingtime,rootClock);
    if(ctrlC) std::raise(SIGINT);
+   rootEntries=caughtEntries(scip,rootMask);
+   if(disableAtRoot) SCIP_CALL(SCIPsetBoolParam(scip,"separating/frustratedcycles/enabled",FALSE));
    SCIP_VAR* t[2]; for(int i=0;i<2;++i) SCIP_CALL(SCIPgetTransformedVar(scip,probeVars[i],&t[i]));
    probeBefore=publications;
    if(probeInReserve) { SCIP_CALL(SCIPstartProbing(scip)); SCIP_CALL(SCIPnewProbingNode(scip)); SCIP_CALL(SCIPchgVarObjProbing(scip,t[0],2*SCIPvarGetObj(t[0]))); }
-   // The row is a checkpoint at once, before SCIP itself notices an expired limit or Ctrl-C; it is then discarded.
+   // The row is a checkpoint when SCIP processes its event, after the limit check between separators has recorded an
+   // expired limit or Ctrl-C; it is then discarded.
    SCIP_ROW* row=nullptr; SCIP_CALL(SCIPcreateEmptyRowUnspec(scip,&row,"checkpoint_row",-100,SCIPinfinity(scip),FALSE,FALSE,TRUE));
    SCIP_CALL(SCIPaddVarToRow(scip,row,t[0],1)); SCIP_CALL(SCIPaddVarToRow(scip,row,t[1],1));
    SCIP_Bool infeasible=FALSE; SCIP_CALL(SCIPaddRow(scip,row,FALSE,&infeasible)); SCIP_CALL(SCIPreleaseRow(scip,&row));
@@ -379,18 +396,31 @@ static SCIP_DECL_SEPAEXECLP(moveRootClock)
    if(probeInReserve) { SCIP_CALL(SCIPendProbing(scip)); }
    return SCIP_OKAY;
 }
+// SCIP records a termination request at its next limit check, which runs between separators. Caught at INIT, this
+// handler precedes frustratedcycles in the global event filter: it raises the request and moves the clock into the
+// reserve, and the same LP solve is then a checkpoint before any limit check.
+static bool terminated=false;
+static SCIP_DECL_EVENTEXEC(terminateAtLp)
+{
+   (void)eventhdlr,(void)event,(void)eventdata;
+   if(terminated || SCIPgetDepth(scip)!=0) return SCIP_OKAY;
+   terminated=true; SCIPclockSetTime(scip->stat->solvingtime,28); SCIPtryTerminate();
+   return SCIP_OKAY;
+}
+static SCIP_DECL_EVENTINIT(catchLp){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_LPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
 static SCIP_DECL_EVENTEXEC(countProbingRows){(void)eventhdlr,(void)event,(void)eventdata;if(SCIPinProbing(scip)) ++probeRowEvents;return SCIP_OKAY;}
 static SCIP_DECL_EVENTINITSOL(startTiming)
 {
    if(startLimit>=0) SCIP_CALL(SCIPsetRealParam(scip,"limits/time",startLimit));
    if(startClock>=0) SCIPclockSetTime(scip->stat->solvingtime,startClock);
+   initsolEntries=caughtEntries(scip,initsolMask);
    SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA,eventhdlr,nullptr,nullptr));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTEXITSOL(stopTiming){SCIP_CALL(SCIPdropEvent(scip,SCIP_EVENTTYPE_ROWADDEDSEPA,eventhdlr,nullptr,-1));return SCIP_OKAY;}
 static int latePackingTest(double timelimit,double rootclock,double offset=0,bool cuts=false,double scale=1,bool outside=true)
 {
- rootClock=rootclock;rootSeparated=false;probeRowEvents=0;
+ rootClock=rootclock;rootSeparated=false;probeRowEvents=0;initsolEntries=-1;rootEntries=-1;
  latePackings=0;skippedPackings=0;skippedLate=0;publications=0;conversionRefusals=0;packingArcs=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
@@ -405,14 +435,27 @@ static int latePackingTest(double timelimit,double rootclock,double offset=0,boo
  SCIP_VAR* vars[4]={z,y[0],y[1],y[2]};double lin[4]={1,scale,scale,scale};SCIP_VAR* left[3]={y[0],y[0],y[1]};SCIP_VAR* right[3]={y[1],y[2],y[2]};double quad[3]={-scale,-scale,-scale};SCIP_CONS*c=nullptr;
  call(SCIPcreateConsBasicQuadraticNonlinear(s,&c,"carrier",4,vars,lin,3,left,right,quad,-offset,SCIPinfinity(s)));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
  probeVars[0]=z;probeVars[1]=y[0];
- bool rootplugin=rootclock>=0 || ctrlC || probeInReserve;
+ bool rootplugin=rootclock>=0 || ctrlC || disableAtRoot || probeInReserve;
  if(rootplugin){SCIP_SEPA* sepa=nullptr;call(SCIPincludeSepaBasic(s,&sepa,"rootclock","moves the solving clock in the first root round",-10000,0,1.0,FALSE,FALSE,moveRootClock,nullptr,nullptr));}
- if(startLimit>=0 || startClock>=0 || probeInReserve){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit and clock after INITSOL",countProbingRows,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));call(SCIPsetEventhdlrExitsol(s,h,stopTiming));}
+ if(startLimit>=0 || startClock>=0 || probeInReserve || rootplugin){SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"starttiming","sets the limit and clock after INITSOL",countProbingRows,nullptr));call(SCIPsetEventhdlrInitsol(s,h,startTiming));call(SCIPsetEventhdlrExitsol(s,h,stopTiming));}
+ if(terminate){terminated=false;SCIP_EVENTHDLR*h=nullptr;call(SCIPincludeEventhdlrBasic(s,&h,"terminateatlp","raises a termination request at the first root LP",terminateAtLp,nullptr));call(SCIPsetEventhdlrInit(s,h,catchLp));}
  call(SCIPsolve(s));
  if(rootplugin) check(rootSeparated,"the root clock separator did not run");
+ if(terminate) check(terminated,"no root LP was solved");
  if(rootclock>=timelimit) check(SCIPgetStatus(s)==SCIP_STATUS_TIMELIMIT,"moved clock did not reach the time limit");
  else if(ctrlC) check(SCIPgetStatus(s)==SCIP_STATUS_USERINTERRUPT,"Ctrl-C did not interrupt the solve");
+ else if(terminate) { SCIPresetInterrupted(); check(SCIPgetStatus(s)==SCIP_STATUS_TERMINATE,"the termination request did not stop the solve"); }
  else check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL && SCIPgetReportedDualbound(s)==SCIPgetPrimalbound(s),"late long packing broke the solve");
+ if(disableAtRoot)
+ {
+  // The feature was disabled during the solve: once the solve is freed, no event stays caught, and enabled again it
+  // solves the model afresh.
+  SCIP_EVENTTYPE mask; call(SCIPfreeSolve(s,FALSE)); check(caughtEntries(s,mask)==0,"an event stayed caught after the solve");
+  call(SCIPfreeTransform(s)); call(SCIPsetBoolParam(s,"separating/frustratedcycles/enabled",TRUE));
+  disableAtRoot=false; rootSeparated=false; call(SCIPsolve(s)); disableAtRoot=true;
+  check(SCIPgetStatus(s)==SCIP_STATUS_OPTIMAL,"the solve after re-enabling failed");
+  call(SCIPfreeSolve(s,FALSE)); check(caughtEntries(s,mask)==0,"an event stayed caught after the second solve");
+ }
  for(auto&v:y)call(SCIPreleaseVar(s,&v));call(SCIPreleaseVar(s,&z));call(SCIPfree(&s));
  return latePackings;
 }
@@ -436,6 +479,14 @@ static void latePackingTests()
  check(latePackingTest(30,31)==0 && skippedLate==1 && publications==1,"expired checkpoint offered the floor again");
  ctrlC=true; int afterctrlc=latePackingTest(30,28); ctrlC=false;
  check(afterctrlc==0 && skippedLate==1 && publications==1,"long packing ran after Ctrl-C");
+ terminate=true; int afterterm=latePackingTest(30,-1); terminate=false;
+ check(afterterm==0 && skippedLate==1 && publications==1,"long packing ran after a termination request");
+ // The checkpoints are caught at INITSOL, and the root packing, which defers the long packing, catches nothing.
+ latePackingTest(30,20);
+ const SCIP_EVENTTYPE checkpoints=SCIP_EVENTTYPE_NODEFOCUSED|SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_ROWADDEDSEPA;
+ check(initsolEntries>=1 && (initsolMask&checkpoints)==checkpoints,"checkpoints not caught at INITSOL");
+ check(rootEntries==initsolEntries && rootMask==initsolMask,"an event was caught during the solve");
+ disableAtRoot=true; latePackingTest(30,-1); disableAtRoot=false;
  latePackingTest(30,-1,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor");
  latePackingTest(30,-1,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept");
  latePackingTest(30,-1,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()");
