@@ -8,6 +8,7 @@
 #include "scip/intervalarith.h"
 #include <algorithm>
 #include <cfloat>
+#include <functional>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -293,7 +294,10 @@ public:
       return result;
    }
 
-   Packing longPacking(std::uint64_t& scans, std::uint64_t limit = 100000000) const
+   /** The search ends at the scan limit, or when stop() returns true; either way the cycles found so far are
+    *  a valid proposal for certify(). */
+   Packing longPacking(std::uint64_t& scans, std::uint64_t limit = 100000000,
+      const std::function<bool()>& stop = nullptr) const
    {
       if( atoms.empty() ) return Packing();
       double maximum = 0.0;
@@ -311,10 +315,12 @@ public:
          length.push_back(d);
       }
       Packing support; std::size_t incidence = 0;
-      for( double phase = delta; phase < 1.0 && scans < limit; phase *= 1.2 )
-         for( int root = 0; root < nvertices() && scans < limit; ++root )
+      auto halted = [&]() { return scans >= limit || (stop && stop()); };
+      for( double phase = delta; phase < 1.0 && !halted(); phase *= 1.2 )
+         for( int root = 0; root < nvertices() && !halted(); ++root )
             for( ;; )
             {
+               if( stop && stop() ) break;
                Cycle cycle = shortest(root,length,false,std::min(1.0,1.2*phase),scans,limit);
                if( cycle.empty() ) break;
                if( incidence+cycle.size() > 1000000 ) return support;

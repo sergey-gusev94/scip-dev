@@ -49,6 +49,14 @@ static void graphTests()
    Model triangle; triangle.atoms=atoms; triangle.constant=Interval(-1.5);
    check(packingCap(triangle)==-1.0,"triangle cap is not constant plus W/3");
    for( const Packing* p : {&shortpack,&overloaded,&longpack} ) check(graph.certify(Interval(-1.5),*p,prefix).lo()<=packingCap(triangle),"packing above the cap");
+   // A search ended by its stop test leaves a proposal the checker accepts.
+   std::vector<Atom> complete;
+   for( int u=0; u<6; ++u ) for( int v=u+1; v<6; ++v ) complete.push_back({u,v,1.0,true});
+   Graph k6(complete); int polls=0; scans=0;
+   Packing stopped = k6.longPacking(scans,100000000,[&polls]() { return ++polls>3; });
+   std::uint64_t fullscans=0; Packing full = k6.longPacking(fullscans);
+   check(polls>3 && stopped.size()<full.size(),"stop test did not end the long search");
+   check(k6.certify(Interval(-15.0),stopped,prefix).lo()>=-15.0,"stopped long packing was not certified");
    for( int pattern=0; pattern<8; ++pattern )
    {
       double x[3] = {double(pattern&1),double((pattern>>1)&1),double((pattern>>2)&1)};
@@ -289,8 +297,9 @@ static void restartTest(double offset,bool change=false,bool outside=false)
  for(auto&v:x)SCIP_CALL_ABORT(SCIPreleaseVar(s,&v));SCIP_CALL_ABORT(SCIPreleaseVar(s,&z));SCIP_CALL_ABORT(SCIPfree(&s));check(observed>=2,"forced restart did not reach its second root");
 }
 
-// Outside the tree, under a finite time limit, the long packing waits until half of it has passed: on a small
-// model it never runs, unless the root waits past that point, when a root separation round runs it late.
+// Outside the tree, under a finite time limit T, the long packing waits for the final reserve, from
+// T - min(5 s, T/12) on: on a small model it never runs, unless the root waits into the reserve, when a later
+// checkpoint runs it. Waiting past half of the limit, the old trigger, no longer runs it.
 // With a cancelling objective offset large enough that publish() refuses every floor, the packing is skipped
 // outside the tree without cuts; with cuts the packing runs and publish() refuses, so the skip drops no floor.
 // Scaling the objective instead, with no offset, makes the floor itself large: the cap -scale then decides. At
@@ -306,15 +315,17 @@ static SCIP_DECL_MESSAGEINFO(countLatePackings)
    if(std::strstr(msg,"frustratedcycles publication:")) ++publications;
    if(std::strstr(msg,"objective conversion excursion exceeds cutoff epsilon")) ++conversionRefusals;
 }
+static int rootwait=0;
 static SCIP_DECL_EVENTEXEC(waitAfterRootLP)
 {
    (void)eventhdlr,(void)event,(void)eventdata;
-   if(SCIPgetDepth(scip)==0 && SCIPgetNRuns(scip)==1) std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+   if(SCIPgetDepth(scip)==0 && SCIPgetNRuns(scip)==1) std::this_thread::sleep_for(std::chrono::milliseconds(rootwait));
    return SCIP_OKAY;
 }
 static SCIP_DECL_EVENTINIT(catchRootLP){SCIP_CALL(SCIPcatchEvent(scip,SCIP_EVENTTYPE_FIRSTLPSOLVED,eventhdlr,nullptr,nullptr));return SCIP_OKAY;}
-static int latePackingTest(double timelimit,bool wait,double offset=0,bool cuts=false,double scale=1)
+static int latePackingTest(double timelimit,int wait,double offset=0,bool cuts=false,double scale=1)
 {
+ rootwait=wait;
  latePackings=0;skippedPackings=0;publications=0;conversionRefusals=0;SCIP*s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));
  SCIP_MESSAGEHDLR* messages=nullptr;
  call(SCIPmessagehdlrCreate(&messages,FALSE,nullptr,FALSE,nullptr,nullptr,countLatePackings,nullptr,nullptr));
@@ -467,7 +478,7 @@ int main(int argc,char** argv)
          catch( const Refusal& reason ) { std::cout<<"frustrated-cycles applicable=0 reason="<<reason.what()<<"\n"; }
          call(SCIPfree(&scip));
       }
-      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,false)==0,"long packing waited without a time limit"); check(latePackingTest(30,false)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,true)==1,"long packing did not wait for half of the time limit"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,false,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,false,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,false,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,false,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,false,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
+      else { fcRegression::exactAndOperandsTest(); check(std::abs(fcRegression::factorAdapterTest(false)-fcRegression::factorAdapterTest(true))<1e-10,"negated stored side changed payment"); fcRegression::storedCycleTest(false); fcRegression::storedCycleTest(true); fcRegression::storedCycleTest(true,true); arithmeticTests(); graphTests(); andTests(); factorTests(false); factorTests(true); pricingTest(); refusalMarkerTest(); restartTest(0); restartTest(0,true); restartTest(std::ldexp(1.,20)); restartTest(std::ldexp(1.,53)); restartTest(0,false,true); restartTest(0,true,true); screenTests(); check(latePackingTest(1e20,0)==0,"long packing waited without a time limit"); check(latePackingTest(30,0)==0 && skippedPackings==0 && publications==1,"root did not offer its floor exactly once"); check(latePackingTest(2,1100)==0,"long packing ran after half of the time limit"); check(latePackingTest(3,2800)==1,"long packing did not run in the final reserve"); check(skippedPackings==0 && publications>=1,"small objective skipped its packing"); latePackingTest(30,0,0,false,std::ldexp(1.,20)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"cap did not skip a large floor"); latePackingTest(30,0,0,true,std::ldexp(1.,20)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"cap skipped a floor publish() would accept"); latePackingTest(30,0,0,false,std::ldexp(1.,18)); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"near-boundary floor did not fall through to publish()"); latePackingTest(30,0,std::ldexp(1.,30)); check(skippedPackings==1 && publications==0 && conversionRefusals==0,"certain refusal did not skip the packing"); latePackingTest(30,0,std::ldexp(1.,30),true); check(skippedPackings==0 && publications==0 && conversionRefusals>=1,"skipped packing would have published a floor"); check(globalPremiseTest(false) && !globalPremiseTest(true),"local AND premise priced into a native substitution"); check(pricerTest(false,false)>=1 && pricerTest(false,true)>=1,"pricer guard control published nothing"); check(pricerTest(true,false)==0 && pricerTest(true,true)==0,"floor published with an active pricer"); std::cout<<"frustrated-cycle native tests passed\n"; }
       return 0;
    }
    catch( const std::exception& reason ) { std::cerr<<reason.what()<<"\n"; return 1; }

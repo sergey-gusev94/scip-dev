@@ -15,6 +15,7 @@
 #include "scip/struct_event.h"
 #include <cassert>
 #include <chrono>
+#include <functional>
 #include <memory>
 
 using namespace frustratedcycles;
@@ -45,6 +46,7 @@ struct State
    bool acted = false;
    double published = -SCIP_INVALID;
    SCIP_EVENTHDLR* events = nullptr;
+   SCIP_EVENTTYPE caught = SCIP_EVENTTYPE_DISABLED; // the events caught for this solve
 };
 State* state(SCIP* scip)
 {
@@ -170,19 +172,30 @@ bool refusalCertain(SCIP* scip,State& s,double& least)
    least=(Interval(gammaBound(16))*magnitude).lo();
    return least>cutoffEpsilon(scip);
 }
-// The long packing only improves the independent floor. Outside the tree it waits until half of a finite time
-// limit has passed, so that solves which finish early do not pay for it.
-bool longPackingDue(SCIP* scip,const State& s)
+bool finiteTimeLimit(SCIP* scip,double& limit)
 {
-   if(!s.outsidetree) return true;
-   double limit=SCIPinfinity(scip);
-   if(SCIPgetRealParam(scip,"limits/time",&limit)!=SCIP_OKAY || SCIPisInfinity(scip,limit)) return true;
-   return SCIPgetSolvingTime(scip)>=0.5*limit;
+   limit=SCIPinfinity(scip);
+   return SCIPgetRealParam(scip,"limits/time",&limit)==SCIP_OKAY && !SCIPisInfinity(scip,limit);
 }
-void longPack(State& s,const Graph& graph)
+// The long packing only improves the independent floor. Outside the tree under a finite time limit it waits, so
+// that solves which finish early do not pay for it.
+bool deferLongPacking(SCIP* scip,const State& s)
+{
+   double limit;
+   return s.outsidetree && finiteTimeLimit(scip,limit);
+}
+// A waiting long packing is due in the final reserve of the time limit T, from T - min(5 s, T/12) on: the reserve
+// Discopt keeps for its exit stage, where it runs its long packing.
+bool longPackingDue(SCIP* scip)
+{
+   double limit;
+   if(!finiteTimeLimit(scip,limit)) return true;
+   return SCIPgetSolvingTime(scip)>=limit-std::min(5.0,limit/12);
+}
+void longPack(State& s,const Graph& graph,const std::function<bool()>& stop=nullptr)
 {
    std::size_t prefix=0;
-   Packing longpacking=graph.longPacking(s.arcs);
+   Packing longpacking=graph.longPacking(s.arcs,100000000,stop);
    double longbound=latticeBound(*s.model,graph.certify(s.model->constant,longpacking,prefix).lo());
    assert(longbound<=packingCap(*s.model));
    if( longbound>s.bound ) { s.bound=longbound; longpacking.resize(prefix); s.supports=std::move(longpacking); }
@@ -191,12 +204,22 @@ void longPack(State& s,const Graph& graph)
 // captured model, and the floor's conversion only global bounds and global constraints, so the floor is global.
 SCIP_RETCODE lateLongPacking(SCIP* scip,State& s)
 {
-   if(!s.longpending || !longPackingDue(scip,s)) return SCIP_OKAY;
+   if(!s.longpending || !longPackingDue(scip)) return SCIP_OKAY;
    s.longpending=false;
    auto started=Clock::now();
-   try { longPack(s,Graph(s.model->atoms)); }
+   // Like Discopt's exit stage, the search stops at nine tenths of the time left; the cycles found by then are
+   // certified as usual.
+   bool stopped=false;
+   std::function<bool()> stop;
+   double limit;
+   if(finiteTimeLimit(scip,limit))
+   {
+      auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.9*std::max(0.0,limit-SCIPgetSolvingTime(scip))));
+      stop=[&stopped,deadline]() { return stopped=stopped || Clock::now()>=deadline; };
+   }
+   try { longPack(s,Graph(s.model->atoms),stop); }
    catch( const Refusal& refusal ) { SCIPverbMessage(scip,SCIP_VERBLEVEL_HIGH,nullptr,"frustratedcycles packing refusal: %s\n",refusal.what()); }
-   SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing: solving_time=%.3f depth=%d bound=%.17g\n",SCIPgetSolvingTime(scip),SCIPgetDepth(scip),s.bound);
+   SCIPinfoMessage(scip,nullptr,"frustratedcycles long packing: solving_time=%.3f depth=%d bound=%.17g stopped=%d\n",SCIPgetSolvingTime(scip),SCIPgetDepth(scip),s.bound,stopped?1:0);
    SCIP_CALL( publish(scip,s) );
    s.seconds += std::chrono::duration<double>(Clock::now()-started).count();
    return SCIP_OKAY;
@@ -205,7 +228,8 @@ SCIP_DECL_EVENTEXEC(focus)
 {
    State& s = *state(scip);
    if( !s.enabled || (!s.bounds && !s.cuts) || !s.model ) return SCIP_OKAY;
-   if( SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
+   // Other events, and focus below the root, only check a waiting long packing.
+   if( SCIPeventGetType(event)!=SCIP_EVENTTYPE_NODEFOCUSED || SCIPgetDepth(scip)!=0 ) return lateLongPacking(scip,s);
    auto started=Clock::now();
    double least=0.0;
    bool fresh=false; double offered=-SCIP_INVALID; // the short packing's floor, if offered to publish() in this callback
@@ -229,8 +253,8 @@ SCIP_DECL_EVENTEXEC(focus)
          // separation uses the short supports and its own LP-dependent oracle.
          if(s.bounds)
          {
-            if(longPackingDue(scip,s)) longPack(s,graph);
-            else s.longpending=true;
+            if(deferLongPacking(scip,s)) s.longpending=true;
+            else longPack(s,graph);
          }
          s.packed=true;
       }
@@ -245,7 +269,14 @@ SCIP_DECL_EVENTEXEC(focus)
 SCIP_DECL_SEPAINITSOL(startsolving)
 {
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
-   if( s.enabled && s.model ) { SCIP_CALL( SCIPcatchEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,s.events,nullptr,nullptr) ); }
+   if( s.enabled && s.model )
+   {
+      // Outside the tree, LP solves and rows added to the separation storage are further checkpoints for a
+      // waiting long packing, since few nodes may be focused in the final reserve.
+      s.caught=SCIP_EVENTTYPE_NODEFOCUSED;
+      if( s.outsidetree && s.bounds ) s.caught|=SCIP_EVENTTYPE_LPEVENT|SCIP_EVENTTYPE_ROWADDEDSEPA;
+      SCIP_CALL( SCIPcatchEvent(scip,s.caught,s.events,nullptr,nullptr) );
+   }
    return SCIP_OKAY;
 }
 SCIP_DECL_SEPAEXITSOL(stopsolving)
@@ -253,7 +284,7 @@ SCIP_DECL_SEPAEXITSOL(stopsolving)
    State& s = *reinterpret_cast<State*>(SCIPsepaGetData(sepa));
    if( s.enabled && s.model )
    {
-      SCIP_CALL( SCIPdropEvent(scip,SCIP_EVENTTYPE_NODEFOCUSED,s.events,nullptr,-1) );
+      SCIP_CALL( SCIPdropEvent(scip,s.caught,s.events,nullptr,-1) );
 
    }
    return SCIP_OKAY;
