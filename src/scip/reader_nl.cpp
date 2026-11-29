@@ -1775,6 +1775,7 @@ static
 SCIP_DECL_EXPR_MAPEXPR(mapEntropyToLog)
 {
    SCIP_EXPR* arg;
+   SCIP_EXPR* mappedarg;
    SCIP_EXPR* factors[2];
    SCIP_Bool found;
 
@@ -1789,10 +1790,14 @@ SCIP_DECL_EXPR_MAPEXPR(mapEntropyToLog)
    if( !found )
       return SCIP_OKAY;
 
-   factors[0] = arg;
-   SCIP_CALL( SCIPcreateExprLog(targetscip, &factors[1], arg, NULL, NULL) );
+   /* the argument can hold entropies itself, which the copy does not visit once this expression is replaced */
+   SCIP_CALL( SCIPduplicateExpr(targetscip, arg, &mappedarg, mapEntropyToLog, mapexprdata, NULL, NULL) );
+
+   factors[0] = mappedarg;
+   SCIP_CALL( SCIPcreateExprLog(targetscip, &factors[1], mappedarg, NULL, NULL) );
    SCIP_CALL( SCIPcreateExprProduct(targetscip, targetexpr, 2, factors, -1.0, NULL, NULL) );
    SCIP_CALL( SCIPreleaseExpr(targetscip, &factors[1]) );
+   SCIP_CALL( SCIPreleaseExpr(targetscip, &mappedarg) );
 
    return SCIP_OKAY;
 }
