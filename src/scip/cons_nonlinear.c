@@ -3246,6 +3246,14 @@ SCIP_RETCODE createNlRow(
             /* linear term */
             SCIP_CALL( SCIPaddLinearCoefToNlRow(scip, consdata->nlrow, SCIPgetVarExprVar(child), coefs[i]) );
          }
+         else if( SCIPisExprProduct(scip, child) && SCIPgetCoefExprProduct(child) == 0.0 )
+         {
+            /* a zero product only retains the domains of its children; it is zero wherever it is defined, and in the
+             * NLP, it would give NaN at the domain boundary, for example 0*log(0); the domain is still checked on the
+             * constraint itself
+             */
+            continue;
+         }
          else
          {
             /* nonlinear term */

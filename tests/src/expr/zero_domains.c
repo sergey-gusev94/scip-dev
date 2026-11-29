@@ -30,6 +30,8 @@
 #include "scip/scipdefplugins.h"
 #include "scip/expr_product.h"
 #include "scip/expr_sum.h"
+#include "scip/expr_entropy.h"
+#include "scip/expr_log.h"
 #include "include/scip_test.h"
 
 static SCIP* scip;
@@ -107,6 +109,53 @@ static void checkDomain(SCIP_EXPR* expr)
    cr_expect_eq(SCIPcompareExpr(scip, simplified, repeated), 0);
    SCIP_CALL( SCIPreleaseExpr(scip, &repeated) );
    SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+}
+
+/* z*log(z) becomes -entropy(z), which is bounded near zero, also when z can be zero; the zero product 0*log(z) next
+ * to it keeps z = 0 outside the domain, as in the product
+ */
+Test(zero_domains, entropy_rewrite_keeps_domain)
+{
+   const char* inputs[] = {"(<x>+1) * log(<x>+1)", "<x> * log(<x>)"};
+   int i;
+   for( i = 0; i < 2; ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_EXPR* simplified;
+      SCIP_EXPR* entropy = NULL;
+      SCIP_EXPR* marker = NULL;
+      SCIP_Bool changed;
+      SCIP_Bool infeasible;
+      int c;
+
+      SCIP_CALL( SCIPparseExpr(scip, &expr, inputs[i], NULL, NULL, NULL) );
+      SCIP_CALL( SCIPsimplifyExpr(scip, expr, &simplified, &changed, &infeasible, NULL, NULL) );
+      cr_assert_not(infeasible);
+      cr_assert(SCIPisExprSum(scip, simplified), "%s: no sum after simplification", inputs[i]);
+      cr_assert_eq(SCIPexprGetNChildren(simplified), 2, "%s: %d terms", inputs[i], SCIPexprGetNChildren(simplified));
+      for( c = 0; c < 2; ++c )
+      {
+         SCIP_EXPR* child = SCIPexprGetChildren(simplified)[c];
+         if( SCIPisExprEntropy(scip, child) )
+         {
+            entropy = child;
+            cr_expect_eq(SCIPgetCoefsExprSum(simplified)[c], -1.0);
+         }
+         else if( SCIPisExprProduct(scip, child) && SCIPgetCoefExprProduct(child) == 0.0 )
+            marker = child;
+      }
+      cr_assert_not_null(entropy, "%s: no entropy term", inputs[i]);
+      cr_assert_not_null(marker, "%s: no zero product", inputs[i]);
+      cr_assert_eq(SCIPexprGetNChildren(marker), 1);
+      cr_assert(SCIPisExprLog(scip, SCIPexprGetChildren(marker)[0]));
+      cr_expect_eq(SCIPcompareExpr(scip, SCIPexprGetChildren(SCIPexprGetChildren(marker)[0])[0],
+         SCIPexprGetChildren(entropy)[0]), 0);
+      SCIP_CALL( SCIPreleaseExpr(scip, &simplified) );
+
+      /* same values, and z = 0 (x = -1, or x = 0) stays outside the domain */
+      checkDomain(expr);
+      SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   }
 }
 
 Test(zero_domains, zero_powers_and_products)
