@@ -596,9 +596,9 @@ extern "C" SCIP_RETCODE SCIPincludeSepaFrustratedcycles(SCIP* scip)
    SCIP_CALL( SCIPsetSepaInitsol(scip,sepa,startsolving) );
    SCIP_CALL( SCIPsetSepaExitsol(scip,sepa,stopsolving) );
    SCIP_CALL( SCIPincludeEventhdlrBasic(scip,&s->events,"frustratedcycles","root certificate publication",focus,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs); read when the problem is transformed",&s->params.bounds,TRUE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only; read when the problem is transformed",&s->params.outsidetree,FALSE,FALSE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows; read when the problem is transformed",&s->params.cuts,TRUE,TRUE,nullptr,nullptr) );
-   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows; read when the problem is transformed, and changing it afterwards takes effect at the next transform",&s->params.enabled,FALSE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/bounds","diagnostic independent floor (can flatten carrier LPs); read when the problem is transformed",&s->params.bounds,TRUE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/outsidetree","publish the independent floor outside the tree, for the reported dual bound and the closing test only; read when the problem is transformed",&s->params.outsidetree,FALSE,TRUE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/cuts","add verified cycle rows; read when the problem is transformed",&s->params.cuts,TRUE,FALSE,nullptr,nullptr) );
+   SCIP_CALL( SCIPaddBoolParam(scip,"separating/frustratedcycles/enabled","enable certified frustrated-cycle bounds and rows; read when the problem is transformed, and changing it afterwards takes effect at the next transform",&s->params.enabled,FALSE,TRUE,nullptr,nullptr) );
    return SCIP_OKAY;
 }
