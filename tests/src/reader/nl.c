@@ -542,8 +542,8 @@ Test(readernl, transformedentropy)
    remove("readernl_transformedentropy.row");
 }
 
-/** Presolve turns z*log(z) with z = 1+x*log(x) into an entropy of an expression that holds an entropy itself. Both
- * must be written, and the expression read back must be z*log(z) with z > 0 and x > 0.
+/** Presolve turns w*log(w) with w = 1+z*log(z) and z = 1+x*log(x) into three entropies, each inside the argument of
+ * the next. All must be written, and the expression read back must be w*log(w) with w, z and x positive.
  */
 Test(readernl, transformednestedentropy)
 {
@@ -554,6 +554,7 @@ Test(readernl, transformednestedentropy)
    SCIP_SOL* sol;
    SCIP_Bool success;
    SCIP_Real z;
+   SCIP_Real w;
    int nentropy = 0;
 
    if( SCIPfindReader(scip, "nlreader") == NULL )
@@ -562,7 +563,8 @@ Test(readernl, transformednestedentropy)
    SCIP_CALL( SCIPcreateProbBasic(scip, "transformed-nested-entropy") );
    SCIP_CALL( SCIPcreateVarBasic(scip, &var, "x", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
    SCIP_CALL( SCIPaddVar(scip, var) );
-   SCIP_CALL( SCIPparseCons(scip, &cons, "[nonlinear] <c>: (1+<x>*log(<x>))*log(1+<x>*log(<x>)) <= 0.1", TRUE, TRUE,
+   SCIP_CALL( SCIPparseCons(scip, &cons, "[nonlinear] <c>: (1+(1+<x>*log(<x>))*log(1+<x>*log(<x>)))"
+      "*log(1+(1+<x>*log(<x>))*log(1+<x>*log(<x>))) <= 0.1", TRUE, TRUE,
       TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
    cr_assert(success);
    SCIP_CALL( SCIPaddCons(scip, cons) );
@@ -574,14 +576,14 @@ Test(readernl, transformednestedentropy)
    SCIP_CALL( SCIPpresolve(scip) );
    cr_assert_eq(SCIPgetNConss(scip), 1);
 
-   /* the transformed constraint holds an entropy inside an entropy (counted once per distinct expression) */
+   /* the transformed constraint holds three nested entropies (counted once per distinct expression) */
    SCIP_CALL( SCIPcreateExpriter(scip, &it) );
    SCIP_CALL( SCIPexpriterInit(it, SCIPgetExprNonlinear(SCIPgetConss(scip)[0]), SCIP_EXPRITER_DFS, FALSE) );
    for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
       if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "entropy") == 0 )
          ++nentropy;
    SCIPfreeExpriter(&it);
-   cr_assert_eq(nentropy, 2);
+   cr_assert_eq(nentropy, 3);
 
    cr_assert_eq(SCIPwriteTransProblem(scip, "readernl_transformednestedentropy.nl", "nl", FALSE), SCIP_OKAY);
 
@@ -594,7 +596,8 @@ Test(readernl, transformednestedentropy)
    SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[0], 0.5) );
    SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
    z = 1.0 + 0.5*log(0.5);
-   cr_expect_float_eq(SCIPexprGetEvalValue(expr), z*log(z), 1e-12);
+   w = 1.0 + z*log(z);
+   cr_expect_float_eq(SCIPexprGetEvalValue(expr), w*log(w), 1e-12);
 
    SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[0], 0.0) );
    SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
