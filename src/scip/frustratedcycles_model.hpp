@@ -307,9 +307,45 @@ public:
       return result;
    }
 
-   Model capture()
+   /** A refusal-only screen, before any expression is expanded: a linear row whose variables are all fixed or have
+    *  box [0,1] is evaluated with each unfixed variable at 1/2, the value the half-point predictor gives every
+    *  product variable, and the model is refused if the row fails. Rows with other variables are left to the
+    *  predictor. It can refuse a model that the predictor accepts, when a linear-only variable of a failing row
+    *  sits at a box end there, so it runs only where the caller asks for it. It reads at most one million
+    *  coefficients and is not charged to the normalization budget. */
+   void screen()
+   {
+      std::uint64_t read = 0;
+      SCIP_CONS** conss = SCIPgetOrigConss(scip);
+      for( int i = 0; i < SCIPgetNOrigConss(scip); ++i )
+      {
+         if( std::strcmp(SCIPconshdlrGetName(SCIPconsGetHdlr(conss[i])),"linear") != 0 ) continue;
+         int n = SCIPgetNVarsLinear(scip,conss[i]);
+         read += n;
+         if( read > 1000000 ) return;
+         SCIP_VAR** variables = SCIPgetVarsLinear(scip,conss[i]);
+         SCIP_Real* coefficients = SCIPgetValsLinear(scip,conss[i]);
+         Interval activity; bool unit = true;
+         for( int j = 0; j < n && unit; ++j )
+         {
+            auto found = indices.find(variables[j]);
+            if( found == indices.end() ) { unit = false; break; }
+            const auto& box = data.boxes[found->second];
+            if( box.first == box.second ) activity = activity+Interval(coefficients[j])*Interval(box.first);
+            else if( box == std::make_pair(0.0,1.0) ) activity = activity+Interval(coefficients[j])*Interval(0.5);
+            else unit = false;
+         }
+         if( !unit ) continue;
+         double lhs = SCIPgetLhsLinear(scip,conss[i]), rhs = SCIPgetRhsLinear(scip,conss[i]);
+         if( (!SCIPisInfinity(scip,-lhs) && activity.lo() < lhs) || (!SCIPisInfinity(scip,rhs) && activity.hi() > rhs) ) throw Refusal("half-point affine screen");
+      }
+   }
+
+   /** With screened, the half-point screen runs first; see screen(). */
+   Model capture(bool screened = false)
    {
       if( native ) throw Refusal("original capture requested from native coordinates");
+      if( screened ) screen();
       SCIP_CONS** conss = SCIPgetOrigConss(scip);
       std::vector<int> nonlinear;
       for( int i = 0; i < SCIPgetNOrigConss(scip); ++i )

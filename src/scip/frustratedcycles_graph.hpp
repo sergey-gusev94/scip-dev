@@ -8,6 +8,7 @@
 #include "scip/intervalarith.h"
 #include <algorithm>
 #include <cfloat>
+#include <functional>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -131,8 +132,9 @@ public:
    }
    int nvertices() const { return static_cast<int>(adjacency.size()); }
 
+   /** stop() is polled every 4096 arc scans; when it returns true, the search returns no cycle. */
    Cycle shortest(int root, const std::vector<double>& length, bool separation, double threshold,
-      std::uint64_t& scans, std::uint64_t limit) const
+      std::uint64_t& scans, std::uint64_t limit, const std::function<bool()>& stop = nullptr) const
    {
       int start = 2*root, target = start+1;
       std::vector<double> distance(2*adjacency.size(), INFINITY);
@@ -162,6 +164,7 @@ public:
             {
                if( scans >= limit ) return Cycle();
                ++scans;
+               if( stop && scans%4096 == 0 && stop() ) return Cycle();
                int edge = neighbour.second;
                bool odd = separation ? choice != 0 : atoms[edge].odd;
                double cost = separation && odd ? 1.0-length[edge] : length[edge];
@@ -293,7 +296,10 @@ public:
       return result;
    }
 
-   Packing longPacking(std::uint64_t& scans, std::uint64_t limit = 100000000) const
+   /** The search ends at the scan limit, or when stop() returns true; either way the cycles found so far are
+    *  a valid proposal for certify(). */
+   Packing longPacking(std::uint64_t& scans, std::uint64_t limit = 100000000,
+      const std::function<bool()>& stop = nullptr) const
    {
       if( atoms.empty() ) return Packing();
       double maximum = 0.0;
@@ -311,11 +317,13 @@ public:
          length.push_back(d);
       }
       Packing support; std::size_t incidence = 0;
-      for( double phase = delta; phase < 1.0 && scans < limit; phase *= 1.2 )
-         for( int root = 0; root < nvertices() && scans < limit; ++root )
+      auto halted = [&]() { return scans >= limit || (stop && stop()); };
+      for( double phase = delta; phase < 1.0 && !halted(); phase *= 1.2 )
+         for( int root = 0; root < nvertices() && !halted(); ++root )
             for( ;; )
             {
-               Cycle cycle = shortest(root,length,false,std::min(1.0,1.2*phase),scans,limit);
+               if( stop && stop() ) break;
+               Cycle cycle = shortest(root,length,false,std::min(1.0,1.2*phase),scans,limit,stop);
                if( cycle.empty() ) break;
                if( incidence+cycle.size() > 1000000 ) return support;
                double gamma = INFINITY;

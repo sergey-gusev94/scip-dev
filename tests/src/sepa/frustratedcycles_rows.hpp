@@ -125,7 +125,7 @@ static SCIP_DECL_EVENTEXITSOL(stopCycles)
 static void storedCycleTest(bool box,bool production=false)
 {
    continuous=box;exercised=false;geometry=Model();
-   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"stored cycles"));
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(includeTestPlugins(s));call(SCIPcreateProbBasic(s,"stored cycles"));
    call(SCIPsetIntParam(s,"display/verblevel",0));call(SCIPsetIntParam(s,"presolving/maxrounds",0));
    call(SCIPsetHeuristics(s,SCIP_PARAMSETTING_OFF,TRUE));
    if(!production) call(SCIPsetSeparating(s,SCIP_PARAMSETTING_OFF,TRUE));
@@ -181,7 +181,7 @@ namespace fcRegression
 {
 static double factorAdapterTest(bool negated)
 {
-   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"factor adapter"));
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(includeTestPlugins(s));call(SCIPcreateProbBasic(s,"factor adapter"));
    call(SCIPsetIntParam(s,"display/verblevel",0));
    Factor block;block.lower=-91;block.upper=83;block.coefficients={40};
    block.factor=variable(s,"factor",0,1,SCIP_VARTYPE_BINARY);
@@ -217,7 +217,7 @@ static double factorAdapterTest(bool negated)
 }
 static void exactAndOperandsTest()
 {
-   SCIP* s=nullptr;call(SCIPcreate(&s));call(SCIPincludeDefaultPlugins(s));call(SCIPcreateProbBasic(s,"exact AND operands"));
+   SCIP* s=nullptr;call(SCIPcreate(&s));call(includeTestPlugins(s));call(SCIPcreateProbBasic(s,"exact AND operands"));
    auto* a=variable(s,"a",0,1,SCIP_VARTYPE_BINARY);auto* b=variable(s,"b",0,1,SCIP_VARTYPE_BINARY);auto* y=variable(s,"y",0,1,SCIP_VARTYPE_BINARY);
    SCIP_VAR* operands[2]={a,b};SCIP_CONS* c=nullptr;call(SCIPcreateConsBasicAnd(s,&c,"AND",y,2,operands));call(SCIPaddCons(s,c));call(SCIPreleaseCons(s,&c));
    double e=.9*SCIPfeastol(s);

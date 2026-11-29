@@ -104,6 +104,7 @@
 #include "scip/tree.h"
 #include "scip/var.h"
 #include "scip/visual.h"
+#include "scip/sepa_frustratedcycles.h"
 
 
 #define MAXNLPERRORS  10                /**< maximal number of LP error loops in a single node */
@@ -2895,6 +2896,10 @@ SCIP_RETCODE priceAndCutLoop(
          assert(SCIPlpGetSolstat(lp) == SCIP_LPSOLSTAT_OPTIMAL || SCIPlpGetSolstat(lp) == SCIP_LPSOLSTAT_UNBOUNDEDRAY);
          assert(!(*lperror));
          assert(!(*cutoff));
+
+         /* a checkpoint of frustrated cycles in every separation round, including rounds in which other plugins'
+          * cuts mean its delayed separator is not called */
+         SCIP_CALL( SCIPfrustratedcyclesSeparationRound(set->scip) );
 
          olddomchgcount = stat->domchgcount;
          oldninitconssadded = stat->ninitconssadded;

@@ -91,7 +91,8 @@ inline double invertPrice(double bound,Interval movement,Interval residualabsolu
    if( beta.hi()>=1 ) throw Refusal("price acceptance inversion");
    Interval alpha=movement+residualabsolute+objectiveabsolute+Interval(beta.hi())*(other+objectiveabsolute);
    Interval endpoint=Interval(bound)-alpha;
-   endpoint=endpoint/Interval(endpoint.lo()>=0 ? 1+beta.hi() : 1-beta.hi());
+   // The divisor 1 + beta or 1 - beta is itself an enclosure, so the quotient's lower endpoint is rounded outward.
+   endpoint=endpoint/(endpoint.lo()>=0 ? Interval(1)+Interval(beta.hi()) : Interval(1)-Interval(beta.hi()));
    return endpoint.lo();
 }
 /** Coordinate projection along a box path, retaining signed gradient sums. */

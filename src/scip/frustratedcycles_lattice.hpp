@@ -57,5 +57,33 @@ inline double latticeBound(const Model& model,double bound)
    }
    catch(const Refusal&) {return bound;}
 }
+/** An upper limit on every packing bound of the model. The atom graph has no loops or repeated edges, and the
+ *  checker accepts only supports of odd parity with even degrees, so each support has at least three edge
+ *  incidences. A packing scaled to the capacities therefore has value at most W/3, where W is the sum of the atom
+ *  capacities, and every certified bound is a double at most K + W/3, with K the upper end of the constant. That
+ *  sum is taken exactly and rounded down, since outward rounding past a lattice point would cost a full lattice
+ *  step, and latticeBound() is monotone in its argument. Returns infinity, no limit, for invalid capacities and
+ *  when K + W/3 exceeds the binary64 range. */
+inline double packingCap(const Model& model)
+{
+   using boost::multiprecision::cpp_int;
+   using boost::multiprecision::cpp_rational;
+   // Each positive double is an integer of at most 53 bits times 2^(e-53) with e-53 >= -1126, so the sum is exact
+   // as an integer in units of 2^-1126.
+   cpp_int capacity=0;
+   for(const Atom& atom:model.atoms)
+   {
+      if(!std::isfinite(atom.capacity) || atom.capacity<=0.0) return std::numeric_limits<double>::infinity();
+      int e=0; double m=std::frexp(atom.capacity,&e);
+      capacity+=cpp_int(static_cast<long long>(std::ldexp(m,53)))<<(e-53+1126);
+   }
+   if(!std::isfinite(model.constant.hi())) return std::numeric_limits<double>::infinity();
+   cpp_rational exact=cpp_rational(model.constant.hi())+cpp_rational(capacity,cpp_int(3)<<1126);
+   double limit=exact.convert_to<double>();
+   // Finite capacities can still sum past the binary64 range; a rational cannot hold the infinity that results.
+   if(!std::isfinite(limit)) return std::numeric_limits<double>::infinity();
+   if(cpp_rational(limit)>exact) limit=std::nextafter(limit,-std::numeric_limits<double>::infinity());
+   return latticeBound(model,limit);
+}
 }
 #endif
