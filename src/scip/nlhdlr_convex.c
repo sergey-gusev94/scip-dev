@@ -87,8 +87,8 @@ struct SCIP_NlhdlrExprData
 struct SCIP_NlhdlrData
 {
    SCIP_Bool             isnlhdlrconvex;     /**< whether this data is used for the convex nlhdlr (TRUE) or the concave one (FALSE) */
-   SCIP_Bool             keepsharedlog;      /**< whether to leave a product with a logarithm that can reach zero and
-                                                  has an auxiliary variable to the handlers that use this variable */
+   SCIP_Bool             keepsharedlog;      /**< whether to leave a product with a logarithm whose argument can reach
+                                                  zero to other handlers if the logarithm is also used elsewhere */
    SCIP_SOL*             evalsol;            /**< solution used for evaluating expression in a different point,
                                                   e.g., for facet computation of vertex-polyhedral function */
    SCIP_RANDNUMGEN*      randnumgen;         /**< random number generator used to perturb reference point in estimateGradient() */
@@ -713,12 +713,14 @@ DECL_CURVCHECK(curvCheckProductComposite)
 
    /* The callback of log reports no monotonicity if its argument can reach zero, so that rounding locks keep the
     * argument inside the domain. Curvature only needs the sign of the derivative on the domain, where log is
-    * increasing. If the log already has an auxiliary variable, because it is also used elsewhere, then the product
-    * is left to the handlers that relax it in terms of this variable: gradient cuts on the product alone are not
-    * linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
+    * increasing. If the log is shared, that is, it has another parent or user besides this product, then the product
+    * is left to the handlers that relax it in terms of the log's auxiliary variable: estimators of the product alone
+    * are not linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
+    * Common subexpressions have been identified, so each parent captures the log once, and the number of uses does
+    * not depend on the order of detection. Other captures of the log can only make this test decline more often.
     */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPisExprLog(scip, f) && SCIPexprGetActivity(ch).sup > 0.0
-      && !(nlhdlrdata->keepsharedlog && SCIPgetExprNAuxvarUsesNonlinear(f) > 0) )
+      && !(nlhdlrdata->keepsharedlog && SCIPexprGetNUses(f) > 1) )
       fmonotonicity = SCIP_MONOTONE_INC;
 
    /* if f is not monotone, then cannot conclude anything */

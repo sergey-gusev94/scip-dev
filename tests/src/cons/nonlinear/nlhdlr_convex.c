@@ -161,44 +161,117 @@ SCIP_RETCODE detect(
    return SCIP_OKAY;
 }
 
-/* log(4-x1)*x1 is concave, but if log(4-x1) already has an auxiliary variable (it is used elsewhere), then the
- * product is left to the handlers that relax it in terms of this variable; the curvature query still says concave
+/** solves the root of min z s.t. z - 4t + x*log(4-x) >= 0 and, if wanted, log(4-x) <= t, with x in [3,4], adding
+ * the constraints in the given order, and returns whether the convex or concave handler enforces x*log(4-x);
+ * also checks that the curvature query finds x*log(4-x) concave
  */
-Test(nlhdlrconvex, sharedlog, .init = setup, .fini = teardown)
+static
+SCIP_Bool solveTakesLogProduct(
+   SCIP_Bool             withlogcons,        /**< whether to add the constraint log(4-x) <= t that shares the log */
+   SCIP_Bool             productfirst        /**< whether to add the constraint with the product first */
+   )
 {
-   SCIP_NLHDLREXPRDATA* nlhdlrexprdata = NULL;
-   SCIP_NLHDLR_METHOD enforcing = SCIP_NLHDLR_METHOD_NONE;
-   SCIP_NLHDLR_METHOD participating = SCIP_NLHDLR_METHOD_NONE;
-   SCIP_EXPR* expr;
-   SCIP_EXPR* logexpr;
-   SCIP_CONS* cons;
-   SCIP_Bool concave;
+   const char* prodcons = "[nonlinear] <prodcons>: <z> - 4*<t> + <x>*log(4-<x>) >= 0";
+   const char* logcons = "[nonlinear] <logcons>: log(4-<x>) - <t> <= 0";
+   const char* consstr[2];
+   SCIP* solvescip;
+   SCIP_CONSHDLR* nlconshdlr;
+   SCIP_EXPRITER* it;
+   SCIP_VAR* vars[3];
+   SCIP_Bool takesproduct = FALSE;
+   int nproducts = 0;
+   int nconss = 0;
+   int i;
 
-   SCIP_CALL( SCIPparseExpr(scip, &expr, (char*)"log(4-<x1>)*<x1>", NULL, NULL, NULL) );
-   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, (char*)"nlin", expr, 0.0, 0.0) );
-   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
-   expr = SCIPgetExprNonlinear(cons);
-   cr_assert_eq(SCIPexprGetNChildren(expr), 2);
-   logexpr = SCIPexprGetChildren(expr)[0];
-   if( !SCIPisExprLog(scip, logexpr) )
-      logexpr = SCIPexprGetChildren(expr)[1];
-   cr_assert(SCIPisExprLog(scip, logexpr));
+   if( withlogcons && !productfirst )
+      consstr[nconss++] = logcons;
+   consstr[nconss++] = prodcons;
+   if( withlogcons && productfirst )
+      consstr[nconss++] = logcons;
 
-   /* some other user requires an auxiliary variable for the logarithm */
-   SCIP_CALL( SCIPregisterExprUsageNonlinear(scip, logexpr, TRUE, FALSE, FALSE, FALSE) );
-
-   SCIP_CALL( nlhdlrDetectConvex(scip, conshdlr, nlhdlr, expr, cons, &enforcing, &participating, &nlhdlrexprdata) );
-   cr_expect_eq(participating, SCIP_NLHDLR_METHOD_NONE);
-   cr_expect_null(nlhdlrexprdata);
-   if( nlhdlrexprdata != NULL )
+   SCIP_CALL( SCIPcreate(&solvescip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(solvescip) );
+   SCIP_CALL( SCIPcreateProbBasic(solvescip, "sharedlog") );
+   SCIP_CALL( SCIPsetIntParam(solvescip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetLongintParam(solvescip, "limits/nodes", 1LL) );
+   SCIP_CALL( SCIPcreateVarBasic(solvescip, &vars[0], "x", 3.0, 4.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(solvescip, &vars[1], "t", -50.0, 10.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(solvescip, &vars[2], "z", -5000.0, 5000.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   for( i = 0; i < 3; ++i )
    {
-      SCIP_CALL( nlhdlrfreeExprDataConvexConcave(scip, nlhdlr, expr, &nlhdlrexprdata) );
+      SCIP_CALL( SCIPaddVar(solvescip, vars[i]) );
+   }
+   for( i = 0; i < nconss; ++i )
+   {
+      SCIP_CONS* cons;
+      SCIP_Bool success;
+
+      SCIP_CALL( SCIPparseCons(solvescip, &cons, consstr[i], TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE,
+         FALSE, &success) );
+      cr_assert(success);
+      SCIP_CALL( SCIPaddCons(solvescip, cons) );
+      SCIP_CALL( SCIPreleaseCons(solvescip, &cons) );
    }
 
-   SCIP_CALL( SCIPhasExprCurvature(scip, expr, SCIP_EXPRCURV_CONCAVE, &concave, NULL) );
-   cr_expect(concave);
+   SCIP_CALL( SCIPsolve(solvescip) );
+   cr_assert(SCIPgetStage(solvescip) == SCIP_STAGE_SOLVING || SCIPgetStage(solvescip) == SCIP_STAGE_SOLVED);
 
-   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   /* look up the handlers that enforce the product x*log(4-x) */
+   nlconshdlr = SCIPfindConshdlr(solvescip, "nonlinear");
+   SCIP_CALL( SCIPcreateExpriter(solvescip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, NULL, SCIP_EXPRITER_DFS, FALSE) );
+   for( i = 0; i < SCIPconshdlrGetNConss(nlconshdlr); ++i )
+   {
+      SCIP_EXPR* expr;
+      SCIP_Bool concave;
+
+      for( expr = SCIPexpriterRestartDFS(it, SCIPgetExprNonlinear(SCIPconshdlrGetConss(nlconshdlr)[i]));
+         !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+      {
+         int e;
+
+         if( !SCIPisExprProduct(solvescip, expr) || SCIPexprGetNChildren(expr) != 2
+            || (!SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[0]) && !SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[1])) )
+            continue;
+
+         ++nproducts;
+
+         /* the curvature query does not care whether the log is shared */
+         SCIP_CALL( SCIPhasExprCurvature(solvescip, expr, SCIP_EXPRCURV_CONCAVE, &concave, NULL) );
+         cr_expect(concave);
+
+         for( e = 0; e < SCIPgetExprNEnfosNonlinear(expr); ++e )
+         {
+            SCIP_NLHDLR* enfonlhdlr;
+
+            SCIPgetExprEnfoDataNonlinear(expr, e, &enfonlhdlr, NULL, NULL, NULL, NULL, NULL);
+            if( strcmp(SCIPnlhdlrGetName(enfonlhdlr), CONVEX_NLHDLR_NAME) == 0
+               || strcmp(SCIPnlhdlrGetName(enfonlhdlr), CONCAVE_NLHDLR_NAME) == 0 )
+               takesproduct = TRUE;
+         }
+      }
+   }
+   SCIPfreeExpriter(&it);
+   cr_assert_eq(nproducts, 1);
+
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP_CALL( SCIPreleaseVar(solvescip, &vars[i]) );
+   }
+   SCIP_CALL( SCIPfree(&solvescip) );
+
+   return takesproduct;
+}
+
+/* x*log(4-x) is concave on [3,4]. If log(4-x) is also used elsewhere, then the product is left to the handlers that
+ * relax it in terms of the log's auxiliary variable, whatever the order of the constraints
+ */
+Test(nlhdlrconvex, sharedlog)
+{
+   cr_expect(solveTakesLogProduct(FALSE, TRUE), "unshared log: product not detected as concave");
+   cr_expect(!solveTakesLogProduct(TRUE, FALSE), "shared log, log constraint first: product taken alone");
+   cr_expect(!solveTakesLogProduct(TRUE, TRUE), "shared log, product constraint first: product taken alone");
+   cr_expect_eq(BMSgetMemoryUsed(), 0, "Memory is leaking!!");
 }
 
 /* tests detection of convex/concave subexpressions */
