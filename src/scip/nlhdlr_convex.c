@@ -35,6 +35,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
 #include "scip/expr_abs.h"
+#include "scip/expr_log.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/dbldblarith.h"
 
@@ -84,6 +85,8 @@ struct SCIP_NlhdlrExprData
 struct SCIP_NlhdlrData
 {
    SCIP_Bool             isnlhdlrconvex;     /**< whether this data is used for the convex nlhdlr (TRUE) or the concave one (FALSE) */
+   SCIP_Bool             keepsharedlog;      /**< whether to leave a product with a logarithm whose argument can reach
+                                                  zero to other handlers if the logarithm is also used elsewhere */
    SCIP_SOL*             evalsol;            /**< solution used for evaluating expression in a different point,
                                                   e.g., for facet computation of vertex-polyhedral function */
    SCIP_RANDNUMGEN*      randnumgen;         /**< random number generator used to perturb reference point in estimateGradient() */
@@ -700,6 +703,21 @@ DECL_CURVCHECK(curvCheckProductComposite)
       return SCIP_OKAY;
 
    SCIP_CALL( SCIPcallExprMonotonicity(scip, f, 0, &fmonotonicity) );
+
+   /* The callback of log reports no monotonicity if its argument can reach zero, so that rounding locks keep the
+    * argument inside the domain. Curvature only needs the sign of the derivative on the domain, where log is
+    * increasing. If the log is shared, that is, it has another parent or user besides this product, then the product
+    * is left to the handlers that relax it in terms of the log's auxiliary variable: estimators of the product alone
+    * are not linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
+    * Each parent of the log and each constraint whose root it is captures it once, and common subexpressions of the
+    * constraints present at presolve have been identified, so structural sharing does not depend on the order of
+    * detection. Other captures can only make this test decline more often. A handler that captures the log itself
+    * during detection (the quotient handler does) raises the count only for products detected after it, so in that
+    * case the outcome can depend on the order of detection; both outcomes are valid relaxations.
+    */
+   if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPisExprLog(scip, f) && SCIPexprGetActivity(ch).sup > 0.0
+      && !(nlhdlrdata->keepsharedlog && SCIPexprGetNUses(f) > 1) )
+      fmonotonicity = SCIP_MONOTONE_INC;
 
    /* if f is not monotone, then cannot conclude anything */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN )
@@ -2274,6 +2292,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConvex(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = TRUE;
+   nlhdlrdata->keepsharedlog = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
 
@@ -2638,6 +2657,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConcave(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = FALSE;
+   nlhdlrdata->keepsharedlog = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
 
@@ -2703,6 +2723,7 @@ SCIP_RETCODE SCIPhasExprCurvature(
 
    /* prepare nonlinear handler data */
    nlhdlrdata.isnlhdlrconvex = TRUE;
+   nlhdlrdata.keepsharedlog = FALSE;
    nlhdlrdata.evalsol = NULL;
    nlhdlrdata.detectsum = TRUE;
    nlhdlrdata.extendedform = FALSE;
