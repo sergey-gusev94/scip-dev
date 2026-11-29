@@ -236,6 +236,13 @@ SCIP_Bool solveTakesLogProduct(
 
          ++nproducts;
 
+         /* with the shared use, the log has an auxiliary variable, so the guard had something to see */
+         if( withlogcons )
+         {
+            SCIP_EXPR* logexpr = SCIPexprGetChildren(expr)[SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[0]) ? 0 : 1];
+            cr_expect(SCIPgetExprAuxVarNonlinear(logexpr) != NULL, "shared log has no auxiliary variable");
+         }
+
          /* the curvature query does not care whether the log is shared */
          SCIP_CALL( SCIPhasExprCurvature(solvescip, expr, SCIP_EXPRCURV_CONCAVE, &concave, NULL) );
          cr_expect(concave);

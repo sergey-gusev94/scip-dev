@@ -716,8 +716,11 @@ DECL_CURVCHECK(curvCheckProductComposite)
     * increasing. If the log is shared, that is, it has another parent or user besides this product, then the product
     * is left to the handlers that relax it in terms of the log's auxiliary variable: estimators of the product alone
     * are not linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
-    * Common subexpressions have been identified, so each parent captures the log once, and the number of uses does
-    * not depend on the order of detection. Other captures of the log can only make this test decline more often.
+    * Each parent of the log and each constraint whose root it is captures it once, and common subexpressions of the
+    * constraints present at presolve have been identified, so structural sharing does not depend on the order of
+    * detection. Other captures can only make this test decline more often. A handler that captures the log itself
+    * during detection (the quotient handler does) raises the count only for products detected after it, so in that
+    * case the outcome can depend on the order of detection; both outcomes are valid relaxations.
     */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPisExprLog(scip, f) && SCIPexprGetActivity(ch).sup > 0.0
       && !(nlhdlrdata->keepsharedlog && SCIPexprGetNUses(f) > 1) )
