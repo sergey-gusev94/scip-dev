@@ -591,7 +591,7 @@ SCIPincludePresolLocationallocation (SCIP *scip)
    SCIP_CALL (SCIPsetPresolInitpre (scip, presol, prepareLocation));
    SCIP_CALL (data->audit.include (scip));
    SCIP_CALL (SCIPaddBoolParam (scip, "presolving/locationallocation/enabled",
-                                "enable certified location-allocation floors", &data->enabled, FALSE, TRUE,
+                                "enable certified location-allocation floors", &data->enabled, FALSE, FALSE,
                                 nullptr, nullptr));
    return SCIP_OKAY;
 }
