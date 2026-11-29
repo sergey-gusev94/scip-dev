@@ -81,6 +81,7 @@
 #include "scip/expr_exp.h"
 #include "scip/expr_trig.h"
 #include "scip/expr_abs.h"
+#include "scip/expr_entropy.h"
 
 // disable -Wshadow warnings for upcoming includes of AMPL/MP
 // disable -Wimplicit-fallthrough as I don't want to maintain extra comments in AMPL/MP code to suppress these
@@ -1743,6 +1744,59 @@ public:
    }
 };
 
+/// whether an expression contains a logarithm of the given argument
+static
+SCIP_RETCODE containsLogOf(
+   SCIP*                 scip,               ///< SCIP data structure
+   SCIP_EXPR*            rootexpr,           ///< expression to search
+   SCIP_EXPR*            arg,                ///< argument of the logarithm
+   SCIP_Bool*            found               ///< buffer to store whether a logarithm of arg was found
+   )
+{
+   SCIP_EXPRITER* it;
+
+   *found = FALSE;
+
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it) && !*found; expr = SCIPexpriterGetNext(it) )
+      *found = SCIPisExprLog(scip, expr) && SCIPcompareExpr(scip, SCIPexprGetChildren(expr)[0], arg) == 0;
+   SCIPfreeExpriter(&it);
+
+   return SCIP_OKAY;
+}
+
+/// expression mapping that replaces entropy(z) by -z*log(z) where the expression given as data also contains log(z)
+///
+/// AMPL has no entropy operator. Entropy is defined at z = 0, while z*log(z) is not, but if the expression also
+/// contains log(z), for example, in the domain marker 0*log(z) that the simplifier puts next to -entropy(z) for
+/// z*log(z), then z > 0 is required anyway, and both forms agree there.
+static
+SCIP_DECL_EXPR_MAPEXPR(mapEntropyToLog)
+{
+   SCIP_EXPR* arg;
+   SCIP_EXPR* factors[2];
+   SCIP_Bool found;
+
+   assert(targetscip == sourcescip);
+   *targetexpr = NULL;
+
+   if( !SCIPisExprEntropy(sourcescip, sourceexpr) )
+      return SCIP_OKAY;
+
+   arg = SCIPexprGetChildren(sourceexpr)[0];
+   SCIP_CALL( containsLogOf(sourcescip, (SCIP_EXPR*)mapexprdata, arg, &found) );
+   if( !found )
+      return SCIP_OKAY;
+
+   factors[0] = arg;
+   SCIP_CALL( SCIPcreateExprLog(targetscip, &factors[1], arg, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprProduct(targetscip, targetexpr, 2, factors, -1.0, NULL, NULL) );
+   SCIP_CALL( SCIPreleaseExpr(targetscip, &factors[1]) );
+
+   return SCIP_OKAY;
+}
+
 class SCIPNLFeeder : public mp::NLFeeder<SCIPNLFeeder, SCIP_EXPR*>
 {
 private:
@@ -2564,9 +2618,22 @@ public:
       std::stringstream unhandledexprmsg;
 
       SCIP_EXPR* rootexpr = SCIPgetExprNonlinear(algconss[i]);
+      SCIP_EXPR* rewrittenexpr = NULL;
 
       SCIP_EXPRITER* it;
       SCIP_CALL_THROW( SCIPcreateExpriter(scip, &it) );
+
+      // write entropy(z) as -z*log(z) where the constraint contains log(z) as well, see mapEntropyToLog()
+      SCIP_CALL_THROW( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+      for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+      {
+         if( SCIPisExprEntropy(scip, expr) )
+         {
+            SCIP_CALL_THROW( SCIPduplicateExpr(scip, rootexpr, &rewrittenexpr, mapEntropyToLog, (void*)rootexpr, NULL, NULL) );
+            rootexpr = rewrittenexpr;
+            break;
+         }
+      }
 
       SCIP_CALL_THROW( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, TRUE) );
       SCIPexpriterSetStagesDFS(it, SCIP_EXPRITER_ALLSTAGES);
@@ -2825,6 +2892,11 @@ public:
       }
 
       SCIPfreeExpriter(&it);
+
+      if( rewrittenexpr != NULL )
+      {
+         SCIP_CALL_THROW( SCIPreleaseExpr(scip, &rewrittenexpr) );
+      }
 
       if( unhandledexprmsg.tellp() > 0 )
          throw mp::UnsupportedError(unhandledexprmsg.str());
