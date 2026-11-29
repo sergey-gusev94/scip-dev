@@ -100,9 +100,6 @@ void teardown(void)
    cr_assert_eq(BMSgetMemoryUsed(), 0, "Memory is leaking!!");
 }
 
-/* methods the last detect() call enforces */
-static SCIP_NLHDLR_METHOD lastenforcing = SCIP_NLHDLR_METHOD_NONE;
-
 /** given a string for f(x) and its curvature, run nlhdlr_convex detect on f(x) = 0 and see whether that gives correct flags */
 static
 SCIP_RETCODE detect(
@@ -143,7 +140,6 @@ SCIP_RETCODE detect(
    SCIP_CALL( nlhdlrDetectConvex(scip, conshdlr, nlhdlr, expr, cons, &enforcing, &participating, &nlhdlrexprdata) );
 
    cr_expect_eq(enforcing, participating);
-   lastenforcing = enforcing;
    if( (exprrootcurv & SCIP_EXPRCURV_CONVEX) != 0 )
    {
       cr_expect(enforcing & SCIP_NLHDLR_METHOD_SEPABELOW);
@@ -163,6 +159,46 @@ SCIP_RETCODE detect(
    SCIP_CALL( SCIPreleaseCons(scip, &cons) );
 
    return SCIP_OKAY;
+}
+
+/* log(4-x1)*x1 is concave, but if log(4-x1) already has an auxiliary variable (it is used elsewhere), then the
+ * product is left to the handlers that relax it in terms of this variable; the curvature query still says concave
+ */
+Test(nlhdlrconvex, sharedlog, .init = setup, .fini = teardown)
+{
+   SCIP_NLHDLREXPRDATA* nlhdlrexprdata = NULL;
+   SCIP_NLHDLR_METHOD enforcing = SCIP_NLHDLR_METHOD_NONE;
+   SCIP_NLHDLR_METHOD participating = SCIP_NLHDLR_METHOD_NONE;
+   SCIP_EXPR* expr;
+   SCIP_EXPR* logexpr;
+   SCIP_CONS* cons;
+   SCIP_Bool concave;
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, (char*)"log(4-<x1>)*<x1>", NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, (char*)"nlin", expr, 0.0, 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   expr = SCIPgetExprNonlinear(cons);
+   cr_assert_eq(SCIPexprGetNChildren(expr), 2);
+   logexpr = SCIPexprGetChildren(expr)[0];
+   if( !SCIPisExprLog(scip, logexpr) )
+      logexpr = SCIPexprGetChildren(expr)[1];
+   cr_assert(SCIPisExprLog(scip, logexpr));
+
+   /* some other user requires an auxiliary variable for the logarithm */
+   SCIP_CALL( SCIPregisterExprUsageNonlinear(scip, logexpr, TRUE, FALSE, FALSE, FALSE) );
+
+   SCIP_CALL( nlhdlrDetectConvex(scip, conshdlr, nlhdlr, expr, cons, &enforcing, &participating, &nlhdlrexprdata) );
+   cr_expect_eq(participating, SCIP_NLHDLR_METHOD_NONE);
+   cr_expect_null(nlhdlrexprdata);
+   if( nlhdlrexprdata != NULL )
+   {
+      SCIP_CALL( nlhdlrfreeExprDataConvexConcave(scip, nlhdlr, expr, &nlhdlrexprdata) );
+   }
+
+   SCIP_CALL( SCIPhasExprCurvature(scip, expr, SCIP_EXPRCURV_CONCAVE, &concave, NULL) );
+   cr_expect(concave);
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
 }
 
 /* tests detection of convex/concave subexpressions */
@@ -189,13 +225,7 @@ Test(nlhdlrconvex, detect, .init = setup, .fini = teardown)
    detect("exp(<x1>)*<x1>", SCIP_EXPRCURV_CONVEX, FALSE);
    detect("exp(<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, FALSE);
    detect("exp(2*<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, TRUE);
-   /* similar to arki0017; the argument of log stays positive on x1 in [0,4] */
-   detect("log(5-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);
-   /* Known loss, open: upstream detects log(4-<x1>)*<x1> as concave. The fork's log monotonicity callback reports
-    * no monotonicity when the argument can reach zero, to keep a down-lock, and curvature detection uses the same
-    * callback, so the rule declines. A fix that restores the detection must flip this check to SCIP_EXPRCURV_CONCAVE. */
-   detect("log(4-<x1>)*<x1>", SCIP_EXPRCURV_UNKNOWN, TRUE);
-   cr_expect((lastenforcing & SCIP_NLHDLR_METHOD_SEPAABOVE) == 0, "log(4-x1)*x1 detected as concave: update this known-loss check");
+   detect("log(4-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);   /* similar to arki0017 */
 
    /* quadratic */
    detect("exp(<x1>^2+<x2>^2)", SCIP_EXPRCURV_CONVEX, FALSE);

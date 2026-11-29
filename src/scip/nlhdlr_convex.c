@@ -36,6 +36,7 @@
 #include "scip/cons_nonlinear.h"
 #include "scip/expr_var.h"
 #include "scip/expr_abs.h"
+#include "scip/expr_log.h"
 #include "scip/pub_misc_rowprep.h"
 #include "scip/dbldblarith.h"
 
@@ -86,6 +87,8 @@ struct SCIP_NlhdlrExprData
 struct SCIP_NlhdlrData
 {
    SCIP_Bool             isnlhdlrconvex;     /**< whether this data is used for the convex nlhdlr (TRUE) or the concave one (FALSE) */
+   SCIP_Bool             keepsharedlog;      /**< whether to leave a product with a logarithm that can reach zero and
+                                                  has an auxiliary variable to the handlers that use this variable */
    SCIP_SOL*             evalsol;            /**< solution used for evaluating expression in a different point,
                                                   e.g., for facet computation of vertex-polyhedral function */
    SCIP_RANDNUMGEN*      randnumgen;         /**< random number generator used to perturb reference point in estimateGradient() */
@@ -707,6 +710,16 @@ DECL_CURVCHECK(curvCheckProductComposite)
       return SCIP_OKAY;
 
    SCIP_CALL( SCIPcallExprMonotonicity(scip, f, 0, &fmonotonicity) );
+
+   /* The callback of log reports no monotonicity if its argument can reach zero, so that rounding locks keep the
+    * argument inside the domain. Curvature only needs the sign of the derivative on the domain, where log is
+    * increasing. If the log already has an auxiliary variable, because it is also used elsewhere, then the product
+    * is left to the handlers that relax it in terms of this variable: gradient cuts on the product alone are not
+    * linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
+    */
+   if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPisExprLog(scip, f) && SCIPexprGetActivity(ch).sup > 0.0
+      && !(nlhdlrdata->keepsharedlog && SCIPgetExprNAuxvarUsesNonlinear(f) > 0) )
+      fmonotonicity = SCIP_MONOTONE_INC;
 
    /* if f is not monotone, then cannot conclude anything */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN )
@@ -2359,6 +2372,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConvex(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = TRUE;
+   nlhdlrdata->keepsharedlog = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
@@ -2732,6 +2746,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConcave(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = FALSE;
+   nlhdlrdata->keepsharedlog = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
@@ -2802,6 +2817,7 @@ SCIP_RETCODE SCIPhasExprCurvature(
 
    /* prepare nonlinear handler data */
    nlhdlrdata.isnlhdlrconvex = TRUE;
+   nlhdlrdata.keepsharedlog = FALSE;
    nlhdlrdata.evalsol = NULL;
    nlhdlrdata.detectsum = TRUE;
    nlhdlrdata.extendedform = FALSE;
