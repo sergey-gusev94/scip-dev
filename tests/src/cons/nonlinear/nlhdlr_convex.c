@@ -178,6 +178,7 @@ SCIP_Bool solveTakesLogProduct(
    SCIP_CONSHDLR* nlconshdlr;
    SCIP_EXPRITER* it;
    SCIP_VAR* vars[3];
+   SCIP_EXPR* prodlog = NULL;
    SCIP_Bool takesproduct = FALSE;
    int nproducts = 0;
    int nconss = 0;
@@ -235,13 +236,7 @@ SCIP_Bool solveTakesLogProduct(
             continue;
 
          ++nproducts;
-
-         /* with the shared use, the log has an auxiliary variable, so the shared constraint was set up as intended */
-         if( withlogcons )
-         {
-            SCIP_EXPR* logexpr = SCIPexprGetChildren(expr)[SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[0]) ? 0 : 1];
-            cr_expect(SCIPgetExprAuxVarNonlinear(logexpr) != NULL, "shared log has no auxiliary variable");
-         }
+         prodlog = SCIPexprGetChildren(expr)[SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[0]) ? 0 : 1];
 
          /* the curvature query does not care whether the log is shared */
          SCIP_CALL( SCIPhasExprCurvature(solvescip, expr, SCIP_EXPRCURV_CONCAVE, &concave, NULL) );
@@ -258,8 +253,32 @@ SCIP_Bool solveTakesLogProduct(
          }
       }
    }
-   SCIPfreeExpriter(&it);
    cr_assert_eq(nproducts, 1);
+
+   /* with the shared use, both constraints contain the product's log expression itself */
+   if( withlogcons )
+   {
+      int nconsswithlog = 0;
+
+      /* each constraint is searched on its own, so expressions are revisited */
+      SCIP_CALL( SCIPexpriterInit(it, NULL, SCIP_EXPRITER_DFS, TRUE) );
+      for( i = 0; i < SCIPconshdlrGetNConss(nlconshdlr); ++i )
+      {
+         SCIP_EXPR* expr;
+
+         for( expr = SCIPexpriterRestartDFS(it, SCIPgetExprNonlinear(SCIPconshdlrGetConss(nlconshdlr)[i]));
+            !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+         {
+            if( expr == prodlog )
+            {
+               ++nconsswithlog;
+               break;
+            }
+         }
+      }
+      cr_expect_eq(nconsswithlog, 2, "the log is not shared by both constraints");
+   }
+   SCIPfreeExpriter(&it);
 
    for( i = 0; i < 3; ++i )
    {
