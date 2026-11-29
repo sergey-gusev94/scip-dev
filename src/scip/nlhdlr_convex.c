@@ -87,8 +87,9 @@ struct SCIP_NlhdlrExprData
 struct SCIP_NlhdlrData
 {
    SCIP_Bool             isnlhdlrconvex;     /**< whether this data is used for the convex nlhdlr (TRUE) or the concave one (FALSE) */
-   SCIP_Bool             keepsharedlog;      /**< whether to leave a product with a logarithm whose argument can reach
-                                                  zero to other handlers if the logarithm is also used elsewhere */
+   SCIP_Bool             keepshared;         /**< whether to leave a product with a logarithm or fractional power whose
+                                                  argument can leave its domain to other handlers if the logarithm or
+                                                  power is also used elsewhere */
    SCIP_SOL*             evalsol;            /**< solution used for evaluating expression in a different point,
                                                   e.g., for facet computation of vertex-polyhedral function */
    SCIP_RANDNUMGEN*      randnumgen;         /**< random number generator used to perturb reference point in estimateGradient() */
@@ -628,6 +629,7 @@ DECL_CURVCHECK(curvCheckProductComposite)
    SCIP_EXPRCURV desiredcurv;
    SCIP_EXPRCURV hcurv;
    SCIP_EXPRCURV dummy;
+   SCIP_Bool ondomain = FALSE;
    int fidx;
 
    assert(nlexpr != NULL);
@@ -711,20 +713,28 @@ DECL_CURVCHECK(curvCheckProductComposite)
 
    SCIP_CALL( SCIPcallExprMonotonicity(scip, f, 0, &fmonotonicity) );
 
-   /* The callback of log reports no monotonicity if its argument can reach zero, so that rounding locks keep the
-    * argument inside the domain. Curvature only needs the sign of the derivative on the domain, where log is
-    * increasing. If the log is shared, that is, it has another parent or user besides this product, then the product
-    * is left to the handlers that relax it in terms of the log's auxiliary variable: estimators of the product alone
-    * are not linked to the other uses of the log, which matters near its pole, e.g., in -a*log(a-b*x) + b*x*log(a-b*x).
-    * Each parent of the log and each constraint whose root it is captures it once, and common subexpressions of the
+   /* The callbacks of log and of x^p with fractional p > 0 report no monotonicity if the argument can leave their
+    * domain, that is, reach zero for log or become negative for the power, so that rounding locks keep the argument
+    * inside the domain. Constraint activities relax non-integer variable bounds slightly, so this also happens for
+    * the power when the argument can only reach zero, e.g., in x*(2.31-x)^0.5 with x <= 2.31. Curvature only needs the
+    * sign of the derivative on the domain, where both functions are increasing. If f is shared, that is, it has
+    * another parent or user besides this product, then the product is left to the handlers that relax it in terms of
+    * the auxiliary variable of f: estimators of the product alone are not linked to the other uses of f, which matters
+    * where the uses cancel, e.g., in -a*log(a-b*x) + b*x*log(a-b*x) or -a*(a-b*x)^p + b*x*(a-b*x)^p.
+    * Each parent of f and each constraint whose root it is captures it once, and common subexpressions of the
     * constraints present at presolve have been identified, so structural sharing does not depend on the order of
-    * detection. Other captures can only make this test decline more often. A handler that captures the log itself
-    * during detection (the quotient handler does) raises the count only for products detected after it, so in that
-    * case the outcome can depend on the order of detection; both outcomes are valid relaxations.
+    * detection. Other captures can only make this test decline more often. A handler that captures f itself during
+    * detection (the quotient handler does) raises the count only for products detected after it, so in that case the
+    * outcome can depend on the order of detection; both outcomes are valid relaxations.
     */
-   if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPisExprLog(scip, f) && SCIPexprGetActivity(ch).sup > 0.0
-      && !(nlhdlrdata->keepsharedlog && SCIPexprGetNUses(f) > 1) )
+   if( fmonotonicity == SCIP_MONOTONE_UNKNOWN && SCIPexprGetActivity(ch).sup > 0.0
+      && (SCIPisExprLog(scip, f) || (SCIPisExprPower(scip, f) && SCIPgetExponentExprPow(f) > 0.0
+         && !EPSISINT(SCIPgetExponentExprPow(f), 0.0))) /*lint !e835*/
+      && !(nlhdlrdata->keepshared && SCIPexprGetNUses(f) > 1) )
+   {
       fmonotonicity = SCIP_MONOTONE_INC;
+      ondomain = TRUE;
+   }
 
    /* if f is not monotone, then cannot conclude anything */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN )
@@ -798,6 +808,16 @@ DECL_CURVCHECK(curvCheckProductComposite)
             hcurv = SCIP_EXPRCURV_CONVEX;
       }
    }
+
+   /* If f is taken as increasing on its domain, then the domain of f(c*h+d)*h is {c*h+d >= 0} (> 0 for log), so the
+    * product is convex or concave only if this set is convex. In the cases above, it is the set where h >= -d/c with h
+    * concave or h <= -d/c with h convex if f is concave (log, or x^p with p < 1), which is convex. If f is convex
+    * (x^p with p > 1), it is the set where h >= -d/c with h convex (c > 0) or h <= -d/c with h concave (c < 0), which
+    * can be disconnected, e.g., x^2 >= 1.31 for x^2*(x^2-1.31)^1.5 with x in [-2,2]. Therefore, h needs to be linear
+    * then, so that the domain is a halfspace.
+    */
+   if( ondomain && SCIPisExprPower(scip, f) && SCIPgetExponentExprPow(f) > 1.0 )
+      hcurv = SCIP_EXPRCURV_LINEAR;
 
    if( !*success )
       return SCIP_OKAY;
@@ -2377,7 +2397,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConvex(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = TRUE;
-   nlhdlrdata->keepsharedlog = TRUE;
+   nlhdlrdata->keepshared = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
@@ -2751,7 +2771,7 @@ SCIP_RETCODE SCIPincludeNlhdlrConcave(
 
    SCIP_CALL( SCIPallocBlockMemory(scip, &nlhdlrdata) );
    nlhdlrdata->isnlhdlrconvex = FALSE;
-   nlhdlrdata->keepsharedlog = TRUE;
+   nlhdlrdata->keepshared = TRUE;
    nlhdlrdata->evalsol = NULL;
    nlhdlrdata->randnumgen = NULL;
    nlhdlrdata->termwise = FALSE;
@@ -2822,7 +2842,7 @@ SCIP_RETCODE SCIPhasExprCurvature(
 
    /* prepare nonlinear handler data */
    nlhdlrdata.isnlhdlrconvex = TRUE;
-   nlhdlrdata.keepsharedlog = FALSE;
+   nlhdlrdata.keepshared = FALSE;
    nlhdlrdata.evalsol = NULL;
    nlhdlrdata.detectsum = TRUE;
    nlhdlrdata.extendedform = FALSE;
