@@ -182,6 +182,7 @@ Test(nlhdlrconcave, detect, .init = setup, .fini = teardown)
    detect("exp(<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, FALSE);
    detect("exp(2*<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, TRUE);
    detect("log(4-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);   /* similar to arki0017 */
+   detect("<x1>*(2.31-<x1>)^0.5", SCIP_EXPRCURV_CONCAVE, TRUE);   /* the base can be negative for x1 in [0,4] */
 
    /* quadratic */
    detect("log(-<x1>^2-<x2>^2-2*<x1>*<x2>-<x3>^2)", SCIP_EXPRCURV_CONCAVE, FALSE);
