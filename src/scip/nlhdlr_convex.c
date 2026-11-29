@@ -629,6 +629,7 @@ DECL_CURVCHECK(curvCheckProductComposite)
    SCIP_EXPRCURV desiredcurv;
    SCIP_EXPRCURV hcurv;
    SCIP_EXPRCURV dummy;
+   SCIP_Bool ondomain = FALSE;
    int fidx;
 
    assert(nlexpr != NULL);
@@ -730,7 +731,10 @@ DECL_CURVCHECK(curvCheckProductComposite)
       && (SCIPisExprLog(scip, f) || (SCIPisExprPower(scip, f) && SCIPgetExponentExprPow(f) > 0.0
          && !EPSISINT(SCIPgetExponentExprPow(f), 0.0))) /*lint !e835*/
       && !(nlhdlrdata->keepshared && SCIPexprGetNUses(f) > 1) )
+   {
       fmonotonicity = SCIP_MONOTONE_INC;
+      ondomain = TRUE;
+   }
 
    /* if f is not monotone, then cannot conclude anything */
    if( fmonotonicity == SCIP_MONOTONE_UNKNOWN )
@@ -804,6 +808,16 @@ DECL_CURVCHECK(curvCheckProductComposite)
             hcurv = SCIP_EXPRCURV_CONVEX;
       }
    }
+
+   /* If f is taken as increasing on its domain, then the domain of f(c*h+d)*h is {c*h+d >= 0} (> 0 for log), so the
+    * product is convex or concave only if this set is convex. In the cases above, it is the set where h >= -d/c with h
+    * concave or h <= -d/c with h convex if f is concave (log, or x^p with p < 1), which is convex. If f is convex
+    * (x^p with p > 1), it is the set where h >= -d/c with h convex (c > 0) or h <= -d/c with h concave (c < 0), which
+    * can be disconnected, e.g., x^2 >= 1.31 for x^2*(x^2-1.31)^1.5 with x in [-2,2]. Therefore, h needs to be linear
+    * then, so that the domain is a halfspace.
+    */
+   if( ondomain && SCIPisExprPower(scip, f) && SCIPgetExponentExprPow(f) > 1.0 )
+      hcurv = SCIP_EXPRCURV_LINEAR;
 
    if( !*success )
       return SCIP_OKAY;

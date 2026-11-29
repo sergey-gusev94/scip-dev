@@ -316,6 +316,66 @@ Test(nlhdlrconvex, sharedpow)
    cr_expect_eq(BMSgetMemoryUsed(), 0, "Memory is leaking!!");
 }
 
+/* y^2*(y^2-1.31)^1.5 with y in [-2,2] is defined only where y^2 >= 1.31, which is not a convex set, so it is not convex
+ * in y; the handler may still take it as convex in an auxiliary variable for y^2
+ */
+Test(nlhdlrconvex, splitdomain, .init = setup, .fini = teardown)
+{
+   SCIP_NLHDLREXPRDATA* nlhdlrexprdata = NULL;
+   SCIP_NLHDLR_METHOD enforcing = SCIP_NLHDLR_METHOD_NONE;
+   SCIP_NLHDLR_METHOD participating = SCIP_NLHDLR_METHOD_NONE;
+   SCIP_EXPR* children[2];
+   SCIP_EXPR* yexpr;
+   SCIP_EXPR* sqr;
+   SCIP_EXPR* base;
+   SCIP_EXPR* expr;
+   SCIP_CONS* cons;
+   SCIP_VAR* y;
+   SCIP_Real one = 1.0;
+   SCIP_Bool convex;
+
+   SCIP_CALL( SCIPsetBoolParam(scip, "nlhdlr/convex/extendedform", FALSE) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &y, "y", -2.0, 2.0, 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, y) );
+
+   /* both factors share y^2, as after the identification of common subexpressions */
+   SCIP_CALL( SCIPcreateExprVar(scip, &yexpr, y, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprPow(scip, &sqr, yexpr, 2.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprSum(scip, &base, 1, &sqr, &one, -1.31, NULL, NULL) );
+   children[0] = sqr;
+   SCIP_CALL( SCIPcreateExprPow(scip, &children[1], base, 1.5, NULL, NULL) );
+   SCIP_CALL( SCIPcreateExprProduct(scip, &expr, 2, children, 1.0, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, (char*)"nlin", expr, -SCIPinfinity(scip), 1.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &children[1]) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &base) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &sqr) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &yexpr) );
+   expr = SCIPgetExprNonlinear(cons);
+
+   SCIP_CALL( SCIPhasExprCurvature(scip, expr, SCIP_EXPRCURV_CONVEX, &convex, NULL) );
+   cr_expect(!convex, "y^2*(y^2-1.31)^1.5 classified as convex in y");
+
+   SCIP_CALL( nlhdlrDetectConvex(scip, conshdlr, nlhdlr, expr, cons, &enforcing, &participating, &nlhdlrexprdata) );
+   cr_expect(enforcing & SCIP_NLHDLR_METHOD_SEPABELOW, "product not detected as convex in y^2");
+   if( nlhdlrexprdata != NULL )
+   {
+      SCIP_EXPRITER* it;
+      SCIP_EXPR* e;
+
+      /* the leaves of the handler's expression get auxiliary variables; none may be y itself */
+      SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+      SCIP_CALL( SCIPexpriterInit(it, nlhdlrexprdata->nlexpr, SCIP_EXPRITER_DFS, FALSE) );
+      for( e = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); e = SCIPexpriterGetNext(it) )
+         cr_expect(SCIPexprGetNChildren(e) > 0 || !SCIPisExprVar(scip, e), "handler takes the product as convex in y");
+      SCIPfreeExpriter(&it);
+      SCIP_CALL( nlhdlrfreeExprDataConvexConcave(scip, nlhdlr, expr, &nlhdlrexprdata) );
+   }
+
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseVar(scip, &y) );
+}
+
 /* tests detection of convex/concave subexpressions */
 Test(nlhdlrconvex, detect, .init = setup, .fini = teardown)
 {
@@ -342,6 +402,7 @@ Test(nlhdlrconvex, detect, .init = setup, .fini = teardown)
    detect("exp(2*<x1>^2)*<x1>^2", SCIP_EXPRCURV_CONVEX, TRUE);
    detect("log(4-<x1>)*<x1>", SCIP_EXPRCURV_CONCAVE, TRUE);   /* similar to arki0017 */
    detect("<x1>*(2.31-<x1>)^0.5", SCIP_EXPRCURV_CONCAVE, TRUE);   /* the base can be negative for x1 in [0,4] */
+   detect("<x1>*(<x1>-1.31)^1.5", SCIP_EXPRCURV_CONVEX, TRUE);    /* the same with a convex power */
 
    /* quadratic */
    detect("exp(<x1>^2+<x2>^2)", SCIP_EXPRCURV_CONVEX, FALSE);
