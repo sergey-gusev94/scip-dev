@@ -1744,52 +1744,6 @@ public:
    }
 };
 
-/// holds a reference to an expression and releases it when it goes out of scope, also on errors and exceptions
-struct ExprRef
-{
-   SCIP*                 scip;               ///< SCIP data structure
-   SCIP_EXPR*            expr;               ///< held expression, or NULL
-
-   explicit ExprRef(SCIP* scip_) : scip(scip_), expr(NULL) { }
-   ExprRef(const ExprRef&) = delete;
-   ExprRef& operator=(const ExprRef&) = delete;
-   ~ExprRef()
-   {
-      if( expr != NULL )
-         (void) SCIPreleaseExpr(scip, &expr);
-   }
-};
-
-/// iterator and map of a rewrite, freed with the expressions the map holds when it goes out of scope
-struct RewriteState
-{
-   SCIP*                 scip;               ///< SCIP data structure
-   SCIP_EXPRITER*        it;                 ///< expression iterator, or NULL
-   SCIP_HASHMAP*         image;              ///< map from an expression to its rewritten form, which it holds, or NULL
-
-   explicit RewriteState(SCIP* scip_) : scip(scip_), it(NULL), image(NULL) { }
-   RewriteState(const RewriteState&) = delete;
-   RewriteState& operator=(const RewriteState&) = delete;
-   ~RewriteState()
-   {
-      if( image != NULL )
-      {
-         for( int i = 0; i < SCIPhashmapGetNEntries(image); ++i )
-         {
-            SCIP_HASHMAPENTRY* entry = SCIPhashmapGetEntry(image, i);
-            if( entry != NULL )
-            {
-               SCIP_EXPR* expr = (SCIP_EXPR*)SCIPhashmapEntryGetImage(entry);
-               (void) SCIPreleaseExpr(scip, &expr);
-            }
-         }
-         SCIPhashmapFree(&image);
-      }
-      if( it != NULL )
-         SCIPfreeExpriter(&it);
-   }
-};
-
 /// rewrites entropy(z) as -z*log(z) where the expression also contains log(z)
 ///
 /// AMPL has no entropy operator. Entropy is defined at z = 0, while z*log(z) is not, but if the expression also
@@ -1797,24 +1751,26 @@ struct RewriteState
 /// z*log(z), then z > 0 is required anyway, and both forms agree there.
 ///
 /// The rewrite goes bottom-up with one expression iterator, so it also rewrites entropies inside an entropy's
-/// argument, at any depth. Subexpressions without a rewritten entropy are reused. Everything it holds is released
-/// on every exit.
+/// argument, at any depth. Subexpressions without a rewritten entropy are reused.
 static
 SCIP_RETCODE rewriteEntropyToLog(
    SCIP*                 scip,               ///< SCIP data structure
    SCIP_EXPR*            rootexpr,           ///< expression to rewrite
-   ExprRef&              rewrittenexpr       ///< to hold the rewritten expression, or NULL if the expression has no entropy
+   SCIP_EXPR**           rewrittenexpr       ///< buffer to store the rewritten expression, which the caller releases,
+                                             ///< or NULL if the expression has no entropy
    )
 {
    std::vector<SCIP_EXPR*> logargs;
-   RewriteState state(scip);
+   std::vector<SCIP_EXPR*> images;
+   SCIP_HASHMAP* image;
+   SCIP_EXPRITER* it;
    bool hasentropy = false;
 
-   assert(rewrittenexpr.expr == NULL);
+   *rewrittenexpr = NULL;
 
-   SCIP_CALL( SCIPcreateExpriter(scip, &state.it) );
-   SCIP_CALL( SCIPexpriterInit(state.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
-   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(state.it); !SCIPexpriterIsEnd(state.it); expr = SCIPexpriterGetNext(state.it) )
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
    {
       if( SCIPisExprLog(scip, expr) )
          logargs.push_back(SCIPexprGetChildren(expr)[0]);
@@ -1823,17 +1779,20 @@ SCIP_RETCODE rewriteEntropyToLog(
    }
 
    if( !hasentropy )
+   {
+      SCIPfreeExpriter(&it);
       return SCIP_OKAY;
+   }
 
    // map every expression to its rewritten form; children are left before their parents
-   SCIP_CALL( SCIPhashmapCreate(&state.image, SCIPblkmem(scip), 64) );
-   SCIP_CALL( SCIPexpriterInit(state.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
-   SCIPexpriterSetStagesDFS(state.it, SCIP_EXPRITER_LEAVEEXPR);
-   for( SCIP_EXPR* expr = SCIPexpriterRestartDFS(state.it, rootexpr); !SCIPexpriterIsEnd(state.it); expr = SCIPexpriterGetNext(state.it) )
+   SCIP_CALL( SCIPhashmapCreate(&image, SCIPblkmem(scip), 64) );
+   SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   SCIPexpriterSetStagesDFS(it, SCIP_EXPRITER_LEAVEEXPR);
+   for( SCIP_EXPR* expr = SCIPexpriterRestartDFS(it, rootexpr); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
    {
       SCIP_EXPR** children = SCIPexprGetChildren(expr);
       int nchildren = SCIPexprGetNChildren(expr);
-      ExprRef newexpr(scip);
+      SCIP_EXPR* newexpr = NULL;
       bool haslog = false;
 
       if( SCIPisExprEntropy(scip, expr) )
@@ -1843,43 +1802,48 @@ SCIP_RETCODE rewriteEntropyToLog(
       if( haslog )
       {
          SCIP_EXPR* factors[2];
-         ExprRef logexpr(scip);
 
-         factors[0] = (SCIP_EXPR*)SCIPhashmapGetImage(state.image, (void*)children[0]);
-         SCIP_CALL( SCIPcreateExprLog(scip, &logexpr.expr, factors[0], NULL, NULL) );
-         factors[1] = logexpr.expr;
-         SCIP_CALL( SCIPcreateExprProduct(scip, &newexpr.expr, 2, factors, -1.0, NULL, NULL) );
+         factors[0] = (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)children[0]);
+         SCIP_CALL( SCIPcreateExprLog(scip, &factors[1], factors[0], NULL, NULL) );
+         SCIP_CALL( SCIPcreateExprProduct(scip, &newexpr, 2, factors, -1.0, NULL, NULL) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &factors[1]) );
       }
       else
       {
          bool changed = false;
 
          for( int k = 0; k < nchildren && !changed; ++k )
-            changed = SCIPhashmapGetImage(state.image, (void*)children[k]) != (void*)children[k];
+            changed = SCIPhashmapGetImage(image, (void*)children[k]) != (void*)children[k];
 
          if( changed )
          {
             // the shallow copy has the expression's data but no children
-            SCIP_CALL( SCIPduplicateExprShallow(scip, expr, &newexpr.expr, NULL, NULL) );
+            SCIP_CALL( SCIPduplicateExprShallow(scip, expr, &newexpr, NULL, NULL) );
             for( int k = 0; k < nchildren; ++k )
             {
-               SCIP_CALL( SCIPappendExprChild(scip, newexpr.expr, (SCIP_EXPR*)SCIPhashmapGetImage(state.image, (void*)children[k])) );
+               SCIP_CALL( SCIPappendExprChild(scip, newexpr, (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)children[k])) );
             }
          }
          else
          {
-            newexpr.expr = expr;
-            SCIPcaptureExpr(newexpr.expr);
+            newexpr = expr;
+            SCIPcaptureExpr(newexpr);
          }
       }
 
-      // the map holds the expression from here on
-      SCIP_CALL( SCIPhashmapInsert(state.image, (void*)expr, (void*)newexpr.expr) );
-      newexpr.expr = NULL;
+      SCIP_CALL( SCIPhashmapInsert(image, (void*)expr, (void*)newexpr) );
+      images.push_back(newexpr);
    }
+   SCIPfreeExpriter(&it);
 
-   rewrittenexpr.expr = (SCIP_EXPR*)SCIPhashmapGetImage(state.image, (void*)rootexpr);
-   SCIPcaptureExpr(rewrittenexpr.expr);
+   *rewrittenexpr = (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)rootexpr);
+   SCIPcaptureExpr(*rewrittenexpr);
+
+   for( size_t k = 0; k < images.size(); ++k )
+   {
+      SCIP_CALL( SCIPreleaseExpr(scip, &images[k]) );
+   }
+   SCIPhashmapFree(&image);
 
    return SCIP_OKAY;
 }
@@ -2705,12 +2669,12 @@ public:
       std::stringstream unhandledexprmsg;
 
       SCIP_EXPR* rootexpr = SCIPgetExprNonlinear(algconss[i]);
-      ExprRef rewrittenexpr(scip);
+      SCIP_EXPR* rewrittenexpr = NULL;
 
       // write entropy(z) as -z*log(z) where the constraint contains log(z) as well, see rewriteEntropyToLog()
-      SCIP_CALL_THROW( rewriteEntropyToLog(scip, rootexpr, rewrittenexpr) );
-      if( rewrittenexpr.expr != NULL )
-         rootexpr = rewrittenexpr.expr;
+      SCIP_CALL_THROW( rewriteEntropyToLog(scip, rootexpr, &rewrittenexpr) );
+      if( rewrittenexpr != NULL )
+         rootexpr = rewrittenexpr;
 
       SCIP_EXPRITER* it;
       SCIP_CALL_THROW( SCIPcreateExpriter(scip, &it) );
@@ -2972,6 +2936,11 @@ public:
       }
 
       SCIPfreeExpriter(&it);
+
+      if( rewrittenexpr != NULL )
+      {
+         SCIP_CALL_THROW( SCIPreleaseExpr(scip, &rewrittenexpr) );
+      }
 
       if( unhandledexprmsg.tellp() > 0 )
          throw mp::UnsupportedError(unhandledexprmsg.str());
