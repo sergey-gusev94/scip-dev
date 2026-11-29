@@ -236,7 +236,7 @@ SCIP_Bool solveTakesLogProduct(
 
          ++nproducts;
 
-         /* with the shared use, the log has an auxiliary variable, so the guard had something to see */
+         /* with the shared use, the log has an auxiliary variable, so the shared constraint was set up as intended */
          if( withlogcons )
          {
             SCIP_EXPR* logexpr = SCIPexprGetChildren(expr)[SCIPisExprLog(solvescip, SCIPexprGetChildren(expr)[0]) ? 0 : 1];
