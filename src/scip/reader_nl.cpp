@@ -81,6 +81,7 @@
 #include "scip/expr_exp.h"
 #include "scip/expr_trig.h"
 #include "scip/expr_abs.h"
+#include "scip/expr_entropy.h"
 
 // disable -Wshadow warnings for upcoming includes of AMPL/MP
 // disable -Wimplicit-fallthrough as I don't want to maintain extra comments in AMPL/MP code to suppress these
@@ -1743,6 +1744,125 @@ public:
    }
 };
 
+/// frees an expression iterator when it goes out of scope, also on errors and exceptions
+///
+/// Freeing an iterator only returns its slot and its own memory, so it is safe after any failure. The expressions and
+/// the map of a rewrite are not released this way: after an allocation failure they can be inconsistent.
+struct ExprIterGuard
+{
+   SCIP_EXPRITER*        it;                 ///< iterator, or NULL
+
+   ExprIterGuard() : it(NULL) { }
+   ExprIterGuard(const ExprIterGuard&) = delete;
+   ExprIterGuard& operator=(const ExprIterGuard&) = delete;
+   ~ExprIterGuard()
+   {
+      if( it != NULL )
+         SCIPfreeExpriter(&it);
+   }
+};
+
+/// rewrites entropy(z) as -z*log(z) where the expression also contains log(z)
+///
+/// AMPL has no entropy operator. Entropy is defined at z = 0, while z*log(z) is not, but if the expression also
+/// contains log(z), for example, in the domain marker 0*log(z) that the simplifier puts next to -entropy(z) for
+/// z*log(z), then z > 0 is required anyway, and both forms agree there.
+///
+/// The rewrite goes bottom-up with one expression iterator, so it also rewrites entropies inside an entropy's
+/// argument, at any depth. Subexpressions without a rewritten entropy are reused.
+static
+SCIP_RETCODE rewriteEntropyToLog(
+   SCIP*                 scip,               ///< SCIP data structure
+   SCIP_EXPR*            rootexpr,           ///< expression to rewrite
+   SCIP_EXPR**           rewrittenexpr       ///< buffer to store the rewritten expression, which the caller releases,
+                                             ///< or NULL if the expression has no entropy
+   )
+{
+   std::vector<SCIP_EXPR*> logargs;
+   std::vector<SCIP_EXPR*> images;
+   SCIP_HASHMAP* image;
+   ExprIterGuard iter;
+   bool hasentropy = false;
+
+   *rewrittenexpr = NULL;
+
+   SCIP_CALL( SCIPcreateExpriter(scip, &iter.it) );
+   SCIP_CALL( SCIPexpriterInit(iter.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(iter.it); !SCIPexpriterIsEnd(iter.it); expr = SCIPexpriterGetNext(iter.it) )
+   {
+      if( SCIPisExprLog(scip, expr) )
+         logargs.push_back(SCIPexprGetChildren(expr)[0]);
+      else if( SCIPisExprEntropy(scip, expr) )
+         hasentropy = true;
+   }
+
+   if( !hasentropy )
+      return SCIP_OKAY;
+
+   // map every expression to its rewritten form; children are left before their parents
+   SCIP_CALL( SCIPhashmapCreate(&image, SCIPblkmem(scip), 64) );
+   SCIP_CALL( SCIPexpriterInit(iter.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   SCIPexpriterSetStagesDFS(iter.it, SCIP_EXPRITER_LEAVEEXPR);
+   for( SCIP_EXPR* expr = SCIPexpriterRestartDFS(iter.it, rootexpr); !SCIPexpriterIsEnd(iter.it); expr = SCIPexpriterGetNext(iter.it) )
+   {
+      SCIP_EXPR** children = SCIPexprGetChildren(expr);
+      int nchildren = SCIPexprGetNChildren(expr);
+      SCIP_EXPR* newexpr = NULL;
+      bool haslog = false;
+
+      if( SCIPisExprEntropy(scip, expr) )
+         for( size_t k = 0; k < logargs.size() && !haslog; ++k )
+            haslog = SCIPcompareExpr(scip, logargs[k], children[0]) == 0;
+
+      if( haslog )
+      {
+         SCIP_EXPR* factors[2];
+
+         factors[0] = (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)children[0]);
+         SCIP_CALL( SCIPcreateExprLog(scip, &factors[1], factors[0], NULL, NULL) );
+         SCIP_CALL( SCIPcreateExprProduct(scip, &newexpr, 2, factors, -1.0, NULL, NULL) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &factors[1]) );
+      }
+      else
+      {
+         bool changed = false;
+
+         for( int k = 0; k < nchildren && !changed; ++k )
+            changed = SCIPhashmapGetImage(image, (void*)children[k]) != (void*)children[k];
+
+         if( changed )
+         {
+            // the shallow copy has the expression's data but no children
+            SCIP_CALL( SCIPduplicateExprShallow(scip, expr, &newexpr, NULL, NULL) );
+            for( int k = 0; k < nchildren; ++k )
+            {
+               SCIP_CALL( SCIPappendExprChild(scip, newexpr, (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)children[k])) );
+            }
+         }
+         else
+         {
+            newexpr = expr;
+            SCIPcaptureExpr(newexpr);
+         }
+      }
+
+      SCIP_CALL( SCIPhashmapInsert(image, (void*)expr, (void*)newexpr) );
+      images.push_back(newexpr);
+   }
+   SCIPfreeExpriter(&iter.it);
+
+   *rewrittenexpr = (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)rootexpr);
+   SCIPcaptureExpr(*rewrittenexpr);
+
+   for( size_t k = 0; k < images.size(); ++k )
+   {
+      SCIP_CALL( SCIPreleaseExpr(scip, &images[k]) );
+   }
+   SCIPhashmapFree(&image);
+
+   return SCIP_OKAY;
+}
+
 class SCIPNLFeeder : public mp::NLFeeder<SCIPNLFeeder, SCIP_EXPR*>
 {
 private:
@@ -2564,6 +2684,12 @@ public:
       std::stringstream unhandledexprmsg;
 
       SCIP_EXPR* rootexpr = SCIPgetExprNonlinear(algconss[i]);
+      SCIP_EXPR* rewrittenexpr = NULL;
+
+      // write entropy(z) as -z*log(z) where the constraint contains log(z) as well, see rewriteEntropyToLog()
+      SCIP_CALL_THROW( rewriteEntropyToLog(scip, rootexpr, &rewrittenexpr) );
+      if( rewrittenexpr != NULL )
+         rootexpr = rewrittenexpr;
 
       SCIP_EXPRITER* it;
       SCIP_CALL_THROW( SCIPcreateExpriter(scip, &it) );
@@ -2825,6 +2951,11 @@ public:
       }
 
       SCIPfreeExpriter(&it);
+
+      if( rewrittenexpr != NULL )
+      {
+         SCIP_CALL_THROW( SCIPreleaseExpr(scip, &rewrittenexpr) );
+      }
 
       if( unhandledexprmsg.tellp() > 0 )
          throw mp::UnsupportedError(unhandledexprmsg.str());

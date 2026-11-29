@@ -942,6 +942,7 @@ SCIP_RETCODE enforceSP11(
    )
 {
    SCIP_EXPR* entropicchild = NULL;
+   SCIP_EXPR* logexpr = NULL;
 
    if( !(finalchildren != NULL && finalchildren->next != NULL && finalchildren->next->next == NULL) )
       return SCIP_OKAY;
@@ -951,35 +952,61 @@ SCIP_RETCODE enforceSP11(
    {
       assert(SCIPexprGetNChildren(finalchildren->expr) == 1);
       if( 0 == SCIPcompareExpr(scip, SCIPexprGetChildren(finalchildren->expr)[0], finalchildren->next->expr) )
+      {
          entropicchild = finalchildren->next->expr;
+         logexpr = finalchildren->expr;
+      }
    }
    /* could be expr * log(expr), e.g., (1 + abs(x)) log(1 + abs(x)) (OR11) */
    else if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(finalchildren->next->expr)), "log") == 0 )
    {
       assert(SCIPexprGetNChildren(finalchildren->next->expr) == 1);
       if( 0 == SCIPcompareExpr(scip, SCIPexprGetChildren(finalchildren->next->expr)[0], finalchildren->expr) )
+      {
          entropicchild = finalchildren->expr;
+         logexpr = finalchildren->next->expr;
+      }
    }
 
    /* success --> replace finalchildren by entropy expression */
    if( entropicchild != NULL )
    {
       SCIP_EXPR* entropy;
+      SCIP_Bool keepdomain;
 
-      /* Entropy is defined at zero, while the logarithm in the original product is not. */
-      if( !SCIPisExprValue(scip, entropicchild)
-         && !(SCIPisExprVar(scip, entropicchild)
-            && SCIPvarGetLbGlobal(SCIPgetVarExprVar(entropicchild)) > SCIPfeastol(scip)) )
-         return SCIP_OKAY;
       if( SCIPisExprValue(scip, entropicchild) && SCIPgetValueExprValue(entropicchild) <= 0.0 )
          return SCIP_OKAY;
+
+      /* Entropy is defined at zero, while the logarithm in the original product is not. Unless the argument is
+       * provably positive, keep the logarithm's domain with the zero product 0*log(expr) next to the entropy.
+       */
+      keepdomain = !SCIPisExprValue(scip, entropicchild)
+         && !(SCIPisExprVar(scip, entropicchild)
+            && SCIPvarGetLbGlobal(SCIPgetVarExprVar(entropicchild)) > SCIPfeastol(scip));
 
       simplifiedcoef *= -1.0;
 
       SCIP_CALL( SCIPcreateExprEntropy(scip, &entropy, entropicchild, ownercreate, ownercreatedata) );
 
+      if( keepdomain )
+      {
+         SCIP_EXPR* terms[2];
+         SCIP_Real coefs[2];
+         SCIP_EXPR* sum;
+
+         terms[0] = entropy;
+         coefs[0] = simplifiedcoef;
+         coefs[1] = 1.0;
+         SCIP_CALL( SCIPcreateExprProduct(scip, &terms[1], 1, &logexpr, 0.0, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPcreateExprSum(scip, &sum, 2, terms, coefs, 0.0, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &terms[1]) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &entropy) );
+
+         SCIP_CALL( SCIPcallExprSimplify(scip, sum, simplifiedexpr, ownercreate, ownercreatedata) );
+         SCIP_CALL( SCIPreleaseExpr(scip, &sum) );
+      }
       /* enforces SP8: if simplifiedcoef != 1.0, transform it into a sum with the (simplified) entropy as child */
-      if( simplifiedcoef != 1.0 )
+      else if( simplifiedcoef != 1.0 )
       {
          SCIP_CALL( SCIPcreateExprSum(scip, simplifiedexpr, 1, &entropy, &simplifiedcoef, 0.0, ownercreate, ownercreatedata) );
          SCIP_CALL( SCIPreleaseExpr(scip, &entropy) );

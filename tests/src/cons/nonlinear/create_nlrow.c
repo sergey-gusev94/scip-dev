@@ -177,3 +177,94 @@ Test(test_create_nlrow, nolin)
       SCIP_CALL( SCIPreleaseExpr(scip, &varexprs[nvars]) );
    }
 }
+
+/* (x1+x2)*log(x1+x2) becomes -entropy(x1+x2) + 0*log(x1+x2); the zero product only keeps the domain of the
+ * constraint and is left out of the NLP row, where it would give NaN at x1 + x2 = 0
+ */
+Test(test_create_nlrow, entropy_domain_marker)
+{
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* rowexpr;
+   SCIP_EXPR* node;
+   SCIP_SOL* sol;
+   SCIP_Bool hasentropy = FALSE;
+   SCIP_Bool haslog = FALSE;
+   SCIP_Bool feasible;
+
+   input = "(<x1> + <x2>) * log(<x1> + <x2>)";
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "test", expr, -SCIPinfinity(scip), 0.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_SOLVING, TRUE) );
+
+   cr_assert_eq(SCIPgetNNLPNlRows(scip), 1, "%d nlrows in NLP\n", SCIPgetNNLPNlRows(scip));
+   nlrow = SCIPgetNLPNlRows(scip)[0];
+   rowexpr = SCIPnlrowGetExpr(nlrow);
+   cr_assert_not_null(rowexpr);
+
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, rowexpr, SCIP_EXPRITER_DFS, FALSE) );
+   for( node = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); node = SCIPexpriterGetNext(it) )
+   {
+      if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(node)), "entropy") == 0 )
+         hasentropy = TRUE;
+      else if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(node)), "log") == 0 )
+         haslog = TRUE;
+   }
+   SCIPfreeExpriter(&it);
+   cr_expect(hasentropy);
+   cr_expect_not(haslog);
+
+   /* the row can be evaluated at the domain boundary x1 = x2 = 0 */
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPevalExpr(scip, rowexpr, sol, 0) );
+   cr_expect_neq(SCIPexprGetEvalValue(rowexpr), SCIP_INVALID);
+
+   /* but the constraint rejects this point, in the original and in the transformed problem */
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_expect_not(feasible, "x1 + x2 = 0 accepted by the original problem");
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_expect_not(feasible, "x1 + x2 = 0 accepted by the transformed problem");
+
+   /* and accepts x1 + x2 = 0.5, where the product is negative */
+   SCIP_CALL( SCIPgetTransformedVar(scip, x1, &tx1) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, tx1, 0.5) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_expect(feasible, "x1 + x2 = 0.5 rejected by the original problem");
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_expect(feasible, "x1 + x2 = 0.5 rejected by the transformed problem");
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+}
+
+/* a zero product that is not the domain marker of an entropy, here 0*x1^(-1), stays in the NLP row, which is then
+ * undefined at x1 = 0 like the constraint
+ */
+Test(test_create_nlrow, other_zero_product)
+{
+   SCIP_SOL* sol;
+
+   input = "<x2>^2 + 0*<x1>^(-1)";
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "test", expr, -SCIPinfinity(scip), 1.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_SOLVING, TRUE) );
+
+   cr_assert_eq(SCIPgetNNLPNlRows(scip), 1, "%d nlrows in NLP\n", SCIPgetNNLPNlRows(scip));
+   nlrow = SCIPgetNLPNlRows(scip)[0];
+   cr_assert_not_null(SCIPnlrowGetExpr(nlrow));
+
+   SCIP_CALL( SCIPgetTransformedVar(scip, x2, &tx2) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, tx2, 0.5) );
+   SCIP_CALL( SCIPevalExpr(scip, SCIPnlrowGetExpr(nlrow), sol, 0) );
+   cr_expect_eq(SCIPexprGetEvalValue(SCIPnlrowGetExpr(nlrow)), SCIP_INVALID, "zero product left out of the NLP row");
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+}

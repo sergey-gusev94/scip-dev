@@ -474,3 +474,140 @@ Test(readernl, productcoefficient_roundtrip)
    checkProductRoundtrip(3, 0.0);
    checkProductRoundtrip(2, 2.0);
 }
+
+/** Presolve turns (x+y)*log(x+y) into -entropy(x+y) + 0*log(x+y). The transformed problem must still be writable as
+ * .nl, with the domain x+y > 0 of the original product.
+ */
+Test(readernl, transformedentropy)
+{
+   SCIP_VAR* vars[2];
+   SCIP_CONS* cons;
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* expr;
+   SCIP_SOL* sol;
+   SCIP_Bool success;
+   SCIP_Real points[] = {0.0, 0.25, 1.0};
+   int nentropy = 0;
+   int i;
+
+   if( SCIPfindReader(scip, "nlreader") == NULL )
+      return;
+
+   SCIP_CALL( SCIPcreateProbBasic(scip, "transformed-entropy") );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[0], "x", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &vars[1], "y", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, vars[0]) );
+   SCIP_CALL( SCIPaddVar(scip, vars[1]) );
+   SCIP_CALL( SCIPparseCons(scip, &cons, "[nonlinear] <c>: (<x>+<y>)*log(<x>+<y>) <= 1", TRUE, TRUE, TRUE, TRUE, TRUE,
+      FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success);
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseVar(scip, &vars[0]) );
+   SCIP_CALL( SCIPreleaseVar(scip, &vars[1]) );
+
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+
+   /* the transformed constraint holds the entropy */
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, SCIPgetExprNonlinear(SCIPgetConss(scip)[0]), SCIP_EXPRITER_DFS, FALSE) );
+   for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+      if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "entropy") == 0 )
+         ++nentropy;
+   SCIPfreeExpriter(&it);
+   cr_assert_eq(nentropy, 1);
+
+   cr_assert_eq(SCIPwriteTransProblem(scip, "readernl_transformedentropy.nl", "nl", FALSE), SCIP_OKAY);
+
+   /* the expression read back is (x+y)*log(x+y); both variables get the same value, so their order does not matter */
+   SCIP_CALL( SCIPreadProb(scip, "readernl_transformedentropy.nl", NULL) );
+   cr_assert_eq(SCIPgetNVars(scip), 2);
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   expr = SCIPgetExprNonlinear(SCIPgetConss(scip)[0]);
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   for( i = 0; i < 3; ++i )
+   {
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[0], points[i]) );
+      SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[1], points[i]) );
+      SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+      if( points[i] == 0.0 )
+         cr_expect_eq(SCIPexprGetEvalValue(expr), SCIP_INVALID, "x+y = 0 must stay outside the domain");
+      else
+         cr_expect_float_eq(SCIPexprGetEvalValue(expr), 2.0*points[i]*log(2.0*points[i]), 1e-12);
+   }
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+
+   remove("readernl_transformedentropy.nl");
+   remove("readernl_transformedentropy.col");
+   remove("readernl_transformedentropy.row");
+}
+
+/** Presolve turns w*log(w) with w = 1+z*log(z) and z = 1+x*log(x) into three entropies, each inside the argument of
+ * the next. All must be written, and the expression read back must be w*log(w) with w, z and x positive.
+ */
+Test(readernl, transformednestedentropy)
+{
+   SCIP_VAR* var;
+   SCIP_CONS* cons;
+   SCIP_EXPRITER* it;
+   SCIP_EXPR* expr;
+   SCIP_SOL* sol;
+   SCIP_Bool success;
+   SCIP_Real z;
+   SCIP_Real w;
+   int nentropy = 0;
+
+   if( SCIPfindReader(scip, "nlreader") == NULL )
+      return;
+
+   SCIP_CALL( SCIPcreateProbBasic(scip, "transformed-nested-entropy") );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &var, "x", 0.0, 2.0, 1.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, var) );
+   SCIP_CALL( SCIPparseCons(scip, &cons, "[nonlinear] <c>: (1+(1+<x>*log(<x>))*log(1+<x>*log(<x>)))"
+      "*log(1+(1+<x>*log(<x>))*log(1+<x>*log(<x>))) <= 0.1", TRUE, TRUE,
+      TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, &success) );
+   cr_assert(success);
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+   SCIP_CALL( SCIPreleaseVar(scip, &var) );
+
+   SCIP_CALL( SCIPsetIntParam(scip, "display/verblevel", 0) );
+   SCIP_CALL( SCIPsetIntParam(scip, "misc/usesymmetry", 0) );
+   SCIP_CALL( SCIPpresolve(scip) );
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+
+   /* the transformed constraint holds three nested entropies (counted once per distinct expression) */
+   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
+   SCIP_CALL( SCIPexpriterInit(it, SCIPgetExprNonlinear(SCIPgetConss(scip)[0]), SCIP_EXPRITER_DFS, FALSE) );
+   for( expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+      if( strcmp(SCIPexprhdlrGetName(SCIPexprGetHdlr(expr)), "entropy") == 0 )
+         ++nentropy;
+   SCIPfreeExpriter(&it);
+   cr_assert_eq(nentropy, 3);
+
+   cr_assert_eq(SCIPwriteTransProblem(scip, "readernl_transformednestedentropy.nl", "nl", FALSE), SCIP_OKAY);
+
+   SCIP_CALL( SCIPreadProb(scip, "readernl_transformednestedentropy.nl", NULL) );
+   cr_assert_eq(SCIPgetNVars(scip), 1);
+   cr_assert_eq(SCIPgetNConss(scip), 1);
+   expr = SCIPgetExprNonlinear(SCIPgetConss(scip)[0]);
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[0], 0.5) );
+   SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+   z = 1.0 + 0.5*log(0.5);
+   w = 1.0 + z*log(z);
+   cr_expect_float_eq(SCIPexprGetEvalValue(expr), w*log(w), 1e-12);
+
+   SCIP_CALL( SCIPsetSolVal(scip, sol, SCIPgetVars(scip)[0], 0.0) );
+   SCIP_CALL( SCIPevalExpr(scip, expr, sol, 0) );
+   cr_expect_eq(SCIPexprGetEvalValue(expr), SCIP_INVALID, "x = 0 must stay outside the domain");
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+
+   remove("readernl_transformednestedentropy.nl");
+   remove("readernl_transformednestedentropy.col");
+   remove("readernl_transformednestedentropy.row");
+}
