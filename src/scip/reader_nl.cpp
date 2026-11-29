@@ -1744,6 +1744,24 @@ public:
    }
 };
 
+/// frees an expression iterator when it goes out of scope, also on errors and exceptions
+///
+/// Freeing an iterator only returns its slot and its own memory, so it is safe after any failure. The expressions and
+/// the map of a rewrite are not released this way: after an allocation failure they can be inconsistent.
+struct ExprIterGuard
+{
+   SCIP_EXPRITER*        it;                 ///< iterator, or NULL
+
+   ExprIterGuard() : it(NULL) { }
+   ExprIterGuard(const ExprIterGuard&) = delete;
+   ExprIterGuard& operator=(const ExprIterGuard&) = delete;
+   ~ExprIterGuard()
+   {
+      if( it != NULL )
+         SCIPfreeExpriter(&it);
+   }
+};
+
 /// rewrites entropy(z) as -z*log(z) where the expression also contains log(z)
 ///
 /// AMPL has no entropy operator. Entropy is defined at z = 0, while z*log(z) is not, but if the expression also
@@ -1763,14 +1781,14 @@ SCIP_RETCODE rewriteEntropyToLog(
    std::vector<SCIP_EXPR*> logargs;
    std::vector<SCIP_EXPR*> images;
    SCIP_HASHMAP* image;
-   SCIP_EXPRITER* it;
+   ExprIterGuard iter;
    bool hasentropy = false;
 
    *rewrittenexpr = NULL;
 
-   SCIP_CALL( SCIPcreateExpriter(scip, &it) );
-   SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
-   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(it); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+   SCIP_CALL( SCIPcreateExpriter(scip, &iter.it) );
+   SCIP_CALL( SCIPexpriterInit(iter.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   for( SCIP_EXPR* expr = SCIPexpriterGetCurrent(iter.it); !SCIPexpriterIsEnd(iter.it); expr = SCIPexpriterGetNext(iter.it) )
    {
       if( SCIPisExprLog(scip, expr) )
          logargs.push_back(SCIPexprGetChildren(expr)[0]);
@@ -1779,16 +1797,13 @@ SCIP_RETCODE rewriteEntropyToLog(
    }
 
    if( !hasentropy )
-   {
-      SCIPfreeExpriter(&it);
       return SCIP_OKAY;
-   }
 
    // map every expression to its rewritten form; children are left before their parents
    SCIP_CALL( SCIPhashmapCreate(&image, SCIPblkmem(scip), 64) );
-   SCIP_CALL( SCIPexpriterInit(it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
-   SCIPexpriterSetStagesDFS(it, SCIP_EXPRITER_LEAVEEXPR);
-   for( SCIP_EXPR* expr = SCIPexpriterRestartDFS(it, rootexpr); !SCIPexpriterIsEnd(it); expr = SCIPexpriterGetNext(it) )
+   SCIP_CALL( SCIPexpriterInit(iter.it, rootexpr, SCIP_EXPRITER_DFS, FALSE) );
+   SCIPexpriterSetStagesDFS(iter.it, SCIP_EXPRITER_LEAVEEXPR);
+   for( SCIP_EXPR* expr = SCIPexpriterRestartDFS(iter.it, rootexpr); !SCIPexpriterIsEnd(iter.it); expr = SCIPexpriterGetNext(iter.it) )
    {
       SCIP_EXPR** children = SCIPexprGetChildren(expr);
       int nchildren = SCIPexprGetNChildren(expr);
@@ -1834,7 +1849,7 @@ SCIP_RETCODE rewriteEntropyToLog(
       SCIP_CALL( SCIPhashmapInsert(image, (void*)expr, (void*)newexpr) );
       images.push_back(newexpr);
    }
-   SCIPfreeExpriter(&it);
+   SCIPfreeExpriter(&iter.it);
 
    *rewrittenexpr = (SCIP_EXPR*)SCIPhashmapGetImage(image, (void*)rootexpr);
    SCIPcaptureExpr(*rewrittenexpr);
