@@ -84,6 +84,9 @@ static void create_model(SCIP** scip)
     * the proof. It refuses the quartic source, as on autocorr. Tests that need
     * it on the quadratic source switch it on. */
    if( !minimal && !quartic ) SCIP_CALL_ABORT(SCIPsetBoolParam(*scip, "constraints/dualgap/enabled", FALSE));
+   /* Frustrated cycles, on by default, captures the frustrated variant, and a
+    * capture makes this presolver refuse. Tests that need it switch it on. */
+   if( !minimal ) SCIP_CALL_ABORT(SCIPsetBoolParam(*scip, "separating/frustratedcycles/enabled", FALSE));
    SCIP_CALL_ABORT(SCIPcreateProbBasic(*scip, "wide-reflection-cycle"));
    for( i = 0; i < 26; ++i )
    {
