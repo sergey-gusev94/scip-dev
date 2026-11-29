@@ -189,6 +189,7 @@ Test(test_create_nlrow, entropy_domain_marker)
    SCIP_SOL* sol;
    SCIP_Bool hasentropy = FALSE;
    SCIP_Bool haslog = FALSE;
+   SCIP_Bool feasible;
 
    input = "(<x1> + <x2>) * log(<x1> + <x2>)";
 
@@ -222,6 +223,20 @@ Test(test_create_nlrow, entropy_domain_marker)
    SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
    SCIP_CALL( SCIPevalExpr(scip, rowexpr, sol, 0) );
    cr_expect_neq(SCIPexprGetEvalValue(rowexpr), SCIP_INVALID);
+
+   /* but the constraint rejects this point, in the original and in the transformed problem */
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_expect_not(feasible, "x1 + x2 = 0 accepted by the original problem");
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_expect_not(feasible, "x1 + x2 = 0 accepted by the transformed problem");
+
+   /* and accepts x1 + x2 = 0.5, where the product is negative */
+   SCIP_CALL( SCIPgetTransformedVar(scip, x1, &tx1) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, tx1, 0.5) );
+   SCIP_CALL( SCIPcheckSolOrig(scip, sol, &feasible, FALSE, TRUE) );
+   cr_expect(feasible, "x1 + x2 = 0.5 rejected by the original problem");
+   SCIP_CALL( SCIPcheckSol(scip, sol, FALSE, TRUE, TRUE, TRUE, TRUE, &feasible) );
+   cr_expect(feasible, "x1 + x2 = 0.5 rejected by the transformed problem");
    SCIP_CALL( SCIPfreeSol(scip, &sol) );
 }
 
