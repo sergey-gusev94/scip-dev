@@ -224,3 +224,32 @@ Test(test_create_nlrow, entropy_domain_marker)
    cr_expect_neq(SCIPexprGetEvalValue(rowexpr), SCIP_INVALID);
    SCIP_CALL( SCIPfreeSol(scip, &sol) );
 }
+
+/* a zero product that is not the domain marker of an entropy, here 0*x1^(-1), stays in the NLP row, which is then
+ * undefined at x1 = 0 like the constraint
+ */
+Test(test_create_nlrow, other_zero_product)
+{
+   SCIP_SOL* sol;
+
+   input = "<x2>^2 + 0*<x1>^(-1)";
+
+   SCIP_CALL( SCIPparseExpr(scip, &expr, input, NULL, NULL, NULL) );
+   SCIP_CALL( SCIPcreateConsBasicNonlinear(scip, &cons, "test", expr, -SCIPinfinity(scip), 1.0) );
+   SCIP_CALL( SCIPreleaseExpr(scip, &expr) );
+   SCIP_CALL( SCIPaddCons(scip, cons) );
+   SCIP_CALL( SCIPreleaseCons(scip, &cons) );
+
+   SCIP_CALL( TESTscipSetStage(scip, SCIP_STAGE_SOLVING, TRUE) );
+
+   cr_assert_eq(SCIPgetNNLPNlRows(scip), 1, "%d nlrows in NLP\n", SCIPgetNNLPNlRows(scip));
+   nlrow = SCIPgetNLPNlRows(scip)[0];
+   cr_assert_not_null(SCIPnlrowGetExpr(nlrow));
+
+   SCIP_CALL( SCIPgetTransformedVar(scip, x2, &tx2) );
+   SCIP_CALL( SCIPcreateSol(scip, &sol, NULL) );
+   SCIP_CALL( SCIPsetSolVal(scip, sol, tx2, 0.5) );
+   SCIP_CALL( SCIPevalExpr(scip, SCIPnlrowGetExpr(nlrow), sol, 0) );
+   cr_expect_eq(SCIPexprGetEvalValue(SCIPnlrowGetExpr(nlrow)), SCIP_INVALID, "zero product left out of the NLP row");
+   SCIP_CALL( SCIPfreeSol(scip, &sol) );
+}

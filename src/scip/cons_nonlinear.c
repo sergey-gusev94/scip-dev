@@ -62,6 +62,8 @@
 #include "scip/expr_value.h"
 #include "scip/expr_pow.h"
 #include "scip/expr_trig.h"
+#include "scip/expr_log.h"
+#include "scip/expr_entropy.h"
 #include "scip/nlhdlr_convex.h"
 #include "scip/cons_linear.h"
 #include "scip/cons_varbound.h"
@@ -3197,6 +3199,36 @@ SCIP_RETCODE addLocks(
    return SCIP_OKAY;
 }
 
+/** whether a term of a sum is a domain marker 0*log(z) of an entropy term -entropy(z) of the same sum
+ *
+ * The simplifier writes z*log(z) as -entropy(z) + 0*log(z), so that z = 0 stays outside the domain.
+ */
+static
+SCIP_Bool isEntropyDomainMarker(
+   SCIP*                 scip,               /**< SCIP data structure */
+   SCIP_EXPR*            sumexpr,            /**< sum expression */
+   SCIP_EXPR*            term                /**< term of the sum */
+   )
+{
+   SCIP_EXPR* arg;
+   int i;
+
+   if( !SCIPisExprProduct(scip, term) || SCIPgetCoefExprProduct(term) != 0.0 || SCIPexprGetNChildren(term) != 1
+      || !SCIPisExprLog(scip, SCIPexprGetChildren(term)[0]) )
+      return FALSE;
+
+   arg = SCIPexprGetChildren(SCIPexprGetChildren(term)[0])[0];
+   for( i = 0; i < SCIPexprGetNChildren(sumexpr); ++i )
+   {
+      SCIP_EXPR* sibling = SCIPexprGetChildren(sumexpr)[i];
+
+      if( SCIPisExprEntropy(scip, sibling) && SCIPcompareExpr(scip, SCIPexprGetChildren(sibling)[0], arg) == 0 )
+         return TRUE;
+   }
+
+   return FALSE;
+}
+
 /** create a nonlinear row representation of a nonlinear constraint and stores them in consdata */
 static
 SCIP_RETCODE createNlRow(
@@ -3246,11 +3278,10 @@ SCIP_RETCODE createNlRow(
             /* linear term */
             SCIP_CALL( SCIPaddLinearCoefToNlRow(scip, consdata->nlrow, SCIPgetVarExprVar(child), coefs[i]) );
          }
-         else if( SCIPisExprProduct(scip, child) && SCIPgetCoefExprProduct(child) == 0.0 )
+         else if( isEntropyDomainMarker(scip, consdata->expr, child) )
          {
-            /* a zero product only retains the domains of its children; it is zero wherever it is defined, and in the
-             * NLP, it would give NaN at the domain boundary, for example 0*log(0); the domain is still checked on the
-             * constraint itself
+            /* the marker is zero wherever it is defined, and in the NLP, it would give NaN at z = 0, where the entropy
+             * next to it is defined; the domain is still checked on the constraint itself
              */
             continue;
          }
