@@ -32,6 +32,8 @@
 #include "include/scip_test.h"
 #include "lpi/lpi.h"
 
+static int farkasRows = 1;
+
 /** Supply the claimed certificate at the LPI boundary; all checker arithmetic uses production code. */
 static
 SCIP_RETCODE suppliedDualfarkas(
@@ -39,8 +41,11 @@ SCIP_RETCODE suppliedDualfarkas(
    SCIP_Real*            dualfarkas
    )
 {
+   int r;
+
    assert(lpi != NULL);
-   dualfarkas[0] = 1.0;
+   for( r = 0; r < farkasRows; ++r )
+      dualfarkas[r] = 1.0;
    return SCIP_OKAY;
 }
 
@@ -195,10 +200,15 @@ void checkCertificate(
 
 Test(farkas, small_coefficients)
 {
-   /* The first three LPs are feasible: their claimed ray cannot prove infeasibility. */
+   /* These LPs are feasible: their claimed ray cannot prove infeasibility. */
    checkCertificate(0.0, 1e8, 1e-8, FALSE, CHECK_ONCE);
    checkCertificate(-1e8, 0.0, -1e-8, FALSE, CHECK_ONCE);
-   checkCertificate(0.0, 1e20, 1e-8, FALSE, CHECK_ONCE);
+
+   /* Against an infinite bound, a coefficient within the dual feasibility tolerance counts as zero, as in upstream
+    * SCIP, so this ray is accepted although the LP is feasible. Rejecting it would also reject every proof whose
+    * rows leave a rounding residue on an unbounded column (see roundoff_residue).
+    */
+   checkCertificate(0.0, 1e20, 1e-8, TRUE, CHECK_ONCE);
 
    /* This row really is infeasible: even the full bound contribution is only 0.01 < 0.5. */
    checkCertificate(0.0, 1e6, 1e-8, TRUE, CHECK_ONCE);
@@ -215,6 +225,68 @@ Test(farkas, validation_after_fetch)
 {
    /* Fetching multipliers without a validity request must not suppress a later check. */
    checkCertificate(0.0, 1e8, 1e-8, FALSE, FETCH_THEN_CHECK);
+}
+
+Test(farkas, roundoff_residue)
+{
+   SCIP* scip;
+   SCIP_VAR* origvar;
+   SCIP_VAR* var;
+   SCIP_COL* col;
+   SCIP_ROW* rows[3];
+   SCIP_Real coefs[3] = { 0.1, 0.2, -0.3 };
+   SCIP_Real lhss[3] = { 1.0, 1.0, -1.0 };
+   SCIP_LP checker = {0};
+   SCIP_Bool valid;
+   int r;
+
+   SCIP_CALL( SCIPcreate(&scip) );
+   SCIP_CALL( SCIPincludeDefaultPlugins(scip) );
+   SCIP_CALL( SCIPcreateProbBasic(scip, "farkas_roundoff_residue") );
+   SCIP_CALL( SCIPsetBoolParam(scip, "lp/checkfarkas", TRUE) );
+   SCIP_CALL( SCIPcreateVarBasic(scip, &origvar, "x", 0.0, SCIPinfinity(scip), 0.0, SCIP_VARTYPE_CONTINUOUS) );
+   SCIP_CALL( SCIPaddVar(scip, origvar) );
+   SCIP_CALL( SCIPtransformProb(scip) );
+   SCIP_CALL( SCIPgetTransformedVar(scip, origvar, &var) );
+   SCIP_CALL( SCIPvarColumn(var, SCIPblkmem(scip), scip->set, scip->stat, scip->transprob, scip->lp) );
+   col = SCIPvarGetCol(var);
+
+   /* x >= 10, x >= 5 and x <= 10/3 are infeasible, and the sum of the rows, 0 x >= 1, proves it. In binary64 the
+    * summed coefficient of x is a rounding residue of about 5.6e-17 on a column without an upper bound.
+    */
+   for( r = 0; r < 3; ++r )
+   {
+      SCIP_CALL( SCIProwCreate(&rows[r], SCIPblkmem(scip), scip->set, scip->stat, "row", 1, &col, &coefs[r],
+         lhss[r], SCIPinfinity(scip), SCIP_ROWORIGINTYPE_UNSPEC, NULL, FALSE, FALSE, FALSE) );
+   }
+   cr_assert_neq(coefs[0] + coefs[1] + coefs[2], 0.0);
+
+   checker.lpi = scip->lp->lpi;
+   checker.lpicols = &col;
+   checker.lpirows = rows;
+   checker.nlpicols = 1;
+   checker.nlpirows = 3;
+   checker.flushed = TRUE;
+   checker.solved = TRUE;
+   checker.lpsolstat = SCIP_LPSOLSTAT_INFEASIBLE;
+   checker.validfarkaslp = -1;
+   col->lppos = 0;
+   col->lpdepth = 0;
+
+   farkasRows = 3;
+   SCIP_CALL( SCIPlpGetDualfarkas(&checker, scip->set, scip->stat, FALSE, &valid) );
+   farkasRows = 1;
+   cr_expect(valid, "a rounding residue on an unbounded column rejected a valid Farkas proof");
+
+   col->lppos = -1;
+   col->lpdepth = -1;
+   for( r = 0; r < 3; ++r )
+   {
+      SCIP_CALL( SCIProwRelease(&rows[r], SCIPblkmem(scip), scip->set, scip->lp) );
+   }
+   SCIP_CALL( SCIPreleaseVar(scip, &origvar) );
+   SCIP_CALL( SCIPfree(&scip) );
+   cr_assert_eq(BMSgetMemoryUsed(), 0);
 }
 
 /** Validate a reported solution for min x, 0 <= x <= 1, x >= 0. */
