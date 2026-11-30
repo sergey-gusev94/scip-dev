@@ -172,9 +172,9 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED on)
 
 # Ipopt's linear solvers start one OpenMP thread per CPU unless told otherwise. On a many-core
-# machine the spinning threads make a tiny NLP solve hundreds of times slower, and SCIP's default
-# clock also counts their CPU time. Tests that solve NLPs under a time limit or a test timeout
-# therefore run single-threaded, as benchmark runs do.
+# machine the spinning threads make a tiny NLP solve hundreds of times slower, and tests that set
+# SCIP's CPU clock also count their CPU time. Tests that solve NLPs under a time limit or a test
+# timeout therefore run single-threaded, as benchmark runs do.
 set(SINGLE_THREAD_ENV "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
 
 #
@@ -324,8 +324,13 @@ if( CRITERION_FOUND )
                             )
         endif()  # LP Error: Xpress returned 120, #3724 (LPS=xprs, unittest-cons-nonlinear-vertexpolyhedral)
     endforeach(testSrc)
-    set_tests_properties(unittest-cons-nonlinear-powdomain unittest-presol-onoffhull
-        PROPERTIES ENVIRONMENT "${SINGLE_THREAD_ENV}")
+    # The Intel guard above skips the cons/nonlinear tests, so set the property only where the
+    # test exists.
+    foreach(pinned unittest-cons-nonlinear-powdomain unittest-presol-onoffhull)
+        if(TEST ${pinned})
+            set_tests_properties(${pinned} PROPERTIES ENVIRONMENT "${SINGLE_THREAD_ENV}")
+        endif()
+    endforeach()
 endif()
 
 # This feature's exact arithmetic tests also run in the benchmark's GMP-off build.
@@ -351,8 +356,10 @@ foreach(kind core native)
     add_test(NAME ${name}-build COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${name})
     set_tests_properties(${name}-build PROPERTIES RESOURCE_LOCK libscip)
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
-    set_tests_properties(${name} PROPERTIES DEPENDS ${name}-build RESOURCE_LOCK libscip
-        ENVIRONMENT "${SINGLE_THREAD_ENV}")
+    set_tests_properties(${name} PROPERTIES DEPENDS ${name}-build RESOURCE_LOCK libscip)
+    if(kind STREQUAL "native")
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT "${SINGLE_THREAD_ENV}")
+    endif()
 endforeach()
 
 # Header-only rational certificate regressions do not need Criterion.
