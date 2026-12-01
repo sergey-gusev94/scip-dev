@@ -76,19 +76,28 @@ set_tests_properties(unittest-onoffhull-math PROPERTIES DEPENDS unittest-onoffhu
 
 
 # The feature's C++ interval and native acceptance checks need no Criterion.
-# frustratedcycles_model.hpp calls SCIPinterrupted(), which interrupt.h declares but the shared libscip does not
-# export (hidden visibility). The test compiles its own copy of interrupt.c instead of widening the library's
-# interface; its copy never sees a CTRL-C, which these tests do not send.
-add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp
-    ${PROJECT_SOURCE_DIR}/src/scip/interrupt.c)
-target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
-target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-add_dependencies(unittests unittest-frustratedcycles)
-add_test(NAME frustratedcycles-build
-    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
-add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
-set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
-set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+# The test calls SCIP functions that a shared libscip does not export: SCIPinterrupted() (interrupt.h),
+# SCIPclockSetTime() (clock.h) and the separator's private test hook SCIPfrustratedcyclesBasicPowers(). A shared
+# build links it against the static test copy of libscip instead of widening the library's interface.
+# Ordinary shared builds still configure with an older CMake; they only lack this test, and say so.
+if(SHARED AND CMAKE_VERSION VERSION_LESS 3.18)
+    message(WARNING "unittest-frustratedcycles is not available: a shared build needs CMake 3.18 or later for it")
+else()
+    add_executable(unittest-frustratedcycles EXCLUDE_FROM_ALL src/sepa/frustratedcycles.cpp)
+    if(SHARED)
+        scip_static_test_core()
+        target_link_libraries(unittest-frustratedcycles PRIVATE scip_allocation_test_core)
+    else()
+        target_link_libraries(unittest-frustratedcycles PRIVATE libscip)
+    endif()
+    target_include_directories(unittest-frustratedcycles PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    add_dependencies(unittests unittest-frustratedcycles)
+    add_test(NAME frustratedcycles-build
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target unittest-frustratedcycles --parallel 4)
+    add_test(NAME frustratedcycles COMMAND unittest-frustratedcycles)
+    set_tests_properties(frustratedcycles-build PROPERTIES RESOURCE_LOCK libscip)
+    set_tests_properties(frustratedcycles PROPERTIES DEPENDS frustratedcycles-build RESOURCE_LOCK libscip)
+endif()
 
 # Registration and order of the separators: the current default plugins with and without this separator's include.
 add_executable(unittest-frustratedcycles-order EXCLUDE_FROM_ALL src/sepa/frustratedcycles_order.cpp)
