@@ -5,6 +5,7 @@
 #ifdef SCIP_WITH_INTEGERQUADRATIC
 
 #if defined(__x86_64__)
+#include <fenv.h>
 #include <xmmintrin.h>
 #endif
 
@@ -80,9 +81,20 @@ Test(integerquadratic,denormals_are_zero_declines)
 {
    requireStandardArithmetic(0x0040);
 }
+/* The rounding mode is set with fesetround(), which sets it in both the x87 and the SSE unit. Setting it only in
+ * the SSE register is not a consistent state: fegetround() reads the x87 unit, and any rounding-mode save and
+ * restore inside SCIP, such as an interval operation during transformation, writes the x87 mode back into SSE. */
 Test(integerquadratic,round_down_declines)
 {
-   requireStandardArithmetic(0x2000);
+   int saved;
+   SCIP_RETCODE result;
+   model();
+   saved = fegetround();
+   cr_assert_eq(fesetround(FE_DOWNWARD),0);
+   result = SCIPpresolve(scip);
+   cr_assert_eq(fesetround(saved),0);
+   SCIP_CALL_ABORT( result );
+   cr_assert_eq(fixings(),0);
 }
 #endif
 Test(integerquadratic,original_row_excludes_box_minimum)
