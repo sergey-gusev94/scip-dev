@@ -4,6 +4,7 @@
  */
 #include "scip/fp_environment.hpp"
 #include "scip/presol_trimlosscells.h"
+#include "scip/optimum_publication.h"
 #include "scip/paid_bound_publication.h"
 #include "scip/solution_adoption.h"
 #include "scip/cons_linear.h"
@@ -1696,11 +1697,13 @@ struct Data
    std::unique_ptr<Certificate> certificate;
    std::unique_ptr<Search> search;
    std::vector<Q> point;
+   bool identity = false, exact = false;
    double internal = 0; // published floor, transformed units
    Q safe = 0;          // published floor, original units
    int failures = 0;
 };
-// A covered incumbent below the published floor contradicts the allowances.
+// Check a later incumbent against the paid floor or the exact optimum
+// with the same precision required at publication.
 // Keep it, so the contradiction stays visible, report it and stop the solve.
 // Returns whether it reported.
 bool reportBelowFloor(SCIP *scip, SCIP_SOL *sol, Data &d)
@@ -1708,7 +1711,8 @@ bool reportBelowFloor(SCIP *scip, SCIP_SOL *sol, Data &d)
    if (!d.published)
       return false;
    double value = SCIPgetSolOrigObj(scip, sol);
-   if (std::isfinite(value) && Q(value) >= d.safe && SCIPgetSolTransObj(scip, sol) >= d.internal)
+   if (d.exact ? scip_optimum::objectivesWithin(scip, sol, d.safe, scip_optimum::publicationEpsilon(scip), true)
+               : std::isfinite(value) && Q(value) >= d.safe && SCIPgetSolTransObj(scip, sol) >= d.internal)
       return false;
    // Enforcement and storage both run the adoption check on the same point: report it once.
    if (d.failures == 0)
@@ -1923,6 +1927,10 @@ Q certify_map(SCIP *scip, Data &data)
    for (auto &x : objective)
       if (x.second != 0)
          throw Refusal("unmapped objective column");
+   // Before charging for floating objective evaluation, zero error certifies
+   // exact agreement of the expanded coefficients and constant.
+   data.identity = error == 0 && scale == 1 && s.offset == 0 && SCIPgetOrigObjoffset(scip) == 0 &&
+                   SCIPgetTransObjoffset(scip) == 0;
    Q gamma = c.u * (4 * SCIPgetNVars(scip) + 16);
    if (gamma >= 1)
       throw Refusal("objective evaluation");
@@ -1931,6 +1939,23 @@ Q certify_map(SCIP *scip, Data &data)
                    "[trim-loss-cells] binary_multaggr=%d continuous_multaggr=%d aggregated=%d fixed=%d\n",
                    binarymulti, continuousmulti, aggregated, fixed);
    return b.exact(error);
+}
+// A first feasible cell has an exact lower bound m and Source::check
+// proves that its lift attains m. Only close on the stored lift, never
+// install m as a bound in a continuing search. The shared guard checks
+// m in both units. Also check the actual outward binary64 bound.
+bool closesExactly(SCIP *scip, Budget &budget, const Q &m, SCIP_SOL *original, double &lower)
+{
+   if (!SCIPallowWeakDualReds(scip) || !platformState() || SCIPgetOrigObjscale(scip) != 1 ||
+       SCIPgetTransObjscale(scip) != 1 || SCIPgetOrigObjoffset(scip) != 0 || SCIPgetTransObjoffset(scip) != 0 ||
+       !SCIPpaidBoundTransport(scip, m, &lower) || !SCIPisGE(scip, lower, SCIPgetCutoffbound(scip)))
+      return false;
+   // One pass for each incumbent, then the witness comparison, objective
+   // checks, reported bound check and comparison to the installed value.
+   budget.charge(128ULL * (SCIPgetNOrigVars(scip) + SCIPgetNVars(scip) + 1) * (SCIPgetNSols(scip) + 4ULL));
+   SCIP_SOL *best = scip_optimum::bestWithValues(scip, original);
+   return scip_optimum::publicationAllowed(scip, m, best, best != nullptr) &&
+          scip_optimum::objectivesWithin(scip, best, Q(lower), scip_optimum::publicationEpsilon(scip), false);
 }
 struct SolOwner
 {
@@ -2126,36 +2151,53 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
       d.budget->check();
       if (!SCIPaddAdoptionCheck(scip, trimloss::adoption, &d))
          throw trimloss::Refusal("adoption check registry full");
+      bool exact = false;
+      double lower = 0;
       if (original)
       {
+         // Check the pool before the offer too. Storage can evict a solution.
+         bool eligible = d.identity && !SCIPisObjIntegral(scip) && SCIPallowWeakDualReds(scip);
+         if (eligible)
+         {
+            d.budget->charge(128ULL * (d.source->vars.size() + SCIPgetNVars(scip) + 1) * SCIPgetNSols(scip));
+            eligible = scip_optimum::incumbentsCompatible(scip, d.search->bound);
+            d.budget->check();
+         }
          SCIP_Bool stored = FALSE;
          SCIP_CALL(SCIPtrySol(scip, original, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
-         SCIP_CALL(SCIPfreeSol(scip, &original));
          if (!stored && SCIPgetNSols(scip) == 0)
             throw trimloss::Refusal("incumbent adoption");
+         d.budget->check();
+         if (eligible && SCIPisLT(scip, internal, SCIPgetCutoffbound(scip)))
+            exact = trimloss::closesExactly(scip, *d.budget, d.search->bound, original, lower);
+         SCIP_CALL(SCIPfreeSol(scip, &original));
       }
       // Incumbent guard, immediately before installation and after the
       // witness was offered: no stored solution may lie below the floor.
       if (!SCIPpaidBoundIncumbentsCompatible(scip, internal, safe))
          throw trimloss::Refusal("incumbent below bound");
-      d.internal = internal;
-      d.safe = safe;
+      d.budget->check();
+      d.exact = exact;
+      d.internal = exact ? lower : internal;
+      d.safe = exact ? d.search->bound : safe;
       // Aggregations are legal only during presolving. Keep this certified
       // transformed map for the lifetime of the published bound; a restart
       // would run another presolve with a different floating objective map.
       SCIP_CALL(SCIPgetIntParam(scip, "presolving/maxrestarts", &d.restartlimit));
       SCIP_CALL(SCIPsetIntParam(scip, "presolving/maxrestarts", 0));
-      SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), internal));
+      // At the cutoff SCIP cuts off the root immediately. Arm the check
+      // first, as the update can dispatch a dual-bound event.
+      d.published = true;
+      SCIP_CALL(SCIPupdateNodeLowerbound(scip, SCIPgetCurrentNode(scip), d.internal));
       SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] certificate z=%s deltaq=%s maperror=%s safe=%s\n",
                       d.search->bound.str().c_str(), d.certificate->delta.str().c_str(), error.str().c_str(), safe.str().c_str());
-      d.published = true;
       d.reported = true;
       SCIPinfoMessage(
           scip, nullptr,
-          "[trim-loss-cells] work=%llu bound=%.17g delta=%.17g integral=%d scale=%.17g cutoff=%.17g\n",
-          static_cast<unsigned long long>(d.budget->work), trimloss::downward(safe),
+          "[trim-loss-cells] work=%llu bound=%.17g delta=%.17g integral=%d scale=%.17g cutoff=%.17g exact=%d\n",
+          static_cast<unsigned long long>(d.budget->work), exact ? lower : trimloss::downward(safe),
           d.certificate->delta.convert_to<double>(), SCIPisObjIntegral(scip), scale.convert_to<double>(),
-          SCIPgetCutoffbound(scip));
+          SCIPgetCutoffbound(scip), int(exact));
       SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=1 acted=1 seconds=%.9f\n",
                       d.budget->seconds());
    }

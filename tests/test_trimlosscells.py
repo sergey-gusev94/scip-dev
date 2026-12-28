@@ -139,8 +139,7 @@ assert "publication integral=0" in result
 assert "result status=20 " in result
 values = dict(re.findall(r"(primal|dual)=([^ ]+)", result))
 assert float(values["dual"]) < float(values["primal"])
-# A structurally admitted objective that remains nonintegral under the
-# default scaling rules must retain its certified open interval as well.
+# The baseline receives only the paid bound, even on a complete proof.
 text = run("nonintegral-native", [probe, "--test-nonintegral", directory / "tln7.nl"])
 control = json.loads(next(line[6:] for line in text.splitlines() if line.startswith("PROOF ")))
 point = [None] * len(control["point"])
@@ -154,6 +153,16 @@ result = run("nonintegral-default-scaling", [publication, directory / "tln7.nl",
 assert "publication integral=0" in result and "result status=20 " in result
 values = dict(re.findall(r"(primal|dual)=([^ ]+)", result))
 assert float(values["dual"]) < float(values["primal"])
+# On that same objective the candidate can close with the certified witness.
+closed = run("nonintegral-completion", [probe, "--completion", directory / "tln7.nl"])
+assert "exact=1" in closed
+bound = float(re.search(r"work=\d+ bound=([^\s]+)", closed).group(1))
+assert F(bound) <= F(control["cost"]) < F(math.nextafter(bound, math.inf))
+paid = run("better-incumbent", [probe, "--better-incumbent", directory / "tln7.nl"])
+assert "exact=0" in paid
+cert = dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", paid))
+actual = float(re.search(r"PUBLICATION internal=([^\s]+)", paid).group(1))
+assert F(actual) <= F(cert["safe"]) == F(cert["z"]) - F(cert["deltaq"]) - F(cert["maperror"])
 proofs["nonintegral-control"] = control
 (output / "proofs.json").write_text(json.dumps(proofs, indent=2) + "\n")
 print("12 native NL certificates, 288 labelled oracle models, refusal and native acceptance tests passed")

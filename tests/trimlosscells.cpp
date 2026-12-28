@@ -851,6 +851,8 @@ int main(int argc, char **argv)
          require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
          require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
          require(SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) == SCIP_OKAY, "open-gap fixture");
+         // Nonidentity transport keeps this a continuing, paid-bound test.
+         require(SCIPaddOrigObjoffset(scip, 1.0) == SCIP_OKAY, "paid objective offset");
          int savedrestart = -1;
          require(SCIPgetIntParam(scip, "presolving/maxrestarts", &savedrestart) == SCIP_OKAY,
                  "saved restart setting");
@@ -871,13 +873,66 @@ int main(int argc, char **argv)
       // Perturb a whole roll-cost class, retaining the admitted structure.
       // The two independent coefficients defeat bounded integral scaling.
       bool nonintegral = std::string(argv[1]) == "--test-nonintegral";
-      if (nonintegral)
+      bool completion = std::string(argv[1]) == "--completion";
+      bool better = std::string(argv[1]) == "--better-incumbent";
+      if (nonintegral || completion || better)
          for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
          {
             auto *v = SCIPgetOrigVars(scip)[i];
             if (SCIPvarGetObj(v) == 1.0)
                require(SCIPchgVarObj(scip, v, std::sqrt(2.0)) == SCIP_OKAY, "nonintegral roll cost");
          }
+      if (completion || better)
+      {
+         using trimloss::Q;
+         SCIPsetMessagehdlrQuiet(scip, FALSE);
+         require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
+         require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "time");
+         require(SCIPsetLongintParam(scip, "limits/nodes", 2) == SCIP_OKAY, "nodes");
+         require(SCIPpresolve(scip) == SCIP_OKAY, "presolve");
+         auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+         require(d && d->search && !d->point.empty() && !SCIPisObjIntegral(scip), "nonintegral proof");
+         const Q m = d->search->bound;
+         if (better)
+         {
+            // Lower one positive activation fee within integrality tolerance.
+            // All used patterns here have multiplicity strictly below the cap.
+            SCIP_SOL *sol = nullptr;
+            SCIP_Bool stored = FALSE;
+            require(SCIPcreateOrigSol(scip, &sol, nullptr) == SCIP_OKAY, "incumbent");
+            bool changed = false;
+            for (std::size_t i = 0; i < d->point.size(); ++i)
+            {
+               auto &v = d->source->vars[i];
+               double x = d->point[i].convert_to<double>();
+               if (!changed && v.binary && x == 1 && SCIPvarGetObj(v.var) > 0)
+               {
+                  x -= SCIPfeastol(scip) / 2;
+                  changed = true;
+               }
+               require(SCIPsetSolVal(scip, sol, v.var, x) == SCIP_OKAY, "incumbent coordinate");
+            }
+            require(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) == SCIP_OKAY && stored,
+                    "near-integer incumbent accepted");
+            const Q value(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)));
+            require(m - d->certificate->delta < value && value < m - Q(1) / 1000000000, "inside paid interval");
+            observe_publication = true;
+         }
+         require(SCIPsolve(scip) == SCIP_OKAY && d->published, "root publication");
+         if (better)
+            require(publication_seen && Q(d->internal) < Q(SCIPgetPrimalbound(scip)),
+                    "better incumbent keeps the paid interval open");
+         else
+         {
+            require(SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNNodes(scip) == 1 &&
+                    SCIPgetNLPIterations(scip) == 0, "cut off before the root LP");
+            require(SCIPgetDualbound(scip) == SCIPgetPrimalbound(scip) &&
+                    trimloss::absq(Q(SCIPgetPrimalbound(scip)) - m) <= Q(1) / 1000000000,
+                    "reported optimum within precision");
+         }
+         require(SCIPfree(&scip) == SCIP_OKAY, "free completion");
+         return 0;
+      }
       require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
       trimloss::Budget budget(60);
       trimloss::Source source(scip, budget);
