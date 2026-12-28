@@ -4,14 +4,15 @@
  */
 #include "scip/scip.h"
 static SCIP_RETCODE observed_update(SCIP *, SCIP_NODE *, SCIP_Real);
-static SCIP_Bool observed_stop(SCIP *);
+static SCIP_Bool observed_interrupt(SCIP *);
 // Observe the actual native calls made by the private implementation. The
 // production module has no test hook, and both observers forward to SCIP.
 #define SCIPupdateNodeLowerbound observed_update
-#undef SCIPisStopped
-#define SCIPisStopped observed_stop
+// The polling fixture runs at SCIP_STAGE_TRANSFORMED, where stopped()
+// reads the interrupt flag without asking SCIP for solving-stage bounds.
+#define SCIPisSolveInterrupted observed_interrupt
 #include "../src/scip/presol_trimlosscells.cpp"
-#undef SCIPisStopped
+#undef SCIPisSolveInterrupted
 #undef SCIPupdateNodeLowerbound
 #include "scip/scipdefplugins.h"
 #include <functional>
@@ -36,11 +37,11 @@ static SCIP_RETCODE observed_update(SCIP *scip, SCIP_NODE *node, SCIP_Real bound
    }
    return result;
 }
-static SCIP_Bool observed_stop(SCIP *scip)
+static SCIP_Bool observed_interrupt(SCIP *scip)
 {
    if (observe_polls)
       ++observed_polls;
-   return SCIPisStopped(scip);
+   return SCIPisSolveInterrupted(scip);
 }
 
 static void require(bool ok, const char *message)
@@ -851,6 +852,8 @@ int main(int argc, char **argv)
          require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
          require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "limit");
          require(SCIPsetBoolParam(scip, "misc/scaleobj", FALSE) == SCIP_OKAY, "open-gap fixture");
+         // Nonidentity transport keeps this a continuing, paid-bound test.
+         require(SCIPaddOrigObjoffset(scip, 1.0) == SCIP_OKAY, "paid objective offset");
          int savedrestart = -1;
          require(SCIPgetIntParam(scip, "presolving/maxrestarts", &savedrestart) == SCIP_OKAY,
                  "saved restart setting");
@@ -871,13 +874,85 @@ int main(int argc, char **argv)
       // Perturb a whole roll-cost class, retaining the admitted structure.
       // The two independent coefficients defeat bounded integral scaling.
       bool nonintegral = std::string(argv[1]) == "--test-nonintegral";
-      if (nonintegral)
+      bool better = std::string(argv[1]) == "--better-incumbent";
+      bool reserved = std::string(argv[1]) == "--completion-reserve";
+      bool stop = std::string(argv[1]) == "--solution-limit";
+      bool completion = std::string(argv[1]) == "--completion" || better || reserved || stop;
+      if (nonintegral || completion)
          for (int i = 0; i < SCIPgetNOrigVars(scip); ++i)
          {
             auto *v = SCIPgetOrigVars(scip)[i];
             if (SCIPvarGetObj(v) == 1.0)
                require(SCIPchgVarObj(scip, v, std::sqrt(2.0)) == SCIP_OKAY, "nonintegral roll cost");
          }
+      if (completion)
+      {
+         using trimloss::Q;
+         SCIPsetMessagehdlrQuiet(scip, FALSE);
+         require(SCIPsetBoolParam(scip, "presolving/trimlosscells/enabled", TRUE) == SCIP_OKAY, "enable");
+         require(SCIPsetRealParam(scip, "limits/time", 60) == SCIP_OKAY, "time");
+         require(SCIPsetLongintParam(scip, "limits/nodes", 2) == SCIP_OKAY, "nodes");
+         require(SCIPpresolve(scip) == SCIP_OKAY, "presolve");
+         auto *d = static_cast<trimloss::Data *>(scip->set->trimlosscellsplugin);
+         require(d && d->search && !d->point.empty() && !SCIPisObjIntegral(scip), "nonintegral proof");
+         const Q m = d->search->bound;
+         if (stop)
+         {
+            require(SCIPgetNSols(scip) == 0 && SCIPsetIntParam(scip, "limits/solutions", 1) == SCIP_OKAY,
+                    "stop on the first witness");
+            observe_publication = true;
+            require(SCIPsolve(scip) == SCIP_OKAY && SCIPgetStatus(scip) == SCIP_STATUS_SOLLIMIT &&
+                    !publication_seen && !d->published, "no publication after solution limit");
+            require(SCIPgetNSols(scip) == 1 && trimloss::absq(Q(SCIPgetPrimalbound(scip)) - m) <= Q(1) / 1000000000,
+                    "witness retained at solution limit");
+            require(SCIPfree(&scip) == SCIP_OKAY, "free solution limit");
+            return 0;
+         }
+         if (better)
+         {
+            // Lower one positive activation fee within integrality tolerance.
+            // All used patterns here have multiplicity strictly below the cap.
+            SCIP_SOL *sol = nullptr;
+            SCIP_Bool stored = FALSE;
+            require(SCIPcreateOrigSol(scip, &sol, nullptr) == SCIP_OKAY, "incumbent");
+            bool changed = false;
+            for (std::size_t i = 0; i < d->point.size(); ++i)
+            {
+               auto &v = d->source->vars[i];
+               double x = d->point[i].convert_to<double>();
+               if (!changed && v.binary && x == 1 && SCIPvarGetObj(v.var) > 0)
+               {
+                  x -= SCIPfeastol(scip) / 2;
+                  changed = true;
+               }
+               require(SCIPsetSolVal(scip, sol, v.var, x) == SCIP_OKAY, "incumbent coordinate");
+            }
+            require(SCIPtrySolFree(scip, &sol, FALSE, TRUE, TRUE, TRUE, TRUE, &stored) == SCIP_OKAY && stored,
+                    "near-integer incumbent accepted");
+            const Q value(SCIPgetSolOrigObj(scip, SCIPgetBestSol(scip)));
+            require(m - d->certificate->delta < value && value < m - Q(1) / 1000000000, "inside paid interval");
+         }
+         if (reserved)
+         {
+            // Enter the root with only publication time left, without sleeping.
+            d->budget->spent = 0.9 * d->budget->share;
+         }
+         observe_publication = better || reserved;
+         require(SCIPsolve(scip) == SCIP_OKAY && d->published, "root publication");
+         if (better || reserved)
+            require(publication_seen && !d->exact && Q(d->internal) < Q(SCIPgetPrimalbound(scip)),
+                    "paid publication keeps the interval open");
+         else
+         {
+            require(d->exact && SCIPgetStatus(scip) == SCIP_STATUS_OPTIMAL && SCIPgetNNodes(scip) == 1 &&
+                    SCIPgetNLPIterations(scip) == 0, "cut off before the root LP");
+            require(SCIPgetDualbound(scip) == SCIPgetPrimalbound(scip) &&
+                    trimloss::absq(Q(SCIPgetPrimalbound(scip)) - m) <= Q(1) / 1000000000,
+                    "reported optimum within precision");
+         }
+         require(SCIPfree(&scip) == SCIP_OKAY, "free completion");
+         return 0;
+      }
       require(SCIPtransformProb(scip) == SCIP_OKAY, "transform");
       trimloss::Budget budget(60);
       trimloss::Source source(scip, budget);
