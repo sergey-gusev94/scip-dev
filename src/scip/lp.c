@@ -69,6 +69,7 @@
 #include "scip/struct_set.h"
 #include "scip/struct_stat.h"
 #include "scip/struct_var.h"
+#include "scip/tree.h"
 #include "scip/var.h"
 #include <string.h>
 
@@ -12819,6 +12820,51 @@ int lpGetResolveItlim(
 
 
 
+/* Identify the two rows of a rejected ray that subtracts identical sides.
+ * Compare the stored rows exactly. Different column orders simply keep the usual retry.
+ */
+static
+SCIP_Bool getCancellingPair(
+   SCIP_LP*              lp,                 /**< current LP */
+   int*                  lower,              /**< index of the lower side */
+   int*                  upper               /**< index of the upper side */
+   )
+{
+   SCIP_ROW* lhsrow;
+   SCIP_ROW* rhsrow;
+   int r;
+   int c;
+
+   *lower = -1;
+   *upper = -1;
+   for( r = 0; r < lp->nlpirows; ++r )
+   {
+      SCIP_ROW* row = lp->lpirows[r];
+
+      if( row->dualfarkas == 0.0 ) /*lint !e777*/
+         continue;
+      if( row->dualfarkas == 1.0 && *lower == -1 ) /*lint !e777*/
+         *lower = r;
+      else if( row->dualfarkas == -1.0 && *upper == -1 ) /*lint !e777*/
+         *upper = r;
+      else
+         return FALSE;
+   }
+   if( *lower == -1 || *upper == -1 )
+      return FALSE;
+
+   lhsrow = lp->lpirows[*lower];
+   rhsrow = lp->lpirows[*upper];
+   if( lhsrow->lhs != rhsrow->rhs || lhsrow->constant != rhsrow->constant || lhsrow->len != rhsrow->len ) /*lint !e777*/
+      return FALSE;
+
+   for( c = 0; c < lhsrow->len; ++c )
+      if( lhsrow->cols[c] != rhsrow->cols[c] || lhsrow->vals[c] != rhsrow->vals[c] ) /*lint !e777*/
+         return FALSE;
+
+   return TRUE;
+}
+
 /** solves the LP with simplex algorithm, and copy the solution into the column's data */
 SCIP_RETCODE SCIPlpSolveAndEval(
    SCIP_LP*              lp,                 /**< LP data */
@@ -12896,6 +12942,8 @@ SCIP_RETCODE SCIPlpSolveAndEval(
       SCIP_Bool primalfeasible;
       SCIP_Bool dualfeasible;
       SCIP_Bool farkasvalid;
+      int lastlower = -1;
+      int lastupper = -1;
       SCIP_Bool rayfeasible;
       SCIP_Bool tightprimfeastol;
       SCIP_Bool tightdualfeastol;
@@ -12969,6 +13017,15 @@ SCIP_RETCODE SCIPlpSolveAndEval(
             retcode = SCIP_OKAY;
             goto TERMINATE;
          }
+      }
+
+      /* Only consecutive rejected rays count. In particular, an optimal solve can
+       * remove obsolete rows and assign their indices to different rows.
+       */
+      if( lastlower >= 0 && SCIPlpGetSolstat(lp) != SCIP_LPSOLSTAT_INFEASIBLE )
+      {
+         lastlower = -1;
+         lastupper = -1;
       }
 
       /* evaluate solution status */
@@ -13107,6 +13164,28 @@ SCIP_RETCODE SCIPlpSolveAndEval(
          {
             SCIP_Bool simplex = (lp->lastlpalgo == SCIP_LPALGO_PRIMALSIMPLEX || lp->lastlpalgo == SCIP_LPALGO_DUALSIMPLEX);
 
+            int lower;
+            int upper;
+            SCIP_Bool repeated = FALSE;
+
+            /* Only solveNodeInitialLP sets limitresolveiters. Keep full recovery on later solves,
+             * at the root (even when reprocessed), on mandatory solves and in exact mode.
+             * If tightening repeats the same empty proof on an optional initial node LP,
+             * use the normal numerical-error fallback without rebuilding the LP.
+             */
+            if( limitresolveiters && !forcedlpsolve && !set->exact_enable && SCIPtreeGetFocusDepth(set->scip->tree) > 0
+               && getCancellingPair(lp, &lower, &upper) )
+            {
+               repeated = tightdualfeastol && lower == lastlower && upper == lastupper;
+               lastlower = lower;
+               lastupper = upper;
+            }
+            else
+            {
+               lastlower = -1;
+               lastupper = -1;
+            }
+
             if( (fastmip > 0) && simplex )
             {
                /* the Farkas proof does not prove infeasibility (this can happen due to numerical problems): solve again
@@ -13129,7 +13208,7 @@ SCIP_RETCODE SCIPlpSolveAndEval(
                tightdualfeastol = TRUE;
                goto SOLVEAGAIN;
             }
-            else if( !fromscratch && simplex )
+            else if( !fromscratch && simplex && !repeated )
             {
                /* the Farkas proof does not prove infeasibility (this can happen due to numerical problems): solve again
                 * from scratch
