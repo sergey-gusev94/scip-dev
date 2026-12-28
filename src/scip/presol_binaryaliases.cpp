@@ -819,8 +819,11 @@ SCIP_RETCODE SCIPincludePresolBinaryaliases(SCIP* scip)
    auto* data = new(std::nothrow) BinaryAliasesData{FALSE};
    if( data == nullptr )
       return SCIP_NOMEMORY;
+   /* The exact Boolean presolvers need every original variable active.
+    * A successful tightening rules out strict domination, which needs a free
+    * carrier. If they decline, aliases can still run in the same fast round. */
    SCIP_CALL( SCIPincludePresolBasic(scip, &presol, "binaryaliases",
-      "binary endpoint aliases and strict quadratic domination", 200000000, 1,
+      "binary endpoint aliases and strict quadratic domination", 99999990, 1,
       SCIP_PRESOLTIMING_FAST, presolExecBinaryaliases, reinterpret_cast<SCIP_PRESOLDATA*>(data)) );
    SCIP_CALL( SCIPsetPresolCopy(scip, presol, presolCopyBinaryaliases) );
    SCIP_CALL( SCIPsetPresolFree(scip, presol, presolFreeBinaryaliases) );

@@ -12,7 +12,8 @@
 // or alternate publication path is added to the solver. Counts pin the exact
 // check before native checks, each native check before submission, and the two
 // incumbent checks on either side of submission.
-enum Fault { NONE, EXACT_POINT, NATIVE_CURRENT, NATIVE_ORIGINAL, POST_INCUMBENT, POST_INSIDE_EPSILON, NONREPRESENTABLE, IDENTITY, REOPT, NO_WEAK_DUAL, CARRIER_BOUND };
+enum Fault { NONE, EXACT_POINT, NATIVE_CURRENT, NATIVE_ORIGINAL, POST_INCUMBENT, POST_INSIDE_EPSILON, NONREPRESENTABLE, IDENTITY, REOPT, NO_WEAK_DUAL, CARRIER_BOUND,
+             AT_VISIT_LIMIT, OVER_VISIT_LIMIT };
 static Fault fault;
 static int currentChecks, originalChecks, submissions, changes;
 static bool observedAdmission;
@@ -79,6 +80,13 @@ static SCIP_Real checkedLhs(SCIP_CONS *cons)
    return fault == IDENTITY && cons == SCIPgetConss(fixture->scip)[0]
       ? 1 : SCIPgetLhsNonlinear(cons);
 }
+static SCIP_EXPR *paddedOriginal;
+static SCIP_EXPR *checkedExpr(SCIP_CONS *cons)
+{
+   return paddedOriginal && cons == SCIPgetOrigConss(fixture->scip)[0]
+      ? paddedOriginal : SCIPgetExprNonlinear(cons);
+}
+#define SCIPgetExprNonlinear checkedExpr
 #define SCIPgetLhsNonlinear checkedLhs
 #define minimize checkedMinimize
 #define SCIPcheckSol checkedCurrent
@@ -92,6 +100,32 @@ static SCIP_Real checkedLhs(SCIP_CONS *cons)
 #undef SCIPcheckSol
 #undef minimize
 #undef SCIPgetLhsNonlinear
+#undef SCIPgetExprNonlinear
+
+// Pad only the original row. Each zero-weight reference to the same power
+// still costs two visits, one for the power and one for its base.
+static void padOriginal(SCIP *scip, int target)
+{
+   SCIP_EXPR *orig = SCIPgetExprNonlinear(SCIPgetOrigConss(scip)[0]);
+   SCIP_EXPRITER *it = nullptr;
+   CALL(SCIPcreateExpriter(scip, &it));
+   CALL(SCIPexpriterInit(it, nullptr, SCIP_EXPRITER_DFS, TRUE));
+   int extra = target - 1; // the new outer sum
+   for (auto root : {SCIPgetExprNonlinear(SCIPgetConss(scip)[0]), orig})
+      for (auto e = SCIPexpriterRestartDFS(it, root); e; e = SCIPexpriterGetNext(it))
+         --extra;
+   SCIPfreeExpriter(&it);
+   SCIP_EXPR *one = nullptr, *shared = nullptr;
+   CALL(SCIPcreateExprValue(scip, &one, 1, nullptr, nullptr));
+   CALL(SCIPcreateExprPow(scip, &shared, one, 0, nullptr, nullptr));
+   CALL(SCIPcreateExprSum(scip, &paddedOriginal, 1, &orig, nullptr, 0, nullptr, nullptr));
+   for (int i = 0; i < extra / 2; ++i)
+      CALL(SCIPappendExprSumExpr(scip, paddedOriginal, shared, 0));
+   if (extra % 2)
+      CALL(SCIPappendExprSumExpr(scip, paddedOriginal, one, 0));
+   CALL(SCIPreleaseExpr(scip, &shared));
+   CALL(SCIPreleaseExpr(scip, &one));
+}
 static SCIP_DECL_PRESOLEXEC(testAdapter)
 {
    SCIP_Bool admitted = FALSE, acted = FALSE;
@@ -102,7 +136,11 @@ static SCIP_DECL_PRESOLEXEC(testAdapter)
       CALL(SCIPchgVarLbGlobal(scip, z, -126));
       ++*nchgbds;
    }
+   if (fault == AT_VISIT_LIMIT || fault == OVER_VISIT_LIMIT)
+      padOriginal(scip, fault == AT_VISIT_LIMIT ? 100000 : 100001);
    CALL(testedLevels(scip, &admitted, &acted, &changes, 10, FALSE));
+   if (paddedOriginal)
+      CALL(SCIPreleaseExpr(scip, &paddedOriginal));
    observedAdmission = admitted;
    *result = changes || fault == CARRIER_BOUND ? SCIP_SUCCESS : SCIP_DIDNOTFIND;
    return SCIP_OKAY;
@@ -138,7 +176,7 @@ static void check(Fault f, int low = 0, bool maximize = false)
       assert(SCIPisInfinity(model.scip, -model.lower) && SCIPisInfinity(model.scip, model.upper));
       assert(SCIPgetStatus(model.scip) != SCIP_STATUS_OPTIMAL);
    }
-   if (f == IDENTITY || f == REOPT || f == NO_WEAK_DUAL)
+   if (f == IDENTITY || f == REOPT || f == NO_WEAK_DUAL || f == OVER_VISIT_LIMIT)
    {
       assert(!observedAdmission && currentChecks == 0 && submissions == 0 && changes == 0);
       return;
@@ -164,6 +202,8 @@ static void check(Fault f, int low = 0, bool maximize = false)
 }
 int main()
 {
+   check(AT_VISIT_LIMIT);
+   check(OVER_VISIT_LIMIT);
    check(NONREPRESENTABLE);
    check(IDENTITY);
    check(REOPT);

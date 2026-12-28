@@ -160,11 +160,29 @@ struct Capture
       return p;
    }
 };
+constexpr uint64_t evaluationVisits = 100000;
+constexpr unsigned evaluationDepth = 128;
+
+// A successful evaluate() visits every child of each sum and product, even at
+// zero weight, and the base of every power, even at exponent zero. Variables
+// and values are leaves. Count repeated occurrences without Capture's cache.
+void preflightEvaluation(SCIP_EXPR *e, uint64_t &left, const std::function<bool()> &stopped,
+                         unsigned depth = 0)
+{
+   charge(left);
+   if (depth > evaluationDepth || (left % 1024 == 0 && stopped()))
+      throw Refusal("evaluation preflight stopped");
+   int count = SCIPexprGetNChildren(e);
+   auto children = SCIPexprGetChildren(e);
+   for (int i = 0; i < count; ++i)
+      preflightEvaluation(children[i], left, stopped, depth + 1);
+}
+
 Rat evaluate(SCIP *scip, SCIP_EXPR *e, const std::unordered_map<SCIP_VAR *, Rat> &point,
              uint64_t &left, unsigned depth = 0)
 {
    charge(left);
-   if (depth > 128 || SCIPisStopped(scip))
+   if (depth > evaluationDepth || SCIPisStopped(scip))
       throw Refusal("evaluation stopped");
    const char *name = SCIPexprhdlrGetName(SCIPexprGetHdlr(e));
    int count = SCIPexprGetNChildren(e);
@@ -305,6 +323,10 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       int n = int(binaries.size());
       columns[carrier] = n;
       columns[origcarrier] = n;
+      // Both rows must fit one witness check before we build either polynomial.
+      uint64_t left = evaluationVisits;
+      preflightEvaluation(SCIPgetExprNonlinear(cons), left, actionStopped);
+      preflightEvaluation(SCIPgetExprNonlinear(orig), left, actionStopped);
       Poly source;
       {
          Capture reader{scip, columns, actionStopped};
@@ -484,7 +506,7 @@ SCIP_RETCODE SCIPpresolveBooleanLevels(SCIP *scip, SCIP_Bool *applicable, SCIP_B
       }
       point[carrier] = gamma * minimum;
       point[origcarrier] = gamma * minimum;
-      uint64_t visits = 100000;
+      uint64_t visits = evaluationVisits;
       Rat current = evaluate(scip, SCIPgetExprNonlinear(cons), point, visits),
           original = evaluate(scip, SCIPgetExprNonlinear(orig), point, visits);
       auto exactrow = [&](SCIP_CONS *c, const Rat &activity)
