@@ -69,6 +69,7 @@
 #include "scip/struct_set.h"
 #include "scip/struct_stat.h"
 #include "scip/struct_var.h"
+#include "scip/tree.h"
 #include "scip/var.h"
 #include <string.h>
 
@@ -13018,6 +13019,15 @@ SCIP_RETCODE SCIPlpSolveAndEval(
          }
       }
 
+      /* Only consecutive rejected rays count. In particular, an optimal solve can
+       * remove obsolete rows and assign their indices to different rows.
+       */
+      if( lastlower >= 0 && SCIPlpGetSolstat(lp) != SCIP_LPSOLSTAT_INFEASIBLE )
+      {
+         lastlower = -1;
+         lastupper = -1;
+      }
+
       /* evaluate solution status */
       switch( SCIPlpGetSolstat(lp) )
       {
@@ -13158,16 +13168,22 @@ SCIP_RETCODE SCIPlpSolveAndEval(
             int upper;
             SCIP_Bool repeated = FALSE;
 
-            /* An optional initial node LP may be left unsolved. If tightening repeats the same
-             * empty proof, use the normal numerical-error fallback without rebuilding the LP.
-             * Keep full recovery at the root, on mandatory solves and in exact mode.
+            /* Only solveNodeInitialLP sets limitresolveiters. Keep full recovery on later solves,
+             * at the root (even when reprocessed), on mandatory solves and in exact mode.
+             * If tightening repeats the same empty proof on an optional initial node LP,
+             * use the normal numerical-error fallback without rebuilding the LP.
              */
-            if( limitresolveiters && stat->nnodes > 1 && !forcedlpsolve && !set->exact_enable
+            if( limitresolveiters && !forcedlpsolve && !set->exact_enable && SCIPtreeGetFocusDepth(set->scip->tree) > 0
                && getCancellingPair(lp, &lower, &upper) )
             {
                repeated = tightdualfeastol && lower == lastlower && upper == lastupper;
                lastlower = lower;
                lastupper = upper;
+            }
+            else
+            {
+               lastlower = -1;
+               lastupper = -1;
             }
 
             if( (fastmip > 0) && simplex )
