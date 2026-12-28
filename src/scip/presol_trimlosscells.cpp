@@ -72,16 +72,27 @@ struct Budget
                           ? std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
                           : 0.0);
    }
+   std::uint64_t workLimit() const { return 10000000000ULL - reserve; }
+   // Leave the final tenth for mandatory native checks and publication.
+   double optionalDeadline() const { return share - std::min(0.5, share * 0.1); }
    void charge(std::uint64_t n = 1)
    {
       work += n;
-      if (work > 10000000000ULL - reserve)
+      if (work > workLimit())
          throw Limit("work budget");
       if (work >= nextcheck)
       {
          nextcheck = work + 16384;
          check();
       }
+   }
+   // A completed paid bound does not depend on either exact objective scan.
+   bool chargeCompletion(std::uint64_t n)
+   {
+      if (work + n > workLimit() || seconds() >= optionalDeadline())
+         return false;
+      charge(n);
+      return true;
    }
    void check()
    {
@@ -1952,7 +1963,9 @@ bool closesExactly(SCIP *scip, Budget &budget, const Q &m, SCIP_SOL *original, d
       return false;
    // One pass for each incumbent, then the witness comparison, objective
    // checks, reported bound check and comparison to the installed value.
-   budget.charge(128ULL * (SCIPgetNOrigVars(scip) + SCIPgetNVars(scip) + 1) * (SCIPgetNSols(scip) + 4ULL));
+   auto work = 128ULL * (SCIPgetNOrigVars(scip) + SCIPgetNVars(scip) + 1) * (SCIPgetNSols(scip) + 4ULL);
+   if (!budget.chargeCompletion(work))
+      return false;
    SCIP_SOL *best = scip_optimum::bestWithValues(scip, original);
    return scip_optimum::publicationAllowed(scip, m, best, best != nullptr) &&
           scip_optimum::objectivesWithin(scip, best, Q(lower), scip_optimum::publicationEpsilon(scip), false);
@@ -1996,7 +2009,7 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsPresolve(SCIP *scip)
       // the same ten-billion-unit and five-second/remaining-time budget.
       double full = d.budget->share;
       d.budget->reserve = 4096 * (d.budget->nodes + d.source->vars.size() + d.source->rows.size() + 200000);
-      d.budget->share -= std::min(0.5, full * 0.1);
+      d.budget->share = d.budget->optionalDeadline();
       d.search = std::make_unique<trimloss::Search>(*d.decoded);
       d.budget->share = full;
       d.budget->reserve = 0;
@@ -2025,6 +2038,8 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
    if (data == nullptr || !data->search || data->published || SCIPgetDepth(scip) != 0)
       return SCIP_OKAY;
    auto &d = *data;
+   // An accepted witness survives a later refusal, including a solution limit.
+   SCIP_Bool stored = FALSE;
    d.budget->resume();
    try
    {
@@ -2159,11 +2174,11 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
          bool eligible = d.identity && !SCIPisObjIntegral(scip) && SCIPallowWeakDualReds(scip);
          if (eligible)
          {
-            d.budget->charge(128ULL * (d.source->vars.size() + SCIPgetNVars(scip) + 1) * SCIPgetNSols(scip));
-            eligible = scip_optimum::incumbentsCompatible(scip, d.search->bound);
+            auto work = 128ULL * (d.source->vars.size() + SCIPgetNVars(scip) + 1) * SCIPgetNSols(scip);
+            eligible = d.budget->chargeCompletion(work) &&
+                       scip_optimum::incumbentsCompatible(scip, d.search->bound);
             d.budget->check();
          }
-         SCIP_Bool stored = FALSE;
          SCIP_CALL(SCIPtrySol(scip, original, FALSE, TRUE, TRUE, TRUE, TRUE, &stored));
          if (!stored && SCIPgetNSols(scip) == 0)
             throw trimloss::Refusal("incumbent adoption");
@@ -2204,8 +2219,8 @@ extern "C" SCIP_RETCODE SCIPexecuteTrimLossCellsRoot(SCIP *scip)
    catch (const std::exception &e)
    {
       SCIPinfoMessage(scip, nullptr, "[trim-loss-cells] refusal=%s\n", e.what());
-      SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=1 acted=0 seconds=%.9f\n",
-                      d.budget->seconds());
+      SCIPinfoMessage(scip, nullptr, "[feature] name=trim-loss-cells applicable=1 acted=%d seconds=%.9f\n",
+                      int(stored), d.budget->seconds());
       d.search.reset();
       d.reported = true;
       SCIPremoveAdoptionCheck(scip, trimloss::adoption, &d);

@@ -38,6 +38,7 @@ actual=float(re.search(r"work=\d+ bound=([^\s]+)",published).group(1))
 assert actual==expected and actual<float(F(cert["z"]))
 guard=run("incumbent-guard", [probe, "--publication-incumbent", directory / "tln7.nl"])
 assert "refusal=incumbent below bound" in guard and "incumbent guard test passed" in guard
+assert "[feature] name=trim-loss-cells applicable=1 acted=0 " in guard
 scaled=run("default-scaled-publication", [probe, "--publication", directory / "tln7.nl"])
 cert=dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", scaled))
 observed_line=next(line for line in scaled.splitlines() if line.startswith("PUBLICATION "))
@@ -155,14 +156,18 @@ values = dict(re.findall(r"(primal|dual)=([^ ]+)", result))
 assert float(values["dual"]) < float(values["primal"])
 # On that same objective the candidate can close with the certified witness.
 closed = run("nonintegral-completion", [probe, "--completion", directory / "tln7.nl"])
-assert "exact=1" in closed
+assert re.search(r"^\[trim-loss-cells\] work=.* exact=1$", closed, re.M)
 bound = float(re.search(r"work=\d+ bound=([^\s]+)", closed).group(1))
 assert F(bound) <= F(control["cost"]) < F(math.nextafter(bound, math.inf))
-paid = run("better-incumbent", [probe, "--better-incumbent", directory / "tln7.nl"])
-assert "exact=0" in paid
-cert = dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", paid))
-actual = float(re.search(r"PUBLICATION internal=([^\s]+)", paid).group(1))
-assert F(actual) <= F(cert["safe"]) == F(cert["z"]) - F(cert["deltaq"]) - F(cert["maperror"])
+stopped = run("solution-limit", [probe, "--solution-limit", directory / "tln7.nl"])
+assert "[trim-loss-cells] refusal=cancelled" in stopped
+assert "[feature] name=trim-loss-cells applicable=1 acted=1 " in stopped
+for case in ("better-incumbent", "completion-reserve"):
+    paid = run(case, [probe, "--" + case, directory / "tln7.nl"])
+    assert re.search(r"^\[trim-loss-cells\] work=.* exact=0$", paid, re.M)
+    cert = dict(re.findall(r"(z|deltaq|maperror|safe)=([^\s]+)", paid))
+    actual = float(re.search(r"PUBLICATION internal=([^\s]+)", paid).group(1))
+    assert F(actual) <= F(cert["safe"]) == F(cert["z"]) - F(cert["deltaq"]) - F(cert["maperror"])
 proofs["nonintegral-control"] = control
 (output / "proofs.json").write_text(json.dumps(proofs, indent=2) + "\n")
 print("12 native NL certificates, 288 labelled oracle models, refusal and native acceptance tests passed")
