@@ -108,8 +108,8 @@ struct LevelFixture
    void run()
    {
       SCIP_PRESOL *observer = nullptr;
-      CALL(SCIPincludePresolBasic(scip, &observer, "levelobserver", "inspect before generic presolve",
-                                 99999998, 1, SCIP_PRESOLTIMING_FAST, observe,
+      CALL(SCIPincludePresolBasic(scip, &observer, "levelobserver", "inspect after binary aliases",
+                                 99999997, 1, SCIP_PRESOLTIMING_FAST, observe,
                                  reinterpret_cast<SCIP_PRESOLDATA *>(this)));
       CALL(SCIPpresolve(scip));
    }
